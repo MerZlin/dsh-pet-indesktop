@@ -232,6 +232,13 @@ class OpenAICompatibleProvider:
             if notes:
                 messages=inject_search_context(messages,notes,title=title)
                 yield StreamEvent('status','已获取资料，正在组织回答…')
+            # v1-alpha：screen_look 的截图在工具循环收尾时挂进最后一条用户消息，
+            # 形状与 widgets.py 的 image_payloads 相同（data URL + PNG 字节）。
+            runtime=getattr(config,'agent',None)
+            pending=getattr(runtime,'pending_images',None) if runtime is not None else None
+            if pending:
+                from .agent_screen import attach_pending_images
+                messages=attach_pending_images(messages,pending)
         yield from self._stream_answer(messages,config,cancel_event,response_holder)
 
     def _stream_answer(self,messages,config,cancel_event,response_holder):

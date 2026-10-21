@@ -295,6 +295,10 @@ class ChatWindow(QDialog):
         self.character_id = str(character_id)
         self._system_notifier = notifier
         self._auth_callback = auth_callback
+        # 屏幕感知：与 modern 窗口共用 widgets.QtScreenAccess（GUI marshal 抓屏）。
+        from .widgets import QtScreenAccess
+
+        self._screen_access = QtScreenAccess(self)
         self.setObjectName("chat-window")
         self.setWindowTitle("AI 对话")
         # 窗口级图标主题：浅色表面用深灰轮廓图标（rename 按钮等），
@@ -1138,7 +1142,8 @@ class ChatWindow(QDialog):
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
         # 工具循环运行环境（chat_agent_* 全局键）：与 widgets.py 同款接线
-        config.agent = build_agent_runtime(self.config, self.character_id)
+        config.agent = build_agent_runtime(
+            self.config, self.character_id, screen_access=self._screen_access)
         messages = self.prompt_builder.build_messages(self.settings, self.character_id, self.session.messages[:-1], text, memory_text=self._memory_injection())
         # 与 widgets.py 同款：id 必须先落本窗在途状态再 send（`started` 在
         # send() 内同步发出，晚赋值会让 `_started` 的 id 过滤恒命中）。

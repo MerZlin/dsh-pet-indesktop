@@ -37,7 +37,7 @@ import os
 import re
 import functools
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -66,7 +66,8 @@ AUDIT_FILE_NAME = 'chat-agent-audit.jsonl'
 AUDIT_MAX_BYTES = 2 * 1024 * 1024
 AUDIT_ARG_CHARS = 120
 #: 参数里属于用户隐私正文的键：审计只留长度，不留原文。
-_SENSITIVE_ARG_KEYS = frozenset({'text', 'content', 'new_text'})
+#: ``question`` 是 screen_look 的自由文本补充说明，同样按隐私正文处理。
+_SENSITIVE_ARG_KEYS = frozenset({'text', 'content', 'new_text', 'question'})
 
 #: 白名单外的统一拒绝口径（不透露该路径存在与否）。
 _OUTSIDE_MESSAGE = '这个位置不在允许访问的目录里（只读桌面、文档、下载等白名单目录）'
@@ -75,6 +76,7 @@ _WEB_TOOL_NAMES = frozenset({'web_search', 'web_fetch'})
 _FS_TOOL_NAMES = frozenset({'fs_read', 'fs_list'})
 _WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo'})
 _MEMORY_TOOL_NAMES = frozenset({'memory_remember', 'memory_forget'})
+_SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
 
 
 def _outside_message(roots) -> str:
@@ -117,12 +119,17 @@ class ToolError(RuntimeError):
 
 @dataclass(frozen=True)
 class ToolOutcome:
-    """一次工具调用的产物。``text`` 是**未加标记**的原文，标记由注册表统一套。"""
+    """一次工具调用的产物。``text`` 是**未加标记**的原文，标记由注册表统一套。
+
+    ``audit_args`` 是工具自己补充的审计元信息（屏幕工具的抓取区域/尺寸等）：
+    只进审计、不进模型上下文；正文类内容不得放进来。
+    """
 
     text: str
     ok: bool = True
     status: tuple[str, ...] = ()
     code: str = ''
+    audit_args: dict | None = None
 
 
 def wrap_untrusted(text: str) -> str:
@@ -159,6 +166,11 @@ def summarize_args(args: dict) -> dict:
             summary[name] = value if len(value) <= AUDIT_ARG_CHARS else value[:AUDIT_ARG_CHARS] + '…'
         elif isinstance(value, (int, float, bool)) or value is None:
             summary[name] = value
+        elif (isinstance(value, (list, tuple)) and len(value) <= 8
+              and all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)):
+            # 屏幕工具的 region 是短数值列表：审计要能看见抓了哪块区域，
+            # 不能只剩一个 "list" 类型名。
+            summary[name] = list(value)
         else:
             summary[name] = type(value).__name__
     return summary
@@ -254,10 +266,15 @@ class ToolRegistry:
             except Exception as exc:  # noqa: BLE001 - 工具边界：任何异常都不许炸对话
                 log.warning('工具 %s 执行异常：%s', name, type(exc).__name__)
                 outcome = ToolOutcome(f'工具执行失败（{type(exc).__name__}）', False, code='tool_exception')
+        extra_audit = getattr(outcome, 'audit_args', None)
         wrapped = ToolOutcome(wrap_untrusted(outcome.text), bool(outcome.ok),
-                              tuple(outcome.status), outcome.code)
+                              tuple(outcome.status), outcome.code,
+                              extra_audit if isinstance(extra_audit, dict) else None)
         if self._audit is not None:
-            self._audit.record(name, summarize_args(args_map), wrapped.ok,
+            audit_args = summarize_args(args_map)
+            if isinstance(extra_audit, dict):
+                audit_args.update(extra_audit)
+            self._audit.record(name, audit_args, wrapped.ok,
                                len(wrapped.text), (time.perf_counter() - started) * 1000.0,
                                code=wrapped.code)
         return wrapped
@@ -617,6 +634,12 @@ class AgentRuntime:
     audit: AgentAuditLog | None = None
     #: v0.5：唯一工作区根。None = 写能力默认关（不注册写工具）；非 None 才装配。
     write_root: Path | None = None
+    #: v1-alpha：GUI 抓屏适配器（UI 装配层注入）。None = 不注册屏幕感知工具。
+    screen_access: Any = None
+    #: v1-alpha：视觉门控（vision 激活 + 当前 provider 视觉配置可用）才挂 screen_look。
+    vision_ready: bool = False
+    #: v1-alpha：本轮 screen_look 待附带图片（PendingImage，PNG 字节 + 尺寸）。
+    pending_images: list = field(default_factory=list)
 
 
 def _clamp_rounds(value) -> int:
@@ -649,6 +672,9 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
     memory_path = getattr(runtime, 'memory_path', None)
     if memory_path is not None:
         tools.extend(_memory_tools(memory_path))
+    from .agent_screen import screen_tools
+
+    tools.extend(screen_tools(runtime))
     return ToolRegistry(tools, audit=audit if audit is not None else getattr(runtime, 'audit', None))
 
 
@@ -676,6 +702,9 @@ def planner_prompt(registry: ToolRegistry) -> str:
                      "但要在回复里告诉用户你写了什么；")
     if names & _MEMORY_TOOL_NAMES:
         lines.append("- 用户说「记住……」或要求你以后别再提某件事 → memory_remember / memory_forget；")
+    if names & _SCREEN_TOOL_NAMES:
+        lines.append("- 用户问「我屏幕上现在是什么」「帮我识别屏幕上的字」「看看我在做什么」→ "
+                     "screen_ocr（本地识别文字）/ screen_look（看画面，截图会发给用户配置的模型）；")
     groups = "\n".join(lines)
     return (
         "你是桌宠的工具助手，当前时间：{today}。可用工具如下——**只有这些，别的工具不存在，"
@@ -703,8 +732,12 @@ def build_registry(config) -> ToolRegistry | None:
     return ToolRegistry(tools, audit=audit)
 
 
-def build_agent_runtime(config, character_id) -> AgentRuntime | None:
-    """按 `chat_agent_*` 配置键装配运行环境；总开关关 → None（对话路径零成本）。"""
+def build_agent_runtime(config, character_id, *, screen_access=None) -> AgentRuntime | None:
+    """按 `chat_agent_*` 配置键装配运行环境；总开关关 → None（对话路径零成本）。
+
+    ``screen_access`` 由 UI 装配层注入（GUI marshal 抓屏适配器）；不注入时屏幕
+    感知工具一个都不挂，既有对话路径与 v0.5 逐调用一致。
+    """
     if not bool(config.get('chat_agent_tools', True)):
         return None
     roots = fs_roots_from_config(config.get('chat_agent_fs_roots', ''))
@@ -733,6 +766,11 @@ def build_agent_runtime(config, character_id) -> AgentRuntime | None:
         except Exception:  # noqa: BLE001 - 记忆路径取不到 → 记忆工具不挂（fail-closed）
             log.warning('对话记忆路径解析失败，本轮不提供记忆工具')
             memory = None
+    vision_ready = False
+    if screen_access is not None:
+        from .agent_screen import vision_ready as screen_vision_ready
+
+        vision_ready = screen_vision_ready(config)
     return AgentRuntime(
         max_rounds=_clamp_rounds(config.get('chat_agent_tool_rounds', DEFAULT_MAX_ROUNDS)),
         fs_roots=roots,
@@ -740,4 +778,6 @@ def build_agent_runtime(config, character_id) -> AgentRuntime | None:
         character_id=character,
         audit=AgentAuditLog(Path(config.dir) / AUDIT_FILE_NAME, character=character),
         write_root=write_root,
+        screen_access=screen_access,
+        vision_ready=vision_ready,
     )
