@@ -86,7 +86,8 @@ _EXTRACT_SYSTEM = (
     "\"keywords\":[\"关键词\"]}；op 只能是 ADD / UPDATE / FORGET。\n"
     "3. layer 只能是 fact / lesson / topic：稳定事实与偏好用 fact；"
     "「上次搞错了 / 别再这样」这类教训用 lesson；带目标句的进行态用 topic。\n"
-    "4. keywords 是 0-6 个短关键词（优先 2 字词/实义词），用于以后按需检索。\n"
+    "4. keywords 是 0-48 个短关键词（优先 2 字词/实义词，尽量覆盖整条记忆），"
+    "用于以后按需检索。\n"
     "5. 只记关于「用户」的长期事实；寒暄、闲聊、一次性请求、关于桌宠的事实都不记。\n"
     "6. text 是一句简短的第一人称陈述（与已有记忆风格一致，如「我不吃辣」），不超过 50 字。\n"
     "7. 已有记忆里已有同义事实时不要重复 ADD；事实有变化用 UPDATE；用户明确表示"
@@ -249,6 +250,8 @@ def _dialogue_transcript(turns: list[tuple[str, str]]) -> str:
 
 def _run(path: Path, turns: list[tuple[str, str]], provider, provider_config) -> None:
     memory = ChatMemory(path)
+    # v2b：默认排除归档条目（render_injection(include_archived=False)），
+    # 避免后台提炼把归档 topic 再喂回模型、一重申就被静默复活。
     existing = render_injection(memory.load())  # 自带 ≤1200 字符硬上限
     prompt = _EXTRACT_USER.format(
         dialogue=_dialogue_transcript(turns),
@@ -262,6 +265,9 @@ def _run(path: Path, turns: list[tuple[str, str]], provider, provider_config) ->
     ops = parse_ops(raw)
     if ops:
         memory.apply_ops(ops, source="auto")
+    elif str(raw or "").strip():
+        # 有输出却解析不出（截断/格式漂移）：静默丢弃会让"记不住事"无从排查。
+        log.warning("记忆提炼输出无法解析为操作（%d 字符），本批丢弃", len(str(raw)))
 
 
 def _complete(provider, messages: list[dict[str, Any]], config) -> str:
@@ -273,11 +279,17 @@ def _complete(provider, messages: list[dict[str, Any]], config) -> str:
             "model": config.model,
             "messages": messages,
             "stream": False,
-            "max_tokens": 512,
+            # 发版交叉审 H1：512 装不下带 layer+keywords 的新格式（5 条×20 关键词
+            # 实测 ~569 tokens，8×48 上限形态 ~1665），截断后整批静默丢弃；给足
+            # 上限形态的余量。
+            "max_tokens": 2048,
             "temperature": 0.2,
         }
         payload.update(thinking_payload(config, force_disable=True))
         message = complete_json(payload, config, None)
+        if isinstance(message, dict) and message.get("finish_reason") == "length":
+            # 输出被服务端截断：这批多半解析不出，但必须留下线索而不是静默丢弃。
+            log.warning("记忆提炼输出被 max_tokens 截断，本批可能丢失")
         content = message.get("content") if isinstance(message, dict) else ""
         return str(content or "")[:_RESPONSE_CHAR_LIMIT]
     cancel = threading.Event()

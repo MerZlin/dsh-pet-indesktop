@@ -253,8 +253,9 @@ class _AiSettingsPage(QWidget):
         root.addWidget(SettingsSection("场景扮演", [
             SettingRow(
                 "roleplay_enabled", "场景扮演",
-                "开启后 AI 回复按「动作 + 台词」演，并可附带一张场景卡约定在哪演、现场有谁。"
-                "人设决定它是谁，场景卡决定在哪演，两组互不影响。",
+                "开启后 AI 会演这个场景：动作 + 台词，并且自己带出环境细节、在场其他人的动静和"
+                "场景推进，不再只是你一句我一句。场景卡约定在哪演、现场有谁；人设决定它是谁，"
+                "两组互不影响。",
                 self.roleplay_enabled,
             ),
             SettingRow(
@@ -896,6 +897,9 @@ class RoleplaySceneDialog(QDialog):
         self.scene_edit.setPlainText(str(scene or ""))
         self.scene_edit.setMinimumHeight(100)
         root.addWidget(self.scene_edit)
+        self.scene_counter = QLabel(self)
+        self.scene_counter.setObjectName("roleplay-scene-counter")
+        root.addWidget(self.scene_counter)
 
         cast_label = QLabel(
             f"在场人物（每行一个「名字：一句辨识度描述」，≤{ROLEPLAY_CAST_MAX_CHARS} 字）",
@@ -907,21 +911,117 @@ class RoleplaySceneDialog(QDialog):
         self.cast_edit.setPlainText(str(cast or ""))
         self.cast_edit.setMinimumHeight(120)
         root.addWidget(self.cast_edit)
+        self.cast_counter = QLabel(self)
+        self.cast_counter.setObjectName("roleplay-cast-counter")
+        root.addWidget(self.cast_counter)
+
+        self.truncation_hint = QLabel(self)
+        self.truncation_hint.setObjectName("roleplay-truncation-hint")
+        self.truncation_hint.setWordWrap(True)
+        self.truncation_hint.setStyleSheet("color: #c9362b;")
+        self.truncation_hint.hide()
+        root.addWidget(self.truncation_hint)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel,
             parent=self,
         )
-        buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
+        self.save_button = buttons.button(QDialogButtonBox.StandardButton.Save)
+        self.save_button.setText("保存")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self._on_save_clicked)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
 
+        self._truncated = False       # 本次 values() 是否发生了截断（防御分支用）
+        self.scene_edit.textChanged.connect(self._on_edited)
+        self.cast_edit.textChanged.connect(self._on_edited)
+        self._update_counters()
+
+    @staticmethod
+    def _truncate_scene(text: str) -> tuple[str, bool]:
+        """场景按字符截断，保留末尾 ``…``（总长仍不超过上限）。"""
+        if len(text) <= ROLEPLAY_SCENE_MAX_CHARS:
+            return text, False
+        return text[: ROLEPLAY_SCENE_MAX_CHARS - 1] + "…", True
+
+    @staticmethod
+    def _truncate_cast(text: str) -> tuple[str, bool]:
+        """人物按整行截断：放不下的整行直接不要，绝不从某一行中间切断。"""
+        kept: list[str] = []
+        used = 0
+        for line in text.split("\n"):
+            extra = len(line) + (1 if kept else 0)
+            if used + extra > ROLEPLAY_CAST_MAX_CHARS:
+                return "\n".join(kept), True
+            kept.append(line)
+            used += extra
+        return text, False
+
+    @staticmethod
+    def _set_counter(label: QLabel, length: int, limit: int) -> bool:
+        label.setText(f"{length}/{limit}")
+        over = length > limit
+        label.setStyleSheet("color: #c9362b;" if over else "color: rgba(128,128,128,0.9);")
+        return over
+
+    def _update_counters(self) -> None:
+        # 计数与禁用判据必须和 values() 的落盘口径一致：先 strip 再算长度。
+        # 否则尾随空行会让计数超限、保存按钮被锁死，而 values() 实际存的是合规内容。
+        scene_over = self._set_counter(
+            self.scene_counter, len(self.scene_edit.toPlainText().strip()),
+            ROLEPLAY_SCENE_MAX_CHARS)
+        cast_over = self._set_counter(
+            self.cast_counter, len(self.cast_edit.toPlainText().strip()),
+            ROLEPLAY_CAST_MAX_CHARS)
+        over = scene_over or cast_over
+        if over:
+            # 超限就不让保存：用户看得见红计数与这句话，自己删到范围内。
+            # 不做「保存时静默截断」——那是把用户写的内容无声丢掉。
+            self.truncation_hint.setText("超出上限，请删减到上限以内再保存（不会自动截断）")
+            self.truncation_hint.show()
+        else:
+            self.truncation_hint.hide()
+        self.save_button.setEnabled(not over)
+
+    def _on_edited(self) -> None:
+        self._update_counters()
+
+    def _show_truncation(self, scene_cut: bool, cast_cut: bool) -> None:
+        parts: list[str] = []
+        if scene_cut:
+            parts.append(f"场景描述超出 {ROLEPLAY_SCENE_MAX_CHARS} 字，已截断并补「…」。")
+        if cast_cut:
+            parts.append(
+                f"在场人物超出 {ROLEPLAY_CAST_MAX_CHARS} 字，已按整行截断（没有切断某一行）。")
+        self.truncation_hint.setText(" ".join(parts))
+        self.truncation_hint.show()
+
+    def _on_save_clicked(self) -> None:
+        """保存。内容超限时保存按钮是禁用的（见 ``_update_counters``），点不动。
+
+        下面这条 ``_truncated`` 分支只是防御：万一外部代码绕开按钮直接 accept，
+        也不会把截断后的内容当成用户原样内容静默存下去。
+        """
+        self.values()
+        if self._truncated:
+            return
+        self.accept()
+
     def values(self) -> tuple[str, str]:
-        """返回按 spec 上限截断后的 (场景描述, 在场人物)；多行内部换行原样保留。"""
-        scene = self.scene_edit.toPlainText().strip()[:ROLEPLAY_SCENE_MAX_CHARS]
-        cast = self.cast_edit.toPlainText().strip()[:ROLEPLAY_CAST_MAX_CHARS]
+        """返回 (场景描述, 在场人物)，多行内部换行原样保留。
+
+        正常路径（用户在对话框里操作）不会走到截断：超限时保存按钮禁用，用户必须先删。
+        这里的截断只是**防御性兜底**（外部代码直接调 values 时），场景按字符截断并补
+        ``…``、人物按整行截断，一旦发生就把提示摆出来。
+        """
+        scene_raw = self.scene_edit.toPlainText().strip()
+        cast_raw = self.cast_edit.toPlainText().strip()
+        scene, scene_cut = self._truncate_scene(scene_raw)
+        cast, cast_cut = self._truncate_cast(cast_raw)
+        self._truncated = scene_cut or cast_cut
+        if self._truncated:
+            self._show_truncation(scene_cut, cast_cut)
         return scene, cast
 
 
@@ -1031,17 +1131,20 @@ class ChatMemoryDialog(QDialog):
             text.setStyleSheet("color: rgba(128,128,128,0.6);")
         layout.addWidget(text, 1)
         entry_id = str(entry.get("id", ""))
-        # 单条改层：四层下拉（改层立即落盘并重排）
-        layer_combo = QComboBox(row)
-        layer_combo.setObjectName(f"chat-memory-layer-{entry_id}")
-        layer_combo.setFixedWidth(92)
-        for name in LAYERS:
-            layer_combo.addItem(LAYER_LABELS[name], name)
-        layer_combo.setCurrentIndex(LAYERS.index(layer_of(entry)))
-        layer_combo.currentIndexChanged.connect(
-            lambda _index, eid=entry_id, combo=layer_combo: self._change_layer(
-                eid, str(combo.currentData())))
-        layout.addWidget(layer_combo, 0, Qt.AlignmentFlag.AlignTop)
+        if not archived:
+            # 单条改层：四层下拉（改层立即落盘并重排）。归档行不渲染层下拉
+            # （v2b E：`update_layer` 会清 archived，等于第二条静默恢复通道），
+            # 只保留「恢复」按钮。
+            layer_combo = QComboBox(row)
+            layer_combo.setObjectName(f"chat-memory-layer-{entry_id}")
+            layer_combo.setFixedWidth(92)
+            for name in LAYERS:
+                layer_combo.addItem(LAYER_LABELS[name], name)
+            layer_combo.setCurrentIndex(LAYERS.index(layer_of(entry)))
+            layer_combo.currentIndexChanged.connect(
+                lambda _index, eid=entry_id, combo=layer_combo: self._change_layer(
+                    eid, str(combo.currentData())))
+            layout.addWidget(layer_combo, 0, Qt.AlignmentFlag.AlignTop)
         if archived:
             restore_btn = QPushButton("恢复", row)
             restore_btn.setObjectName(f"chat-memory-restore-{entry_id}")

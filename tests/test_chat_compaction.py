@@ -162,6 +162,122 @@ class _Settings:
     history_char_limit = 24000
 
 
+# ------------------------------------------------- 5b. 与记忆 v2a-fix 共存（合并 gate）
+def test_summary_coexists_with_user_snapshot_and_recall_hit(tmp_path):
+    """摘要段 / 记忆 user 快照 / recall 命中三段共存：顺序固定，互不吞并。
+
+    v2a-fix 的注入链是「time → user 快照 → recall」，压缩只插在 user 快照
+    之后、recall 之前；命中回写（note_hits）与已见去重必须照旧生效。
+    """
+    from pet.chat.memory import ChatMemory, memory_payload
+    from pet.chat.memory_recall import _SEEN
+
+    saved = dict(_SEEN)
+    _SEEN.clear()
+    try:
+        mem = ChatMemory(tmp_path / "memory.json")
+        mem.add("我住在杭州", layer="user")
+        mem.add("我不吃辣", layer="user")
+        mem.add("那个 Bug 出在网关层", layer="topic")
+        hits: list[list[str]] = []
+        payload = memory_payload(mem, True)
+
+        history = _fixed_history()
+        system = PromptBuilder().build_messages(
+            _Settings(), "shenshen", history, "那个 Bug 怎么样了", now=NOW,
+            memory_payload=payload,
+            summary_text=render_summary_block("早期剧情摘要"),
+        )[0]["content"]
+
+        persona = _Settings().default_system_prompt.strip()
+        positions = [
+            system.index(persona),
+            system.index("【时间信息】"),
+            system.index("我住在杭州"),
+            system.index(f"{SUMMARY_HEADER}\n早期剧情摘要"),
+            system.index("那个 Bug 出在网关层"),
+        ]
+        assert positions == sorted(positions), system
+        assert "【相关记忆】" in system
+        # 命中回写仍生效（真回写）：默认 note_hits 落盘 topic 的 last_hit_at
+        assert mem.flush_hits(5.0) is True
+        topic = next(entry for entry in mem.load() if entry["text"] == "那个 Bug 出在网关层")
+        assert topic.get("last_hit_at"), "命中回写没落盘"
+        # 上报口径：本轮被注入条目的 id 全部交给 note_hits（不只 topic）
+        payload.note_hits = hits.append
+        PromptBuilder().build_messages(
+            _Settings(), "shenshen", history, "那个 Bug 怎么样了", now=NOW,
+            memory_payload=payload, summary_text=render_summary_block("早期剧情摘要"),
+        )
+        assert hits == [[topic["id"]]]
+    finally:
+        _SEEN.clear()
+        _SEEN.update(saved)
+
+
+def test_summary_present_but_first_turn_does_not_recall(tmp_path):
+    """首轮（无历史）不命中：摘要与 user 快照照常注入，recall 段缺席。"""
+    from pet.chat.memory import ChatMemory, memory_payload
+    from pet.chat.memory_recall import _SEEN
+
+    saved = dict(_SEEN)
+    _SEEN.clear()
+    try:
+        mem = ChatMemory(tmp_path / "memory.json")
+        mem.add("我住在杭州", layer="user")
+        mem.add("那个 Bug 出在网关层", layer="topic")
+        system = PromptBuilder().build_messages(
+            _Settings(), "shenshen", [], "那个 Bug 怎么样了", now=NOW,
+            memory_payload=memory_payload(mem, True),
+            summary_text=render_summary_block("早期剧情摘要"),
+        )[0]["content"]
+        assert "我住在杭州" in system
+        assert f"{SUMMARY_HEADER}\n早期剧情摘要" in system
+        assert "【相关记忆】" not in system
+        assert "那个 Bug 出在网关层" not in system
+    finally:
+        _SEEN.clear()
+        _SEEN.update(saved)
+
+
+def test_summary_does_not_disturb_seen_dedup_across_turns(tmp_path):
+    """已见去重照旧：同一会话第二轮起，第 3 个名额跳过上一轮已注入的条目。"""
+    from pet.chat.memory import ChatMemory, memory_payload
+    from pet.chat.memory_recall import _SEEN
+
+    saved = dict(_SEEN)
+    _SEEN.clear()
+    try:
+        mem = ChatMemory(tmp_path / "memory.json")
+        mem.add("我住在杭州", layer="user")
+        for index in range(4):
+            mem.add(f"网关故障记录{index}", layer="fact")
+        payload = memory_payload(mem, True)
+        history = _fixed_history()
+        summary = render_summary_block("早期剧情摘要")
+
+        first = PromptBuilder().build_messages(
+            _Settings(), "shenshen", history, "网关故障怎么办", now=NOW,
+            memory_payload=payload, summary_text=summary,
+        )[0]["content"]
+        second = PromptBuilder().build_messages(
+            _Settings(), "shenshen", history, "网关故障怎么办", now=NOW,
+            memory_payload=payload, summary_text=summary,
+        )[0]["content"]
+
+        def recalled(text: str) -> set[str]:
+            section = text.split("【相关记忆】", 1)[1]
+            return {line for line in section.splitlines() if "网关故障记录" in line}
+
+        assert len(recalled(first)) == 3
+        assert recalled(second) != recalled(first), "已见去重应替换第 3 个名额"
+        assert f"{SUMMARY_HEADER}\n早期剧情摘要" in second, "摘要不因去重消失"
+        assert "我住在杭州" in second, "user 快照每轮恒定注入，与去重无关"
+    finally:
+        _SEEN.clear()
+        _SEEN.update(saved)
+
+
 # ---------------------------------------------------------------- 6. covered 不进 history
 def test_covered_messages_are_not_in_send_side_history():
     all_messages = [
