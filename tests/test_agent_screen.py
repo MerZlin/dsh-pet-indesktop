@@ -501,6 +501,20 @@ def test_screen_budget_resets_per_turn(tmp_path):
     assert second.screen_budget is not first.screen_budget
 
 
+def test_screen_budget_is_per_runtime_and_not_persisted(tmp_path):
+    """V1B-2.2：计数只活在 runtime 上，不进配置、不跨回合共享。"""
+    from pet.config import Config
+
+    cfg = Config(base=tmp_path)
+    first = at.build_agent_runtime(cfg, "", screen_access=FakeScreenAccess())
+    second = at.build_agent_runtime(cfg, "", screen_access=FakeScreenAccess())
+    assert first is not None and second is not None
+    assert first.screen_budget == {}
+    assert second.screen_budget == {}
+    assert first.screen_budget is not second.screen_budget
+    assert "screen_budget" not in json.dumps(cfg.data, ensure_ascii=False)
+
+
 def test_agent_cannot_control_proactive_watcher():
     chat_dir = Path(__file__).resolve().parent.parent / "pet" / "chat"
     forbidden = (
