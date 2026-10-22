@@ -28,6 +28,7 @@ from .feature_activation import CURRENT_VERSION, pending_enabled
 from .features import (CATEGORY_ORDER, FEATURES, all_features,
                        hard_dependency_closure, normalize_enabled,
                        resolve_dependencies)
+from . import settings_default_marks
 from .settings_widgets import SettingsSection, ToggleSwitch
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,12 @@ BLOCKED_NEEDS_TEMPLATE = "需要同时开启：{names}"
 #: 一并勾上缺失功能的动作文案（与原因行成对：原因说缺什么，按钮说怎么办）。
 ENABLE_DEPS_TEXT = "一并开启"
 ENABLE_DEPS_TOOLTIP = "把它需要的功能一起勾上；重启桌宠后两者一起生效。"
+#: 模块级重置：只回默认值，不动启用状态（「启用与否」是这张卡右边的开关）。
+RESET_MODULE_TEXT = "重置此项设置"
+RESET_MODULE_TOOLTIP = (
+    "把「{name}」的设置项改回默认值；不改变是否启用。保存时机跟各设置项自己的"
+    "语义一致：即时生效的会立刻写入，其余随设置窗关闭保存。"
+)
 
 
 
@@ -130,6 +137,21 @@ class FeatureCard(QFrame):
         self.toggle.setAccessibleName(f"启用{spec.name}")
         outer.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignTop)
 
+        # 模块级「重置此项设置」：只把本模块拥有的设置行改回默认（不动启用状态）。
+        # 默认收起——模块停用/本构建没有它的行时无行可重置，不该给一个点了没反应的按钮。
+        self.reset_button = QPushButton(RESET_MODULE_TEXT, self)
+        self.reset_button.setObjectName(f"featureReset_{spec.id}")
+        self.reset_button.setToolTip(RESET_MODULE_TOOLTIP.format(name=spec.name))
+        self.reset_button.setAutoDefault(False)
+        self.reset_button.setDefault(False)
+        self.reset_button.setAccessibleName(f"把「{spec.name}」的设置项改回默认值")
+        self.reset_button.setVisible(False)
+        main.addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def set_reset_available(self, available: bool) -> None:
+        """本模块有可重置的设置行时才露出「重置此项设置」。"""
+        self.reset_button.setVisible(bool(available))
+
     def set_dep_hint(self, text: str) -> None:
         self.dep_hint.setText(text)
         self.dep_hint.setVisible(bool(text))
@@ -190,6 +212,8 @@ class FeaturesPage(QWidget):
         info_layout.addLayout(buttons)
         layout.addWidget(info)
 
+        # 模块级重置的范围先算一次：模块停用（行未构造）时无行可重置 → 入口收起
+        resettable = settings_default_marks.owned_rows_by_feature(dialog)
         by_category: dict[str, list] = {}
         for spec in all_features():
             card = FeatureCard(spec, self)
@@ -198,6 +222,9 @@ class FeaturesPage(QWidget):
                 lambda checked, fid=spec.id: self._on_card_toggled(fid, checked))
             card.enable_deps_button.clicked.connect(
                 lambda _checked=False, fid=spec.id: self._enable_dependencies(fid))
+            card.set_reset_available(bool(resettable.get(spec.id)))
+            card.reset_button.clicked.connect(
+                lambda _checked=False, fid=spec.id: self._reset_module(fid))
             self._cards[spec.id] = card
             by_category.setdefault(spec.category, []).append(card)
         # 组顺序跟随 all_features() 的分组序；未登记的新分组排到末尾，不静默丢弃
@@ -244,6 +271,17 @@ class FeaturesPage(QWidget):
 
     def _disable_all(self) -> None:
         self._set_pending([])
+
+    # ------------------------------------------------------------ 模块级重置
+    def _reset_module(self, feature_id: str) -> None:
+        """「重置此项设置」：只把该模块拥有的设置行改回默认值。
+
+        范围由 ``settings_default_marks.owned_rows_by_feature`` 判定（与逐行「已修改」
+        标记同一份行→配置键映射、同一个默认值来源），本页不另造一套。只改控件值：
+        落盘跟各行自己的保存时机走（即时生效型立刻写，其余随设置窗关闭保存）。
+        """
+        count = settings_default_marks.reset_feature_settings(self._dialog, feature_id)
+        log.info("功能页：重置模块「%s」的设置项 %d 行", feature_id, count)
 
     # ------------------------------------------------------------ 依赖提示
     def _enable_dependencies(self, feature_id: str) -> None:

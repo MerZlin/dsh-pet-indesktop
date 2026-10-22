@@ -292,6 +292,131 @@ def test_blocked_hint_language_has_no_jargon(dialog):
     assert "「AI 对话」" in text
 
 
+# ------------------------------------------------------- 模块级「重置此项」（回默认）
+def _row(dialog, key):
+    from pet.modern_settings_dialog import SettingRow
+
+    row = dialog.findChild(SettingRow, f"settingRow_{key}")
+    assert row is not None, f"缺少设置行 {key}"
+    return row
+
+
+def test_every_card_offers_a_module_reset_button(dialog):
+    """每张**有可重置行**的卡都露出「重置此项设置」，按钮名带模块名（读屏可辨）。
+
+    例外只有两个模块，原因都在默认值系统的既有覆盖边界内（不新造第二套）：
+    快捷启动的行是自绘的列表编辑器、视觉的两行是快捷键控件——都不在四类控件里，
+    既没有「已修改」标记也没有逐行「改回默认」。没有行可重置就不给按钮，
+    比给一个点了没反应的按钮诚实。
+    """
+    page = _page(dialog)
+    assert len(page._cards) == 16, "清单变了（本用例按 16 模块钉住，变了请同步）"
+    no_resettable_rows = {"quick_launch", "vision"}
+    for fid, card in page._cards.items():
+        assert card.reset_button.objectName() == f"featureReset_{fid}"
+        assert FEATURES[fid].name in card.reset_button.toolTip(), fid
+        if fid in no_resettable_rows:
+            assert card.reset_button.isHidden() is True, fid
+            continue
+        assert card.reset_button.isHidden() is False, fid
+
+
+def test_row_feature_owner_map_is_the_reset_scope(dialog):
+    """行 → 归属模块的那张表就是模块级重置的范围，逐条钉住（防映射静默漂移）。
+
+    这张表不是新造的：它由 ``settings_default_marks._ROW_DEFAULT_PATHS``（行键 →
+    配置键，逐行标记与逐行「改回默认」用的同一份）乘 ``features.FEATURES`` 的
+    ``config_keys`` 得出，默认值仍只有 ``Config._initial_data`` 一个来源。
+    """
+    from pet import settings_default_marks as sdm
+
+    expected = {
+        "agent_sound_volume": "agent_link",   # 行键与配置键不同名
+        "proactive_dwell": "proactive",       # 嵌套 dict
+        "web_search_enabled": "chat",         # 整棵 chat 字典覆盖的子路径
+        "hotkey_look_screen": "vision",       # 与 chat 的整棵字典交叉：取最具体的
+        "dynamic_island_style": "dynamic_island",
+        "balance_refresh": "dynamic_island",  # 余额是岛的子能力
+        "harness_autostart": "system_tools",
+        "stream_capture": "stream_capture",   # 行键与配置键同名
+        "click_self_talk": "voice",           # 朗读半边归语音
+        "weather_city_list": "weather",
+        "todo_reminder_speak": "todo",
+    }
+    for row_key, feature_id in expected.items():
+        assert sdm.row_feature_owner(row_key) == feature_id, row_key
+    # 不属于任何模块的行：任何模块的重置都不许碰到它们
+    for row_key in ("scale", "dialogue_mode", "self_talk"):
+        assert sdm.row_feature_owner(row_key) is None, row_key
+
+
+def test_module_reset_restores_only_that_modules_rows(dialog):
+    """只把「天气」拥有的行改回默认：别的模块的行一个都不许动（两个方向都验）。"""
+    page = _page(dialog)
+    weather_row = _row(dialog, "weather_enabled")      # 默认开
+    music_row = _row(dialog, "music_sing")             # 默认关
+    weather_row.control.setChecked(False)
+    music_row.control.setChecked(True)
+    app.processEvents()
+    assert weather_row.default_reset_button.isHidden() is False
+    assert music_row.default_reset_button.isHidden() is False
+
+    page._cards["weather"].reset_button.click()
+    app.processEvents()
+    assert weather_row.control.isChecked() is True, "本模块的行没有回到默认值"
+    assert weather_row.default_reset_button.isHidden() is True, "回到默认后不该再挂着「改回默认」"
+    assert music_row.control.isChecked() is True, "重置误伤了别的模块的行"
+    assert music_row.default_reset_button.isHidden() is False
+
+    # 反方向：默认关的行也能被推回默认关
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert music_row.control.isChecked() is False
+    assert music_row.default_reset_button.isHidden() is True
+
+
+def test_module_reset_touches_controls_only_not_disk(dialog):
+    """与单项「改回默认」同一条语义：只改控件值，落盘跟该行自己的保存时机走。"""
+    page = _page(dialog)
+    music_row = _row(dialog, "music_sing")
+    before = _read_disk(dialog.config)
+    music_row.control.setChecked(True)
+    dialog.config.set("music_sing_enabled", True)
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert music_row.control.isChecked() is False
+    assert dialog.config.get("music_sing_enabled") is True, "重置自己写了配置（应随保存链）"
+    assert _read_disk(dialog.config) == before, "重置自己落了盘"
+
+
+def test_module_reset_survives_save_round_trip(dialog):
+    """重置后保存并退出：盘上是默认值（不绕开既有写回）。"""
+    page = _page(dialog)
+    music_row = _row(dialog, "music_sing")
+    music_row.control.setChecked(True)
+    app.processEvents()
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert dialog._write_config() is True
+    dialog.config.reload()
+    assert dialog.config.get("music_sing_enabled") is False
+
+
+def test_module_reset_hidden_when_the_module_has_no_rows(tmp_path, monkeypatch):
+    """no-chat 构建变体里 chat 域的行根本不构造：那张卡的「重置此项设置」不出现。"""
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    dlg = settings_mod.ModernSettingsDialog(Config(base=tmp_path), include_ai=False)
+    try:
+        page = dlg._features_page
+        assert page is not None
+        assert page._cards["chat"].reset_button.isHidden() is True
+        # 有行的模块照常给入口（离线变体不影响别的模块）
+        assert page._cards["weather"].reset_button.isHidden() is False
+    finally:
+        dlg.close()
+        app.processEvents()
+
+
 # ------------------------------------------------------------------ 取消不保存
 def test_discard_on_close_without_save_keeps_disk(dialog):
     page = _page(dialog)
