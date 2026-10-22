@@ -13,6 +13,9 @@
 - 崩溃安全与旧版一致（tmp + fsync + os.replace）；进程被 kill -9 时未落盘快照丢失
   （窗口 ≈毫秒级，worker 连续消费无人工延迟）——已知权衡，写在这里；
 - 不做任何跨进程协调（多实例靠 instance_id 分目录隔离，那是既有机制）。
+- 会话旁挂一个机器生成的 sidecar（`<session_id>.meta.json`，与 `.json` 成对提交、
+  成对删除）：列表路径只读它，一条消息都不反序列化；缺 sidecar 的旧会话整份解析
+  一次并补写（自愈迁移）；sidecar 损坏则同样回退整份解析再补写。
 - 共享 writer 注册表与永久关闭屏障收编进 `_WriterRegistry`（N2a）：模块级
   函数只是委托给模块底部单例 `_registry` 的薄壳，公开重置接口
   `reset_writers_for_tests()` 供测试隔离（conftest 不再触碰 `_shutdown` 私有）。
@@ -33,12 +36,15 @@ from .models import ChatSession, utc_now
 
 log = logging.getLogger("dsh-pet-standalone")
 
-#: 会话文件里消息数组之前的键就是列表需要的全部元信息（写盘顺序见
-#: ``ChatSession.to_dict``：``"messages"`` 恒为最后一键）。
-_MESSAGES_FIELD = b'"messages"'
-#: 标题预览的扫描预算：在这段字节内解码前几条消息找「第一条非空 user 消息」。
-#: 正常会话第一条就是 user 消息（几 KB 内命中），预算只用来给异常文件兜底。
-_PREVIEW_SCAN_BYTES = 64 * 1024
+#: sidecar 文件名后缀：会话 ``<session_id>.json`` 旁边的 ``<session_id>.meta.json``。
+_META_SUFFIX = ".meta.json"
+#: sidecar 的必需字段：本模块全量写出，少一个（或类型不对）就当损坏回退全量解析。
+_META_FIELDS = frozenset({
+    "session_id", "character_id", "created_at", "updated_at",
+    "custom_title", "pinned", "preview", "message_count",
+})
+#: pending 快照里「这个文件不在待写队列」的哨兵——与「待删（payload 为 None）」区分。
+_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,7 @@ class SessionMeta:
 
     ``preview`` 是「第一条非空 user 消息」原文：列表在没有自定义标题时靠它
     还原与全量解析完全一样的标题，因此不必为了标题反序列化所有消息。
+    ``message_count`` 是写 sidecar 那一刻的消息条数，列表路径不读它，留给核对/诊断。
     """
 
     session_id: str
@@ -59,138 +66,67 @@ class SessionMeta:
     custom_title: str = ""
     pinned: bool = False
     preview: str = ""
+    message_count: int = 0
 
     @property
     def title(self) -> str:
         return self.custom_title
 
 
-def _skip_space(raw: bytes, pos: int) -> int:
-    """从 pos 起跳过 JSON 空白（空格/制表/换行），返回下一个非空白下标。"""
-    while pos < len(raw) and raw[pos] in b" \t\r\n":
-        pos += 1
-    return pos
+def _meta_path(path: Path) -> Path:
+    """会话文件 → 旁边的 sidecar 路径（``s1.json`` → ``s1.meta.json``）。"""
+    return path.with_name(path.stem + _META_SUFFIX)
 
 
-def _skip_space_back(raw: bytes, pos: int) -> int:
-    """从 pos 起向前跳过 JSON 空白，返回上一个非空白下标（可能 -1）。"""
-    while pos >= 0 and raw[pos] in b" \t\r\n":
-        pos -= 1
-    return pos
+def _is_sidecar(path: Path) -> bool:
+    """``*.meta.json`` 是 sidecar，不是会话（扫目录列会话时必须跳过）。"""
+    return path.name.endswith(_META_SUFFIX)
 
 
-def _messages_array_is_last(raw: bytes, cut: int) -> bool:
-    """``"messages"`` 是否真是最后一键：键后只剩 ``: [ … ]`` 直到文档结尾。
+def _meta_to_dict(meta: SessionMeta) -> dict:
+    """sidecar 的落盘形状（字段固定，读侧按 ``_META_FIELDS`` 校验）。"""
+    return {
+        "session_id": meta.session_id,
+        "character_id": meta.character_id,
+        "created_at": meta.created_at,
+        "updated_at": meta.updated_at,
+        "custom_title": meta.custom_title,
+        "pinned": bool(meta.pinned),
+        "preview": meta.preview,
+        "message_count": int(meta.message_count),
+    }
 
-    轻量解析只截到该键之前，键后若还排着别的键（手改文件/旧格式把 ``title``、
-    ``pinned`` 写在消息数组之后），那些元信息会被悄悄丢掉。所以要求键后紧跟
-    ``:`` 与 ``[``，且文档以 ``]`` + ``}`` 收尾（中间/末尾允许空白）——不满足就
-    说明轻量解析不可信，回退整份解析。
+
+def _meta_to_bytes(meta: SessionMeta) -> bytes:
+    return json.dumps(_meta_to_dict(meta), ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _meta_from_sidecar(raw: bytes, session_id: str) -> SessionMeta | None:
+    """sidecar 字节 → 元信息；解析失败/缺字段/字段类型不对一律 None（=损坏）。
+
+    None 就是「这个 sidecar 不可信」，由调用方回退全量解析并补写。机器生成的
+    文件正常走不到这里，手改、半截写入、上一版格式才会。
     """
-    pos = _skip_space(raw, cut + len(_MESSAGES_FIELD))
-    if pos >= len(raw) or raw[pos] != ord(":"):
-        return False
-    pos = _skip_space(raw, pos + 1)
-    if pos >= len(raw) or raw[pos] != ord("["):
-        return False
-    pos = _skip_space_back(raw, len(raw) - 1)
-    if pos < 0 or raw[pos] != ord("}"):
-        return False
-    pos = _skip_space_back(raw, pos - 1)
-    return pos >= 0 and raw[pos] == ord("]")
-
-
-def _meta_from_raw(raw: bytes, session_id: str, character_id: str) -> SessionMeta | None:
-    """会话文件字节 → 轻量元信息；不是可读会话返回 None。
-
-    快路径的前提是 ``"messages"`` 在会话文件里是最后一键、且文档完整闭合
-    （``to_dict`` 的固定顺序，见 ``_messages_array_is_last``）：截到该键之前
-    的字节单独 ``json.loads`` 即可，消息体一个都不进 Python 对象。快路径
-    **不可信**（找不到该键 / 键后还有别的键 / 文档尾部没闭合 / 截断后 JSON
-    不合法 / 缺 ``updated_at``）或标题预览不可信（撞到扫描预算、非法 UTF-8）
-    时，回退整份解析——旧文件、手改文件、损坏文件、消息体里出现 ``"messages"``
-    字样的文件都走这条兜底链，列表内容因此与全量解析逐字一致。
-    """
-    cut = raw.find(_MESSAGES_FIELD)
-    if cut >= 0 and _messages_array_is_last(raw, cut):
-        head = raw[:cut].rstrip().rstrip(b",")  # 去掉 "messages" 键前的分隔逗号
-        try:
-            meta = json.loads(head + b"}")
-        except (ValueError, UnicodeDecodeError):
-            # UnicodeDecodeError 是 ValueError 子类，写全只为读代码时一眼看到
-            meta = None
-        if isinstance(meta, dict) and "updated_at" in meta:
-            preview, truncated = _preview_from_raw(raw, cut)
-            if not truncated:  # 预算内已扫完消息数组：预览就是权威结果
-                return SessionMeta(
-                    session_id=session_id,
-                    character_id=str(meta.get("character_id", character_id)),
-                    created_at=str(meta.get("created_at", "")),
-                    updated_at=str(meta.get("updated_at", "")),
-                    custom_title=str(meta.get("title", meta.get("custom_title", "")) or ""),
-                    pinned=bool(meta.get("pinned", False)),
-                    preview=preview,
-                )
     try:
-        return _meta_from_session(
-            ChatSession.from_dict(json.loads(raw.decode("utf-8"))), session_id)
-    except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
         return None
-
-
-def _decode_preview_window(raw: bytes, start: int) -> str:
-    """解码预览窗口头部：预算可能切断一个多字节字符，先退到字符边界再严格解码。
-
-    严格解码（不用 ``errors="replace"``）是为了让非法 UTF-8 在这里就抛
-    ``UnicodeDecodeError``：宽松解码会把 ``load()`` 根本读不出来的文件当成
-    有效会话列出。末尾多砍掉的 1~3 个字节无妨——预览只取数组头部的前几条消息，
-    真正的边界情况由「撞到预算就回退整份解析」兜住。
-    """
-    chunk = raw[start:start + _PREVIEW_SCAN_BYTES]
-    end = len(chunk)
-    while end > 0 and (chunk[end - 1] & 0xC0) == 0x80:
-        end -= 1  # 跳过预算边界上被截断字符的续字节
-    if end > 0:
-        end -= 1  # 可能是被截断字符的首字节
-    return chunk[:end].decode("utf-8")
-
-
-def _preview_from_raw(raw: bytes, cut: int) -> tuple[str, bool]:
-    """(消息数组里第一条非空 user 消息原文, 是否该放弃轻量路径)。
-
-    只在 ``_PREVIEW_SCAN_BYTES`` 预算内解码数组头部：正常会话第一条就是 user
-    消息（`bool` 为 False），异常布局撞到预算时返回 True，由调用方回退整份解析，
-    保证标题不因预算而悄悄变样。
-
-    取值容错与 ``ChatMessage.from_dict`` 对齐（缺 ``role`` 视为 user，``content``
-    一律 ``str()``）：否则旧格式会话在列表里会退化成「新会话 · 时间」，与点开
-    这条会话时看到的标题不是一回事。
-    """
-    start = raw.find(b"[", cut)
-    if start < 0:
-        return "", False
+    if not isinstance(data, dict) or not _META_FIELDS <= set(data):
+        return None
     try:
-        window = _decode_preview_window(raw, start + 1)
-    except UnicodeDecodeError:
-        return "", True  # 非法 UTF-8：整份解析同样读不出来，交给调用方判定
-    pos = 0
-    decoder = json.JSONDecoder()
-    while pos < len(window):
-        while pos < len(window) and window[pos] in " \t\r\n,":
-            pos += 1
-        if pos >= len(window):
-            return "", True  # 预算用完还没扫到数组结尾
-        if window[pos] == "]":
-            return "", False
-        try:
-            message, pos = decoder.raw_decode(window, pos)
-        except ValueError:
-            return "", True  # 预算边界截断了这条消息
-        if isinstance(message, dict) and str(message.get("role", "user")) == "user":
-            content = str(message.get("content", ""))
-            if content.strip():
-                return content, False
-    return "", True
+        message_count = int(data["message_count"] or 0)
+    except (TypeError, ValueError):
+        return None
+    return SessionMeta(
+        session_id=session_id,  # 存储键以文件名为准：load() 认的就是它
+        character_id=str(data["character_id"]),
+        created_at=str(data["created_at"]),
+        updated_at=str(data["updated_at"]),
+        custom_title=str(data["custom_title"] or ""),
+        pinned=bool(data["pinned"]),
+        preview=str(data["preview"] or ""),
+        message_count=message_count,
+    )
 
 
 def _meta_from_session(session: ChatSession, session_id: str) -> SessionMeta:
@@ -207,7 +143,22 @@ def _meta_from_session(session: ChatSession, session_id: str) -> SessionMeta:
         custom_title=str(session.custom_title or ""),
         pinned=bool(session.pinned),
         preview=preview,
+        message_count=len(session.messages),
     )
+
+
+def _meta_from_payload(raw: bytes, session_id: str) -> SessionMeta | None:
+    """会话文件字节 → 元信息；解析不出返回 None（**整份**解析，唯一慢路径）。
+
+    这条慢路径只该在两种情况被走到：旧会话没有 sidecar（迁移一次），或 sidecar
+    损坏/缺失字段（补写一次）。容错与 ``load()`` 同源（同一个
+    ``ChatSession.from_dict``），所以列表内容与随后的 ``load()`` 一致。
+    """
+    try:
+        session = ChatSession.from_dict(json.loads(raw.decode("utf-8")))
+    except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+        return None
+    return _meta_from_session(session, session_id)
 
 
 def _isolate_corrupt(path: Path) -> None:
@@ -215,25 +166,43 @@ def _isolate_corrupt(path: Path) -> None:
     try:
         os.replace(path, path.with_name(f'{path.stem}.corrupt-{int(time.time())}{path.suffix}'))
     except OSError:
+        return  # 会话文件都改不了名，sidecar 也别动，留给下次
+    try:
+        _meta_path(path).unlink(missing_ok=True)  # 派生物：会话没了，别留孤儿 sidecar
+    except OSError:
         pass
 
 
-def _read_meta(path: Path, character_id: str) -> SessionMeta | None:
-    """单个会话文件的轻量元信息；读不到/不是会话返回 None。
+def _read_meta(path: Path) -> tuple[SessionMeta | None, bool]:
+    """(元信息, 是否需要补写 sidecar)；元信息为 None = 读不出来（已隔离）。
 
-    容错链与 ``load()`` 同源（见 ``_meta_from_raw``）；文件读得出来却解析不出
-    会话时按 ``load()`` 的老规矩改名隔离（``.corrupt-<ts>``）——旧 ``list()``
-    逐个走 ``load()`` 就有这个行为，列表路径不能因为不再反序列化就把它丢掉，
-    否则损坏文件会在每次刷新里被反复重读、永远留在磁盘上。
+    sidecar 是唯一快路径：读得到就直接用，会话文件一个字节都不碰。缺 sidecar
+    （旧版本写下的会话）或它损坏（解析失败/缺字段/字段类型不对）时退回整份解析
+    推导 meta，并让调用方补写——迁移每会话只发生一次。由此 **sidecar 是权威源**：
+    手改会话 JSON 里的标题/置顶时必须连 sidecar 一起删掉（或改），否则列表仍按
+    sidecar 显示旧元信息。
+
+    会话文件读得出来却解析不出会话时，按 ``load()`` 的老规矩改名隔离
+    （``.corrupt-*``）：列表路径不能因为不再反序列化就把隔离丢掉，否则损坏文件
+    会在每次刷新里被反复重读、永远留在磁盘上。
     """
+    try:
+        side_raw = _meta_path(path).read_bytes()
+    except OSError:
+        side_raw = None
+    if side_raw is not None:
+        meta = _meta_from_sidecar(side_raw, path.stem)
+        if meta is not None:
+            return meta, False
     try:
         raw = path.read_bytes()
     except OSError:
-        return None
-    meta = _meta_from_raw(raw, path.stem, character_id)
+        return None, False
+    meta = _meta_from_payload(raw, path.stem)
     if meta is None:
         _isolate_corrupt(path)
-    return meta
+        return None, False
+    return meta, True
 
 
 class _AsyncWriter:
@@ -646,16 +615,18 @@ _registry = _WriterRegistry()
 
 # 同进程跨实例（多前端各自建 SessionStore）的「读-改-写」原子锁：
 # 按会话根目录分锁。跨进程无需协调——多开按 slot 分目录（审查 R3 P1）。
-_store_io_locks: dict[str, threading.Lock] = {}
+# 用 RLock：append_messages 已经持有本锁后还要调用 save()（同一线程重入），
+# 而「会话文件 + sidecar」必须成对提交、sidecar 补写也必须与保存互斥。
+_store_io_locks: dict[str, threading.RLock] = {}
 _store_io_locks_guard = threading.Lock()
 
 
-def _io_lock_for(root: Path) -> threading.Lock:
+def _io_lock_for(root: Path) -> threading.RLock:
     key = str(root)
     with _store_io_locks_guard:
         lock = _store_io_locks.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = threading.RLock()
             _store_io_locks[key] = lock
         return lock
 
@@ -703,14 +674,24 @@ class SessionStore:
         return ChatSession.create(character_id, provider_id, system_prompt)
 
     def save(self, session) -> bool:
-        """序列化（调用线程）+ 提交异步落盘。返回 False = writer 已关闭被拒绝。"""
+        """序列化（调用线程）+ 提交异步落盘。返回 False = writer 已关闭被拒绝。
+
+        会话文件与它的 sidecar 在**同一把 io 锁内**、按顺序提交给同一个串行
+        worker：读侧要么两个文件都还没落盘（走 pending），要么都已落盘，不会
+        看到「会话是新的、列表标题还是旧的」这种撕裂。
+        """
         session.updated_at = utc_now()
         payload = json.dumps(session.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
+        meta = _meta_to_bytes(_meta_from_session(session, session.session_id))
         w = _writer_for(self.root)
         if w is None:
             log.warning("会话保存被拒绝（写盘已全局关闭）: %s", session.session_id)
             return False
-        return w.submit(self._path(session.character_id, session.session_id), payload)
+        path = self._path(session.character_id, session.session_id)
+        with _io_lock_for(self.root):
+            if not w.submit(path, payload):
+                return False
+            return w.submit(_meta_path(path), meta)
 
     def append_message(self, session, message):
         """单消息便捷封装，语义见 append_messages。"""
@@ -786,10 +767,11 @@ class SessionStore:
     def list_meta(self, character_id) -> list[SessionMeta]:
         """会话列表（轻量元信息：不反序列化消息体，按 updated_at 倒序）。
 
-        逐文件只解析消息数组之前的元信息 + 数组头部的标题预览（快路径见
-        ``_meta_from_raw``）；形状不符的文件回退整份解析，仍读不到就按 ``load()``
-        的老规矩改名隔离（``.corrupt-*``）后跳过——旧 ``list()`` 逐个走
-        ``load()`` 时就有这个行为，换成轻量解析不该把它丢掉。
+        会话旁边有一个机器生成的 sidecar（``<session_id>.meta.json``，写路径见
+        ``save()``），列表只读 sidecar：消息体一个字节都不进 Python 对象。只有
+        **缺 sidecar** 的旧会话或 sidecar 损坏时才整份解析一次并补写（自愈迁移，
+        见 ``_read_meta``/``_heal_meta``），此后每会话都走快路径。读不出会话的
+        文件按 ``load()`` 的老规矩改名隔离（``.corrupt-*``）后跳过。
 
         **先取 pending 快照，再读磁盘，且 pending 已覆盖（保存/删除）的路径一律
         不读磁盘**：先读磁盘后取快照会留下一个窗口——读到的旧文件内容配上「刚
@@ -801,25 +783,64 @@ class SessionStore:
         """
         folder = self.root / character_id
         pending = _pending_for_dir(self.root, folder)
-        found: dict[str, SessionMeta] = {}
+        pending_json: dict[str, bytes | None] = {}
+        pending_meta: dict[str, bytes | None] = {}
         for path, payload in pending.items():
-            if payload is None:
-                continue  # 未落盘的删除：列表里没有它，也不去读磁盘旧文件
-            meta = _meta_from_raw(payload, path.stem, character_id)
+            if _is_sidecar(path):
+                pending_meta[path.name[:-len(_META_SUFFIX)]] = payload
+            else:
+                pending_json[path.stem] = payload
+
+        found: dict[str, SessionMeta] = {}
+        # pending 覆盖的会话：未落盘的保存/删除在这里立即生效（不读磁盘）
+        for session_id in set(pending_json) | set(pending_meta):
+            json_payload = pending_json.get(session_id, _MISSING)
+            meta_payload = pending_meta.get(session_id, _MISSING)
+            if json_payload is None or meta_payload is None:
+                continue  # 未落盘的删除（两个文件一起删）：列表里没有它
+            meta = None
+            if meta_payload is not _MISSING:
+                meta = _meta_from_sidecar(meta_payload, session_id)
+            if meta is None and json_payload is not _MISSING:
+                # sidecar 还没提交（成对提交之间的瞬间）时，用 pending 的会话
+                # 字节推导，别让列表在这条缝里少一个会话或给出旧标题
+                meta = _meta_from_payload(json_payload, session_id)
             if meta is not None:
-                found[path.stem] = meta
+                found[session_id] = meta
         if folder.is_dir():
             for path in folder.glob('*.json'):
                 if path.name == 'memory.json':
                     continue  # 对话全局记忆不是会话（同 list()）
                 if '.corrupt-' in path.stem:
                     continue  # 已被隔离的损坏文件不是会话
-                if path in pending:
+                if _is_sidecar(path):
+                    continue  # sidecar 不是会话
+                if path.stem in pending_json or path.stem in pending_meta:
                     continue  # pending 已覆盖：磁盘内容是旧的，读它只会读到竞态
-                meta = _read_meta(path, character_id)
-                if meta is not None:
-                    found[path.stem] = meta
+                meta, heal = _read_meta(path)
+                if meta is None:
+                    continue
+                found[path.stem] = meta
+                if heal:
+                    self._heal_meta(path, meta)
         return sorted(found.values(), key=lambda x: x.updated_at, reverse=True)
+
+    def _heal_meta(self, path: Path, meta: SessionMeta) -> None:
+        """补写缺失/损坏的 sidecar（自愈迁移）：写盘关闭/失败只是下次再补。
+
+        读侧已经为这个会话整份解析过一次，这里把结果补回去——迁移每会话只发生
+        一次。补写前在同一把 io 锁内复查 pending：若这一刻正好有保存落地，它自带
+        的 sidecar 才是新的，不能用刚读到的旧内容覆盖。
+        """
+        with _io_lock_for(self.root):
+            covered, _ = _pending_for_session(self.root, path.stem, path.parent.name)
+            if covered:
+                return
+            w = _writer_for(self.root)
+            if w is None:
+                return
+            if not w.submit(_meta_path(path), _meta_to_bytes(meta)):
+                log.debug("sidecar 补写被拒绝（写盘已关闭）: %s", path.stem)
 
     def latest(self, character_id):
         """最近更新的会话（完整对象，含消息体）；没有会话或都读不到返回 None。
@@ -838,8 +859,11 @@ class SessionStore:
         if w is None:
             log.warning("会话删除被拒绝（写盘已全局关闭）: %s", session.session_id)
             return False
-        return w.submit(
-            self._path(session.character_id, session.session_id), None)
+        path = self._path(session.character_id, session.session_id)
+        with _io_lock_for(self.root):
+            removed = w.submit(path, None)
+            # sidecar 跟着会话走：漏删就在目录里留下指向已删会话的孤儿文件
+            return w.submit(_meta_path(path), None) and removed
 
     def clear(self, session):
         session.messages.clear()

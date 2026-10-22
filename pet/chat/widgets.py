@@ -1252,13 +1252,6 @@ class ChatWindow(QDialog):
         session = self.store.latest(self.character_id)
         return session if session is not None else self._new_session()
 
-    def _session_at_row(self, row: int):
-        """按侧栏行取完整会话；那行没有会话（占位/读不出来）时退回最近一条。"""
-        item = self.session_list.item(row) if row >= 0 else None
-        session_id = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
-        session = self.store.load(str(session_id), self.character_id) if session_id else None
-        return session if session is not None else self._get_session()
-
     def _new_session(self):
         session = self.store.create(
             self.character_id,
@@ -1952,6 +1945,22 @@ class ChatWindow(QDialog):
         if not sessions:
             self.session = self._new_session()
             sessions = [self.session]
+        def session_order(value):
+            try:
+                stamp = datetime.fromisoformat(value.updated_at).timestamp()
+            except (TypeError, ValueError):
+                stamp = 0.0
+            return (not bool(getattr(value, "pinned", False)), -stamp)
+
+        sessions.sort(key=session_order)
+        # 当前会话已不在列表里（被删/换角色）：先按**列表顺序**挑一条读得出来的
+        # 完整会话并走完整加载，高亮随后按 id 落到它那一行。列表按「置顶优先」
+        # 排序、latest() 只看 updated_at，各挑一条就会分叉（高亮停在置顶的旧会话，
+        # 实际加载更新的那条），所以兜底会话只能从列表行里挑。
+        reloaded = None
+        if not any(meta.session_id == self.session.session_id for meta in sessions):
+            reloaded = self._fallback_session(sessions)
+            self.session = reloaded
         self.session_list.blockSignals(True)
         # QListWidget.clear() 不销毁 setItemWidget 挂上的行控件（viewport 子控件
         # 随每次刷新单调增长，实测泄漏）：先显式摘件再 deleteLater。
@@ -1962,14 +1971,6 @@ class ChatWindow(QDialog):
                 self.session_list.removeItemWidget(old_item)
                 old_widget.deleteLater()
         self.session_list.clear()
-        def session_order(value):
-            try:
-                stamp = datetime.fromisoformat(value.updated_at).timestamp()
-            except (TypeError, ValueError):
-                stamp = 0.0
-            return (not bool(getattr(value, "pinned", False)), -stamp)
-
-        sessions.sort(key=session_order)
         selected = -1
         first_session_row = -1
         current_group = None
@@ -2001,15 +2002,33 @@ class ChatWindow(QDialog):
                 selected = self.session_list.row(item)
         if selected < 0:
             selected = first_session_row
-            # 当前会话已不在列表里（删除/换角色）：加载**高亮那一行**的会话，让
-            # 高亮与实际加载同源。列表按「置顶优先」排序、latest() 只看 updated_at，
-            # 各挑一条就会分叉（高亮停在置顶的旧会话，实际加载更新的那条）。列表项
-            # 是轻量元信息（没有消息体），所以仍要重取完整对象。
-            self.session = self._session_at_row(selected)
         self.session_list.setCurrentRow(selected)
         self.session_list.blockSignals(False)
         self.title_label.setText(_short_title(self.session))
         self.session_list.setToolTip(f"当前会话：{self.session.session_id[:8]}")
+        if reloaded is not None:
+            # 兜底切换必须是一次完整的会话加载：气泡正文跟着换。只改高亮不重载
+            # 时，界面高亮已经是新会话、气泡却还是那条已被删掉的会话的内容。
+            if self.service.busy:
+                self._active_request_id = None
+                self.service.stop()
+            self._load()
+            self._reset()
+
+    def _fallback_session(self, sessions):
+        """列表里没有当前会话时，按列表顺序挑第一条读得出来的**完整**会话。
+
+        列表项是轻量元信息（没有消息体），兜底也必须重取完整对象。列表与磁盘之间
+        的并发删除可能让一条都读不出来：那时新建一条并插到列表头部，保证高亮有行
+        可落、气泡有会话可加载——高亮与实际加载的会话永远同源。
+        """
+        for meta in sessions:
+            session = self.store.load(meta.session_id, self.character_id)
+            if session is not None:
+                return session
+        session = self._new_session()
+        sessions.insert(0, session)
+        return session
 
     def _on_session_changed(self, index: int) -> None:
         if index < 0 or self._multi_select_mode:
