@@ -82,7 +82,7 @@ _DESKTOP_EXE_NAME = "DeepSeek Harness.exe"
 # 桌面端自动拉起**本轮只支持 Windows**：macOS 的 .app 是目录（Popen 不了），
 # Linux 无官方包。非 Windows 一律按「不支持」处理——自动目标（auto/service）本就
 # 只起服务、与平台无关，显式 desktop 明确回报 unsupported；绝不让占位路径把默认
-# 拐到 desktop。在线判定用的 19387 端口候选在 pet/dsh_state.py（那边是纯逻辑，
+# 拐到 desktop。在线判定用的 19387 端口候选在 pet/agent_link/dsh_state.py（那边是纯逻辑，
 # 不在这里重复）。
 DESKTOP_SUPPORTED = os.name == "nt"
 

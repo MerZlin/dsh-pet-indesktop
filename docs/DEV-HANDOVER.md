@@ -101,7 +101,7 @@ D:\dsh-pet\
 | 层 | 职责 | 代表文件 | 约束 |
 |---|---|---|---|
 | 纯逻辑层 | 可无 GUI 直接导入测试的纯函数/纯数据 | `collision.py`、`physics.py`、`collision_codec.py`、`speech_bubble_text.py`、**`pet/voice/chime.py`**、**`pet/voice/chime_quotes.py`** | 禁止 import Qt；`pet/voice/chime.py` 另禁 edge_tts |
-| 服务层 | 调度、线程、IO、播放，Qt 惰性导入 | `pet/voice/chime_service.py`、`todo_reminder.py`、`proactive.py`、`agent_link.py` | 不继承 QObject 的服务需由 AppShell 持引用保证生命周期 |
+| 服务层 | 调度、线程、IO、播放，Qt 惰性导入 | `pet/voice/chime_service.py`、`todo/reminder.py`、`proactive/__init__.py`、`agent_link.py` | 不继承 QObject 的服务需由 AppShell 持引用保证生命周期 |
 | UI 层 | 窗口、设置、菜单、气泡绘制 | `window.py`、`modern_settings_dialog.py`、`speech_bubble.py`、`context_menus\*`、`settings_widgets.py` | 受行数预算约束；跨线程只经 queued 信号 |
 
 ### 2.2 核心文件职责
@@ -654,9 +654,9 @@ pet/
 ├── desktop_notify.py         # 自绘右下角系统通知
 ├── slot_manager.py           # slot 身份/配置落种/旧 spawn 迁移/runtime 标记
 ├── file_eater.py             # 拖拽文件“吃”动画与统计（不真实删除/移动文件）
-├── proactive.py              # 主动识屏陪伴（Watcher 编排）
+├── proactive\__init__.py     # 主动识屏陪伴（Watcher 编排）
 ├── proactive\limiter.py      # 主动识屏频控
-├── proactive_memory.py       # 主动识屏记忆
+├── proactive\memory.py       # 主动识屏记忆
 ├── agent_link.py             # Agent 联动监视器（多 Agent 事件源：CLI/IDE/SQLite 轮询）
 ├── multi_window_shared.py    # 进程级多窗共享子系统（agent_link/proactive/全屏 watcher）
 ├── vision.py                 # 视觉模型调用（看看屏幕/主动识屏；PIL 懒加载）
@@ -665,8 +665,8 @@ pet/
 ├── settings_widgets.py       # 设置控件库（自绘开关/SettingRow/ModernSelect 等）
 ├── settings_menu_layout_editor.py # 右键菜单布局编辑器
 ├── settings_theme_qss.py     # 设置主题 QSS（明暗）
-├── todo_reminder.py          # 待办提醒调度（气泡/桌面通知；进程级单例）
-├── todo_panel.py             # 待办管理面板（右键菜单「待办提醒」打开）
+├── todo\reminder.py          # 待办提醒调度（气泡/桌面通知；进程级单例）
+├── todo\panel.py             # 待办管理面板（右键菜单「待办提醒」打开）
 ├── context_menus/            # 现代右键菜单建造器（注册表/图标/彩蛋入口/共享建造器）
 ├── chat/                     # 独立 AI 对话子系统（现代双栏 + 经典手机式）
 │   ├── models.py             # 数据模型（ProviderConfig/ChatSession/...）

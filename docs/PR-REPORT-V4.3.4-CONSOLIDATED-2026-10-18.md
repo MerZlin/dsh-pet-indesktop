@@ -36,13 +36,13 @@
 | `pet/app.py` | +120/−42 | 每宠视图（点击朗读判据 / chat 角色 / 身份）、音频通道生命周期 |
 | `pet/overlay_window.py` | +98/−7 | 投影绘制与旧矩形记账、刷新率/几何、气泡跟随换窗 |
 | `pet/fps_monitor.py` | +56/−1 | 残留 ETW 会话清理（进程内一次） |
-| `pet/todo_reminder.py` | +50/−22 | 气泡未送达改道通知、每日跨午夜宽限 |
-| `pet/island_bridge.py` | +45/−1 | 墙按岛所在屏绑定/重绑 |
+| `pet/todo/reminder.py` | +50/−22 | 气泡未送达改道通知、每日跨午夜宽限 |
+| `pet/island/bridge.py` | +45/−1 | 墙按岛所在屏绑定/重绑 |
 | `pet/voice/chime_service.py` | +42/−21 | 缓存键 resolved attempt、气泡被占不静默 |
-| `pet/festival_service.py` | +35/−19 | 与报时同型修复 |
-| `pet/game_fps.py` | +34/−0 | `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数） |
+| `pet/festival/service.py` | +35/−19 | 与报时同型修复 |
+| `pet/island/game_fps.py` | +34/−0 | `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数） |
 | `pet/modern_settings_dialog.py` | +32/−10 | 点击内容设置显隐解耦 |
-| `pet/proactive.py` | +25/−5 | 角色身份走 provider |
+| `pet/proactive/__init__.py` | +25/−5 | 角色身份走 provider |
 | `pet/sprite_slingshot.py` | +25/−3 | 会话记 owner，只有 owner 画/Esc 路由 |
 | `pet/dynamic_island.py` | +21/−2 | 岛名走身份视图 |
 | `pet/sprite_menu_facade.py` | +20/−6 | 右键菜单按宿主取控制器、图标取帧 |
@@ -63,15 +63,15 @@
 |---|---|
 | `pet/overlay_shell.py` | `cfg` 改回**主宠每宠视图**（点击朗读/台词池/角色都读它）；新增 `_mixed_dpr()` / `_multi_window()`：混合缩放 + 允许跨屏时**每块屏一张窗**（一窗只能一个 DPR），跨屏 = **拖拽期间不换窗**（这只仍在源窗积分），邻窗挂带缩放的只读投影补另一半、松手才按物理位置提交归属（局部坐标经全局中转）；关闭跨屏时仍单窗并退化为家屏；`_activity_rects` 多窗下按宿主；拖拽收尾补记屏幕归属并**松手即落盘**（且只在原归属屏仍在线时算有意换屏，拔屏的临时承载不动归属）；`move_sprite_to_screen` 改按活动区判定；全屏订阅 `refreshRateChanged` 并接/摘一致 |
 | `pet/app.py` | `_self_talk_speak_wanted` 改读每宠视图；`_self_talk_voice_configs` 修正底层表名（`_instances`）与测试桩容错；`_sync_chat_sessions` 的角色走 `_identity_config()`；`_identity_config()` 新增，供灵动岛/托盘/识屏取当前呈现身份 |
-| `pet/todo_reminder.py` | 气泡返回 False 时改道系统通知（不再吞掉）；`_daily_due` 枚举昨天/今天/明天，跨午夜宽限窗生效 |
+| `pet/todo/reminder.py` | 气泡返回 False 时改道系统通知（不再吞掉）；`_daily_due` 枚举昨天/今天/明天，跨午夜宽限窗生效 |
 | `pet/window.py` | legacy `show_bubble` 返回布尔，与 overlay 同契约 |
 | `pet/voice/chime_service.py` | 气泡被占时不再静默；缓存键改用 attempt 的 resolved `provider+values`；设置页抑制期的直写抽成 `_bubble_in_slot` |
-| `pet/festival_service.py` | 与报时同型修复 |
+| `pet/festival/service.py` | 与报时同型修复 |
 | `pet/self_talk_voice.py` | 缓存键加 `provider.flavor(values)`；经典文本 wav 降为兼容来源；`_pending_run` 支持补跑与取消 |
 | `pet/voice/chime.py` | `cache_key` 接受 `values=`（三处调用共用同一份 resolved attempt） |
-| `pet/dynamic_island.py` / `pet/proactive.py` / `pet/multi_window_shared.py` | 角色身份经 provider 取，不再读全局 `character` |
+| `pet/dynamic_island.py` / `pet/proactive/__init__.py` / `pet/multi_window_shared.py` | 角色身份经 provider 取，不再读全局 `character` |
 | `pet/modern_settings_dialog.py` / `pet/settings_interaction.py` | 点击内容设置（文本/配图目录/概率/时长）改为「周期或点击任一开启」即显示；节奏项仍只跟周期 |
-| `pet/game_fps.py` | 新增 `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数）：按 `dsh-pet-fps-` 前缀列出本应用自己的 ETW 会话、排除本次会话名、生成精确停止命令 |
+| `pet/island/game_fps.py` | 新增 `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数）：按 `dsh-pet-fps-` 前缀列出本应用自己的 ETW 会话、排除本次会话名、生成精确停止命令 |
 | `pet/fps_monitor.py` | 新增模块级 `sweep_stale_sessions(session_name)`，由会话工厂 `default_session()` 在**建会话之前**调用：清掉异常退出遗留的残留 ETW 会话（Windows trace 会话有上限，攒满后新会话报 `error 1450`）。放在工厂而不是 `FpsSession.start()`：清残留是「准备新采集」的前置动作，且它要再起两个 `logman` 子进程，不该被会话自己的进程替身记账。**一个进程只扫一次**（查询实测 970 ms，残留只来自上一个被强杀的进程） |
 
 测试：新增 `tests/test_process_service_identity.py`；改写两条把 bug 写成契约的断言

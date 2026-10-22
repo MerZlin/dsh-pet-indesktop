@@ -2,7 +2,7 @@
 """节日提醒：农历 / 24 节气 / 浮动节日换算（纯逻辑层，零 Qt）。
 
 本模块是 **唯一** 接触第三方历法库 `lunar-python` 的地方：上层
-`festival.py` / `festival_data.py` 只依赖这里暴露的 `datetime.date` 接口。
+`festival/__init__.py` / `festival_data.py` 只依赖这里暴露的 `datetime.date` 接口。
 这样将来若替换历法后端（例如换库或改成自研天文推算），改动被限制在本文件。
 
 为什么是 `lunar-python`（许可证硬约束，勿换）：

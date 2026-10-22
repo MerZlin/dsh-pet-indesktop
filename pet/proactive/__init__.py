@@ -2,7 +2,7 @@
 """主动识屏与关怀机制 — 纯函数区 + ProactiveScreenWatcher。
 
 批6-1 拆分（纯搬移，逻辑/默认值/时序零改动）：
-- pet/proactive_memory.py  — ProactiveMemory（短期陪伴记忆）；
+- pet/proactive/memory.py  — ProactiveMemory（短期陪伴记忆）；
 - pet/proactive/limiter.py — ProactiveLimiter + effective_proactive_config 及其依赖。
 
 本文件保留：纯逻辑算法（白名单匹配、dHash、停留/闲置/观察判定）与

@@ -22,7 +22,7 @@
 一起改，否则分隔线会挂到别的行上。
 
 本模块只碰可见性、行序与分组标题：**配置键、读写、调度语义、动画/音效链路一行没动**
-（都在 ``pet/festival_settings.py`` 与 ``pet/festival_service.py`` 里）。
+（都在 ``pet/festival_settings.py`` 与 ``pet/festival/service.py`` 里）。
 """
 
 from __future__ import annotations

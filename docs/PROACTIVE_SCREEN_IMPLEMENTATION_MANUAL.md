@@ -16,7 +16,7 @@
   3. 多开 `--instance` 配置隔离 + 启动避让；
   4. WebM 元数据跨进程缓存、余额跨实例缓存、日志按 PID 隔离、vision/PIL 懒导入；
   5. 角色显示名、右键全屏自动隐藏开关、no_mirror 补充。
-- 本手册新增内容当前**一个文件都未创建**：`pet/proactive.py`、相关测试、配置字段均未写入。
+- 本手册新增内容当前**一个文件都未创建**：`pet/proactive/__init__.py`、相关测试、配置字段均未写入。
 
 ---
 
@@ -105,7 +105,7 @@ QTimer 8s（仅 enabled==True 且窗口可见时存在）
 
 ---
 
-## 4. Phase 1 规格：`pet/proactive.py` 纯函数（零 UI、零网络、零 Win32）
+## 4. Phase 1 规格：`pet/proactive/__init__.py` 纯函数（零 UI、零网络、零 Win32）
 
 复审重点：**所有函数必须无副作用、可注入时钟/随机源、100% 单测**。
 
@@ -186,7 +186,7 @@ capture_window_rect(rect) -> PIL.Image | None   # 后台线程内调用
 - `capture_window_rect` 只在 worker 线程执行；主线程绝不允许出现 `ImageGrab`；
 - 目标窗口不可见/最小化/被 cloaked（`DWMWA_CLOAKED`）→ 返回 None，本轮静默跳过。
 
-### 5.2 `ProactiveScreenWatcher`（`pet/proactive.py` 内实现）
+### 5.2 `ProactiveScreenWatcher`（`pet/proactive/__init__.py` 内实现）
 - 单一 `QTimer`，间隔 8s，仅 `enabled==True` **且白名单非空**时 `start()`；
   `setEnabled(False)` 或白名单被清空即 `stop()`（与验收 #3「白名单为空 = 无定时器」对齐）；
 - 挂到 `PetWindow`，`_pause_activity()` 时停止、`_resume_activity()` 时按配置重启（与现有隐藏暂停一致）；

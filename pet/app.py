@@ -1474,7 +1474,7 @@ class AppShell:
 
         self._shared = SharedSubsystems(self)  # 4.4b：常开化（T6）
         # 订阅 DSH 统一状态（单读方合并后由共享 Agent 联动管理器转发；收敛逻辑
-        # 是 pet/dsh_state.py 的纯函数，读方是 DshMonitor 自己）：
+        # 是 pet/agent_link/dsh_state.py 的纯函数，读方是 DshMonitor 自己）：
         # thinking/attention 注入与 offline 交互收口在管理器内部完成，这里只
         # 驱动灵动岛的 agent 活跃指示。
         # agent_link 模块未激活时共享容器不构造管理器（``_shared.agent_link``
@@ -3549,7 +3549,7 @@ class AppShell:
         enabled = bool(island_cfg.get("collision_enabled", True)) \
             if isinstance(island_cfg, dict) else True
         # 4.3：overlay 拓扑下旧果冻墙整体让路——墙已由 sprite 碰撞世界的
-        # 岛桥（pet/island_bridge.py，attach_island 接线）接管；旧 body 的
+        # 岛桥（pet/island/bridge.py，attach_island 接线）接管；旧 body 的
         # pets_provider 只认 PetWindow（overlay 无窗），且 on_geometry_changed
         # 是单槽，被它抢占后岛桥几何断更
         if getattr(self, "_overlay_shell", None) is not None:

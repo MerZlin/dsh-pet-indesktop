@@ -984,7 +984,7 @@ class DynamicIsland(QWidget):
     def set_dsh_state(self, state: str) -> None:
         """DSH 八态收敛态注入（五态状态点的权威输入，AppShell 按边沿喂入）。
 
-        事件源是既有派发链（``pet/dsh_state.py`` 收敛 → ``DshMonitor`` →
+        事件源是既有派发链（``pet/agent_link/dsh_state.py`` 收敛 → ``DshMonitor`` →
         ``AgentLinkManager.dsh_state_changed`` → AppShell），这里**不**另开订阅、
         不读原始事件流；待确认/待回答读的就是收敛器的 waiting 锁存位（gated：
         只有带 requestId 的真 UI 级请求才到得了这个位）。

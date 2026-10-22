@@ -5,7 +5,7 @@
 1. **单读方**：DshMonitor 是桥目录唯一读方——一份 jsonl 经一次 ``_poll`` 解析，
    同时驱动「信号分派」（state/activity/raw_record 信号）与「状态机」
    （dsh_state 收敛器的 dsh_state_changed/dsh_user_message 信号）两个消费者；
-   端口探活并入同一线程（dsh_state.py 不再含 Qt/线程）。
+   端口探活并入同一线程（agent_link/dsh_state.py 不再含 Qt/线程）。
 2. **音效开关**：``agent_link.sound_enabled=false`` 时联动域零声音——
    钉在播放漏斗（ClickSoundPool）层，winmm 直放/Qt 后端任何路径都逃不掉。
 3. **桥接脱敏**：index.js 不再落明文 text/command/argsKey/resultSummary 字段，
@@ -107,7 +107,7 @@ def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkey
 
 
 def test_dsh_state_module_is_pure_logic():
-    """dsh_state.py 不得再含 Qt/线程/轮询：纯函数 + 纯类，由唯一读方调用。
+    """agent_link/dsh_state.py 不得再含 Qt/线程/轮询：纯函数 + 纯类，由唯一读方调用。
 
     以 AST 校验（docstring 里介绍历史背景的措辞不误判）：无 Qt import、
     无 QObject 子类、无线程/定时器构造。
@@ -122,11 +122,11 @@ def test_dsh_state_module_is_pure_logic():
         elif isinstance(node, _ast.ImportFrom):
             imported.add(node.module or "")
     assert not any("PySide6" in m or "threading" in m for m in imported), (
-        f"dsh_state.py 不得再 import Qt/线程: {imported}")
+        f"agent_link/dsh_state.py 不得再 import Qt/线程: {imported}")
     for node in _ast.walk(tree):
         if isinstance(node, _ast.ClassDef):
             bases = {_ast.unparse(b) for b in node.bases}
-            assert not any("QObject" in b for b in bases), "dsh_state.py 不得再有 QObject 子类"
+            assert not any("QObject" in b for b in bases), "agent_link/dsh_state.py 不得再有 QObject 子类"
     # 桌面端端口候选钉住（offline 判定的唯一来源）
     assert "19387" in (REPO_ROOT / "pet" / "agent_link" / "dsh_state.py").read_text(encoding="utf-8"), \
         "desktop 桌面端 host 端口 19387 必须在探测候选里"

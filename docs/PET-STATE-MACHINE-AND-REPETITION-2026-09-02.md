@@ -1,6 +1,6 @@
 # Pet 状态机与重复检查说明
 
-> **已退役**（2026-10，feature/agent-link-subtraction 减法）：本文描述的 DshStateTracker + 检测器体系（StuckDetector / BehaviorPatternDetector / ExplorationWatchdog）已删除，现状以 `pet/agent_link.py` 的 DshMonitor 单读方 + `pet/dsh_state.py` 纯收敛器为准。本文仅作历史设计参考。
+> **已退役**（2026-10，feature/agent-link-subtraction 减法）：本文描述的 DshStateTracker + 检测器体系（StuckDetector / BehaviorPatternDetector / ExplorationWatchdog）已删除，现状以 `pet/agent_link.py` 的 DshMonitor 单读方 + `pet/agent_link/dsh_state.py` 纯收敛器为准。本文仅作历史设计参考。
 
 ## 目的
 
@@ -256,5 +256,5 @@ turn/end、idle、session 结束或用户点击控制按钮后清理
 - [行为模式检测器](<pet/behavior_detector.py>)
 - [探索循环 Watchdog](<pet/exploration_watchdog.py>)
 - [卡住检测器](<pet/stuck_detector.py>)
-- [DSH 状态跟踪器](<pet/dsh_state.py>)
+- [DSH 状态跟踪器](<pet/agent_link/dsh_state.py>)
 - [Agent 联动管理器](<pet/agent_link.py>)

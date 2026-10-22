@@ -73,11 +73,11 @@
 
 | 层 | 文件 | 要点 |
 |---|---|---|
-| 纯逻辑 | `festival_calendar.py` | 唯一的第三方历法库边界；农历↔公历、24 节气、复活节/第 n 个星期几、除夕 |
+| 纯逻辑 | `festival/calendar.py` | 唯一的第三方历法库边界；农历↔公历、24 节气、复活节/第 n 个星期几、除夕 |
 | 纯数据 | `festival_data.py` | 46 个节日定义 + 收录策略白名单 |
-| 纯逻辑 | `festival.py` | 配置清洗、今日命中、文案挑选、提醒时间、槽位幂等 |
+| 纯逻辑 | `festival/__init__.py` | 配置清洗、今日命中、文案挑选、提醒时间、槽位幂等 |
 | 纯数据 | `festival_quotes_*.py` ×5 | 314 条文案，按来源分文件 |
-| 服务 | `festival_service.py` | 30s tick、气泡落地、启动补提醒、语音委托 |
+| 服务 | `festival/service.py` | 30s tick、气泡落地、启动补提醒、语音委托 |
 | UI | `festival_settings.py` | 12 个 `SettingRow`（含试听） |
 
 纯逻辑层**零 Qt**（已纳入 `test_architecture.py` 的机器化守卫）。
@@ -125,7 +125,7 @@ AppShell.start()
 
 ### 4.5 受版权文案的「可剥离」设计
 
-三类受版权文案各自独立成文件，`festival.py` 用**真实 `import` 语句包在 `try/except ImportError`** 里导入：
+三类受版权文案各自独立成文件，`festival/__init__.py` 用**真实 `import` 语句包在 `try/except ImportError`** 里导入：
 
 - 为什么不用 `importlib` 动态导入：**PyInstaller 只对字节码里的 import 语句做静态分析**，动态导入的模块不会进包、打包后必崩；
 - 为什么用 `try/except`：删文件即降级为空表，不需要改其它代码就能得到纯公有领域版本。
@@ -168,7 +168,7 @@ AppShell.start()
 
 ## 五、变更文件清单
 
-**新增（11）**：`pet/festival_calendar.py`(128) · `pet/festival_data.py`(149) · `pet/festival.py`(324) · `pet/festival_quotes_cn.py`(327) · `pet/festival_quotes_west.py`(176) · `pet/festival_quotes_west_movie.py`(98) · `pet/festival_quotes_west_game.py`(80) · `pet/festival_quotes_west_song.py`(52) · `pet/festival_service.py`(216) · `pet/festival_settings.py`(346) · `tests/test_festival.py`(774)
+**新增（11）**：`pet/festival/calendar.py`(128) · `pet/festival_data.py`(149) · `pet/festival/__init__.py`(324) · `pet/festival_quotes_cn.py`(327) · `pet/festival_quotes_west.py`(176) · `pet/festival_quotes_west_movie.py`(98) · `pet/festival_quotes_west_game.py`(80) · `pet/festival_quotes_west_song.py`(52) · `pet/festival/service.py`(216) · `pet/festival_settings.py`(346) · `tests/test_festival.py`(774)
 
 **修改（15）**：
 

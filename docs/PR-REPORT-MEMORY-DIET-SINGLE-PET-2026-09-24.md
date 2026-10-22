@@ -105,7 +105,7 @@ D0/T6 的"常开化"是刻意的，它们不是内存大头。）
 ### 未改动（看起来相关但故意没动）
 
 `pet/webm_clip.py`、`pet/overlay_window.py`、`pet/overlay_shell.py`、`pet/frameseq_clip.py`、
-`pet/window.py`、`pet/tick_*.py`、`pet/sprite_*.py`、`pet/island_bridge.py` —— 见「未采纳方向」逐条原因。
+`pet/window.py`、`pet/tick_*.py`、`pet/sprite_*.py`、`pet/island/bridge.py` —— 见「未采纳方向」逐条原因。
 
 ---
 

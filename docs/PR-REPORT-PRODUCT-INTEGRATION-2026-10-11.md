@@ -152,7 +152,7 @@ python .scratch/product-delivery-report-20261011/collect_change_details.py
 | 文件 | 增删 | 改了什么 + 为什么（状态） |
 |---|---|---|
 | `pet/agent_link.py` | +1061/−198 | ① 摄入账本 `EventIdentityLedger`（`note`/`clear`/`_purge`/`_retire_on_signal_loss`/`_is_duplicate_delivery`）按**信号发出身份**去重，替代按内容猜；`read_new_lines_with_cursors` 让摄入带上读取游标；② `TurnCompletionTracker` 接入：`DshMonitor.dsh_turn_completed` 新信号 + `_on_parsed_record(data, cursor)` 基类钩子 + manager 侧 `_dsh_turn_ids` 有界记忆（`_DSH_TURN_ID_MEMORY = 64`）与 `_on_dsh_turn_completed`，与既有 `busy→success` 边沿分工（边沿先排定，身份通道收口边沿看不到的四条来向）；③ 阻塞型交互按**身份**收口：`_interaction_key`/`_session_matches`/`_resolve_matching_interaction`/`_log_ambiguous_resolution` 多候选拒歧义，删除第三套 `_close_interaction_by_id`；④ pending 有上限 `_admit_pending_interaction`/`_prune_pending_interactions`/`_note_pending_overflow` 与补投 `redeliver_pending_interactions`；⑤ 六条路径按 Agent 路由专属文案。（已提交） |
-| `pet/dsh_state.py` | +61/−2 | 新增纯逻辑 `TurnCompletionTracker`（无 Qt/线程/时钟）：`observe(record, cursor) -> identity | None` 用 live 记录算 `(session_id, step, epoch)` 身份，`reset()` 在监视器启停时清空——「已停在 SUCCESS 的收尾」不能由状态转换判定，必须由身份判定。（已提交） |
+| `pet/agent_link/dsh_state.py` | +61/−2 | 新增纯逻辑 `TurnCompletionTracker`（无 Qt/线程/时钟）：`observe(record, cursor) -> identity | None` 用 live 记录算 `(session_id, step, epoch)` 身份，`reset()` 在监视器启停时清空——「已停在 SUCCESS 的收尾」不能由状态转换判定，必须由身份判定。（已提交） |
 | `pet/agent_link/event_normalizer.py` | +26/−15 | 删除零生产者零消费者的 `ControlResultEvent`；收尾帧归一化不再被前缀分支吃掉；`_resolved_ids` 让 resolved 事件按 ID 集合收敛。（已提交） |
 | `pet/agent_link/event_protocol.py` | +9/−7 | 清理减法后与实现矛盾的陈旧注释，并把 `callId` 读取回退到信封字段（无行为改动 + 兼容别名）。（已提交） |
 
@@ -236,21 +236,21 @@ I'll append.
 | `pet/weather_service.py` | +189/−0 | **新文件**：后台取数 + 冒泡落地（`WeatherService`/`_run_in_thread`/`_WeatherBridge`/`_settle`），失败口径与忙门、宿主销毁后迟到的结果不落屏。（已提交） |
 | `pet/music_title.py` | +606/−0 | **新文件**：标题 → 取词查询词。`clean_web_title` 只删片段不改写（单测断言输出是输入的子序列），`A - B` 顺序判不出来就把整条同时当歌名与歌手（**押错的代价是贴错歌词**），结果为空/不足 2 字整体退回原参；`parse_foobar_title` 用**分段扫描**解析用户可配置的 titleformat 串（`_tokenize_format`/`_literal_pattern`/`_find_literal`/`_assign_fields`），正则回溯爆炸已被 `test_pathological_format_strings_fail_fast` 钉住。（已提交） |
 | `pet/foobar_playing.py` | +166/−0 | **新文件**：foobar2000 窗口标题源（`foobar_pids` 带 TTL 缓存与 pid 短路、`_window_titles_for_pids`/`read_track` 取最长窗口标题、`reset_pid_cache`）。（已提交） |
-| `pet/now_playing.py` | +76/−4 | 接入 foobar 源：`is_foobar_source` 是**唯一判据**（别处不准复制字符串比较），SMTC 在播时一次都不问 foobar，且 foobar 源不覆盖 SMTC 跟踪位。（已提交） |
+| `pet/music/now_playing.py` | +76/−4 | 接入 foobar 源：`is_foobar_source` 是**唯一判据**（别处不准复制字符串比较），SMTC 在播时一次都不问 foobar，且 foobar 源不覆盖 SMTC 跟踪位。（已提交） |
 | `pet/music_lyric_controller.py` | +258/−27 | 取词链改动：`_lyric_query`（浏览器会话才清洗）、`_foobar_lyrics_enabled`/`_foobar_title_format`、暂停计时 `_note_paused`/`_close_pause_segment`/`_paused_seconds`（暂停不推进歌词时钟）、`_request_lyrics` 绑定对齐上下文（迟到的旧请求不得改新歌的上屏）。（已提交） |
 | `pet/music_lyric.py` | +11/−1 | 网易云源 `ar` 字段复活 + 失败改为冷却重试（不是永久拉黑）。（已提交） |
 | `pet/memory_trim.py` | +561/−0 | **新文件**：回收内存（#210），**零 Qt 纯逻辑**。过滤真值表 `decide_target`（自己 / pid 0·4 / 自己的后代 / 前台 / 系统关键名单 / 工作集阈值 → skip 或 trim）、`_is_critical_name`、`Win32ProcessApi` 只用 `PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_SET_QUOTA` 且句柄 `restype=c_void_p`、`CloseHandle` 只在唯一 `finally`、`own_child_pids`（跳过自己的子进程——本仓库解码 ffmpeg 读者就是子进程，抖它会当场掉帧）、`trim_working_sets` 后台 worker + `TrimReport.text` 汇报口径。（已提交） |
 | `pet/quiet_mode.py` | +339/−0 | **新文件**：免打扰状态机（注入时钟，可无 sleep 测试）+ `QUIET_MINUTE_CHOICES` 档位唯一来源 + 全屏等效（复用既有全屏探针，不另起第二套检测）。（已提交） |
-| `pet/proactive.py` | +8/−0 | 免打扰期间主动提醒走暂存而不是直发。（已提交） |
+| `pet/proactive/__init__.py` | +8/−0 | 免打扰期间主动提醒走暂存而不是直发。（已提交） |
 | `pet/speech_bubble.py` | +152/−5 | #216：副标题参与高度预算。`_subtitle_width_floor`/`_sync_subtitle_max_width`（上限从写死 248px 改为 `max(正文宽, 248×缩放)`，定高与绘制两端同口径）、呼吸泡 `_breath_subtitle_inset`/`_breath_subtitle_reserve`/`_breath_size_for_subtitle`/`_breath_label_height`（正文盒让出副标题预留，放不下时等比放大画布并给左右安全内边距）。（已提交） |
 | `pet/pet_sprite.py` | +36/−1 | #219 静止放手下落开关：低速松手零初速受重力落地（`drop_gravity`）。（已提交） |
 | `pet/golden_spin.py` | +10/−1 | 黄金回旋换目标：控制器全壳共享、目标独占（R06）。（已提交） |
 | `pet/sprite_feeding.py` | +28/−22 | 喂食链：`eat_paths`/`_play_eating_animation`/`_show_feedback` 统一反馈出口。（已提交） |
 | `pet/file_eater.py` | +153/−37 | 拖入扫描加**预算**：`_ScanBudget`（文件数 / 墙钟双预算，每项都查时钟）、`_measure_path`/`_measure_paths`/`account_dir`/`account` 逐层记账、`feeding_bubble_text` 如实说明被截断，而不是长目录把 UI 顶住。（已提交） |
 | `pet/file_interpret.py` | +36/−7 | 同上，`collect_interpretable` 带文件数/时间双预算，超预算改为提示而不是"读不出来"。（已提交） |
-| `pet/todo_panel.py` | +33/−7 | 待办落盘失败不再被当成保存成功：`_persist_or_warn`/`_save_items` 落盘成功才提交内存态，失败不关编辑器并给出含路径的提示。（已提交） |
-| `pet/todo_reminder.py` | +56/−13 | daily 跨午夜的提前提醒不再迟发：`set_items`/`store_path` 与"下一条"计算按真实时刻判，出了当天窗口不再静默盖戳。（已提交） |
-| `pet/festival_service.py` | +6/−0 | 免打扰期间的节日提醒走交付确认制（有承载面才交付）。（已提交） |
+| `pet/todo/panel.py` | +33/−7 | 待办落盘失败不再被当成保存成功：`_persist_or_warn`/`_save_items` 落盘成功才提交内存态，失败不关编辑器并给出含路径的提示。（已提交） |
+| `pet/todo/reminder.py` | +56/−13 | daily 跨午夜的提前提醒不再迟发：`set_items`/`store_path` 与"下一条"计算按真实时刻判，出了当天窗口不再静默盖戳。（已提交） |
+| `pet/festival/service.py` | +6/−0 | 免打扰期间的节日提醒走交付确认制（有承载面才交付）。（已提交） |
 | `pet/voice/chime_service.py` | +951/−54 | 语音通道家族收口：占用判据收敛为 `_channel_idle()`（无合成在飞 ∧ `_player_engaged`）**一条不变量**（删掉只看 `playbackState` 的旧 `_player_busy`——`setSource` 后立刻 `play()` 有约 300ms 是 `StoppedState` + `LoadingMedia`，会把刚接管的通道误判成空闲）；出队口按**完成路径**收口 `_drain_pending_speech`（免打扰丢弃/合成失败/已停止/预合成都不产生 EndOfMedia）；合成代次 `_next_synthesis_generation`（迟到旧回调会取走新任务的口径）；播放时刻重判接管 `_release_stale_play_pending`/`_mark_play_pending`；回队不盖新；watchdog 前移 `_reararm_watchdog`/`_arm_unlock_timer`/`_disarm_unlock_timer`；免打扰三处闸 `_attach_quiet_listener`/`_on_quiet_state_changed`/`_quiet_muted`；临时文件清扫 `_register_live_temp`/`_sweep_orphan_temp_files`。（已提交） |
 | `pet/harness_launcher.py` | +52/−24 | 自启目标语义：`auto` 改为只拉起 dsh 服务（不再探测桌面端），新增 `service` 目标；`service` 即使 `open_browser=true` 也不开浏览器、复用实例时同样不开。（已提交） |
 | `pet/frameseq_provision.py` | +8/−2 | 转换子进程补 `CREATE_NO_WINDOW`，ffmpeg 不再闪终端窗口（实机 `tasklist` 过滤 `WindowsTerminal` 零匹配）。（已提交） |
@@ -748,7 +748,7 @@ OBS 新版包场景 / 长时间掉源 / 自动隐藏诊断；foobar2000 真机�
 |---|---|---|
 | issue #234（回合成功结束不弹完成提醒） | **本版已解决**（独立等价实现且更强，另多 4 条来向通路，早于对应 PR 最终 head 约 10.5h） | 不为它合并上游 PR #235 |
 | PR #235 | 只剩一条残留：中途挂载回合的 `turn/end` 静默；其余条目与本版契约相反或已等价存在 | 整段不采纳；残留那一条已由本版 §三 的身份判据收口 |
-| PR #237（"合并主线 + 6 项兼容改动"） | **不要整合**。本地探针实测：其 `app.py` 传 `dsh_tracker` → `TypeError`；其 `dsh_state.py` emit 两个**不存在**的 Signal ⇒ 每条 `turn/end` / `assistant/message` 会被 `_poll` 的 per-line except 静默吞掉（采纳即真崩） | 不采纳。**注意其自述与实际 diff 不一致**（自述 6 项/5 个测试文件/8 个 GIF，实际另含两处接线、1 个测试文件、9 个 GIF）——按"说明与 diff 不符"记录，不对作者作任何定性 |
+| PR #237（"合并主线 + 6 项兼容改动"） | **不要整合**。本地探针实测：其 `app.py` 传 `dsh_tracker` → `TypeError`；其 `agent_link/dsh_state.py` emit 两个**不存在**的 Signal ⇒ 每条 `turn/end` / `assistant/message` 会被 `_poll` 的 per-line except 静默吞掉（采纳即真崩） | 不采纳。**注意其自述与实际 diff 不一致**（自述 6 项/5 个测试文件/8 个 GIF，实际另含两处接线、1 个测试文件、9 个 GIF）——按"说明与 diff 不符"记录，不对作者作任何定性 |
 | PR #236（自定义联动示例） | 协议面可用（读方实测 8 项 7 PASS）；示例自身 3 处缺陷：`%APPDATA%` 环境变量不展开（与 `Path.expanduser` 不是同一个文件）、轮转责任写反（属写方）、相对链接少一层 | **改完再收**；不为了迎合示例去改产品 |
 | issue #214（启动桌面端） | **本版已解决**：显式 `desktop` 源码已实现（真实探测 + 未装提示 + 非 Windows 诚实 unsupported + 菜单/托盘/自启入口齐）；`auto` 按用户决定 = 仅服务 | 回帖须讲清"须同时开联动"的口径；不改代码 |
 | PR #229（macOS 窗口阴影） | 本版已有更宽的 mac 无阴影实现；**真实 mac 阴影验收仍缺** | 不直接合旧测试 |
@@ -985,7 +985,7 @@ PR**。该分支的远端地址与 SHA 只记录在本地交接文件里（`docs
 - **问题**：DSH 减法后，用户中止的回合同样落 `turn/end`，桥接不区分原因，收敛器一律判 `success` →
   桌宠弹「已完成本轮任务」+ done 音效。
 - **修复**：桥接 `integrations/dsh-pet-bridge/index.js` 在 `turn/end` 记录里透传短枚举 `reasonKind`
-  （取自 DSH 的 `reason.kind`）；`pet/dsh_state.py` 把 `reasonKind == "aborted"` 收敛为 `IDLE`，
+  （取自 DSH 的 `reason.kind`）；`pet/agent_link/dsh_state.py` 把 `reasonKind == "aborted"` 收敛为 `IDLE`，
   且不产生回合完成身份；`pet/agent_link.py` `_on_dsh_converged_state` 新增 `idle`（来源 `turn/end`）分支：
   注入呈现管线回待机并撤掉本轮完成确认——否则 `_last_raw` 会停在 `thinking`，桌宠一直播忙碌动画、
   识屏一直把 DSH 当忙（ops5.5 审查发现）。
@@ -1404,7 +1404,7 @@ Python 3.11.15（与 CI 同档）· win32 · 16 逻辑核 · 本机**同时在�
 | # | 契约 | 实现落点 | 断言 |
 |---|---|---|---|
 | 1 | **bootuuid**：写者归属 = 插件本次启动生成的 UUID（信封 `inst`），不是 pid、也不是 DSH 字段 | `index.js`：`BOOT_ID = randomUUID()`；`writeRecord` 盖在 `...extra` **之后**（调用方同名传参被覆盖）；摄入侧 `agent_link.py::record_owner` | JS 6 条；`test_writer_identity_boot_uuid_beats_pid_reuse` |
-| 2 | **owner 集合独立锁存**：状态 / 审批 / 问题锁存按写者各自持有，对外只出一条折叠态 | `dsh_state.py::_WriterScope`（三字段各带 `seq`）+ `_fold` | `test_writer_idle_and_resolved_do_not_cross_writers`、`test_busy_writer_survives_other_writer_idle_and_bucket_is_isolated`、`test_other_writer_idle_keeps_pending_question` |
+| 2 | **owner 集合独立锁存**：状态 / 审批 / 问题锁存按写者各自持有，对外只出一条折叠态 | `agent_link/dsh_state.py::_WriterScope`（三字段各带 `seq`）+ `_fold` | `test_writer_idle_and_resolved_do_not_cross_writers`、`test_busy_writer_survives_other_writer_idle_and_bucket_is_isolated`、`test_other_writer_idle_keeps_pending_question` |
 | 3 | **注册表 ≤32，满则拒接、不并桶** | `SCOPE_REGISTRY_MAX = 32`；`admit_owner` 满 → 先界内退役一个**安静**写者；腾不出名额则只拒该写者的状态分片（诊断只在 `handle_record` 那次落一次，64 次汇总） | `test_scope_registry_refuses_new_writer_instead_of_merging`、`test_scope_overflow_does_not_let_writers_revoke_each_other`、`test_scope_registry_reclaims_quiet_writers_within_bounds`、`test_refused_writer_diagnostic_is_one_per_record_and_throttled`、`test_rejected_owner_diagnostic_is_per_record_and_throttled` |
 | 4 | **探活 40 拍一次、单轮 ≤8、窗口轮转** | `_maybe_probe_dead_writers` + `_rotated_probe_window`：游标按本轮取走个数前进回卷，候选集不变时 ⌈n/8⌉ 轮覆盖全部（注册表上界 32 ⇒ 最坏 4 轮） | `test_dead_probe_window_rotates_so_the_ninth_dead_writer_is_recovered`、`test_dead_probe_window_covers_the_whole_registry_within_bounded_rounds`、`test_dead_probe_cursor_resets_on_stop_start_and_offline` |
 | 5 | **deathonlyFalse**：只认明确已死才退役；无 mtime 判定、无 TTL | `_bridge_writer_alive` 三态（True/False/None）**由本模块自守**，不复用 `slot_manager.pid_alive`（后者布尔语义被多处消费，本批**不动它**）：Windows `_probe_writer_pid_windows`（`OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`；err `87` → False、err `5`/其余错误码 → None、退出码 `!= STILL_ACTIVE` → False、读不到退出码 → None）；POSIX `_probe_writer_pid_posix`（`kill(pid,0)`；`ESRCH`/超 pid 范围 → False，`EPERM`/`EACCES`/未知 errno → None） | `test_live_writer_probe_retires_only_confirmed_dead`、`test_dead_writer_withdraws_only_its_pending_and_stays_silent`、`test_permission_denied_probe_keeps_busy_and_pending_writer`、`test_own_pid_is_alive_through_real_boundary` |
@@ -1417,7 +1417,7 @@ Python 3.11.15（与 CI 同档）· win32 · 16 逻辑核 · 本机**同时在�
 
 | 文件 | 增/删 | 改了什么 + 为什么 |
 |---|---|---|
-| `pet/dsh_state.py` | +445 / −94 | 写者 scope 注册表 + 按 owner 分片的状态/审批/问题独立锁存；满员**拒接**（不再并入无主桶——并桶正是互撤本身）+ 界内安静回收；镜像 `turn/start` 判定；`retire_scope` 只撤自身、绝不产 success |
+| `pet/agent_link/dsh_state.py` | +445 / −94 | 写者 scope 注册表 + 按 owner 分片的状态/审批/问题独立锁存；满员**拒接**（不再并入无主桶——并桶正是互撤本身）+ 界内安静回收；镜像 `turn/start` 判定；`retire_scope` 只撤自身、绝不产 success |
 | `pet/agent_link.py` | +538 / −42 | 摄入侧写者归属（`record_owner` / `_owner_files` 容量 64、**超容量只淘汰非活跃写者**）；低频存活探活（`_bridge_writer_alive` **本模块自守三态**，不改 `slot_manager`）+ 轮转窗口；offline/stop/start 清镜像与游标；完成上下文按当事人（`_done_owner`）；折叠值 `_folded_raw_state` 统一 |
 | `integrations/dsh-pet-bridge/index.js` | +32 / −13 | 插件本次加载生成 boot UUID，写盘唯一出口盖 `inst` 信封字段；`__instanceTest` 暴露纯编码与队列窥视契约入口（不落盘） |
 | `tests/test_agent_link.py` | +690 / −1 | 新增 `TestMultiDshInstanceIsolation` **14 条**端到端：真 `DirGlobTailer` + 真 `_poll` + 真收敛器 + 真 manager + 800 ms QTimer |
@@ -1470,6 +1470,6 @@ Python 3.11.15（与 CI 同档）· win32 · 16 逻辑核 · 本机**同时在�
 - **没有真双 DSH 实例端到端**：全部证据是 pytest（真 tailer / 真 poll / 真收敛器 / 真 manager）+ Node 单测；没起过两个真实 DSH 进程，也没有真 OS / GUI 手工验证。
 - **满员拒接的作用域**：只影响该写者的**收敛状态分片**（它的忙/等待不进折叠态）；常驻交互、原始状态归属、生命周期收口照旧。被拒接的写者不参与探活。
 - **越界改动 2 处**（`tests/test_dsh_mid_attach_done.py`）：① 白盒断言回退到 `mon._turn_tracker`（收尾表不再按写者分片）；② 离线前提断言改为「清镜像」。被测对象未变，但确实是本片碰了它。
-- **注释与代码不符（仅注释，行为以代码为准）**：旧记录的「三处」里**两处已修正**——`pet/dsh_state.py:330-334` 的 `SCOPE_REGISTRY_MAX` 注释已改为「先回收界内安静写者；仍无名额则拒接新写者的状态分片，不合并归属」；`pet/agent_link.py:2173-2175` 的 `dsh_scope_retired` 注释已改为「陈旧文件清理**或低频存活探活**确认」。**仍残留一处**：`pet/agent_link.py:2286` 的 `_poll` 内退役注释只写「24h 陈旧文件清理路径」（紧邻的 `_maybe_probe_dead_writers()` 就是存活探活路径）。改后须对这两个文件的聚焦族重跑增量门。
+- **注释与代码不符（仅注释，行为以代码为准）**：旧记录的「三处」里**两处已修正**——`pet/agent_link/dsh_state.py:330-334` 的 `SCOPE_REGISTRY_MAX` 注释已改为「先回收界内安静写者；仍无名额则拒接新写者的状态分片，不合并归属」；`pet/agent_link.py:2173-2175` 的 `dsh_scope_retired` 注释已改为「陈旧文件清理**或低频存活探活**确认」。**仍残留一处**：`pet/agent_link.py:2286` 的 `_poll` 内退役注释只写「24h 陈旧文件清理路径」（紧邻的 `_maybe_probe_dead_writers()` 就是存活探活路径）。改后须对这两个文件的聚焦族重跑增量门。
 - **统一全量门（只对旧树成立）**：`.scratch/ci243/multi-dsh-final-full.log` 末行 **6774 passed / 18 skipped / 1049.49 s**（08:35:33 起跑，即源码最后写入 08:33:06 之后）。日志自身不含退出码，**真实 exit = 0 已由父层核对**——但它只覆盖**这门起跑时的那棵树**。**此后任何源码改动都让这门过期**：探活三态修复把 `pet/agent_link.py` 改到 09:13，修复后的统一全量门 `.scratch/ci243/multi-dsh-liveness-final-full.log`（最后一次写入 09:15）**还在跑、只到约 6% 的点阵、没有 summary** ⇒ 按「未完待续」记：`6774 / 18` 不得当作当前树或改后状态的证据，受影响文件须按增量门（聚焦族 + 相邻域）重跑。
 - **探活权限误判：已修（2026-10-12 09:13 落树；`pet/slot_manager.py` 未动）**：旧实现把「探不到」与「确已死」混为一谈——`slot_manager.pid_alive` 对任何探活失败一律 `False`（含 POSIX `os.kill(pid, 0)` 的 `PermissionError`、Windows `OpenProcess` 的 `ERROR_ACCESS_DENIED`），而三态契约要求 `False` 只代表**明确已死**（§16.1 第 5 条）⇒ 权限不足的**活**写者会被判死并退役（旧报告的读码结论，本机未复现）。**修法**：不改 `slot_manager`（其布尔语义被多处消费），让 `_bridge_writer_alive` **本模块自守三态**——Windows `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`：`ERROR_INVALID_PARAMETER(87)` = 没有这个 pid → `False`，`ERROR_ACCESS_DENIED(5)` 及其余错误码 → `None`，句柄打开后退出码 `!= STILL_ACTIVE` → `False`、读不到退出码 → `None`；POSIX `kill(pid,0)`：只有 `ESRCH`（与超出 pid 范围）→ `False`，`EPERM`/`EACCES`/未知 errno → `None`。`None` 一律保守（不清理、不退役、照常轮询），**全程不提权**（不改令牌、不加 `SeDebugPrivilege`）。**证据边界**：三态与全部分支由注入式单测覆盖，真实边界只有一条 `test_own_pid_is_alive_through_real_boundary`（对自己 pid 真探活判 `True`）；子代理记录里另有「真实受保护进程探活 旧 `False` → 新 `None`」，但**无 scratch 日志**，按代理工具记录对待、不作实测引用。修复改了 `pet/agent_link.py` ⇒ 与旧门不是同一棵树，`6774 / 18` 不沿用。

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """运行时依赖必须显式声明在 requirements.txt 里。
 
-背景（PR #134 的教训）：`pet/now_playing.py` 新引入 `import psutil` 做「播放器进程在不在」
+背景（PR #134 的教训）：`pet/music/now_playing.py` 新引入 `import psutil` 做「播放器进程在不在」
 判断，用来**绕开 SMTC 的永久阻塞**，但 psutil 没写进 requirements.txt。缺失时那段判断
 按设计放行（宁可多试一次也不误伤），于是 SMTC 挂住的老路照旧会走——修复在打包版里
 等于没生效，而 CI 里"碰巧装了 psutil"（PyInstaller/环境带进来的传递依赖），所以整套

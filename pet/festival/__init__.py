@@ -2,7 +2,7 @@
 """节日提醒：纯逻辑层（零 Qt / 零 GUI，可脱离界面直接单测）。
 
 职责：配置清洗、今日节日判定、文案挑选、提醒时间计算、提醒槽位幂等。
-不负责：定时器、线程、播放、气泡落地（那些在 festival_service.py）。
+不负责：定时器、线程、播放、气泡落地（那些在 festival/service.py）。
 
 配置键（config.py 顶层平铺，共 11 个）：
     festival_reminder_enabled / festival_reminder_cn /

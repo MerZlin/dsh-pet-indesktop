@@ -29,10 +29,10 @@
 | `child_pet_cleanup.py` | `AppShell.clear_spawned_pets` 去掉文件级 taskkill 清扫；设置进程回退消费者改走 D12 指令通道，并在 legacy `AppShell` 补上 D12 消费者（`_consume_settings_command` + 目录 watcher/3s 轮询挂点） | 文件删除 + `tests/test_child_pet_cleanup.py` 删除 | 已退役 |
 | runtime markers 活消费 | — | **改判：保留**。核实 D7 通道的落地形态就是 runtime marker 本身（`overlay_shell._sync_runtime_marker` 写 → `settings_standalone.standalone_pet_geometry` 读），并无独立替代文件；删除会让独立设置进程失去避让定位。marker API 与 `pid_alive`/`read_live_instances` 全部保留 | 保留（D7 通道本体） |
 | 岛远端墙通道（island_collision publish/remote） | `attach_publisher`/`detach_publisher`/`_publish_static_state`/`on_remote_snapshot`/`_remote_*`/`_pub_*`/TTL 常量全部删除，只留本进程直连硬墙 + `_apply_hit` 业务链 | — | 已退役 |
-| island_collision clamp 数学重生 | 核实：`sprite_collision.capsule_circles`（体育场/胶囊等效圆链）+ `add_static_member`，由 `island_bridge.py:207` 装配 | — | 已确认（未改 clamp 数学） |
+| island_collision clamp 数学重生 | 核实：`sprite_collision.capsule_circles`（体育场/胶囊等效圆链）+ `add_static_member`，由 `island/bridge.py:207` 装配 | — | 已确认（未改 clamp 数学） |
 | `experimental_single_process_spawn` 键 | 键仍被读取（只参与 hub/共享子系统门控），行为不变 | schema 删除（defaults / reload 白名单 / 归一化）；`tests/test_config_schema.py` 快照去掉该键；`tests/test_spawn_toggle_hidden.py` 整篇删除；`_single_process_spawn` 快照删除，依赖面常开化：共享子系统恒建、hub 门收敛为用户级 `experimental_shared_decode`、runtime marker 恒版本化、窗级「退出这只」恒注入、日志槽位按活窗数派生、全屏监视由共享 watcher 接管（`shared_fullscreen_watcher_active`，测试自建宿主仍走旧路径） | 已退役 |
 | `multi_window_shared.py` | — | 不删、**常开化**（`AppShell.__init__` 恒建）；`instances[].win` 遍历的 sprite 等价物已在 4.3 后半落地并核实：`presentation_targets(shell)` 在 overlay 拓扑返回 `[OverlayShell]`（`pet/multi_window_shared.py:43-59`） | 保留 + 常开 |
-| §10 注释清理（`click_sound.py:850`、`dsh_state.py:45`、`win_job.py:19`、`harness_launcher.py:378/603/658`） | — | 全部同批改写为不依赖已删模块的自洽表述 | 已清理 |
+| §10 注释清理（`click_sound.py:850`、`agent_link/dsh_state.py:45`、`win_job.py:19`、`harness_launcher.py:378/603/658`） | — | 全部同批改写为不依赖已删模块的自洽表述 | 已清理 |
 | §10 文档项 | — | `AGENTS.md` 拓扑/守卫说明重写（CollisionIpcSession 图与 IPC 段落删除，改为 overlay/legacy 双拓扑 + 退役层守卫）；`README.md` 模块树同步；`docs/WINDOW_PY_SPLIT_GUIDE.md` 表格与范例段同步；`docs/INDEX.md` 修正「ISSUE-42 指针缺失」注记（该指针已随退役删除） | 已清理 |
 
 ## 修改文件说明
@@ -76,7 +76,7 @@
 | `pet/window_placement.py` | `runtime_marker_versioned()` 恒 True（同 pid 多窗必需） | +8/−2 |
 | `pet/decode_fanout.py` / `pet/multi_window_shared.py` / `pet/overlay_spawn_state.py` / `pet/overlay_settings_command.py` / `pet/__main__.py` | 文档串/注释与键删除同步（无行为改动） | +3~7 each |
 | `pet/collision.py` / `sprite_collision.py` / `island_collision.py` | 删除对已删模块的活引用式注释，保留 clamp/阈值口径说明 | +2~8 each |
-| `pet/click_sound.py` / `dsh_state.py` / `win_job.py` / `harness_launcher.py` / `modern_settings_dialog.py` | §10 注释清理 | +1~4 each |
+| `pet/click_sound.py` / `agent_link/dsh_state.py` / `win_job.py` / `harness_launcher.py` / `modern_settings_dialog.py` | §10 注释清理 | +1~4 each |
 | `tests/test_architecture.py` | 新增「退役层文件不存在」「全 pet/ 树零 import」两条机器化守卫；零 Qt 清单去掉 `collision_codec.py` | +38/−5 |
 | `tests/test_slot_and_memory.py` | 删除锁竞争/锁文件格式/PID 记录/占用跳过共 13 个用例（−430），保留落种/损坏备份/迁移/标记 API/`--slot` 校验 | 0/−430 |
 | `tests/test_single_process_spawn.py` | 去 flag 键与快照断言、删「两窗 runtime_id 互不为 peer-self」与「flag 关写旧名标记」用例、标记名改版本化 | +30/−158 |

@@ -53,11 +53,11 @@
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
 | `pet/config.py` | +6 / −0 | 新键 `todo_reminder_speak`，默认 `False`。四处注册同改：`_initial_data()`（`todo_reminder_*` 两键旁）、`reload()` 白名单、`_normalize_pet_settings()`（走 `_bool_or_default`，防 `bool("false") is True`）、`set()` 的归一化触发集。漏任一处就是"设置页有行、config 没键"或"字符串布尔被误开" |
-| `pet/todo_reminder.py` | +44 / −8 | ① 纯函数 `fire_text(fire)`：气泡与语音**唯一**文案来源，`_notify_fire` 里原来那行 f-string 改为调它；② `apply_config()` 把 `todo_reminder_speak` 读进 `_prefs["speak"]`；③ 新增 `_speak_fire(fire)`，形状照抄 `festival_service._speak`（`ensure_audio_channel()` → `channel.speak(text, log_tag=...)`，取不到通道 / 播放失败只记日志）；④ `_notify_fire()` 的气泡分支与"退桌面通知"分支由两个 early-return 收成 if/elif，播报落在函数尾部——免打扰那条 early-return 在它之前，所以被免打扰拦下的提醒**不出声**；⑤ 模块与类 docstring 补偏好键与播报语义 |
+| `pet/todo/reminder.py` | +44 / −8 | ① 纯函数 `fire_text(fire)`：气泡与语音**唯一**文案来源，`_notify_fire` 里原来那行 f-string 改为调它；② `apply_config()` 把 `todo_reminder_speak` 读进 `_prefs["speak"]`；③ 新增 `_speak_fire(fire)`，形状照抄 `festival_service._speak`（`ensure_audio_channel()` → `channel.speak(text, log_tag=...)`，取不到通道 / 播放失败只记日志）；④ `_notify_fire()` 的气泡分支与"退桌面通知"分支由两个 early-return 收成 if/elif，播报落在函数尾部——免打扰那条 early-return 在它之前，所以被免打扰拦下的提醒**不出声**；⑤ 模块与类 docstring 补偏好键与播报语义 |
 | `pet/app.py` | +15 / −2 | 新增 `_todo_speak_wanted()`（`todo_reminder_enabled and todo_reminder_speak`）并接进 `_chime_wanted()`（注释里的"四者"改"五者"）。**这是本刀最容易漏的一处**：不接的话每次设置保存 `_sync_chime_service()` 都会 `stop()` 并把 `voice_chime_service` 置 `None`，用户勾了开关却一声不响 |
 | `pet/settings_pet_controls.py` | +3 / −1 | `host.todo_reminder_speak_check` 控件（`ToggleSwitch`），初值读配置；注释"两键"改"三键" |
 | `pet/modern_settings_dialog.py` | +5 / −1 | 「待办提醒」分区加一行 `SettingRow("todo_reminder_speak", ...)`；`claim(...)` 加第三键（不登记会掉进「待分类（开发期）」）；`_write_config()` 写回。行说明写明"音色 / 语速 / 音量在设置 → 语音"与"免打扰期间不出声、不补播" |
-| `pet/todo_panel.py` | +2 / −2 | 底部深链文案与模块 docstring 补"语音播报"（面板按契约**不加**控件） |
+| `pet/todo/panel.py` | +2 / −2 | 底部深链文案与模块 docstring 补"语音播报"（面板按契约**不加**控件） |
 
 ### 测试
 

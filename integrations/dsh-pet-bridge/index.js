@@ -439,7 +439,7 @@ function consumeToolCall(callId) {
 
 // ===== v1 DSH state linkage =====
 // Forward real DSH session/event types as "simple events" so the pet side
-// (pet/dsh_state.py) can collapse them into thinking/working/
+// (pet/agent_link/dsh_state.py) can collapse them into thinking/working/
 // waiting_approval/success/error. Records carry only an event field and no
 // state field, so the legacy AgentStatus working/idle baseline is untouched
 // and the legacy DshMonitor (which ignores unknown event types) keeps working.
@@ -476,7 +476,7 @@ function stepOf(event) {
 }
 
 // 透传该事件所属**回合**的原始 turn 号（字面就是 event.data.turn；同一回合被多个写者
-// 各写一份时取值相同）：桌宠侧（pet/dsh_state.py::TurnCompletionTracker）用它把整封镜像
+// 各写一份时取值相同）：桌宠侧（pet/agent_link/dsh_state.py::TurnCompletionTracker）用它把整封镜像
 // 信封（两个写者各写一份 user/message + turn/start + turn/end）绑到同一个完成身份上，
 // 同一回合绝不提醒两次。只做透传：取不到就整字段不写（旧桥接 / 无 turn 的事件保持
 // 原行为）。
@@ -519,7 +519,7 @@ function writeStateEvent(type, step, sessionId, agentName = "", reasonKind = "",
 //     -> authoritative request signal; write question/requested with the payload
 //   tool/result { message.callId } matching the pending call
 //     -> resolved; write question/resolved
-// Records are consumed by pet/dsh_state.py (waiting_question state) and the
+// Records are consumed by pet/agent_link/dsh_state.py (waiting_question state) and the
 // legacy agent_link bubble path (permanent question popup).
 const QUESTION_TOOL = "ask_user_question";
 const pendingQuestionCallIds = new Set();
@@ -906,7 +906,7 @@ export function apply(ctx) {
       //    减法后桌宠侧不再有审批回写（mux 中继已删）：approval/asked 只经
       //    STATE_EVENT_TYPES 转发为状态/审计事件，不写 approval/request。桌宠收敛器
       //    也不拿它锁存 waiting_approval（普通工具调用同样带这个标记）——权威锁存源
-      //    是 cordis/request-run 与 approval/request，见 pet/dsh_state.py 的事件表。
+      //    是 cordis/request-run 与 approval/request，见 pet/agent_link/dsh_state.py 的事件表。
       if (type === "approval/decided") {
         const data = event.data || {};
         writeInteractionResolved("approval", sessionId, { rpcId: data.rpcId, approvalId: data.approvalId, callId: data.callId }, data.outcome || data.decision || "approved");
@@ -1057,10 +1057,10 @@ export function apply(ctx) {
       }
 
       // 3) 统一状态联动：转发 DSH 原始 session/event 类型为「简单事件」，
-      //    桌宠侧 dsh_state.py 据此收敛为 thinking/working/waiting_approval/
+      //    桌宠侧 agent_link/dsh_state.py 据此收敛为 thinking/working/waiting_approval/
       //    success/error（审批锁存由 cordis/request-run 与 approval/request 进入、
       //    approval/decided 解锁；裸 approval/asked 不参与收敛——普通工具调用也会
-      //    被宿主标上它，见 pet/dsh_state.py 的事件表）。
+      //    被宿主标上它，见 pet/agent_link/dsh_state.py 的事件表）。
       //    注意 assistant/message、tool/call、tool/result、llm/retry 已在上方
       //    显式处理，不在 STATE_EVENT_TYPES 中，不会重复写入。
       //    转发时携带 step（step/start、turn/start 等）：行为模式检测已删，step

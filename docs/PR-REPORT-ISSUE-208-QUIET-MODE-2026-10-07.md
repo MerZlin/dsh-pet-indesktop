@@ -85,7 +85,7 @@ balance 这些**状态类**事件一律穿透（免打扰期间该批的还是�
 | `pet/multi_window_shared.py` | +23 / −1 | `SharedSubsystems` 持 `QuietTicker`，结束时经 `MultiWindowProxy` 汇报到首个可见窗；`stop_all()` 停表；`_release_qt_lifetimes` 纳入 `subs.quiet`。 |
 | `pet/app.py` | +6 / −0 | `_on_shared_fullscreen` 广播时通知免打扰——放在按 `auto_hide_fullscreen` 的逐窗过滤**之前**（`quiet_also_on_fullscreen` 是独立偏好）。 |
 | `pet/overlay_shell.py` | +5 / −0 | overlay 侧全屏回调同样通知（两条拓扑共用同一判据，不另起探测）。 |
-| `pet/festival_service.py` / `pet/voice/chime_service.py` / `pet/todo_reminder.py` / `pet/proactive.py` | +6 / +5 / +9 / +8 | 四个「普通提醒」生产者在各自**降级链之前**过 `quiet_blocked`：不冒、进暂存队列。 |
+| `pet/festival/service.py` / `pet/voice/chime_service.py` / `pet/todo/reminder.py` / `pet/proactive/__init__.py` | +6 / +5 / +9 / +8 | 四个「普通提醒」生产者在各自**降级链之前**过 `quiet_blocked`：不冒、进暂存队列。 |
 | `pet/modern_settings_dialog.py` | +4 / −0 | 只接线：import 1 + 小节行 1（+注释 1）+ 保存回写 1。控件/行/保存全在 `settings_quiet`。 |
 | `CONTEXT.md` | +13 / −0 | 新增 **Quiet Mode** 术语（[`SETTINGS-CHANGE-GATES.md`](SETTINGS-CHANGE-GATES.md) §5：改变 Shared UX Contract 时更新）。 |
 
@@ -307,7 +307,7 @@ FAILED test_settings_rows_live_in_automation_domain_and_round_trip # 无设置�
 
 `87e9adb` 改了 7 个文件：`pet/quiet_mode.py` +67/−23、`pet/multi_window_shared.py` +39/−6、
 `pet/app.py` +11/−3、`pet/context_menus/shared.py` +17/−4、`pet/overlay_shell.py` +9/−2、
-`pet/festival_service.py` +6/−6、`pet/voice/chime_service.py` +6/−5。**四点推翻上文的旧口径**：
+`pet/festival/service.py` +6/−6、`pet/voice/chime_service.py` +6/−5。**四点推翻上文的旧口径**：
 
 | # | 上文口径 | 现行口径 |
 |---|---|---|

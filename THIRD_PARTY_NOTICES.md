@@ -178,7 +178,7 @@ SOFTWARE.
 
 ### 5.4 如何剥离这些内容（得到「纯公有领域」版本）
 
-三个受版权模块与公有领域库是**物理隔离**的独立文件，`pet/festival.py` 的取词
+三个受版权模块与公有领域库是**物理隔离**的独立文件，`pet/festival/__init__.py` 的取词
 处用 `try/except ImportError` 导入它们（且刻意使用真实 `import` 语句而非
 `importlib`，以保证 PyInstaller 静态分析能收集到；已实测确认三个模块均进包）。因此：
 

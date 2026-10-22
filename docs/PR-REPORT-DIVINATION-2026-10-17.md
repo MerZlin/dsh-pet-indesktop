@@ -52,7 +52,7 @@
 | # | 能力 | 说明 |
 |---|---|---|
 | 1 | 签库 48 支 | `pet/divination_quotes.py`：四字典故签题 + 四句七言 + 白话解签两三句 |
-| 2 | 同日锁定 | `pet/divination.py::draw_for_day`，按 `date.toordinal()` 派生种子；不存状态也稳定 |
+| 2 | 同日锁定 | `pet/divination/__init__.py::draw_for_day`，按 `date.toordinal()` 派生种子；不存状态也稳定 |
 | 3 | 一轮不重复 | 取签只在"本轮剩下"的签里定档再等概率取；走满 48 支由服务层清空 `drawn` 开新一轮 |
 | 4 | 气泡 | 先「抽签中...」，等这一段**念完**（`channel_idle`）再静 2.8s 才揭签；气泡停留按字数算（4s + 90ms/字，上限 30s） |
 | 5 | 播报 | 「抽签中...」独立起手 → 「今日X签，签题。签文：上句，下句。下句，下句。解签：…」 |
@@ -69,7 +69,7 @@
 
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
-| `pet/settings_divination.py` | +23 / −9 | **归位**：`build_divination_page`（一级域整页）→ `build_divination_tab`（互动域页内标签，与 `build_weather_tab` 同形）；`build_divination_rows` 内部先调 `create_divination_controls`（自足，不依赖对话框别处接线）；模块 docstring 记下"为什么不再是独立域"与"三个开关是进程级键、`divination_state` 没有设置行"；修掉「试听今天的签」行说明里的 Markdown 星号（`**不改签号**` 在 Qt 里就是两个字形星号，改「不改签号」） |
+| `pet/divination/settings.py` | +23 / −9 | **归位**：`build_divination_page`（一级域整页）→ `build_divination_tab`（互动域页内标签，与 `build_weather_tab` 同形）；`build_divination_rows` 内部先调 `create_divination_controls`（自足，不依赖对话框别处接线）；模块 docstring 记下"为什么不再是独立域"与"三个开关是进程级键、`divination_state` 没有设置行"；修掉「试听今天的签」行说明里的 Markdown 星号（`**不改签号**` 在 Qt 里就是两个字形星号，改「不改签号」） |
 | `pet/settings_interaction.py` | +18 / −11 | 「互动」域从三个页内标签扩到四个：`TAB_KEYS/TAB_LABELS` 追加 `("divination", "抽签")`，`build_interaction_domain` 挂第四页；docstring 把"两个标签"改成"四个同级任务"并写明抽签与天气同族（用户主动拉一次、桌宠给一个结果） |
 | `pet/modern_settings_dialog.py` | +3 / −10 | **撤回**侧栏布局间距 0→3、导航行距 0→1（连带注释回到原口径）；删掉两条为「趣味」域做的接线（`settings_divination.build_divination_page(self)` 与 `create_divination_controls(self)`），保存委托 `save_divination_settings(self)` 与 import 保留 |
 | `pet/settings_widgets.py` | +0 / −4 | `SETTINGS_DOMAIN_NAV` 删掉 `("趣味", "play")`（回到 10 个域）；`SIDEBAR_ROW_HEIGHT` 上方那段"能力域 10→11 要从间距里挤"的注释随之删除（它描述的机制已不存在） |
@@ -104,7 +104,7 @@
 
 | 文件 | 为什么不动 |
 |---|---|
-| `pet/divination.py` / `pet/divination_quotes.py` | 取签算法、48 支签库、档位权重一条不改（用户明确要求保留） |
+| `pet/divination/__init__.py` / `pet/divination_quotes.py` | 取签算法、48 支签库、档位权重一条不改（用户明确要求保留） |
 | `pet/divination_service.py` | 状态与节奏口径不改；本轮只改它**依赖的**通道角色语义（`pet/voice/chime_service.py`） |
 | `pet/voice/chime_settings.py` | 作者同日把「立即试听」挪进「用什么声音」组、把两个自定义台词框压到 56/90px——那是**用户直接要求**的语音页改动，与本轮归位无关，保留 |
 | `pet/context_menus/registry.py`、`pet/menu_templates/modern-default-v1.json`、`pet/sprite_menu_facade.py`、`pet/overlay_shell.py`、`pet/window.py`、`tests/test_menu_layout.py` 的菜单断言 | 右键入口与 overlay 接线已由作者写完并有正反两向用例；本轮不动 |

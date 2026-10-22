@@ -4020,7 +4020,7 @@ class TestNotifyDshState:
     """dsh_state 收敛状态注入（notify_dsh_state）回归。
 
     legacy AgentStatus 基线只有 working/idle（bridge 设计），thinking 等状态由
-    dsh_state.py 收敛后经此喂给既有呈现管线——DSH 的思考气泡/对话开始反应
+    agent_link/dsh_state.py 收敛后经此喂给既有呈现管线——DSH 的思考气泡/对话开始反应
     因此稳定触发（此前该状态对 legacy 监视器结构性不可见）。
     """
 

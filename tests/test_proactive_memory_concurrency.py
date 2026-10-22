@@ -4,7 +4,7 @@
 产品路径（不是理论场景）：默认「独立设置页」进程
 （`python -m pet --settings` → `modern_settings_dialog.py:1174` 的
 `ProactiveMemory(...).clear()`）与主进程后台主动识屏
-（`proactive.py:631` 的 `self.memory.record(...)`）写的是同一个
+（`proactive/__init__.py:631` 的 `self.memory.record(...)`）写的是同一个
 `<config.dir>/proactive_screen_memory.json`。两条路径各自读→改→写时，
 后写的会把前一条挤掉，"清空记忆"也可能被 in-flight 的旧快照复活。
 
@@ -410,7 +410,7 @@ def _wait_wide_lock_held(mem: "pm.ProactiveMemory", timeout: float = WAIT) -> No
 def test_latest_does_not_wait_while_writer_waits_for_other_process_lock(tmp_path):
     """别的进程占着跨进程锁时，本进程的 record 会在锁上等；latest() 不得跟着一起等。
 
-    latest() 的产品调用点是 GUI 主线程（``proactive.py::_on_frame_ready`` 主线程槽
+    latest() 的产品调用点是 GUI 主线程（``proactive/__init__.py::_on_frame_ready`` 主线程槽
     在识屏派发里调 ``self.memory.latest()``）。修复前 latest/load 拿的是 record 那把
     **宽锁**，而 record 持宽锁等 QLockFile——于是主线程被拖到 lock_timeout（产品
     预算 1000ms，本机实测 965ms）。修复后读只拿"本地 I/O 窄锁"（仅在真正的文件
@@ -661,7 +661,7 @@ def test_latest_is_not_blocked_by_replace_backoff(tmp_path, monkeypatch):
 
     窄锁要保护的只是"读句柄不与本地替换重叠"（Windows 上会让 os.replace 报
     WinError 5）。退避期间没有任何文件操作，把锁一起睡掉就变成"读者被退避拖住"：
-    latest() 的产品调用点在 GUI 主线程（`proactive.py:550`），实测被 20+40+80+160ms
+    latest() 的产品调用点在 GUI 主线程（`proactive/__init__.py:550`），实测被 20+40+80+160ms
     的退避按在 310ms 上。
 
     本用例同时钉住"不能拿旧快照盲写"：退避期间放行读者之后，写者仍必须基于
@@ -803,7 +803,7 @@ def test_probe_failure_is_read_failure_and_never_an_empty_memory(
         tmp_path, monkeypatch, caplog, kind, exc):
     """存在性探测失败必须并入"读失败"口径，不得上抛给调用方。
 
-    产品路径：`proactive.py:550` 的 `self.memory.latest()` 在 GUI 主线程上，且
+    产品路径：`proactive/__init__.py:550` 的 `self.memory.latest()` 在 GUI 主线程上，且
     调用它之前已经盖了频控章（`_worker_busy`）——探测抛错穿出去，这次主动识屏
     就死在构造记忆上下文那一步，后续视觉请求不再派发（用户看到的是"点了没反应"）。
 

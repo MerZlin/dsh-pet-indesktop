@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """灵动岛「游戏帧率」段的接线层（零 Qt）：段状态机 + 进程级唯一的采集器宿主。
 
-分工：**采集与解析在 ``pet/fps_monitor.py`` / ``pet/game_fps.py``**（子进程、
+分工：**采集与解析在 ``pet/fps_monitor.py`` / ``pet/island/game_fps.py``**（子进程、
 目标解析、CSV、统计），本模块只管岛这一侧的三件事：
 
 1. **段状态机**（:class:`FpsSlot`）：什么时候订阅、什么时候读快照、恢复时拒收旧

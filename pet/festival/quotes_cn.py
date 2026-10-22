@@ -3,7 +3,7 @@
 
 模块角色
 --------
-供上层 `festival.py` 在命中节日时按节日 id 取一句中文文案，交给气泡显示。
+供上层 `festival/__init__.py` 在命中节日时按节日 id 取一句中文文案，交给气泡显示。
 本文件只放数据：不 import Qt、不 import 第三方库、不做任何 I/O。
 
 键与节日 id 一一对应（见 `festival_data.py`）
