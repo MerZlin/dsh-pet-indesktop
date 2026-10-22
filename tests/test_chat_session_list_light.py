@@ -12,6 +12,7 @@ CI 时序（慢 runner 上耗时断言必然 flaky，也会掩盖真实回归）
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -124,8 +125,8 @@ def test_list_meta_keeps_pending_semantics(store):
     assert "s002" not in metas
 
 
-def test_list_meta_skips_memory_file_and_corrupt_sessions(store):
-    """memory.json 与损坏会话都不算会话（且列表是只读路径，不改名文件）。"""
+def test_list_meta_skips_memory_file_and_isolates_corrupt_sessions(store):
+    """memory.json 不是会话；损坏会话按旧 ``list()`` 的规矩改名隔离后从列表消失。"""
     st, tmp = store
     _seed(st, count=2, messages=1)
     folder = tmp / "sessions" / CHARACTER
@@ -135,9 +136,12 @@ def test_list_meta_skips_memory_file_and_corrupt_sessions(store):
 
     metas = st.list_meta(CHARACTER)
     assert {meta.session_id for meta in metas} == {"s000", "s001"}
-    assert bad.is_file()  # 只读路径不落隔离改名（load() 的既有行为不变）
+    # 旧 list() 经 load() 就会隔离损坏文件（list_meta 现在是同一条列表缝），
+    # 记忆文件不能因为同名目录被扫到就被改名。
+    assert bad.is_file() is False
+    assert list(folder.glob("bad.corrupt-*.json"))
+    assert (folder / "memory.json").is_file()
     assert st.load("bad", CHARACTER) is None
-    assert list(folder.glob("*.corrupt-*.json"))
 
 
 def test_list_meta_falls_back_for_unusual_key_order(store, tmp_path):
@@ -235,3 +239,246 @@ def test_list_meta_recovers_preview_beyond_scan_budget(store, tmp_path):
     assert [meta.session_id for meta in metas] == ["deep"]
     assert metas[0].preview == "排在很后面的开场白"
     assert _short_title(metas[0]) == _short_title(st.load("deep", CHARACTER))
+
+
+def _write_session_file(folder: Path, stem: str, payload: dict) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{stem}.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), "utf-8")
+
+
+def _file_payload(stem: str, messages: list[dict], *, updated_at: str, **extra) -> dict:
+    payload = {
+        "session_id": stem, "character_id": CHARACTER, "provider_id": "p1",
+        "system_prompt": "sys", "created_at": updated_at, "updated_at": updated_at,
+        "title": "", "pinned": False, "messages": messages,
+    }
+    payload.update(extra)
+    return payload
+
+
+def test_list_meta_does_not_touch_disk_for_pending_paths(store, monkeypatch):
+    """pending 已覆盖（保存/删除）的路径一个字节都不读磁盘。
+
+    读磁盘既会拿到旧内容（pending 才是最新真相），又会在 Windows 上留下
+    「读句柄持有期间后台 unlink/替换」的竞态（WinError 32，批量删会话间歇红）。
+    """
+    st, _ = store
+    _seed(st, count=2, messages=1)
+    kept = st.load("s001", CHARACTER)
+    kept.custom_title = "未落盘的保存"
+    st.save(kept)  # pending 保存，不 flush
+    assert st.delete(st.load("s000", CHARACTER))  # pending 删除，不 flush
+
+    read: list[str] = []
+    original = ss._read_meta
+
+    def tracking(path, character_id):
+        read.append(path.name)
+        return original(path, character_id)
+
+    monkeypatch.setattr(ss, "_read_meta", tracking)
+    metas = st.list_meta(CHARACTER)
+    assert read == []  # 两条路径都在 pending 里
+    assert [meta.session_id for meta in metas] == ["s001"]
+    assert metas[0].custom_title == "未落盘的保存"
+
+
+def test_list_meta_pending_wins_over_disk_read_that_races_completion(store, monkeypatch):
+    """「读完旧文件后 pending 才落盘完成」的窗口里，列表必须仍给 pending 的内容。
+
+    旧实现先读磁盘再取 pending 快照：磁盘读到旧字节、快照又被落盘完成清空，
+    两边都看不到新内容——列表给出旧标题而 ``load()`` 已是新标题。
+    """
+    st, _ = store
+    _seed(st, count=1, messages=1)
+    session = st.load("s000", CHARACTER)
+    session.custom_title = "未落盘的标题"
+    st.save(session)  # pending，不 flush
+
+    def racy(path, character_id):
+        stale = path.read_bytes()  # 先读磁盘（旧内容）
+        st.flush()  # 读完之后 pending 才落盘完成
+        return ss._meta_from_raw(stale, path.stem, character_id)
+
+    monkeypatch.setattr(ss, "_read_meta", racy)
+    metas = st.list_meta(CHARACTER)
+    assert metas[0].custom_title == "未落盘的标题"
+    assert st.load("s000", CHARACTER).custom_title == "未落盘的标题"
+
+
+def test_list_meta_falls_back_when_keys_follow_the_messages_array(store, tmp_path):
+    """合法 JSON 但非 ``to_dict`` 键序（title/pinned 排在消息数组之后）不许丢元信息。"""
+    st, tmp = store
+    folder = tmp / "sessions" / CHARACTER
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "tail-keys.json").write_text(json.dumps({
+        "session_id": "tail-keys", "character_id": CHARACTER, "provider_id": "p1",
+        "system_prompt": "sys", "created_at": "2026-10-01T07:00:00+00:00",
+        "updated_at": "2026-10-01T08:00:00+00:00",
+        "messages": [{"role": "user", "content": "排在键序异常文件里的开场白"}],
+        "title": "自定义题（排在消息后面）",
+        "pinned": True,
+    }, ensure_ascii=False, indent=2), "utf-8")
+
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["tail-keys"]
+    assert metas[0].custom_title == "自定义题（排在消息后面）"
+    assert metas[0].pinned is True
+    assert _short_title(metas[0]) == _short_title(st.load("tail-keys", CHARACTER))
+
+
+def test_list_meta_isolates_unclosed_and_appended_garbage_sessions(store, tmp_path):
+    """尾部缺闭合/追加非法字节的损坏文件：列表里不出现，并按旧规矩隔离。"""
+    st, tmp = store
+    _seed(st, count=1, messages=2)
+    folder = tmp / "sessions" / CHARACTER
+    good = (folder / "s000.json").read_text("utf-8")
+    (folder / "truncated.json").write_text(good[:-25], "utf-8")
+    (folder / "appended.json").write_text(good + "\n???", "utf-8")
+
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["s000"]
+    for stem in ("truncated", "appended"):
+        assert (folder / f"{stem}.json").exists() is False
+        assert list(folder.glob(f"{stem}.corrupt-*.json"))
+
+
+def test_list_meta_isolates_non_utf8_session_files(store, tmp_path):
+    """非法 UTF-8（UnicodeDecodeError）按损坏文件处理：不抛异常、不列出、隔离。"""
+    st, tmp = store
+    _seed(st, count=1, messages=1)
+    folder = tmp / "sessions" / CHARACTER
+    raw = (folder / "s000.json").read_bytes()
+    (folder / "bad-bytes.json").write_bytes(raw.replace("开场白".encode(), b"\xff\xfe"))
+
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["s000"]
+    assert (folder / "bad-bytes.json").exists() is False
+    assert list(folder.glob("bad-bytes.corrupt-*.json"))
+
+
+def test_list_meta_preview_matches_message_from_dict_tolerance(store, tmp_path):
+    """缺 role / content 非字符串的旧格式：预览容错与 ``ChatMessage.from_dict`` 一致。"""
+    st, tmp = store
+    folder = tmp / "sessions" / CHARACTER
+    _write_session_file(folder, "no-role", _file_payload(
+        "no-role", [{"content": "缺 role 的开场白"}],
+        updated_at="2026-10-02T08:00:00+00:00"))
+    _write_session_file(folder, "num-content", _file_payload(
+        "num-content", [{"role": "user", "content": 42}],
+        updated_at="2026-10-01T08:00:00+00:00"))
+
+    metas = {meta.session_id: meta for meta in st.list_meta(CHARACTER)}
+    assert metas["no-role"].preview == "缺 role 的开场白"
+    assert metas["num-content"].preview == "42"
+    for session_id in ("no-role", "num-content"):
+        assert _short_title(metas[session_id]) == _short_title(st.load(session_id, CHARACTER))
+
+
+def _seed_three_sessions_for_sidebar(store) -> None:
+    """置顶的旧会话 + 更新的未置顶会话 + 当前会话（三条，覆盖排序分叉）。"""
+    pinned_old = store.create(CHARACTER, "p1", "sys")
+    pinned_old.session_id = "pinned-old"
+    pinned_old.custom_title = "置顶的旧会话"
+    pinned_old.pinned = True
+    pinned_old.updated_at = "2026-10-01T08:00:00+00:00"
+    pinned_old.messages.append(ChatMessage("user", "置顶的旧会话正文"))
+    store.save(pinned_old)
+    recent = store.create(CHARACTER, "p1", "sys")
+    recent.session_id = "recent-new"
+    recent.updated_at = "2026-10-02T08:00:00+00:00"
+    recent.messages.append(ChatMessage("user", "更新的会话正文"))
+    store.save(recent)
+    current = store.create(CHARACTER, "p1", "sys")
+    current.session_id = "current-gone"
+    current.updated_at = "2026-10-03T08:00:00+00:00"
+    current.messages.append(ChatMessage("user", "当前会话正文"))
+    store.save(current)
+    assert store.flush() is True
+
+
+def test_sidebar_highlight_and_loaded_session_agree_after_current_session_vanishes(tmp_path):
+    """当前会话被外部删掉后，高亮那一行与实际加载的会话必须是同一条。
+
+    列表按「置顶优先」排序、``latest()`` 只看 updated_at：较旧的置顶会话让两者
+    分叉（高亮 pinned-old，实际加载 recent-new）。
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    app = QApplication.instance() or QApplication([])
+    config = Config(tmp_path)
+    store = ss.SessionStore(config.dir)
+    _seed_three_sessions_for_sidebar(store)
+
+    window = ChatWindow(config, CHARACTER)
+    window.select_session("current-gone")
+    assert window.session.session_id == "current-gone"
+
+    # 外部删除（另一个前端/文件被清掉）：本窗口没有任何 pending 记录
+    (store.root / CHARACTER / "current-gone.json").unlink()
+    window._refresh_sessions()
+
+    item = window.session_list.item(window.session_list.currentRow())
+    assert item is not None
+    assert item.data(Qt.ItemDataRole.UserRole) == window.session.session_id == "pinned-old"
+    assert [message.content for message in window.session.messages] == ["置顶的旧会话正文"]
+    window.close()
+    app.processEvents()
+
+
+def test_legacy_combo_highlight_and_loaded_session_agree_after_current_session_vanishes(tmp_path):
+    """legacy 下拉框同一条缝：高亮项与实际加载的会话同源。"""
+    from PySide6.QtWidgets import QApplication
+
+    from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
+    from pet.config import Config
+
+    app = QApplication.instance() or QApplication([])
+    config = Config(tmp_path)
+    store = ss.SessionStore(config.dir)
+    _seed_three_sessions_for_sidebar(store)
+
+    window = LegacyChatWindow(config, CHARACTER)
+    window.select_session("current-gone")
+    assert window.session.session_id == "current-gone"
+
+    (store.root / CHARACTER / "current-gone.json").unlink()
+    window._refresh_sessions()
+
+    highlighted = window.session_combo.itemData(window.session_combo.currentIndex())
+    assert highlighted == window.session.session_id == "recent-new"
+    assert [message.content for message in window.session.messages] == ["更新的会话正文"]
+    window.close()
+    app.processEvents()
+
+
+def test_delete_survives_a_transiently_open_handle(store):
+    """删除撞上瞬时占用（另一窗口在读/杀软扫描）时不许静默丢失。
+
+    Windows 上别的线程只要还持有该文件句柄，``unlink`` 就 PermissionError
+    （WinError 32/13）：旧实现这一次删除直接失败，下一次 ``load()`` 又把会话
+    复活，列表里删掉的对话又回来了。落盘侧必须带界重试到占用结束。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.messages.append(ChatMessage("user", "将被删除的会话"))
+    st.save(session)
+    assert st.flush() is True
+    path = st.root / CHARACTER / f"{session.session_id}.json"
+
+    handle = path.open("rb")  # Windows：无 FILE_SHARE_DELETE，unlink 会 PermissionError
+    release = threading.Timer(0.2, handle.close)  # 远短于落盘侧重试预算
+    release.start()
+    try:
+        assert st.delete(session) is True
+        assert st.flush(timeout=10) is True
+    finally:
+        release.cancel()
+        handle.close()
+    assert path.exists() is False
+    assert st.load(session.session_id, CHARACTER) is None

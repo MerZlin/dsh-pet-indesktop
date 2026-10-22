@@ -1252,6 +1252,13 @@ class ChatWindow(QDialog):
         session = self.store.latest(self.character_id)
         return session if session is not None else self._new_session()
 
+    def _session_at_row(self, row: int):
+        """按侧栏行取完整会话；那行没有会话（占位/读不出来）时退回最近一条。"""
+        item = self.session_list.item(row) if row >= 0 else None
+        session_id = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        session = self.store.load(str(session_id), self.character_id) if session_id else None
+        return session if session is not None else self._get_session()
+
     def _new_session(self):
         session = self.store.create(
             self.character_id,
@@ -1994,9 +2001,11 @@ class ChatWindow(QDialog):
                 selected = self.session_list.row(item)
         if selected < 0:
             selected = first_session_row
-            # 当前会话已不在列表里（删除/换角色）：改用最近一条**完整**对象——
-            # 列表项是轻量元信息，不能直接当会话用（没有消息体）。
-            self.session = self._get_session()
+            # 当前会话已不在列表里（删除/换角色）：加载**高亮那一行**的会话，让
+            # 高亮与实际加载同源。列表按「置顶优先」排序、latest() 只看 updated_at，
+            # 各挑一条就会分叉（高亮停在置顶的旧会话，实际加载更新的那条）。列表项
+            # 是轻量元信息（没有消息体），所以仍要重取完整对象。
+            self.session = self._session_at_row(selected)
         self.session_list.setCurrentRow(selected)
         self.session_list.blockSignals(False)
         self.title_label.setText(_short_title(self.session))

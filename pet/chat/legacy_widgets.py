@@ -436,6 +436,12 @@ class ChatWindow(QDialog):
         session = self.store.latest(self.character_id)
         return session if session is not None else self._new_session()
 
+    def _session_at_index(self, index: int):
+        """按下拉框项取完整会话；那项没有会话（占位/读不出来）时退回最近一条。"""
+        session_id = self.session_combo.itemData(index) if index >= 0 else None
+        session = self.store.load(str(session_id), self.character_id) if session_id else None
+        return session if session is not None else self._get_session()
+
     def _new_session(self):
         session = self.store.create(
             self.character_id,
@@ -923,8 +929,9 @@ class ChatWindow(QDialog):
                 selected = index
         if selected < 0:
             selected = 0
-            # 列表项是轻量元信息（没有消息体）：当前会话不在列表里时重取完整对象。
-            self.session = self._get_session()
+            # 列表项是轻量元信息（没有消息体）：当前会话不在列表里时，加载**选中
+            # 那一项**的完整对象——与下拉框显示同源，不再另按 updated_at 挑一条。
+            self.session = self._session_at_index(selected)
         self.session_combo.setCurrentIndex(selected)
         self.session_combo.blockSignals(False)
         self.session_combo.setToolTip(f"当前会话：{self.session.session_id[:8]}")
