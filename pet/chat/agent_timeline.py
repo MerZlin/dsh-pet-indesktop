@@ -332,7 +332,7 @@ class _Sessions:
                     digest += "…"
                 tasks.append(TimelineTask(
                     kind="file_digest",
-                    started=moment,
+                    started=moment.astimezone(),
                     title=content[:120],
                     label="文件识别",
                     note="模型转述",
@@ -361,7 +361,7 @@ def _legacy_tasks(records: list[dict]) -> list[TimelineTask]:
         name = tool if len(group) == 1 else f"{tool} × {len(group)}"
         tasks.append(TimelineTask(
             kind="legacy",
-            started=group[0]["_ts"],
+            started=group[0]["_ts"].astimezone(),
             title="较早记录，无回合归属",
             label="较早记录，无回合归属",
             tools=(_tool(group[0], name=name, count=len(group), duration_ms=total),),
@@ -459,7 +459,7 @@ def load_day(
         text = sessions.user_text(session_id, turn_id).strip()
         tasks.append(TimelineTask(
             kind="turn",
-            started=group[0]["_ts"],
+            started=group[0]["_ts"].astimezone(),
             title=text[:40] if text else "无标题任务（会话记录不可用）",
             label="任务",
             tools=tuple(_tool(record) for record in group),

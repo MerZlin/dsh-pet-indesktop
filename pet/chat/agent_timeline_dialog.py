@@ -12,10 +12,12 @@ Qt 呈现，不做网络、不做模型调用、不写任何文件。
 from __future__ import annotations
 
 import json
+import queue
+import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -33,6 +35,10 @@ from .agent_timeline import LOOKBACK_DAYS, TimelineTask, load_day
 _WEEKDAYS = "一二三四五六日"
 
 
+def _duration_text(value: float) -> str:
+    return "<0.1 ms" if float(value or 0.0) < 0.1 else f"{float(value):.1f} ms"
+
+
 class AgentTimelineDialog(QDialog):
     """按本地日查看工具调用 / 主动识屏 / 文件识别摘要（只读）。"""
 
@@ -47,6 +53,11 @@ class AgentTimelineDialog(QDialog):
         self._day = self._today
         self._result = None
         self.task_count = 0
+        self._load_seq = 0
+        self._load_queue: queue.Queue = queue.Queue()
+        self._load_timer = QTimer(self)
+        self._load_timer.setInterval(20)
+        self._load_timer.timeout.connect(self._poll_load)
 
         self.setObjectName("chat-agent-timeline-dialog")
         self.setWindowTitle("今天干了什么")
@@ -78,7 +89,11 @@ class AgentTimelineDialog(QDialog):
         header.addWidget(self.refresh_btn)
         root.addLayout(header)
 
-        self.instance_note = QLabel("只显示当前进程实例的记录；本机其它实例的记录未包含。", self)
+        self.instance_note = QLabel(
+            "只显示当前进程实例的记录；本机其它实例的记录未包含。"
+            "主动识屏记忆只保留最近 20 次。",
+            self,
+        )
         self.instance_note.setObjectName("timelineInstanceNote")
         self.instance_note.setWordWrap(True)
         self.instance_note.setStyleSheet("color: rgba(128,128,128,0.95); font-size: 11px;")
@@ -117,14 +132,87 @@ class AgentTimelineDialog(QDialog):
         self._day = target
         self._reload()
 
+    @property
+    def is_loading(self) -> bool:
+        return bool(self._load_timer.isActive())
+
     def _reload(self) -> None:
-        self._result = load_day(
-            self.config_dir, self.instance_id, self.character_id, self._day,
-            now=self._fixed_now,
+        """在后台线程读一次；GUI 只显示占位行，打开/切日都不阻塞。
+
+        实测 `load_day` 在 2000 行审计 + 50 会话样本上 p50 约 57 ms（本机），
+        超过 spec 的 50 ms 同步前提，因此按 spec §3.3 改为后台线程 + 占位行。
+        不轮询数据：后台线程只投递一次结果，GUI 用 20 ms 定时器取一次队列；
+        取到后立即停表，打开后不会持续轮询。
+        """
+        self._load_seq += 1
+        sequence = self._load_seq
+        self._load_timer.stop()
+        self._load_queue = queue.Queue()
+        self._show_loading()
+        self._update_header()
+        worker = threading.Thread(
+            target=self._load_worker,
+            args=(sequence, self._load_queue),
+            name="agent-timeline-load",
+            daemon=True,
         )
-        self._day = self._result.day
+        worker.start()
+        self._load_timer.start()
+
+    def _load_worker(self, sequence: int, target: queue.Queue) -> None:
+        try:
+            result = load_day(
+                self.config_dir, self.instance_id, self.character_id, self._day,
+                now=self._fixed_now,
+            )
+        except Exception as exc:  # noqa: BLE001 - 读取边界：失败必须回到可读占位
+            target.put((sequence, None, type(exc).__name__))
+        else:
+            target.put((sequence, result, ""))
+
+    def _poll_load(self) -> None:
+        try:
+            sequence, result, error = self._load_queue.get_nowait()
+        except queue.Empty:
+            return
+        if sequence != self._load_seq:
+            return
+        self._load_timer.stop()
+        if error:
+            self._show_error(error)
+        else:
+            self._render(result)
+
+    def _show_loading(self) -> None:
+        self._result = None
+        self.task_count = 0
         self._clear_host()
-        tasks = list(self._result.tasks)
+        loading = QLabel("正在读取…", self.host)
+        loading.setObjectName("timelineLoadingState")
+        loading.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        loading.setStyleSheet("color: rgba(128,128,128,0.95); padding: 24px;")
+        self.host_layout.addWidget(loading)
+        self.host_layout.addStretch(1)
+        self.stats_label.setText("正在读取…")
+
+    def _show_error(self, error: str) -> None:
+        self._result = None
+        self.task_count = 0
+        self._clear_host()
+        failed = QLabel(f"时间线读取失败（{error}），点「刷新」再试一次。", self.host)
+        failed.setObjectName("timelineErrorState")
+        failed.setWordWrap(True)
+        failed.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        failed.setStyleSheet("color: #c9362b; padding: 24px;")
+        self.host_layout.addWidget(failed)
+        self.host_layout.addStretch(1)
+        self.stats_label.setText("读取失败")
+
+    def _render(self, result) -> None:
+        self._result = result
+        self._day = result.day
+        self._clear_host()
+        tasks = list(result.tasks)
         self.task_count = len(tasks)
         if not tasks:
             empty = QLabel("今天还没有记录。\n用工具或看屏幕之后，这里会出现一条任务。", self.host)
@@ -160,9 +248,11 @@ class AgentTimelineDialog(QDialog):
         if self._result is None:
             self.stats_label.setText("")
             return
+        size = int(self._result.audit_bytes)
+        size_text = f"{size / 1024:.1f} KB" if size < 1024 * 1024 else f"{size / 1024 / 1024:.1f} MB"
         parts = [
             f"{self.task_count} 条记录",
-            f"审计 {self._result.audit_lines} 行 / {self._result.audit_bytes // 1024} KB",
+            f"审计 {self._result.audit_lines} 行 / {size_text}",
         ]
         if self._result.skipped_lines:
             parts.append(f"跳过坏行 {self._result.skipped_lines} 行")
@@ -193,7 +283,7 @@ class AgentTimelineDialog(QDialog):
         meta = [task.label] if task.label else []
         if task.tools:
             meta.append(f"{len(task.tools)} 次工具调用")
-            meta.append(f"合计 {task.total_ms:.0f} ms")
+            meta.append(f"合计 {_duration_text(task.total_ms)}")
         if meta:
             meta_label = QLabel(" · ".join(meta), card)
             meta_label.setStyleSheet("color: rgba(128,128,128,0.95); font-size: 11px;")
@@ -227,24 +317,35 @@ class AgentTimelineDialog(QDialog):
             detail_layout = QVBoxLayout(detail)
             detail_layout.setContentsMargins(8, 2, 0, 2)
             detail_layout.setSpacing(2)
-            for tool in task.tools:
-                state = "成功" if tool.ok else "失败"
-                line = f"{tool.name} · {state} · {tool.duration_ms:.0f} ms"
-                if tool.code:
-                    line += f" · {tool.code}"
-                tool_label = QLabel(line, detail)
-                tool_label.setWordWrap(True)
-                detail_layout.addWidget(tool_label)
-                if tool.detail:
-                    # 完整路径只在这个折叠详情里出现；卡片摘要只写 basename。
-                    path_label = QLabel(tool.detail, detail)
-                    path_label.setWordWrap(True)
-                    path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                    path_label.setStyleSheet("color: rgba(128,128,128,0.95); font-size: 11px;")
-                    detail_layout.addWidget(path_label)
+            populated = [False]
+
+            def _populate() -> None:
+                # 工具行延迟到第一次展开才建：一个回合可能有几十次调用，
+                # 打开时全量建 QLabel 会把 GUI 卡住（实测 200 行/任务 ≈370 ms）。
+                if populated[0]:
+                    return
+                populated[0] = True
+                for tool in task.tools:
+                    state = "成功" if tool.ok else "失败"
+                    line = f"{tool.name} · {state} · {_duration_text(tool.duration_ms)}"
+                    if tool.code:
+                        line += f" · {tool.code}"
+                    tool_label = QLabel(line, detail)
+                    tool_label.setWordWrap(True)
+                    detail_layout.addWidget(tool_label)
+                    if tool.detail:
+                        # 完整路径只在这个折叠详情里出现；卡片摘要只写 basename。
+                        path_label = QLabel(tool.detail, detail)
+                        path_label.setWordWrap(True)
+                        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                        path_label.setStyleSheet("color: rgba(128,128,128,0.95); font-size: 11px;")
+                        detail_layout.addWidget(path_label)
+
             detail.setVisible(False)
 
-            def _toggle(checked, box=detail, button=toggle):
+            def _toggle(checked, box=detail, button=toggle, populate=_populate):
+                if checked:
+                    populate()
                 box.setVisible(bool(checked))
                 button.setText("收起详情" if checked else "展开详情")
 

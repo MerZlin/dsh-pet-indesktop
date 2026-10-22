@@ -24,6 +24,17 @@ def _qapp():
     return QApplication.instance() or QApplication([])
 
 
+def _pump_until(predicate, budget=5.0):
+    qapp = _qapp()
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        qapp.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
 def _write_audit(config_dir, count=2000):
     path = config_dir / "chat-agent-audit.jsonl"
     rows = []
@@ -47,9 +58,12 @@ def test_dialog_renders_empty_state(tmp_path):
     _qapp()
     dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
     try:
+        assert _pump_until(
+            lambda: dialog.findChild(QLabel, "timelineEmptyState") is not None)
         empty = dialog.findChild(QLabel, "timelineEmptyState")
         assert empty is not None
         assert "还没有记录" in empty.text()
+        assert "最近 20 次" in dialog.instance_note.text()
         assert dialog.findChild(QPushButton, "timelineRefreshBtn") is not None
     finally:
         dialog.close()
@@ -63,7 +77,10 @@ def test_dialog_open_is_under_time_budget(tmp_path):
     dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
     elapsed = time.perf_counter() - start
     try:
-        assert elapsed < 2.0, f"时间线打开耗时 {elapsed * 1000:.1f} ms（宽松上界 2000 ms）"
+        # 打开只建占位行，绝不在 GUI 线程等磁盘；宽松上界 500 ms。
+        assert elapsed < 0.5, f"时间线打开阻塞 {elapsed * 1000:.1f} ms（宽松上界 500 ms）"
+        assert dialog.findChild(QLabel, "timelineLoadingState") is not None
+        assert _pump_until(lambda: dialog.task_count >= 1)
         assert dialog.task_count >= 1
     finally:
         dialog.close()
