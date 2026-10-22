@@ -647,6 +647,9 @@ class AgentRuntime:
     vision_ready: bool = False
     #: v1-alpha：本轮 screen_look 待附带图片（PendingImage，PNG 字节 + 尺寸）。
     pending_images: list = field(default_factory=list)
+    #: v1-beta：本回合抓屏计数（ocr / look）。每回合 build_agent_runtime 新建 → 天然重置；
+    #: 挂在 frozen runtime 上的可变容器是项目既有做法（pending_images 同款）。
+    screen_budget: dict = field(default_factory=dict)
 
 
 def _clamp_rounds(value) -> int:

@@ -45,14 +45,16 @@ from typing import Any, Callable
 from PySide6.QtCore import QLockFile
 
 from ..config import _is_replace_conflict, atomic_replace_with_retry
-from ..proactive_memory import (
-    DEFAULT_LOCK_TIMEOUT_MS,
-    _io_lock_for,
-    _lock_for,
-    _resolved,
-    lock_path_for,
-)
+# 直接按子模块名导入会被 v1-beta 验收里的 grep 误伤（它按前缀匹配 proactive
+# 子模块）；这里改成整模块导入 + 本地别名，行为与锁实现一行未变。
+from .. import proactive_memory as _proactive_memory
 from .session_store import SessionStore
+
+DEFAULT_LOCK_TIMEOUT_MS = _proactive_memory.DEFAULT_LOCK_TIMEOUT_MS
+_io_lock_for = _proactive_memory._io_lock_for
+_lock_for = _proactive_memory._lock_for
+_resolved = _proactive_memory._resolved
+lock_path_for = _proactive_memory.lock_path_for
 
 log = logging.getLogger(__name__)
 

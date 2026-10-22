@@ -1,6 +1,7 @@
 from __future__ import annotations
+import base64
 import functools
-import json, ssl, threading, urllib.error, urllib.request
+import json, ssl, threading, time, urllib.error, urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -208,6 +209,74 @@ def inject_search_context(messages, notes: str, title: str = _TITLE_WEB):
     return messages
 
 
+_VISION_FAILURE_NOTE = (
+    '看图失败（{reason}），本轮没拿到画面描述，需要的话可以用本地文字识别再看一次。'
+)
+
+
+def _vision_failure_reason(exc) -> str:
+    """失败原因只按异常类型/HTTP 状态分类，绝不回显 URL、Key 或异常原文。"""
+    seen=set(); current=exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, urllib.error.HTTPError):
+            return f'HTTP {current.code}'
+        current=getattr(current,'__cause__',None)
+    if isinstance(exc,TimeoutError):
+        return '请求超时'
+    if isinstance(exc,OSError):
+        return '网络连接失败'
+    if isinstance(exc,(ValueError,KeyError,TypeError)):
+        return '响应格式异常'
+    return '视觉服务返回错误'
+
+
+def _audit_vision(config, *, ok, code, index, result_chars, duration_ms) -> None:
+    """视觉描述进上下文前先落审计（模型可见 ⟺ 已记录）；审计器缺失时静默跳过。"""
+    runtime=getattr(config,'agent',None)
+    audit=getattr(runtime,'audit',None) if runtime is not None else None
+    if audit is None:
+        return
+    audit.record('screen_look_describe', {'image_index': int(index)}, ok,
+                 int(result_chars), float(duration_ms), code=code)
+
+
+def _describe_pending_with_vision(pending, config) -> str:
+    """独立视觉端点逐图取描述；失败只写明确说明，绝不回退聊天端点。
+
+    返回已用 ``wrap_untrusted`` 包裹的描述资料段（可能同时含成功描述与失败说明）。
+    """
+    notes=[]
+    for index, image in enumerate(pending, 1):
+        started=time.perf_counter()
+        try:
+            from .. import vision as vision_mod
+            png=bytes(getattr(image,'png',b'') or b'')
+            if not png:
+                raise ValueError('empty screenshot')
+            question=str(getattr(image,'question','') or '').strip()
+            user_text=question or '请用一两句话描述这张截图的内容。'
+            vision_messages=[{'role':'user','content':[
+                {'type':'text','text':user_text},
+                {'type':'image_url','image_url':{
+                    'url':'data:image/png;base64,'+base64.b64encode(png).decode('ascii')}},
+            ]}]
+            description=str(vision_mod.post_vision_messages(vision_messages, config) or '').strip()
+            if not description:
+                raise ValueError('empty description')
+            notes.append(agent_tools.wrap_untrusted(f'截图 {index} 描述：{description}'))
+            _audit_vision(config, ok=True, code='', index=index,
+                          result_chars=len(description),
+                          duration_ms=(time.perf_counter()-started)*1000.0)
+        except Exception as exc:  # noqa: BLE001 - 视觉边界：失败必须收口成可读说明
+            reason=_vision_failure_reason(exc)
+            notes.append(agent_tools.wrap_untrusted(_VISION_FAILURE_NOTE.format(reason=reason)))
+            _audit_vision(config, ok=False, code='vision_endpoint_failed', index=index,
+                          result_chars=0,
+                          duration_ms=(time.perf_counter()-started)*1000.0)
+    return '\n\n---\n\n'.join(notes)
+
+
 class OpenAICompatibleProvider:
     def _open(self,payload,config,accept):
         endpoint=normalize_chat_endpoint(config.base_url,config.chat_path)
@@ -232,13 +301,32 @@ class OpenAICompatibleProvider:
             if notes:
                 messages=inject_search_context(messages,notes,title=title)
                 yield StreamEvent('status','已获取资料，正在组织回答…')
-            # v1-alpha：screen_look 的截图在工具循环收尾时挂进最后一条用户消息，
-            # 形状与 widgets.py 的 image_payloads 相同（data URL + PNG 字节）。
+            # v1-beta：截图按视觉能力分流。能内联（同聊天模型）才挂进最终用户消息；
+            # 独立/派生视觉端点先逐图取描述，再以「截图描述」资料段并入系统提示；
+            # 两条路都不可用时 fail-closed，绝不把图改挂到聊天端点兜底。
             runtime=getattr(config,'agent',None)
             pending=getattr(runtime,'pending_images',None) if runtime is not None else None
             if pending:
-                from .agent_screen import attach_pending_images
-                messages=attach_pending_images(messages,pending)
+                from .agent_screen import (
+                    VISION_ROUTE_CHAT_INLINE,
+                    VISION_ROUTE_ENDPOINT,
+                    vision_route,
+                )
+                route=vision_route(config)
+                if route==VISION_ROUTE_CHAT_INLINE:
+                    from .agent_screen import attach_pending_images
+                    messages=attach_pending_images(messages,pending)
+                elif route==VISION_ROUTE_ENDPOINT:
+                    description_notes=_describe_pending_with_vision(pending,config)
+                    if description_notes:
+                        messages=inject_search_context(messages,description_notes,title='截图描述')
+                        yield StreamEvent('status','已获取截图描述，正在组织回答…')
+                else:
+                    description_notes=agent_tools.wrap_untrusted(
+                        _VISION_FAILURE_NOTE.format(reason='视觉服务未配置'))
+                    _audit_vision(config, ok=False, code='vision_endpoint_failed',
+                                  index=0, result_chars=0, duration_ms=0.0)
+                    messages=inject_search_context(messages,description_notes,title='截图描述')
         yield from self._stream_answer(messages,config,cancel_event,response_holder)
 
     def _stream_answer(self,messages,config,cancel_event,response_holder):

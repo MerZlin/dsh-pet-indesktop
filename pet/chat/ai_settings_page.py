@@ -369,7 +369,12 @@ class _AiSettingsPage(QWidget):
             ),
         ], self))
         vision_rows = [
-            SettingRow("vision_same", "视觉模型复用聊天模型", "开启后自动选择兼容的视觉模型，用于“看看屏幕”。", self.vision_same, parent=self),
+            SettingRow(
+                "vision_same", "视觉模型复用聊天模型",
+                "开启后自动选择兼容的视觉模型，用于“看看屏幕”。关掉复用后，对话里让它看屏幕时，"
+                "截图会先发到这个独立的视觉服务；聊天模型不会收到图片。",
+                self.vision_same, parent=self,
+            ),
             SettingRow("vision_model", "视觉模型", "关闭复用后使用的多模态模型标识；留空则自动推导。", self.vision_model, parent=self),
             SettingRow("vision_url", "视觉 API 地址", "留空复用聊天服务地址。", self.vision_url, parent=self),
             SettingRow("vision_key", "视觉 API Key", "留空复用聊天服务凭据。", self.vision_key, parent=self),

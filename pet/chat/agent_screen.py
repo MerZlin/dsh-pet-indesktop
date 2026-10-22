@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Personal Agent v1-alpha：屏幕感知工具（纯编排，不直接 import Qt）。
+"""Personal Agent v1-alpha / v1-beta：屏幕感知工具（纯编排，不直接 import Qt）。
 
-设计稿：`.scratch/personal-agent/SPEC-v1-alpha-screen.md`。
+设计稿：`.scratch/personal-agent/SPEC-v1-alpha-screen.md` 与
+`.scratch/personal-agent/SPEC-v1-beta.md`。
 
 两个工具：
 
 - ``screen_ocr``：抓屏 → 可选区域裁剪 → 本地 OCR → 文本回传（≤4000 字符）；
 - ``screen_look``：抓屏 → 内存中缩放（长边 ≤1568）→ PNG 字节记为「待附带图片」，
-  工具结果只回尺寸；最终回答请求由 ``providers.py`` 把这些图挂进用户消息。
+  工具结果只回尺寸。v1-beta 起由 ``providers.py`` 按视觉路由决定：能内联就挂进
+  最终用户消息，否则先走独立视觉端点取描述；两条路都不把图兜底挂到聊天请求。
 
 线程边界（spec 的 spike 结论）：
 
@@ -17,14 +19,20 @@
 - 缩放/编码/OCR 都在 worker 线程：``encode_png`` / ``ocr`` 由 UI 装配层注入的
   适配器实现，本模块只传 QImage（不透明对象）或字节。
 
-隐私：
+隐私与边界：
 
 - 图只在内存里流转，不落盘；
 - 审计只记区域与尺寸（``audit_args``），不记 OCR 正文、不记截图内容；
-- ``screen_look`` 的工具描述原文写明「截图会作为图片发给你配置的模型服务」。
+- **单方向**：agent 永远不可启停主动识屏、不可按窗口/进程/标题抓屏、不可指定
+  截图去向；触发权只来自本地守卫 + 用户配置。工具参数里出现 window/process/
+  endpoint/url/key 这类字段一律拒绝（fail-closed）。
+- **免打扰口径**：主动识屏答复受 ``quiet_blocked``/``defer_quiet`` 约束；agent
+  抓屏是用户本轮明确提问触发的，有意**不**走免打扰闸。
+- 每回合抓屏上限：``screen_ocr`` 最多 2 次、``screen_look`` 最多 1 次；计数挂在
+  ``runtime.screen_budget`` 上，每回合新建 runtime 天然重置，不进配置、不落盘。
 
 门控：``screen_look`` 只在 ``runtime.vision_ready`` 为真时注册（vision 模块激活
-且视觉配置可用，fail-closed）；``screen_ocr`` 只要求 GUI 抓屏通道存在。
+且视觉路由可用，fail-closed）；``screen_ocr`` 只要求 GUI 抓屏通道存在。
 """
 
 from __future__ import annotations
@@ -43,15 +51,21 @@ log = logging.getLogger(__name__)
 __all__ = [
     "CapturedFrame",
     "PendingImage",
+    "SCREEN_CAPTURE_MAX_PER_TURN",
     "SCREEN_LOOK_MAX_EDGE",
+    "SCREEN_LOOK_MAX_PER_TURN",
     "SCREEN_LOOK_QUESTION_MAX_CHARS",
     "SCREEN_OCR_MAX_CHARS",
     "ScreenCaptureError",
     "ScreenOcrUnavailable",
+    "VISION_ROUTE_CHAT_INLINE",
+    "VISION_ROUTE_ENDPOINT",
+    "VISION_ROUTE_NONE",
     "attach_pending_images",
     "clamp_region",
     "screen_tools",
     "vision_ready",
+    "vision_route",
 ]
 
 #: OCR 结果进上下文的字符上限（spec §工具语义）。
@@ -60,6 +74,26 @@ SCREEN_OCR_MAX_CHARS = 4000
 SCREEN_LOOK_MAX_EDGE = 1568
 #: question 只作为最终回答的补充说明，留一个够用又不至于撑爆上下文的长度。
 SCREEN_LOOK_QUESTION_MAX_CHARS = 2000
+
+#: v1-beta：每回合抓屏上限（硬编码，不加配置项，spec §0 第 11 条）。
+#: 计数挂在 ``AgentRuntime.screen_budget`` 上——每回合新建 runtime 天然重置。
+SCREEN_CAPTURE_MAX_PER_TURN = 2
+SCREEN_LOOK_MAX_PER_TURN = 1
+SCREEN_RATE_LIMITED_MESSAGE = "这一轮已经看过了，先按刚才看到的说"
+
+#: 视觉端点路由（V1B-4）：与 ``vision_ready`` 同源，不另建模型能力表。
+VISION_ROUTE_CHAT_INLINE = "chat_inline"
+VISION_ROUTE_ENDPOINT = "vision_endpoint"
+VISION_ROUTE_NONE = "none"
+
+#: 模型不能通过工具参数指定抓取对象/去向（V1B-2.4）。
+_UNSUPPORTED_SCREEN_ARGS = frozenset({
+    "window", "window_title", "process", "pid", "title", "hwnd",
+    "endpoint", "url", "base_url", "api_key", "key", "model",
+})
+_UNSUPPORTED_SCREEN_MESSAGE = (
+    "屏幕工具只支持整屏或屏幕矩形，不支持按窗口/进程/标题抓取"
+)
 
 _INVALID_REGION = "区域参数无效，已改为全屏"
 _OUTSIDE_REGION = "区域超出屏幕，已改为全屏"
@@ -151,6 +185,33 @@ def _audit_args(frame: CapturedFrame) -> dict:
     }
 
 
+def _unsupported_args(args: dict) -> ToolOutcome | None:
+    """拒绝按窗口/进程/标题抓取，也拒绝让模型指定截图去向（fail-closed）。"""
+    hits = sorted(str(key) for key in (args or {}) if str(key) in _UNSUPPORTED_SCREEN_ARGS)
+    if not hits:
+        return None
+    return ToolOutcome(
+        f"{_UNSUPPORTED_SCREEN_MESSAGE}（不支持参数：{'、'.join(hits)}）",
+        False,
+        code="screen_unsupported_argument",
+    )
+
+
+def _take_budget(budget, key: str, limit: int) -> bool:
+    """在 runtime 的可变计数字典里占用一次抓屏额度；超出返回 False。"""
+    if not isinstance(budget, dict):
+        return True
+    used = int(budget.get(key, 0) or 0)
+    if used >= int(limit):
+        return False
+    budget[key] = used + 1
+    return True
+
+
+def _rate_limited() -> ToolOutcome:
+    return ToolOutcome(SCREEN_RATE_LIMITED_MESSAGE, False, code="screen_rate_limited")
+
+
 def _capture(access, region):
     """经注入的 GUI marshal 回调抓一帧；任何异常都收口成 ScreenCaptureError。"""
     try:
@@ -171,7 +232,12 @@ def _capture(access, region):
     return frame
 
 
-def _screen_ocr(access, args: dict) -> ToolOutcome:
+def _screen_ocr(access, args: dict, *, budget=None) -> ToolOutcome:
+    rejected = _unsupported_args(args)
+    if rejected is not None:
+        return rejected
+    if not _take_budget(budget, "ocr", SCREEN_CAPTURE_MAX_PER_TURN):
+        return _rate_limited()
     region, note = clamp_region(args.get("region"))
     status = ("👀 正在识别屏幕…",)
     try:
@@ -202,7 +268,12 @@ def _screen_ocr(access, args: dict) -> ToolOutcome:
                        audit_args=_audit_args(frame))
 
 
-def _screen_look(access, pending, args: dict) -> ToolOutcome:
+def _screen_look(access, pending, args: dict, *, budget=None) -> ToolOutcome:
+    rejected = _unsupported_args(args)
+    if rejected is not None:
+        return rejected
+    if not _take_budget(budget, "look", SCREEN_LOOK_MAX_PER_TURN):
+        return _rate_limited()
     question = str(args.get("question") or "").strip()[:SCREEN_LOOK_QUESTION_MAX_CHARS]
     status = ("👀 正在看屏幕…",)
     try:
@@ -260,31 +331,74 @@ def screen_tools(runtime) -> list:
     access = getattr(runtime, "screen_access", None)
     if access is None:
         return []
+    budget = getattr(runtime, "screen_budget", None)
     tools = [
         ToolSpec(
             "screen_ocr",
             "识别用户当前屏幕上的文字（本地 OCR，不联网、不落盘）。可选 region 用屏幕局部逻辑像素 "
-            "[x1,y1,x2,y2] 指定区域；越界或非法会改为全屏并在结果里说明。",
+            "[x1,y1,x2,y2] 指定区域；越界或非法会改为全屏并在结果里说明。每回合最多抓屏 2 次。",
             _ocr_parameters(),
-            lambda args: _screen_ocr(access, args),
+            lambda args: _screen_ocr(access, args, budget=budget),
         ),
     ]
     if bool(getattr(runtime, "vision_ready", False)):
         tools.append(ToolSpec(
             "screen_look",
             "看用户当前的屏幕画面，用于回答「我现在在做什么/看看我的屏幕」这类请求。"
-            "截图会作为图片发给你配置的模型服务；只驻留内存、不落盘。可选 question 说明你想看什么。",
+            "截图会作为图片发给你配置的模型服务（按视觉路由）；只驻留内存、不落盘。"
+            "可选 question 说明你想看什么。每回合最多看 1 次。",
             _look_parameters(),
-            lambda args: _screen_look(access, getattr(runtime, "pending_images", None), args),
+            lambda args: _screen_look(
+                access, getattr(runtime, "pending_images", None), args, budget=budget),
         ))
     return tools
 
 
-def vision_ready(config) -> bool:
-    """视觉门控（fail-closed）：vision 模块激活 + 当前 provider 有可用视觉配置。
+def vision_route(provider) -> str:
+    """视觉路由判据（V1B-4.1）：与 ``vision_ready`` 同源，只依赖 ``resolve_vision_model``。
 
-    与 ``pet/vision.py`` 同口径复用 ``vision_same_as_chat`` / ``vision_model`` /
-    ``vision_base_url`` / ``vision_api_key`` 这组既有配置；没有新增 config 键。
+    - ``provider is None`` → ``none``；
+    - ``vision_same_as_chat`` 且推导模型 == 聊天模型 → ``chat_inline``；
+    - 其余（独立视觉端点，或同端点但推导出另一个视觉模型名）→ ``vision_endpoint``；
+    - ``vision_endpoint`` 但端点/Key 不可用 → ``none``（fail-closed）。
+
+    「Key 可用」与 ``pet/vision.py`` 完全同口径：独立端点只认
+    ``vision_api_key`` / ``vision_api_key_ref``，缺失即不可用，绝不回退聊天 Key。
+    """
+    if provider is None:
+        return VISION_ROUTE_NONE
+    try:
+        from ..vision import resolve_vision_model
+
+        model = str(resolve_vision_model(provider) or "").strip()
+    except Exception:  # noqa: BLE001 - 推导失败按不可用处理
+        return VISION_ROUTE_NONE
+    if not model:
+        return VISION_ROUTE_NONE
+
+    if bool(getattr(provider, "vision_same_as_chat", True)):
+        base_url = str(getattr(provider, "base_url", "") or "").strip()
+        if not base_url:
+            return VISION_ROUTE_NONE
+        chat_model = str(getattr(provider, "model", "") or "").strip()
+        return VISION_ROUTE_CHAT_INLINE if model == chat_model else VISION_ROUTE_ENDPOINT
+
+    base_url = str(
+        getattr(provider, "vision_base_url", "")
+        or getattr(provider, "base_url", "")
+        or ""
+    ).strip()
+    vision_key = str(getattr(provider, "vision_api_key", "") or "").strip()
+    vision_key_ref = str(getattr(provider, "vision_api_key_ref", "") or "").strip()
+    if not base_url or not (vision_key or vision_key_ref):
+        return VISION_ROUTE_NONE
+    return VISION_ROUTE_ENDPOINT
+
+
+def vision_ready(config) -> bool:
+    """视觉门控（fail-closed）：vision 模块激活 + 当前 provider 路由不是 ``none``。
+
+    与 ``vision_route`` 共用同一份判据：避免「门控说能用、路由说不能用」两份逻辑漂移。
     """
     try:
         from .. import feature_activation
@@ -298,18 +412,7 @@ def vision_ready(config) -> bool:
         provider = settings.active_config
     except Exception:  # noqa: BLE001 - 配置面不可用按未配置处理
         return False
-    if provider is None:
-        return False
-    if bool(getattr(provider, "vision_same_as_chat", True)):
-        return bool(str(getattr(provider, "model", "") or "").strip()
-                    and str(getattr(provider, "base_url", "") or "").strip())
-    model = str(getattr(provider, "vision_model", "") or "").strip()
-    base_url = str(getattr(provider, "vision_base_url", "") or getattr(provider, "base_url", "") or "").strip()
-    vision_key = str(getattr(provider, "vision_api_key", "") or "").strip()
-    vision_key_ref = str(getattr(provider, "vision_api_key_ref", "") or "").strip()
-    # 独立视觉端点与 pet/vision.py 同口径：只认视觉自己的 Key（含钥匙串引用），
-    # 缺失即视为未配置（fail-closed，绝不回退聊天 Key）。
-    return bool(model and base_url and (vision_key or vision_key_ref))
+    return vision_route(provider) != VISION_ROUTE_NONE
 
 
 def attach_pending_images(messages, images) -> list:
