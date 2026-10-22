@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import multiprocessing
 
+import pytest
+
 from pet import overlay_settings_command as cmd
 
 
@@ -36,7 +38,12 @@ def test_unconsumed_a_and_later_b_both_execute(tmp_path):
 def test_process_writer_b_during_consumer_read_is_not_deleted(tmp_path):
     ctx = multiprocessing.get_context("spawn")
     read, release, started, done = [ctx.Event() for _ in range(4)]
-    output = ctx.Queue()
+    try:
+        output = ctx.Queue()
+    except PermissionError:
+        # 受限 Windows 沙箱不允许创建命名管道（multiprocessing.Pipe →
+        # CreateNamedPipe/CreateFile WinError 5）；本用例在多进程可用的环境生效。
+        pytest.skip("当前沙箱不允许创建命名管道（WinError 5）")
     assert cmd.write_command(tmp_path, cmd.CMD_PROFILE_RESET, target=1)
     consumer = ctx.Process(target=_consumer, args=(str(tmp_path), read, release, output))
     writer = ctx.Process(target=_writer, args=(str(tmp_path), started, done))
