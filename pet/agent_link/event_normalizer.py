@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
-from .agent_event_protocol import AgentEvent, parse_agent_event
+from .event_protocol import AgentEvent, parse_agent_event
 
 @dataclass(frozen=True)
 class SemanticEvent:

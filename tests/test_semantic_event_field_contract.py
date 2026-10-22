@@ -14,7 +14,7 @@ model_access 记录未带 consecutiveRetryCount 时兜底计数恒为 0，语义
 """
 from __future__ import annotations
 
-from pet.agent_event_normalizer import normalize_event
+from pet.agent_link.event_normalizer import normalize_event
 from pet.model_access_tracker import ModelAccessTracker
 
 

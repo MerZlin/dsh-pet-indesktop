@@ -3548,7 +3548,7 @@ class TestModelAccessStreakCleanup:
 
     @staticmethod
     def _retry():
-        from pet.agent_event_normalizer import normalize_event
+        from pet.agent_link.event_normalizer import normalize_event
         return normalize_event({"event": "llm/retry", "agent": "dsh", "sessionId": "s-1",
                                 "errorCode": "RATE_LIMIT", "errorMessage": "429 too many requests"})
 

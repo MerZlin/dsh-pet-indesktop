@@ -43,8 +43,8 @@ from PySide6.QtWidgets import QMessageBox
 from . import cost as agent_cost_mod
 from .. import harness_launcher
 from ..click_sound import play_sound, resolve_builtin_sound
-from ..agent_event_protocol import parse_agent_event
-from ..agent_event_normalizer import normalize_event
+from .event_protocol import parse_agent_event
+from .event_normalizer import normalize_event
 from .dsh_state import (
     SCOPE_REGISTRY_MAX,
     DshState,
@@ -3424,7 +3424,7 @@ class AgentLinkManager(QObject):
 
     def _on_normalized_event(self, event) -> None:
         """Consume semantic events for streak tracking and interaction cleanup."""
-        from ..agent_event_normalizer import InteractionResolvedEvent, RetryEvent
+        from .event_normalizer import InteractionResolvedEvent, RetryEvent
         if isinstance(event, RetryEvent):
             streak = self._model_access_tracker.consume(event)
             if streak:
