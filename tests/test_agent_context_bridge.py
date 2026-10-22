@@ -118,20 +118,23 @@ def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
 
     cfg = Config(base=tmp_path)
     cfg.save()
-    store = SessionStore(tmp_path, "")
+    config_dir = cfg.dir
+    store = SessionStore(config_dir, "")
     char = "shenshen"
     interpret = store.create(char, "openai-main", "sys")
     interpret.custom_title = f"{FILE_INTERPRET_TITLE_PREFIX}a.txt"
+    store.save(interpret)
     store.append_message(interpret, ChatMessage("user", "解读请求"))
     store.append_message(interpret, ChatMessage("assistant", "解读结果"))
     main = store.create(char, "test", "sys")
     main.custom_title = "之前的闲聊"
+    store.save(main)
     store.append_message(main, ChatMessage("user", "之前的话"))
     store.append_message(main, ChatMessage("assistant", "之前的回复"))
 
     marker = "[文件识别] 文件：a.txt（共 1 个）"
     ok = append_to_main_session(
-        tmp_path, "", char, marker, "这是摘要",
+        config_dir, "", char, marker, "这是摘要",
         skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
     )
     assert ok is True
@@ -149,14 +152,16 @@ def test_digest_sync_falls_back_to_new_session_when_only_interpret_exists(tmp_pa
 
     cfg = Config(base=tmp_path)
     cfg.save()
-    store = SessionStore(tmp_path, "")
+    config_dir = cfg.dir
+    store = SessionStore(config_dir, "")
     char = "shenshen"
     interpret = store.create(char, "test", "sys")
     interpret.custom_title = f"{FILE_INTERPRET_TITLE_PREFIX}a.txt"
+    store.save(interpret)
     store.append_message(interpret, ChatMessage("user", "解读请求"))
 
     ok = append_to_main_session(
-        tmp_path, "", char, "[文件识别] 文件：a.txt（共 1 个）", "摘要",
+        config_dir, "", char, "[文件识别] 文件：a.txt（共 1 个）", "摘要",
         skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
     )
     assert ok is True

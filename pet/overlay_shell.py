@@ -2627,6 +2627,8 @@ class OverlayShell(QObject):
             return None
         return getattr(self._instance, "sync_look_to_chat", None)
 
+    on_file_digest = property(lambda self: getattr(self._instance, "sync_file_digest_to_chat", None))
+
     @property
     def hidden_bubble_redirect(self):
         """桌宠隐藏时的气泡改道面（灵动岛反馈气泡；``window_alerts`` 读它）。

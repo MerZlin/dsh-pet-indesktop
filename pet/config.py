@@ -430,6 +430,8 @@ def _default_file_interpret_data() -> dict:
         "enabled": True,
         # 进度汇报间隔（秒），产品区间 [5,120]；PR3 增加 progress_mode（heartbeat/chunked）
         "progress_interval_seconds": 15.0,
+        # v1-beta：解读完成后把文件名 + 摘要回写主对话会话（默认开；关掉只在解读会话里看）
+        "sync_digest_to_chat": True,
     }
 
 
@@ -2184,6 +2186,9 @@ class Config:
             fi["enabled"] = _bool_or_default(fi.get("enabled", True), True)
             fi["progress_interval_seconds"] = _float_or_default(
                 fi.get("progress_interval_seconds"), 15.0, 5.0, 120.0
+            )
+            fi["sync_digest_to_chat"] = _bool_or_default(
+                fi.get("sync_digest_to_chat", True), True
             )
         self.data.update(_clean_collision_data(self.data))
 

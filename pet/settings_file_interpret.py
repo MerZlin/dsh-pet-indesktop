@@ -46,6 +46,11 @@ def create_file_interpret_controls(dialog) -> None:
     dialog.file_interpret_enabled_check = ToggleSwitch(dialog)
     dialog.file_interpret_enabled_check.setChecked(bool(cfg.get("enabled", defaults["enabled"])))
 
+    dialog.file_interpret_sync_digest_check = ToggleSwitch(dialog)
+    dialog.file_interpret_sync_digest_check.setChecked(
+        bool(cfg.get("sync_digest_to_chat", defaults["sync_digest_to_chat"]))
+    )
+
     dialog.file_interpret_interval_spin = BrowserDoubleSpinBox(dialog)
     dialog.file_interpret_interval_spin.setRange(*_PROGRESS_INTERVAL_RANGE)
     dialog.file_interpret_interval_spin.setDecimals(0)
@@ -67,6 +72,13 @@ def build_file_interpret_rows(dialog) -> list[SettingRow]:
             "拖文件后询问解读",
             "桌宠吃掉文件后弹气泡询问是否交给 AI 解读；关闭则只播吃动画，不询问。",
             dialog.file_interpret_enabled_check,
+        ),
+        SettingRow(
+            "file_interpret_sync_digest",
+            "解读结果带进对话",
+            "解读完成后，把文件名和一小段摘要记进当前对话，之后聊天时它还认得这个文件；"
+            "关掉就只有解读会话里能看。摘要会随之后的对话发给模型。默认开启。",
+            dialog.file_interpret_sync_digest_check,
         ),
         SettingRow(
             "file_interpret_progress_interval",
@@ -108,6 +120,7 @@ def save_file_interpret_settings(dialog) -> None:
     data = dialog.config.get("file_interpret") or {}
     data = dict(data) if isinstance(data, dict) else {}
     data["enabled"] = bool(dialog.file_interpret_enabled_check.isChecked())
+    data["sync_digest_to_chat"] = bool(dialog.file_interpret_sync_digest_check.isChecked())
     data["progress_interval_seconds"] = float(dialog.file_interpret_interval_spin.value())
     dialog.config.set("file_interpret", data)
     dialog.config.save()

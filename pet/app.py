@@ -606,6 +606,8 @@ class PetInstance:
         win.on_show_weather = self._slot_wrap(self.shell.show_weather)
         win.on_check_update = self._slot_wrap(self.shell.check_update)
         win.on_look_synced = self._slot_wrap(self.sync_look_to_chat) if self.enable_chat else None
+        # v1-beta：文件识别摘要回写主会话（与主动识屏回写并列的独立回调）。
+        win.on_file_digest = self._slot_wrap(self.sync_file_digest_to_chat) if self.enable_chat else None
         win.on_look_screen = win.look_at_screen if self.enable_chat and hasattr(win, "look_at_screen") else None
         # 截图（快速识屏 P0）：状态与短结果上灵动岛——岛归 AppShell 所有，窗口侧
         # 没有别的路径，这里显式注入取岛回调（岛会被重建，所以传可调用者而非实例）。
@@ -1223,6 +1225,29 @@ class PetInstance:
                 store.save(session)
         except Exception:
             logging.exception("同步识屏问答到会话记录失败")
+
+    def sync_file_digest_to_chat(self, marker: str, digest: str) -> None:
+        """把文件识别的「文件名 + 摘要」写进主对话会话（v1-beta V1B-1）。
+
+        聊天窗开着 → 走窗口内同步（含界面即时刷新）；否则写当前身份的主会话
+        （只选非文件解读会话，没有就新建）。失败只落日志，绝不影响解读结果冒泡。
+        """
+        if not self.enable_chat or not str(digest or "").strip():
+            return
+        try:
+            if self.chat_window is not None and hasattr(self.chat_window, "append_look_sync"):
+                self.chat_window.append_look_sync(str(marker), str(digest))
+                return
+            from .chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, append_to_main_session
+
+            character_id = str(self._identity_config().get(
+                "character", catalog.DEFAULT_CHARACTER))
+            append_to_main_session(
+                self.config.dir, getattr(self.config, "instance_id", ""), character_id,
+                str(marker), str(digest), skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
+            )
+        except Exception:
+            logging.exception("同步文件识别摘要到会话记录失败")
 
     def _set_autostart(self, enabled: bool, win=None) -> bool:
         ok = autostart_mod.set_enabled(bool(enabled))
