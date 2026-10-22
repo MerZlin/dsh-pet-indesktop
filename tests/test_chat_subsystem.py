@@ -191,18 +191,47 @@ def test_chat_window_has_playful_shell_and_session_controls(tmp_path: Path):
     app.processEvents()
 
 
-def test_message_bubble_exposes_avatar_body_and_state():
+def test_message_bubble_exposes_body_and_state():
+    from PySide6.QtWidgets import QApplication
+
     from pet.chat.widgets import MessageBubble
 
+    app = QApplication.instance() or QApplication([])
     bubble = MessageBubble("assistant", "hello", character_id="shenshen")
     assert bubble.objectName() == "message-bubble"
     assert bubble.content == "hello"
-    assert bubble.avatar.text() == "S"
     assert bubble.state == "normal"
     bubble.set_state("streaming")
     assert bubble.property("state") == "streaming"
     bubble.set_content("updated")
     assert bubble.content == "updated"
+
+
+def test_message_bubble_leaves_no_parentless_widget_behind():
+    """4.4.1：现代气泡不得留无父控件。
+
+    早期实现构造时建了 avatar / meta 两个 QLabel，既不入布局也没有父控件——
+    每个气泡留两个隐藏顶层 QLabel，关窗后仍存活到下次开窗。这里同时钉住
+    「属性不复存在」与「构造后顶层窗集合不变」两条不变量。
+    """
+    from PySide6.QtWidgets import QApplication, QWidget
+
+    from pet.chat.widgets import MessageBubble
+
+    app = QApplication.instance() or QApplication([])
+    before = set(QApplication.topLevelWidgets())
+    bubbles = [MessageBubble(role, "hi", "shenshen") for role in ("user", "assistant")]
+    leaked = set(QApplication.topLevelWidgets()) - before - set(bubbles)
+    assert leaked == set()
+    for bubble in bubbles:
+        assert not hasattr(bubble, "avatar")
+        assert not hasattr(bubble, "meta")
+        children = bubble.findChildren(QWidget)
+        assert children
+        assert all(child.parent() is not None for child in children), [
+            child.objectName() for child in children if child.parent() is None
+        ]
+    app.processEvents()
 
 
 def test_session_sidebar_uses_readable_deepseek_style_list(tmp_path: Path):
@@ -774,8 +803,10 @@ def test_modern_message_rows_hide_identity_and_offer_inline_tools():
     app = QApplication.instance() or QApplication([])
     user = MessageBubble("user", "hello", "shenshen")
     assistant = MessageBubble("assistant", "hi", "shenshen")
-    assert user.avatar.isHidden() and user.meta.isHidden()
-    assert assistant.avatar.isHidden() and assistant.meta.isHidden()
+    # 身份行（头像 + 署名）只存在于 classic 气泡；现代气泡不建这些控件。
+    for bubble in (user, assistant):
+        assert bubble.findChild(object, "bubble-avatar") is None
+        assert bubble.findChild(object, "bubble-meta") is None
     assert user.findChild(object, "message-copy-button") is not None
     assert user.findChild(object, "message-edit-button") is None
     assert assistant.findChild(object, "message-retry-button") is None

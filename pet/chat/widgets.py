@@ -400,19 +400,13 @@ class MessageBubble(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
-        self.avatar = QLabel("你" if role == "user" else _initial(character_id))
-        self.avatar.setObjectName("bubble-avatar")
-        self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.avatar.setFixedSize(34, 34)
-        self.avatar.setProperty("role", role)
-        self.avatar.hide()
-
+        # 现代气泡不显示头像/署名（身份行是 classic 气泡的设计，见 legacy_widgets）：
+        # 这里只排正文面板。早期实现建了 bubble-avatar / bubble-meta 两个 QLabel
+        # 却从不入布局、也没有父控件——每个气泡留两个隐藏顶层窗，关窗后仍存活到
+        # 下次开窗，纯泄漏，已删除（4.4.1）。
         panel = QVBoxLayout()
         panel.setContentsMargins(0, 0, 0, 0)
         panel.setSpacing(5)
-        self.meta = QLabel("你" if role == "user" else "桌宠")
-        self.meta.setObjectName("bubble-meta")
-        self.meta.hide()
 
         self.surface = QFrame(self)
         self.surface.setObjectName("message-surface")
@@ -1634,8 +1628,6 @@ class ChatWindow(QDialog):
         except OSError:
             pass
         self._apply_header_avatar_style()
-        for bubble in self._bubbles:
-            self._apply_avatar_style(bubble.avatar, self.accent_color if bubble.role == "assistant" else "#2b75d6")
         self.update()
 
     def _set_background_surface_transparency(self, enabled: bool) -> None:
@@ -1694,9 +1686,6 @@ class ChatWindow(QDialog):
         if self._bg_theme is not None:
             painter.fillPath(clip, QColor(*chat_themes.scrim_rgba(self._bg_theme)))
         painter.end()
-
-    def _apply_avatar_style(self, label: QLabel, color: str) -> None:
-        label.setStyleSheet(f"background-color: {color}; color: #ffffff; border-radius: {label.width() // 2}px;")
 
     def _apply_header_avatar_style(self) -> None:
         self.avatar_label.setStyleSheet("background: transparent; border: none; padding: 0;")
