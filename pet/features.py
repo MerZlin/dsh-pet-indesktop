@@ -801,3 +801,31 @@ def resolve_dependencies(enabled: Iterable[str]) -> ResolvedFeatures:
 
     active = frozenset(feature_id for feature_id in requested if feature_id not in blocked)
     return ResolvedFeatures(active=active, blocked=blocked)
+
+
+def hard_dependency_closure(feature_id: str) -> tuple[str, ...]:
+    """该模块的硬依赖**传递闭包**（不含自身），广度优先、去重保序。
+
+    功能页「一并开启」勾的就是这一组：只补直接依赖会在链式依赖上留下一层
+    「刚勾的依赖自己也缺东西」的提示，用户得再点一次才知道；一次补齐才是
+    「点击即懂」。可选增强不在内（缺了只是少一块能力，见 `optional_deps`）。
+
+    未知 id 返回空元组（未知是常态：降级/再升级会让它回来，不该在这里报错）。
+    """
+    if feature_id not in FEATURES:
+        return ()
+    closure: list[str] = []
+    seen: set[str] = {feature_id}
+    queue = list(FEATURES[feature_id].requires)
+    while queue:
+        dep = queue.pop(0)
+        if dep in seen:
+            continue
+        seen.add(dep)
+        closure.append(dep)
+        # 清单自洽由 tests/test_features.py 的「依赖边指向真实模块」钉住；
+        # 这里仍按 .get 取值，避免手改清单期间把设置页一起打崩。
+        spec = FEATURES.get(dep)
+        if spec is not None:
+            queue.extend(spec.requires)
+    return tuple(closure)

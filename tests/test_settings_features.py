@@ -237,6 +237,61 @@ def test_dependency_hint_does_not_block_saving(dialog):
     assert saved["enabled"] == ["file_interpret"], "依赖提示不许变成保存拦截"
 
 
+# --------------------------------------------------- 被阻断的行：说清缺什么 + 一并开启
+def test_blocked_card_states_what_must_be_enabled(dialog):
+    """被阻断的模块自己的卡上写明「需要同时开启：××」，不是只在依赖者卡下留一行。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["file_interpret"].toggle.setChecked(True)
+    app.processEvents()
+    card = page._cards["file_interpret"]
+    assert card.blocked_hint.text() == "需要同时开启：「AI 对话」"
+    assert card.blocked_hint.isHidden() is False
+    assert card.enable_deps_button.isHidden() is False
+    # 依赖满足的模块不显示这行；按钮也收起
+    page._cards["chat"].toggle.setChecked(True)
+    app.processEvents()
+    assert card.blocked_hint.text() == ""
+    assert card.blocked_hint.isHidden() is True
+    assert card.enable_deps_button.isHidden() is True
+
+
+def test_enable_deps_button_checks_every_missing_dependency(dialog):
+    """点「一并开启」= 直接把缺失的硬依赖勾上（pending 集里两项都在），保存不拦。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["file_interpret"].toggle.setChecked(True)
+    page._cards["vision"].toggle.setChecked(True)
+    app.processEvents()
+    assert page._cards["chat"].toggle.isChecked() is False
+    page._cards["file_interpret"].enable_deps_button.click()
+    app.processEvents()
+    assert page._cards["chat"].toggle.isChecked() is True
+    assert set(page.pending()) == {"file_interpret", "vision", "chat"}
+    # 两个依赖者都解除阻断，chat 卡下的「××需要它才能用」也跟着空
+    for fid in ("file_interpret", "vision"):
+        assert page._cards[fid].blocked_hint.text() == "", fid
+    assert page._cards["chat"].dep_hint.text() == ""
+
+
+def test_unblocked_cards_never_show_the_dependency_row(dialog):
+    page = _page(dialog)
+    for fid, card in page._cards.items():
+        assert card.blocked_hint.text() == "", fid
+        assert card.enable_deps_button.isHidden() is True, fid
+
+
+def test_blocked_hint_language_has_no_jargon(dialog):
+    """用户向文案：说的是模块名（用户词汇），不出现 id / 依赖/硬依赖这类实现词。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["vision"].toggle.setChecked(True)
+    app.processEvents()
+    text = page._cards["vision"].blocked_hint.text()
+    assert "chat" not in text and "依赖" not in text
+    assert "「AI 对话」" in text
+
+
 # ------------------------------------------------------------------ 取消不保存
 def test_discard_on_close_without_save_keeps_disk(dialog):
     page = _page(dialog)
