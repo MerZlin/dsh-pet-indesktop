@@ -622,6 +622,6 @@ def test_build_agent_runtime_passes_turn_and_session(tmp_path):
     assert runtime is not None
     registry = at.ToolRegistry((), audit=runtime.audit)
     registry.run("missing", {})
-    line = json.loads((tmp_path / "chat-agent-audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    line = json.loads((Path(cfg.dir) / "chat-agent-audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert line["turn"] == "turn-1"
     assert line["session"] == "session-1"

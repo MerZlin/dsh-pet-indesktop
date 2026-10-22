@@ -37,8 +37,8 @@ def _write_audit(config_dir, count=2000):
             "code": "",
             "result_chars": 10,
             "duration_ms": 1.5,
-            "turn": f"turn-{index // 3}",
-            "session": f"session-{index // 3}",
+            "turn": f"turn-{index // 200}",
+            "session": f"session-{index // 200}",
         }, ensure_ascii=False))
     path.write_text("\n".join(rows) + "\n", encoding="utf-8")
 

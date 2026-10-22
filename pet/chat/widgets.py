@@ -2526,8 +2526,12 @@ class ChatWindow(QDialog):
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
         # 工具循环运行环境（chat_agent_* 全局键）：总开关关 → None，provider 侧零成本
+        # v1-beta：本回合审计归属用用户消息的 message_id（request_id 在下面才生成，
+        # 不能挪——见 :2535 的时序不变量注释）。
+        turn_id = self.session.messages[-1].message_id if self.session.messages else ""
         config.agent = build_agent_runtime(
-            self.config, self.character_id, screen_access=self._screen_access)
+            self.config, self.character_id, screen_access=self._screen_access,
+            turn=turn_id, session=self.session.session_id)
         messages = self.prompt_builder.build_messages(self.settings, self.character_id, self.session.messages[:-1], text, memory_text=self._memory_injection())
         if image_payloads:
             messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]

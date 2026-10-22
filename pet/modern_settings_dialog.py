@@ -2040,6 +2040,7 @@ class ModernSettingsDialog(QDialog):
                             "chat_agent_fs_roots",
                             "chat_agent_write_enabled",
                             "chat_agent_write_root",
+                            "chat_agent_timeline",
                         ),
                     ),
                     # 余额是灵动岛模块的子能力：岛未激活时不挂出（行已 claim 防

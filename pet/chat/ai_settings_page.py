@@ -134,6 +134,11 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_manage_btn = QPushButton("查看与管理…", self)
         self.chat_memory_manage_btn.setProperty("variant", "ghost")
         self.chat_memory_manage_btn.clicked.connect(self._open_memory_manager)
+        # 审计时间线（v1-beta）：与「记忆管理」同构的一行入口 + 只读对话框。
+        self.chat_agent_timeline_btn = QPushButton("查看…", self)
+        self.chat_agent_timeline_btn.setObjectName("chatAgentTimelineBtn")
+        self.chat_agent_timeline_btn.setProperty("variant", "ghost")
+        self.chat_agent_timeline_btn.clicked.connect(self._open_agent_timeline)
         # 工具（Agent，全局，默认开）：对话里可调用的工具——联网搜索与读网页、
         # 读白名单目录文件、写记忆。隐私敏感（白名单目录内容可随对话发往远端
         # provider），文案如实写明。
@@ -355,6 +360,12 @@ class _AiSettingsPage(QWidget):
                 "唯一允许写入的目录。默认桌面/肥鱼工作区，不存在会在首次写入时创建；"
                 "改到系统目录会被拒绝并回落到默认目录。只读白名单不隐含写权限。",
                 self.chat_agent_write_root,
+            ),
+            SettingRow(
+                "chat_agent_timeline", "今天干了什么",
+                "按天查看它调用过哪些工具、主动识屏看过什么、文件解读摘要。只在本机只读展示，"
+                "不会发给模型；最多回看 7 天。任务标题取自你的提问原文，只在本机显示。",
+                self.chat_agent_timeline_btn,
             ),
         ], self))
         vision_rows = [
@@ -865,6 +876,23 @@ class _AiSettingsPage(QWidget):
 
     def _open_memory_manager(self):
         dialog = ChatMemoryDialog(self._chat_memory(), self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
+
+    def _open_agent_timeline(self):
+        """「今天干了什么」：只读聚合对话框；打开时同步读一次，之后只手动刷新。"""
+        from .agent_timeline_dialog import AgentTimelineDialog
+
+        character = str(self.config.get("character") or "")
+        if not character:
+            from ..catalog import DEFAULT_CHARACTER
+
+            character = DEFAULT_CHARACTER
+        dialog = AgentTimelineDialog(
+            self.config.dir, getattr(self.config, "instance_id", ""), character,
+            parent=self,
+        )
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
         return dialog

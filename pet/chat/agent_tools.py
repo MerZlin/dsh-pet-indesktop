@@ -183,16 +183,23 @@ class AgentAuditLog:
     必须在日志里留痕，不静默。
     """
 
-    def __init__(self, path, *, max_bytes: int = AUDIT_MAX_BYTES, character: str = ''):
+    def __init__(self, path, *, max_bytes: int = AUDIT_MAX_BYTES, character: str = '',
+                 turn: str = '', session: str = ''):
         self.path = Path(path)
         self.max_bytes = max(1, int(max_bytes))
         # 角色标识（设计审后续项）：多角色共存时审计能分清是谁的对话触发的调用
         self.character = str(character or '')
+        # v1-beta：回合/会话标识。同一 turn 的 N 次工具调用在时间线里折叠成一条任务；
+        # 老行没有这两个字段，读侧按空串处理（不补写历史）。
+        self.turn = str(turn or '')
+        self.session = str(session or '')
 
     def record(self, tool, args_summary, ok, result_chars, duration_ms, code='') -> None:
         line = json.dumps({
             'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
             'character': self.character,
+            'turn': self.turn,
+            'session': self.session,
             'tool': str(tool),
             'args': args_summary if isinstance(args_summary, dict) else {},
             'ok': bool(ok),
@@ -732,11 +739,15 @@ def build_registry(config) -> ToolRegistry | None:
     return ToolRegistry(tools, audit=audit)
 
 
-def build_agent_runtime(config, character_id, *, screen_access=None) -> AgentRuntime | None:
+def build_agent_runtime(config, character_id, *, screen_access=None,
+                        turn: str = '', session: str = '') -> AgentRuntime | None:
     """按 `chat_agent_*` 配置键装配运行环境；总开关关 → None（对话路径零成本）。
 
     ``screen_access`` 由 UI 装配层注入（GUI marshal 抓屏适配器）；不注入时屏幕
     感知工具一个都不挂，既有对话路径与 v0.5 逐调用一致。
+
+    ``turn`` / ``session`` 是本回合的审计归属（v1-beta）：UI 层传用户消息的
+    ``message_id`` 与当前会话 id，时间线据此把一次提问的多次工具调用折叠成任务。
     """
     if not bool(config.get('chat_agent_tools', True)):
         return None
@@ -776,7 +787,10 @@ def build_agent_runtime(config, character_id, *, screen_access=None) -> AgentRun
         fs_roots=roots,
         memory_path=memory,
         character_id=character,
-        audit=AgentAuditLog(Path(config.dir) / AUDIT_FILE_NAME, character=character),
+        audit=AgentAuditLog(
+            Path(config.dir) / AUDIT_FILE_NAME,
+            character=character, turn=turn, session=session,
+        ),
         write_root=write_root,
         screen_access=screen_access,
         vision_ready=vision_ready,

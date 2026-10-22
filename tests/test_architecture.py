@@ -308,7 +308,10 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-21 上调到 2687：AI 域「工具（Agent）」组 claim 增加写工具 2 键
 # （chat_agent_write_enabled / chat_agent_write_root），单行拆成 10 行，净 +9。
 # 只随实测校准，不为达标压行（拆分仍是待办）。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2687  # 2026-10-21：写工具 claim 两键展开 +9（feat/agent-write）
+# 2026-10-22 上调到 2688：v1-beta 审计时间线入口 claim 增加 1 键
+# （chat_agent_timeline，行本体与对话框都在 chat/ai_settings_page.py 与
+# chat/agent_timeline_dialog.py），本文件净 +1。只随实测校准。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2688  # 2026-10-22：时间线入口 claim +1（feat/agent-v1-beta）
 
 
 def _read(name: str) -> str:
