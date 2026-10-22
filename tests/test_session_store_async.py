@@ -478,3 +478,97 @@ def test_permanent_close_started_during_reset_keeps_barrier(store, monkeypatch):
     assert st.save(session) is True
     assert st.flush() is True
     assert (tmp / "sessions" / "shenshen" / "s1.json").is_file()
+
+
+def test_flush_waits_for_absorbed_item(tmp_path, monkeypatch):
+    """吸收（``_detach``）把路径搬进新 work item 时，旧 item 的完成责任必须转给
+    接管者——不能让**等待中的 flush 提前成功**（2026-10-22 复核缺陷）。
+
+    确定性交错（全部用 Event/Condition，无 sleep 猜时序）：
+    ① list_meta 自愈提交 sidecar item，worker 卡在它的写盘上；
+    ② 另一线程 flush() 捕获含该 item 的 target，进入 Condition.wait；
+    ③ 主线程 save()，新 item 把旧 sidecar item 的最后一条路径吸收过去。
+    修法前 ``_detach`` 立刻 ``_processed += 1``：flush 当场返回 True，而此刻
+    自愈 sidecar 与替代 item 一个字节都没落盘（真实写入失败也还没被记录）。
+    修法后：释放写盘前 flush 必须仍在等（目标计数未被满足），释放后返回 True
+    且对话文件与 sidecar 都真的落盘，内容是最新那一份。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    orig_write = ss._atomic_write
+    gate = {"armed": False}
+
+    def gated_write(path, payload):
+        if gate["armed"] and ss._is_sidecar(path):
+            entered.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        return orig_write(path, payload)
+
+    # 构造期注入写盘实现（同 test_close_total_blocking_time_bounded_by_timeout）：
+    # 不与其它测试共享 writer，也不靠「先 save 再换模块全局」的竞态。
+    monkeypatch.setattr(
+        ss,
+        "_registry",
+        ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=gated_write)),
+    )
+    st = ss.SessionStore(tmp_path)
+    session = _make_session(st, sid="s-absorb")
+    session.custom_title = "old"
+    assert st.save(session) is True
+    assert st.flush() is True
+
+    path = tmp_path / "sessions" / "shenshen" / "s-absorb.json"
+    sidecar = ss._meta_path(path)
+    sidecar.unlink()  # 缺 sidecar → list_meta 走自愈补写（这就是被吸收的 item）
+    w = ss._registry.get_writer(st.root)
+    assert w is not None
+
+    waiting = threading.Event()
+    waited_again = threading.Event()
+    returned = threading.Event()
+    wait_calls: list[float] = []
+    result = []
+    orig_wait = w._cond.wait
+
+    def observed_wait(timeout=None):
+        if threading.current_thread().name == "test-flush-absorbed":
+            wait_calls.append(time.monotonic())
+            waiting.set()
+            if len(wait_calls) >= 2:
+                waited_again.set()
+        return orig_wait(timeout)
+
+    def flush_worker():
+        result.append(st.flush(timeout=10.0))
+        returned.set()
+
+    gate["armed"] = True
+    monkeypatch.setattr(w._cond, "wait", observed_wait)
+    assert st.list_meta("shenshen")  # ① 自愈补写入队
+    assert entered.wait(timeout=5.0), "自愈 sidecar 的写盘未在时限内开始"
+    # ② 等待者看到的目标计数（flush 进入时的 _submitted 就是这个值）
+    target = w._submitted
+
+    t = threading.Thread(target=flush_worker, name="test-flush-absorbed")
+    try:
+        t.start()
+        assert waiting.wait(timeout=5.0), "flush 未进入等待"
+        assert len(wait_calls) == 1, "flush 在吸收之前就被唤醒过"
+        session.custom_title = "new"
+        assert st.save(session) is True  # ③ 吸收旧 sidecar item
+        # ④ 吸收不得让等待者被满足：目标计数还没有落盘完成来结算它
+        with w._cond:
+            assert w._processed < target, "吸收被当成了完成（flush 会提前返回）"
+            assert not returned.is_set(), "flush 在落盘前就返回了"
+        # 等待者已消费这次通知并重新进入 wait：它没有被吸收放出
+        assert waited_again.wait(timeout=5.0), "吸收把等待中的 flush 提前返回了"
+        assert result == []
+    finally:
+        release.set()
+        t.join(timeout=15.0)
+    assert not t.is_alive(), "flush 在写盘释放后仍未返回"
+    assert result == [True]
+    # ⑤ 返回时内容真的在盘上，且是接管者那一份（自愈的旧 meta 被覆盖）
+    assert json.loads(path.read_text("utf-8"))["title"] == "new"
+    assert json.loads(sidecar.read_text("utf-8"))["custom_title"] == "new"
+    assert w.close(timeout=15.0) is True

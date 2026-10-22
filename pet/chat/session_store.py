@@ -209,12 +209,19 @@ def _file_signature(path: Path) -> tuple[int, int, int] | None:
     """会话文件的 stat 签名（mtime_ns + size + inode）；不存在/读不到 → None。
 
     签名回答的问题只有一个：**「我读到的那一版内容，到现在还是不是这一版」**。
-    新保存走 tmp + ``os.replace``，换上来的文件 mtime_ns/size/inode 必然是新值；
-    被删除则直接是 None。两种情况都说明此刻补写 sidecar 会写出过期内容。
+    新保存走 tmp + ``os.replace``，换上来的文件一般三项都是新值：新的 mtime_ns
+    （时钟精度足够时）、size 随内容变、inode 随文件换。被删除则直接是 None。
+    两种情况都说明此刻补写 sidecar 会写出过期内容。
 
-    inode 是防御性超集：同一时钟刻度内、大小又恰好相同的两次替换在
-    ``(mtime_ns, size)`` 上可能撞车，inode 把它分开（无 inode 的文件系统给 0，
-    退化成 (mtime_ns, size)）。
+    这是**概率性**判据，不是绝对证明（2026-10-22 复核指出旧注释说得过满）：
+    同一时钟刻度内、大小恰好相同的两次替换，在 ``(mtime_ns, size)`` 上就会撞车；
+    inode 只是把窗口再收窄一层——同一个目录里被删掉的 inode 号会被系统复用，
+    所以 inode 相同也不保证是同一个文件。反过来说，撞车需要「同一刻度 + 同大小
+    + 复用了同一个 inode」三者同时成立，正常保存路径（内容长度几乎总在变）走不到，
+    而这里拦的是读-解析-补写之间被另一个窗口写入的竞态。拦不住的极端情况代价与
+    「没有签名」相同：补写一次过期 meta，下一次保存即覆盖。
+
+    inode 仍留作防御性超集：无 inode 的文件系统给 0，退化成 (mtime_ns, size)。
     """
     try:
         st = path.stat()
@@ -279,13 +286,19 @@ class _PendingBatch:
     ``version`` 是内容版本号：worker 写完后只有版本没变才把 item 出队——写入
     期间来了新快照就留着，下一轮用最新 payload 重写（最终一致），否则会把
     更新后的内容当旧内容丢掉。
+
+    ``credits`` 是本 item 欠 ``flush()`` 的**完成计数**：自己这一次提交算 1，
+    被吸收（``_detach`` 摘走别的 item 的最后一条路径、使那个 item 出队）时把
+    对方的计数并进来。只有真正落盘完成的那一回合才把这些 credits 记进
+    ``_processed``——「内容搬到了新 item」不等于「内容写完了」。
     """
 
-    __slots__ = ("ops", "version")
+    __slots__ = ("ops", "version", "credits")
 
     def __init__(self) -> None:
         self.ops: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
         self.version = 0
+        self.credits = 1
 
 
 class _AsyncWriter:
@@ -362,8 +375,16 @@ class _AsyncWriter:
     def _detach(self, path: Path, batch: _PendingBatch) -> None:
         """把 path 从它当前所属的另一个 item 里摘掉（路径归属唯一）。
 
-        摘空的旧 item 直接出队，并补一次 ``_processed``：它的内容已经被新 item
-        接管，不会有自己的落盘回合——不补偿的话 flush 的目标计数永远等不到它。
+        摘空的旧 item 直接出队，但**不算它完成**：它的内容已经被新 item 接管，
+        落盘责任随之转移——旧 item 的 ``credits`` 并给新 item，等新 item 真正
+        写盘完成才补 ``_processed``。旧实现这里直接 ``_processed += 1``，等于
+        「吸收一次就宣布写完了」：等待中的 ``flush()`` 当场返回 True，而此刻
+        自愈 sidecar 与替代 item 一个字节都还没落盘，随后的真实写入失败也还没
+        被记录（2026-10-22 复核探针确定性复现）。
+
+        旧 item 可能正被 worker 写着：那时它的 payload 快照已过时，worker 收尾
+        时 ``_pending.get(key) is batch`` 不成立（已被这里出队），因此不会再记
+        一次完成——转移过来的计数只由接管者的落盘回合结算一次。
         """
         owner = self._owners.get(path)
         if owner is None:
@@ -376,8 +397,7 @@ class _AsyncWriter:
         old.version += 1
         if not old.ops:
             self._pending.pop(owner, None)
-            self._processed += 1
-            self._cond.notify_all()
+            batch.credits += old.credits
 
     def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
         with self._cond:
@@ -397,6 +417,12 @@ class _AsyncWriter:
 
     def flush(self, timeout: float = 10.0) -> bool:
         """等待所有已提交操作落盘。任一失败或超时返回 False（绝不虚假成功）。
+
+        目标计数按**落盘义务**算（``_submitted`` 每接受一个 work item 加一，
+        被吸收的 item 把义务转给接管者，见 ``_PendingBatch.credits``）：一次
+        提交在内容真正写下去之前不会被记成已完成。因此「保存把上一份待写的
+        sidecar 吸收进新 item」不会让等待中的 flush 提前返回——它等到的是
+        接管者那一回合落盘完成。
 
         失败上报语义：_unreported_failures 被本次 flush 清零——每个失败
         至少被一次 flush 观测到，不会被静默吞掉。
@@ -490,7 +516,9 @@ class _AsyncWriter:
                     for path in batch.ops:
                         if self._owners.get(path) == key:
                             self._owners.pop(path, None)
-                    self._processed += 1
+                    # credits 含被吸收 item 转来的份额：吸收方真正落盘完成，
+                    # 等待者才被释放（见 _detach）。
+                    self._processed += batch.credits
                 self._cond.notify_all()
 
 
