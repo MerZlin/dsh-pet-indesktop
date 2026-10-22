@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """语音报时：调度服务 + edge-tts 合成 + QtMultimedia 播放（GUI 线程）。
 
-架构（参考 pet/todo_reminder.py 与 pet/click_sound.py）：
+架构（参考 pet/todo/reminder.py 与 pet/click_sound.py）：
 - 模块顶层不 import Qt：QObject / QTimer / QtMultimedia 均在方法内惰性导入，
   保证纯逻辑层（voice_chime.py）可在无 Qt 环境测试；
 - VoiceChimeService 不继承 QObject，持有无主 QTimer，由 AppShell 持有引用

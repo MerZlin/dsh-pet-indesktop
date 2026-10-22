@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """主动识屏频控与熔断门禁 — ProactiveLimiter 与有效配置计算。
 
-批6-1 从 proactive.py 整体迁出（纯搬移，逻辑/默认值/时序零改动）：
+批6-1 从 pet/proactive/__init__.py 整体迁出（纯搬移，逻辑/默认值/时序零改动）：
 - 合法参数范围与默认值常量（PRESET_DEFAULTS / DEFAULT_PROACTIVE_CONFIG）；
 - clamp 辅助与 effective_proactive_config（有效运行时配置计算）；
 - ProactiveLimiter（跨实例共享状态、每日上限、冷却、熔断、dry_run 隔离）。

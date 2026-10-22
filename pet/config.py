@@ -397,7 +397,7 @@ def _merge_agent_link_data(raw: Any) -> dict:
 
 
 def _default_file_interpret_data() -> dict:
-    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret.py。"""
+    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret/__init__.py。"""
     return {
         # 拖文件后提供「解读」确认气泡；关闭则拖放只有吃动画，不询问
         "enabled": True,
@@ -715,7 +715,7 @@ def _clean_dynamic_island_data(value) -> dict:
 
 #: 灵动岛附加指标的合法 id（P1 三员 + P3 的 GPU + 游戏帧率的 FPS）。唯一来源是
 #: ``island_segments`` 的常量——这里再抄一份字面量迟早与段注册表漂移。第三方组件的 id **不在这里**：
-#: 它们来自由 ``pet/island_extension_host.py`` 读出的**声明清单**（见
+#: 它们来自由 ``pet/island/extension_host.py`` 读出的**声明清单**（见
 #: :func:`_clean_island_metrics`），那是主进程与设置进程读的同一份静态 metadata。
 _ISLAND_METRIC_IDS = frozenset({
     island_segments.NETWORK, island_segments.CPU, island_segments.MEM,
@@ -1185,7 +1185,7 @@ class Config:
             # 开着没在播时可能读到上一首），且只在 SMTC 没有在播会话时才生效。
             "foobar_lyrics_enabled": False,
             # foobar 窗口标题的 titleformat 串（「显示 → 默认用户界面 → 窗口标题」）。
-            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music_title.py）。出厂默认值随
+            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music/title.py）。出厂默认值随
             # 版本与主题变化，没有稳定契约，所以做成可配置而不是硬编码一份。
             "foobar_title_format": "",
             # 手动指定播放器路径 {播放器键（网易云/QQ音乐/酷狗/汽水）: exe 路径}：自动搜索找不到时的

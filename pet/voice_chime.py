@@ -2,7 +2,7 @@
 """语音报时：纯逻辑决策层（零 Qt、零 edge_tts）。
 
 模块顶部为纯函数与纯数据，可在无 GUI 环境直接导入测试；语音合成与播放
-由 pet/voice_chime_service.py 承担（后台线程 + QtMultimedia）。
+由 pet/voice/chime_service.py 承担（后台线程 + QtMultimedia）。
 
 职责：
 - 配置默认值与逐项清洗（与 config.py 平铺键对应）；
@@ -62,7 +62,7 @@ _MAX_CUSTOM_QUOTE_LEN = 120  # 自定义单条台词长度上限（超长截断�
 # ---------------------------------------------------------------- 合成后端
 # 后端清单/标签来自注册表（pet/tts）：新增 provider 后这里自动跟着变，不需要改本文件。
 # 本模块仍是纯逻辑层：只看「后端名 + 参数 + 合成计划」，不 import 任何网络或 TTS 库——
-# 真正的合成在 provider.synth() 里，由 pet/voice_chime_service.py 的后台线程调用。
+# 真正的合成在 provider.synth() 里，由 pet/voice/chime_service.py 的后台线程调用。
 BACKEND_EDGE = _edge_provider.PROVIDER.id
 BACKEND_MIMO = _mimo_provider.PROVIDER.id
 BACKENDS: tuple[str, ...] = tts.provider_ids()

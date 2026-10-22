@@ -2,7 +2,7 @@
 """节日提醒：纯逻辑层（零 Qt / 零 GUI，可脱离界面直接单测）。
 
 职责：配置清洗、今日节日判定、文案挑选、提醒时间计算、提醒槽位幂等。
-不负责：定时器、线程、播放、气泡落地（那些在 festival_service.py）。
+不负责：定时器、线程、播放、气泡落地（那些在 service.py）。
 
 配置键（config.py 顶层平铺，共 11 个）：
     festival_reminder_enabled / festival_reminder_cn /
@@ -53,7 +53,7 @@ from .quotes_cn import QUOTES_CN
 from .quotes_west import QUOTES_WEST
 
 # 受版权保护的流行文化台词库（电影/游戏）。刻意与公有领域库
-# （festival_quotes_west.py）**分文件物理隔离**：需要"纯公有领域"发行版时，
+# （quotes_west.py）**分文件物理隔离**：需要"纯公有领域"发行版时，
 # 删除对应模块文件即可，无需逐句挑选。
 #
 # 这里用**真实 import 语句**包在 try/except 里，而不是 importlib 动态导入：

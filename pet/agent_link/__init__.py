@@ -2077,7 +2077,7 @@ class BaseAgentMonitor(QObject):
                 # approval/requested；裸 approval/asked 只是状态/审计信号，绝不驱动
                 # 桌宠审批弹窗——普通工具调用（如 pwsh 跑 Get-Location）被宿主标成
                 # approval/asked 也不能误触发（收敛器同样不据此锁存审批态，见
-                # pet/dsh_state.py 的事件表）。减法后气泡是纯提示（无点选回写）。
+                # pet/agent_link/dsh_state.py 的事件表）。减法后气泡是纯提示（无点选回写）。
                 if ev in ("approval/request", "approval/requested"):
                     self._emit(self.approval_requested, (self.agent_key, data))
                 # 审批已结束（approval/decided 会话事件 或 approval/resolved 帧）：
@@ -2148,7 +2148,7 @@ class DshMonitor(BaseAgentMonitor):
     **单读方**（2026-10 减法）：DSH 桥目录只有这一个读者——一个
     DirGlobTailer + 一个轮询线程，每条记录解析一次后分发给两个消费者：
     既有信号分派（``_poll`` 直通/状态/工具信号）与 dsh_state 收敛器
-    （8 态收敛 + 审批/问题锁存，纯逻辑见 ``pet/dsh_state.py``）。offline
+    （8 态收敛 + 审批/问题锁存，纯逻辑见 ``pet/agent_link/dsh_state.py``）。offline
     判定的唯一来源——DSH 端口探活（旧 DshStateTracker 的 3s 节拍）——也
     并入本线程：worker 线程里同步 socket 探测不阻塞 Qt 主线程，不再需要
     旧跟踪器那套 QTimer + 探测线程 + 代次作废的组合。

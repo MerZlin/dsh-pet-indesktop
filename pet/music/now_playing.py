@@ -15,7 +15,7 @@
 调用方需回退到本地计时推算。这与同类工具（如 Lyricify）的处理方式一致。
 
 **SMTC 之外还有一个补充源**：foobar2000 默认不注册 SMTC，永远不出现在会话
-列表里，所以它额外走"进程 + 主窗口标题"（``pet/foobar_playing.py``）。那一路只在
+列表里，所以它额外走"进程 + 主窗口标题"（``pet/music/foobar.py``）。那一路只在
 **SMTC 没有在播会话**时被询问（见 :func:`_read_foobar_playback`），返回的
 ``app_id`` 是 :data:`foobar_playing.FOOBAR_APP_ID`，调用方据此不拿它覆盖 SMTC 的
 跟踪位。
@@ -680,7 +680,7 @@ def get_now_playing(
 
     ``allow_foobar=True``（设置页「foobar2000 歌词」开启）时，SMTC **没有在播
     会话**的情况下读 foobar2000 主窗口标题作为补充源（它默认不注册 SMTC，见
-    ``pet/foobar_playing.py``）。``foobar_title_format`` 是用户在 foobar 里配置的
+    ``pet/music/foobar.py``）。``foobar_title_format`` 是用户在 foobar 里配置的
     窗口标题格式串，空串 = 自动（不猜歌名/歌手顺序）。
 
     本函数绝不抛异常——歌词只是锦上添花，不能因为第三方接口异常影响桌宠本体。

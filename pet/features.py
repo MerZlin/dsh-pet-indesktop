@@ -99,7 +99,7 @@ class FeatureSpec:
 #: SPEC §3 的「每个模块都要有菜单/设置入口」在代码里有一处例外：文件解读的
 #: **唯一触发面是「把文件拖到桌宠身上」**——`pet/context_menus/` 全目录 grep 无
 #: `file_interpret`（ENTRY-INVENTORY §文件解读·菜单动作 = 无），拖放链接线在
-#: `pet/file_eater.py:262-320` 与 `pet/sprite_feeding.py:59-101`。
+#: `pet/file_interpret/eater.py:262-320` 与 `pet/sprite_feeding.py:59-101`。
 #:
 #: 把它登记成白名单而不是编一个假的动作 id：编出来的 id 在注册表里查不到，
 #: 门控会静默失效（菜单编辑器里也点不到），比空着更危险。
@@ -131,7 +131,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "weather_city_list",
             "weather_city_codes",
         ),
-        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather.py:75-83）
+        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather/__init__.py:75-83）
         needs_paid=False,
         needs_external_process=False,
         batch=BATCH_FIRST,
@@ -140,7 +140,7 @@ FEATURES: dict[str, FeatureSpec] = {
     # 抽签 divination —— ENTRY-INVENTORY §抽签
     #   菜单：registry.py:389-391（divination_draw）
     #   配置：config.py:1313-1318（4 键；divination_state 是运行时状态，无设置行）
-    #   「念出来」经共用音频通道，网络在 voice 模块（divination_service.py:279-288），
+    #   「念出来」经共用音频通道，网络在 voice 模块（divination/service.py:279-288），
     #   所以本模块自己不计联网。
     "divination": FeatureSpec(
         id="divination",
@@ -306,7 +306,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "foobar_title_format",
             "music_player_paths",
         ),
-        needs_network=True,  # 取词三源并发（pet/music_lyric.py:772-775）
+        needs_network=True,  # 取词三源并发（pet/music/lyric.py）
         needs_paid=False,
         needs_external_process=True,  # 拉起外部播放器（shared.py:1237-1242）
         batch=BATCH_SECOND,
@@ -352,7 +352,7 @@ FEATURES: dict[str, FeatureSpec] = {
     # 文件解读 file_interpret —— ENTRY-INVENTORY §文件解读
     #   菜单：**无**（唯一入口是拖文件，见 MENU_LESS_FEATURES）
     #   配置：config.py:397-404（`file_interpret` 字典：enabled / progress_interval_seconds）
-    #   硬依赖 chat：它自建 ChatService（file_interpret.py:236-296），chat 缺失时
+    #   硬依赖 chat：它自建 ChatService（file_interpret/__init__.py:236-296），chat 缺失时
     #   只降级成一句气泡（:236-244）——所以模块层面是硬依赖，不是可选增强。
     "file_interpret": FeatureSpec(
         id="file_interpret",
@@ -448,7 +448,7 @@ FEATURES: dict[str, FeatureSpec] = {
     #         + config.py:1185（agent_cost_enabled）+ config.py:1204（pnpm_bin，与
     #         系统工具的 Harness 共用）
     #   needs_network：监视器本身只读本地，但消费统计线程会直接拉余额
-    #   （agent_link.py:5547-5579），所以记 True。
+    #   （agent_link/__init__.py:5547-5579），所以记 True。
     "agent_link": FeatureSpec(
         id="agent_link",
         name="Agent 联动",
@@ -478,7 +478,7 @@ FEATURES: dict[str, FeatureSpec] = {
         ),
         needs_network=True,
         needs_paid=False,
-        needs_external_process=True,  # 装桥走 pnpm 子进程（agent_link.py:2622-2711）
+        needs_external_process=True,  # 装桥走 pnpm 子进程（agent_link/__init__.py:2622-2711）
         batch=BATCH_THIRD,
         entry_names=("「Agent 联动」与状态气泡、「消费统计」",),
     ),

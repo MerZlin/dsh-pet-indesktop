@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """节日提醒服务：调度 + 气泡落地（服务层）。
 
-分层约定与 voice_chime_service.py 一致：
+分层约定与 pet/voice/chime_service.py 一致：
   - **模块顶层不 import Qt**：QTimer 在 ``__init__`` 内惰性导入，使本模块
     可被无 GUI 环境导入（也便于纯逻辑测试引用常量）。
   - 服务不继承 QObject，由 AppShell 持有引用保证生命周期。
