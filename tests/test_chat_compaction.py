@@ -385,6 +385,76 @@ def test_settings_row_claimed_in_ai_domain(tmp_path, monkeypatch):
         assert dlg.sidebar.item(dlg.pages.indexOf(domain)).text() == "AI 与对话"
         from PySide6.QtWidgets import QLabel
 
-        assert "对话历史" in [label.text() for label in domain.findChildren(QLabel)]
+        assert "对话历史" in [label.text() for label in dlg.findChildren(QLabel)]
     finally:
         dlg.close()
+
+
+# ---------------------------------------------------------------- 真实发送路径
+def _window_with_summary(tmp_path, monkeypatch):
+    """真实 ChatWindow：6 条已落盘历史，前 3 条被摘要覆盖，发送时的 payload 由 test 断言。"""
+    from pet.chat.widgets import ChatWindow
+
+    _qapp()
+    window = ChatWindow(Config(tmp_path), "shenshen")
+    sent: list = []
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    session = window.session
+    session.messages = [
+        ChatMessage("user" if index % 2 == 0 else "assistant", f"旧话{index}", message_id=f"m{index}")
+        for index in range(6)
+    ]
+    session.summary = {
+        "text": "用户喜欢喝冰美式。",
+        "covered": ["m0", "m1", "m2"],
+        "updated_at": "2026-10-22T00:00:00+00:00",
+    }
+    assert window.store.save(session) is True
+    return window, sent
+
+
+def _payload_messages(call) -> list[dict]:
+    return call[0]
+
+
+def _body(entries) -> list[str]:
+    """用户消息带「[日期 时间] 」时间标记，断言只看正文。"""
+    return [str(entry).rsplit("] ", 1)[-1] for entry in entries]
+
+
+def test_send_path_drops_covered_history_and_injects_summary(tmp_path, monkeypatch):
+    """真实发送路径：被 covered 的旧消息不进 payload，摘要段进 system 末尾。"""
+    window, sent = _window_with_summary(tmp_path, monkeypatch)
+    try:
+        window.input.setPlainText("今天喝什么")
+        window.send_message()
+        assert len(sent) == 1
+        messages = _payload_messages(sent[0])
+        system = messages[0]["content"]
+        assert SUMMARY_HEADER in system and "用户喜欢喝冰美式。" in system
+        history = _body([m["content"] for m in messages[1:-1]])
+        assert history == ["旧话3", "旧话4", "旧话5"], "被覆盖的旧消息不应进 payload"
+        assert messages[-1] == {"role": "user", "content": "今天喝什么"}
+        # 原文全量留盘：会话自己的 messages 一条不少
+        assert [m.content for m in window.session.messages[:6]] == [f"旧话{i}" for i in range(6)]
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_send_path_switch_off_is_the_old_behavior(tmp_path, monkeypatch):
+    """关掉总开关：完整历史照发、摘要段不注入（已落盘的 summary 保留不删）。"""
+    window, sent = _window_with_summary(tmp_path, monkeypatch)
+    try:
+        window.config.set("chat_auto_compact", False)
+        window.input.setPlainText("今天喝什么")
+        window.send_message()
+        assert len(sent) == 1
+        messages = _payload_messages(sent[0])
+        assert SUMMARY_HEADER not in messages[0]["content"]
+        history = _body([m["content"] for m in messages[1:-1]])
+        assert history == [f"旧话{i}" for i in range(6)]
+        assert window.session.summary["covered"] == ["m0", "m1", "m2"], "关开关不删盘上摘要"
+    finally:
+        window.close()
+        window.deleteLater()
