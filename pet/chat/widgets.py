@@ -1942,9 +1942,14 @@ class ChatWindow(QDialog):
     def _refresh_sessions(self) -> None:
         # 侧边栏只读元信息（标题/时间/置顶）：不反序列化任何会话的消息体。
         sessions = self.store.list_meta(self.character_id)
+        # 「会话身份变了」包含**列表为空**这一种：最后一条会话被外部删掉时列表是
+        # 空的，兜底会新建一条——那同样是一次身份变更。空列表兜底曾经绕过下面的
+        # 取消/重载/重置（新建分支直接赋 self.session、`reloaded` 留 None）：气泡
+        # 正文还是已删会话的、在飞请求不取消、旧回复最终写进新会话 id。
+        reloaded = None
         if not sessions:
-            self.session = self._new_session()
-            sessions = [self.session]
+            reloaded = self._new_session()
+            sessions = [reloaded]
         def session_order(value):
             try:
                 stamp = datetime.fromisoformat(value.updated_at).timestamp()
@@ -1957,9 +1962,11 @@ class ChatWindow(QDialog):
         # 完整会话并走完整加载，高亮随后按 id 落到它那一行。列表按「置顶优先」
         # 排序、latest() 只看 updated_at，各挑一条就会分叉（高亮停在置顶的旧会话，
         # 实际加载更新的那条），所以兜底会话只能从列表行里挑。
-        reloaded = None
-        if not any(meta.session_id == self.session.session_id for meta in sessions):
+        if reloaded is None and not any(
+            meta.session_id == self.session.session_id for meta in sessions
+        ):
             reloaded = self._fallback_session(sessions)
+        if reloaded is not None:
             self.session = reloaded
         self.session_list.blockSignals(True)
         # QListWidget.clear() 不销毁 setItemWidget 挂上的行控件（viewport 子控件
@@ -2007,8 +2014,10 @@ class ChatWindow(QDialog):
         self.title_label.setText(_short_title(self.session))
         self.session_list.setToolTip(f"当前会话：{self.session.session_id[:8]}")
         if reloaded is not None:
-            # 兜底切换必须是一次完整的会话加载：气泡正文跟着换。只改高亮不重载
-            # 时，界面高亮已经是新会话、气泡却还是那条已被删掉的会话的内容。
+            # 切换（含空列表新建）必须是一次完整的会话加载：先取消在飞请求，再
+            # 重载气泡、重置打字机。只改高亮不重载时，界面高亮已经是新会话、
+            # 气泡却还是那条已被删掉的会话的内容；不取消则旧请求的回复还会写进
+            # 新会话（`_reset()` 清掉 `_active_request_id`，迟到的回调一律丢弃）。
             if self.service.busy:
                 self._active_request_id = None
                 self.service.stop()

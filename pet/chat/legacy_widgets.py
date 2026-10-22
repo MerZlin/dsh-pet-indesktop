@@ -909,14 +909,20 @@ class ChatWindow(QDialog):
     def _refresh_sessions(self) -> None:
         # 下拉框只读元信息（标题/顺序）：不反序列化任何会话的消息体。
         sessions = self.store.list_meta(self.character_id)
+        # 空列表同样是「会话身份变了」（最后一条会话被外部删掉，兜底新建一条）：
+        # 必须走下面的取消+重载+重置，否则气泡留着已删会话的正文、在飞请求不取消、
+        # 旧回复写进新会话（与 modern 窗口同一条缝）。
+        reloaded = None
         if not sessions:
-            self.session = self._new_session()
-            sessions = [self.session]
+            reloaded = self._new_session()
+            sessions = [reloaded]
         # 当前会话已不在列表里（被删/换角色）：先按列表顺序挑一条读得出来的完整
         # 会话并走完整加载，高亮随后按 id 落到它那一项——两者同源。
-        reloaded = None
-        if not any(meta.session_id == self.session.session_id for meta in sessions):
+        if reloaded is None and not any(
+            meta.session_id == self.session.session_id for meta in sessions
+        ):
             reloaded = self._fallback_session(sessions)
+        if reloaded is not None:
             self.session = reloaded
         self.session_combo.blockSignals(True)
         self.session_combo.clear()
@@ -933,8 +939,9 @@ class ChatWindow(QDialog):
         self.session_combo.blockSignals(False)
         self.session_combo.setToolTip(f"当前会话：{self.session.session_id[:8]}")
         if reloaded is not None:
-            # 兜底切换必须是一次完整的会话加载：气泡正文跟着换。只改高亮不重载
-            # 时，高亮已经是新会话、气泡却还是那条已被删掉的会话的内容。
+            # 切换（含空列表新建）必须是一次完整的会话加载：先取消在飞请求，再
+            # 重载气泡、重置打字机。只改高亮不重载时，高亮已经是新会话、气泡却
+            # 还是那条已被删掉的会话的内容；不取消则旧请求的回复还会写进新会话。
             if self.service.busy:
                 self._active_request_id = None
                 self.service.stop()

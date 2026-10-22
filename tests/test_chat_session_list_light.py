@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -738,3 +739,354 @@ def test_legacy_combo_fallback_moves_highlight_when_the_first_item_is_unloadable
     assert _bubble_texts(window) == ["置顶的旧会话正文"]
     window.close()
     app.processEvents()
+
+
+# ------------- 复核 bfa8f799 打回的四项（空列表兜底 / 自愈竞态 / 批量入队 / 字段校验） -------------
+
+
+def _pump_until(app, predicate, timeout: float = 8.0) -> bool:
+    """事件循环推进直到条件成立（事件同步 + 宽预算，不赌固定 sleep）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+    app.processEvents()
+    return predicate()
+
+
+class _BlockingProvider:
+    """流式 provider：进到 stream 就举牌，卡到 ``release`` 置位才吐一个字。
+
+    取消语义要看得见「cancel 事件被置位」，也要能控制「回复何时到达」，所以
+    必须卡在 provider 里跑真实 worker，而不是 mock 掉 worker。
+    """
+
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.cancels: list[threading.Event] = []
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def stream(self, messages, config, cancel):
+        self.cancels.append(cancel)
+        self.entered.set()
+        assert self.release.wait(10)
+        yield self.reply
+
+
+class _InstantProvider:
+    """立即吐一条回复的 provider（验证兜底后的新会话能正常收回复）。"""
+
+    def __init__(self, reply: str):
+        self.reply = reply
+
+    def stream(self, messages, config, cancel):
+        yield self.reply
+
+
+def _open_chat_window(config, kind: str):
+    from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
+    from pet.chat.widgets import ChatWindow
+
+    return (ChatWindow if kind == "modern" else LegacyChatWindow)(config, CHARACTER)
+
+
+@pytest.mark.parametrize("kind", ["modern", "legacy"])
+def test_empty_list_fallback_cancels_reloads_and_resets(tmp_path, kind):
+    """最后一条会话被外部删掉（列表为空）也是一次身份变更：取消 + 重载 + 重置。
+
+    空列表兜底曾经绕过完整流程（新建分支直接赋 ``self.session``，``reloaded``
+    留 None）：气泡留着已删会话的正文、在飞请求不取消、旧回复最终写进新会话 id。
+    """
+    from PySide6.QtWidgets import QApplication
+
+    from pet.config import Config
+
+    app = QApplication.instance() or QApplication([])
+    config = Config(tmp_path)
+    store = ss.SessionStore(config.dir)
+    current = store.create(CHARACTER, "p1", "sys")
+    current.session_id = "only-session"
+    current.messages.append(ChatMessage("user", "已删会话的正文"))
+    assert store.save(current) and store.flush() is True
+
+    window = _open_chat_window(config, kind)
+    window.select_session("only-session")
+    assert _bubble_texts(window) == ["已删会话的正文"]
+
+    provider = _BlockingProvider("旧请求的回复")
+    window.service.provider = provider
+    window.service.memory_extract_hook = None
+    window.composer.input.setPlainText("发给已删会话的问题")
+    window.send_message()
+    assert provider.entered.wait(10) is True
+
+    try:
+        # 外部删除：本窗口没有任何 pending 记录，列表变空
+        assert store.delete(current) and store.flush() is True
+        window._refresh_sessions()
+        new_id = window.session.session_id
+        assert new_id != "only-session"
+        assert provider.cancels[0].is_set() is True  # 在飞请求被取消
+        assert _bubble_texts(window) == []  # 气泡正文跟着换掉
+        assert window.session.messages == []
+    finally:
+        provider.release.set()
+
+    assert _pump_until(app, lambda: not window.service.has_running_workers()) is True
+    app.processEvents()
+    # 被取消那一轮的回复不得写进新会话
+    assert [message.content for message in window.session.messages] == []
+    assert store.flush() is True
+    reloaded = store.load(new_id, CHARACTER)
+    assert reloaded is not None
+    assert [message.content for message in reloaded.messages] == []
+
+    # 兜底后的新会话照常工作：下一轮回复落进它
+    window.service.provider = _InstantProvider("兜底后的回复")
+    window.composer.input.setPlainText("兜底后的问题")
+    window.send_message()
+    assert _pump_until(
+        app,
+        lambda: any(message.role == "assistant" for message in window.session.messages),
+    ) is True
+    assert store.flush() is True
+    saved = store.load(window.session.session_id, CHARACTER)
+    assert saved is not None
+    assert [(message.role, message.content) for message in saved.messages] == [
+        ("user", "兜底后的问题"), ("assistant", "兜底后的回复"),
+    ]
+    window.close()
+    app.processEvents()
+
+
+def test_heal_does_not_overwrite_a_concurrent_save(store, monkeypatch):
+    """自愈补写前复核文件签名：读 meta 之后有新保存落盘，旧 meta 不许写回。
+
+    pending 检查盖不住这种交错——保存已经 flush 完成、pending 为空，只有
+    「读时那份内容还在不在」能拦住旧标题覆盖新 sidecar。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.custom_title = "旧标题"
+    session.messages.append(ChatMessage("user", "旧正文"))
+    assert st.save(session) and st.flush() is True
+    path = st._path(CHARACTER, "s1")
+    side = ss._meta_path(path)
+    side.unlink()  # 旧会话：没有 sidecar，触发自愈迁移
+
+    original = ss._read_meta
+
+    def interleave(target):
+        result = original(target)
+        session.custom_title = "新标题"
+        assert st.save(session) and st.flush() is True
+        return result
+
+    monkeypatch.setattr(ss, "_read_meta", interleave)
+    st.list_meta(CHARACTER)
+    assert st.flush() is True
+
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "新标题"
+    assert st.list_meta(CHARACTER)[0].custom_title == "新标题"
+
+
+def test_heal_does_not_resurrect_a_deleted_session(store, monkeypatch):
+    """补写前复核签名：会话文件已经消失就不补 sidecar（不留孤儿文件）。"""
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.messages.append(ChatMessage("user", "旧正文"))
+    assert st.save(session) and st.flush() is True
+    path = st._path(CHARACTER, "s1")
+    side = ss._meta_path(path)
+    side.unlink()
+
+    original = ss._read_meta
+
+    def interleave(target):
+        result = original(target)
+        assert st.delete(session) and st.flush() is True
+        return result
+
+    monkeypatch.setattr(ss, "_read_meta", interleave)
+    st.list_meta(CHARACTER)
+    assert st.flush() is True
+
+    assert path.exists() is False
+    assert side.exists() is False  # 孤儿 sidecar 没有复活
+    assert st.list_meta(CHARACTER) == []
+
+
+def test_save_submits_session_and_sidecar_as_one_work_item(store, monkeypatch):
+    """会话 + sidecar 是**一个** work item：worker 写会话文件的瞬间读侧也不撕裂。
+
+    分两次提交时，会话文件刚换、sidecar 还没换的那一刹那，另一个窗口的列表刷新
+    会看到「正文是新的、标题还是旧的」。这里把 worker 卡在 sidecar 的写盘上，那个
+    瞬间就是**确定**可复现的：磁盘上的会话已是新内容，列表必须给新标题。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.messages.append(ChatMessage("user", "旧正文"))
+    assert st.save(session) and st.flush() is True
+    path = st._path(CHARACTER, "s1")
+    side = ss._meta_path(path)
+
+    writer = ss._writer_for(st.root)
+    started = threading.Event()
+    release = threading.Event()
+    original_write = writer._write
+
+    def blocked(target, payload):
+        if ss._is_sidecar(target):
+            started.set()
+            assert release.wait(10)
+        original_write(target, payload)
+
+    monkeypatch.setattr(writer, "_write", blocked)
+    session.custom_title = "新标题"
+    session.messages.append(ChatMessage("user", "新正文"))
+    assert st.save(session) is True
+    try:
+        assert started.wait(10) is True
+        # 同一个 item 里同时覆盖两条路径
+        batches = writer.pending_batches()
+        assert len(batches) == 1
+        assert set(batches[0]) == {path, side}
+        # 会话文件已经在磁盘上换成新内容，列表标题仍必须是新的（不读旧 sidecar）
+        on_disk = json.loads(path.read_text("utf-8"))
+        assert [item["content"] for item in on_disk["messages"]] == ["旧正文", "新正文"]
+        assert st.list_meta(CHARACTER)[0].custom_title == "新标题"
+        assert [m.content for m in st.load("s1", CHARACTER).messages] == ["旧正文", "新正文"]
+    finally:
+        release.set()
+    assert st.flush() is True
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "新标题"
+
+
+def test_delete_submits_session_and_sidecar_as_one_work_item(store, monkeypatch):
+    """删除同样是一个 work item：pending 层同时盖住两条路径，没有半截删除态。"""
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.messages.append(ChatMessage("user", "正文"))
+    assert st.save(session) and st.flush() is True
+    path = st._path(CHARACTER, "s1")
+    side = ss._meta_path(path)
+
+    writer = ss._writer_for(st.root)
+    started = threading.Event()
+    release = threading.Event()
+    original_unlink = ss._unlink_with_retry
+
+    def blocked(target):
+        started.set()
+        release.wait(10)
+        original_unlink(target)
+
+    monkeypatch.setattr(ss, "_unlink_with_retry", blocked)
+    assert st.delete(session) is True
+    try:
+        assert started.wait(10) is True
+        batches = writer.pending_batches()
+        assert any(set(batch) == {path, side} for batch in batches)
+        assert st.list_meta(CHARACTER) == []  # 半截删除态不存在：列表里已经没有了
+        assert st.load("s1", CHARACTER) is None
+    finally:
+        release.set()
+    assert st.flush() is True
+    assert path.exists() is False and side.exists() is False
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("message_count", float("inf")),  # 1e309 → inf：int() 抛 OverflowError
+        ("message_count", -1),
+        ("message_count", "3"),
+        ("message_count", True),
+        ("pinned", "false"),  # bool("false") 是 True：置顶状态会反掉
+        ("pinned", 0),
+        ("custom_title", {"bad": 1}),  # str() 会把坏数据洗成 "{'bad': 1}"
+        ("custom_title", None),
+        ("preview", 5),
+        ("character_id", 7),
+        ("created_at", ["2026-10-01"]),
+        ("updated_at", False),
+    ],
+)
+def test_sidecar_field_types_fall_back_to_the_session_file(store, field, value):
+    """sidecar 字段类型不对 → 当损坏处理（整份解析 + 补写），既不抛异常也不采信。
+
+    强转是有害的：``pinned="false"`` 会变 True、``custom_title={"bad":1}`` 会被
+    转成字符串显示在标题行上、``int(inf)`` 直接抛 OverflowError 把整个会话列表
+    打崩。这里逐字段验证：列表照常出来（内容取自会话文件），sidecar 被补写成
+    写侧的正确形状。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.custom_title = "真标题"
+    session.pinned = True
+    session.messages.append(ChatMessage("user", "正文"))
+    assert st.save(session) and st.flush() is True
+    side = ss._meta_path(st._path(CHARACTER, "s1"))
+    good = json.loads(side.read_text("utf-8"))
+    side.write_text(json.dumps({**good, field: value}), "utf-8")
+
+    metas = st.list_meta(CHARACTER)  # 不得抛 OverflowError/TypeError
+    assert [meta.session_id for meta in metas] == ["s1"]
+    meta = metas[0]
+    assert meta.custom_title == "真标题"
+    assert meta.pinned is True
+    assert meta.preview == "正文"
+    assert meta.message_count == 1
+
+    assert st.flush() is True  # 自愈补写已落盘
+    assert json.loads(side.read_text("utf-8")) == good  # 内容与类型都恢复成写侧形状
+    assert st.load("s1", CHARACTER) is not None
+
+
+def test_batch_absorption_keeps_flush_honest(store, monkeypatch):
+    """后提交的 item 吸收掉先提交的孤儿 ops：被吸收的 item 不能把 flush 卡死。
+
+    自愈补写只提交 sidecar（独立 item），紧接着的一次 save 会把这个 sidecar 路径
+    收进「会话 + sidecar」那一批——旧 item 被摘空出队。它已经被计进 flush 的目标
+    计数，不补一次「已处理」就会让 flush 永远等一个不会到来的落盘回合（表现为
+    保存后 flush 超时返回 False，用户看到「写盘失败」）。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.messages.append(ChatMessage("user", "正文"))
+    assert st.save(session) and st.flush() is True
+    side = ss._meta_path(st._path(CHARACTER, "s1"))
+    side.unlink()  # 触发自愈：只提交 sidecar 的独立 item
+
+    writer = ss._writer_for(st.root)
+    started = threading.Event()
+    release = threading.Event()
+    original_write = writer._write
+
+    def blocked(target, payload):
+        started.set()
+        release.wait(10)
+        original_write(target, payload)
+
+    monkeypatch.setattr(writer, "_write", blocked)
+    st.list_meta(CHARACTER)  # 自愈补写排进队列
+    assert started.wait(10) is True
+    assert [sorted(p.name for p in batch) for batch in writer.pending_batches()] == [
+        ["s1.meta.json"],
+    ]
+    session.custom_title = "新标题"
+    assert st.save(session) is True  # 吸收掉孤儿 sidecar op
+    assert [sorted(p.name for p in batch) for batch in writer.pending_batches()] == [
+        ["s1.json", "s1.meta.json"],
+    ]
+    release.set()
+    assert st.flush(timeout=10) is True  # 被吸收的 item 不拖住 flush
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "新标题"

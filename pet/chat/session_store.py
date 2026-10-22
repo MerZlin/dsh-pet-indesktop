@@ -5,6 +5,10 @@
 - 写盘（json 落盘 + fsync + atomic replace）在串行后台 worker 线程执行，
   GUI 线程只负责把 session 序列化成字节快照并提交——worker 绝不触碰可变 session 对象；
 - 同一路径的连续写合并（流式 delta 只落最终快照）；
+- **一个 work item = 一次原子批量提交**：save()/delete() 把会话文件与它的 sidecar
+  作为**同一个** item 入队，worker 在同一回合内依次落盘，读侧不会看到「会话是新
+  的、sidecar 还是旧的」这种撕裂（pending 查询按 item 粒度覆盖两条路径）。
+  两次落盘之间被 kill -9 仍会留下半截状态——那是崩溃边界，不是正常操作路径；
 - **读穿 pending**：load()/list() 先看未落盘的快照，read-your-writes 语义与旧同步版一致，
   既有调用方（保存后立刻 load/list）无需改动；
 - flush() 诚实：有未上报的写失败/超时一律返回 False（失败被下一次 flush 上报后清零，
@@ -13,9 +17,10 @@
 - 崩溃安全与旧版一致（tmp + fsync + os.replace）；进程被 kill -9 时未落盘快照丢失
   （窗口 ≈毫秒级，worker 连续消费无人工延迟）——已知权衡，写在这里；
 - 不做任何跨进程协调（多实例靠 instance_id 分目录隔离，那是既有机制）。
-- 会话旁挂一个机器生成的 sidecar（`<session_id>.meta.json`，与 `.json` 成对提交、
-  成对删除）：列表路径只读它，一条消息都不反序列化；缺 sidecar 的旧会话整份解析
-  一次并补写（自愈迁移）；sidecar 损坏则同样回退整份解析再补写。
+- 会话旁挂一个机器生成的 sidecar（`<session_id>.meta.json`，与 `.json` 同一个原子
+  work item 提交、成对删除）：列表路径只读它，一条消息都不反序列化；缺 sidecar 的
+  旧会话整份解析一次并补写（自愈迁移，补写前复核读时的文件签名）；sidecar 损坏
+  （解析失败/缺字段/**字段类型不对**）则同样回退整份解析再补写。
 - 共享 writer 注册表与永久关闭屏障收编进 `_WriterRegistry`（N2a）：模块级
   函数只是委托给模块底部单例 `_registry` 的薄壳，公开重置接口
   `reset_writers_for_tests()` 供测试隔离（conftest 不再触碰 `_shutdown` 私有）。
@@ -101,11 +106,51 @@ def _meta_to_bytes(meta: SessionMeta) -> bytes:
     return json.dumps(_meta_to_dict(meta), ensure_ascii=False, indent=2).encode("utf-8")
 
 
+def _require_str(value, field: str) -> str:
+    """sidecar 的字符串字段：非 str 一律当损坏（不做 ``str()`` 强转）。
+
+    强转是错的：``custom_title={"bad": 1}`` 会被安静地转成 ``"{'bad': 1}"`` 显示在
+    标题行上，``None`` 会被当成空标题——两种都把「文件坏了」伪装成正常数据。
+    """
+    if not isinstance(value, str):
+        raise TypeError(f"sidecar 字段 {field} 不是字符串: {type(value).__name__}")
+    return value
+
+
+def _require_bool(value, field: str) -> bool:
+    """sidecar 的布尔字段：只认 JSON true/false。
+
+    ``pinned="false"`` 走 ``bool()`` 会变成 True（非空字符串为真），置顶状态就反了。
+    """
+    if not isinstance(value, bool):
+        raise TypeError(f"sidecar 字段 {field} 不是布尔值: {type(value).__name__}")
+    return value
+
+
+def _require_count(value, field: str) -> int:
+    """sidecar 的计数字段：非负有限 int。
+
+    ``1e309`` 解析成 ``inf``，``int(inf)`` 抛 OverflowError 而不是 ValueError——不校验
+    就会让一条坏 sidecar 把整个会话列表打崩；``True``/``1.0`` 也不是写侧的形状。
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"sidecar 字段 {field} 不是整数: {type(value).__name__}")
+    if value < 0:
+        raise ValueError(f"sidecar 字段 {field} 为负: {value}")
+    return value
+
+
 def _meta_from_sidecar(raw: bytes, session_id: str) -> SessionMeta | None:
     """sidecar 字节 → 元信息；解析失败/缺字段/字段类型不对一律 None（=损坏）。
 
     None 就是「这个 sidecar 不可信」，由调用方回退全量解析并补写。机器生成的
     文件正常走不到这里，手改、半截写入、上一版格式才会。
+
+    **逐字段按类型校验**，不做任何 ``str()``/``bool()``/``int()`` 强转：强转把坏数据
+    洗成看起来正常的值（``pinned="false"`` → True、``custom_title={"bad":1}`` →
+    ``"{'bad': 1}"``），列表就安静地显示错误内容；``int(inf)`` 还会抛
+    OverflowError 中断整个列表加载。校验期间的全部异常
+    （``ValueError``/``TypeError``/``OverflowError``）都在这里收口成 None。
     """
     try:
         data = json.loads(raw.decode("utf-8"))
@@ -114,19 +159,18 @@ def _meta_from_sidecar(raw: bytes, session_id: str) -> SessionMeta | None:
     if not isinstance(data, dict) or not _META_FIELDS <= set(data):
         return None
     try:
-        message_count = int(data["message_count"] or 0)
-    except (TypeError, ValueError):
+        return SessionMeta(
+            session_id=session_id,  # 存储键以文件名为准：load() 认的就是它
+            character_id=_require_str(data["character_id"], "character_id"),
+            created_at=_require_str(data["created_at"], "created_at"),
+            updated_at=_require_str(data["updated_at"], "updated_at"),
+            custom_title=_require_str(data["custom_title"], "custom_title"),
+            pinned=_require_bool(data["pinned"], "pinned"),
+            preview=_require_str(data["preview"], "preview"),
+            message_count=_require_count(data["message_count"], "message_count"),
+        )
+    except (ValueError, TypeError, OverflowError):
         return None
-    return SessionMeta(
-        session_id=session_id,  # 存储键以文件名为准：load() 认的就是它
-        character_id=str(data["character_id"]),
-        created_at=str(data["created_at"]),
-        updated_at=str(data["updated_at"]),
-        custom_title=str(data["custom_title"] or ""),
-        pinned=bool(data["pinned"]),
-        preview=str(data["preview"] or ""),
-        message_count=message_count,
-    )
 
 
 def _meta_from_session(session: ChatSession, session_id: str) -> SessionMeta:
@@ -156,9 +200,27 @@ def _meta_from_payload(raw: bytes, session_id: str) -> SessionMeta | None:
     """
     try:
         session = ChatSession.from_dict(json.loads(raw.decode("utf-8")))
-    except (ValueError, UnicodeDecodeError, KeyError, TypeError):
+    except (ValueError, UnicodeDecodeError, KeyError, TypeError, OverflowError):
         return None
     return _meta_from_session(session, session_id)
+
+
+def _file_signature(path: Path) -> tuple[int, int, int] | None:
+    """会话文件的 stat 签名（mtime_ns + size + inode）；不存在/读不到 → None。
+
+    签名回答的问题只有一个：**「我读到的那一版内容，到现在还是不是这一版」**。
+    新保存走 tmp + ``os.replace``，换上来的文件 mtime_ns/size/inode 必然是新值；
+    被删除则直接是 None。两种情况都说明此刻补写 sidecar 会写出过期内容。
+
+    inode 是防御性超集：同一时钟刻度内、大小又恰好相同的两次替换在
+    ``(mtime_ns, size)`` 上可能撞车，inode 把它分开（无 inode 的文件系统给 0，
+    退化成 (mtime_ns, size)）。
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, getattr(st, "st_ino", 0))
 
 
 def _isolate_corrupt(path: Path) -> None:
@@ -173,8 +235,8 @@ def _isolate_corrupt(path: Path) -> None:
         pass
 
 
-def _read_meta(path: Path) -> tuple[SessionMeta | None, bool]:
-    """(元信息, 是否需要补写 sidecar)；元信息为 None = 读不出来（已隔离）。
+def _read_meta(path: Path) -> tuple[SessionMeta | None, bool, tuple[int, int, int] | None]:
+    """(元信息, 是否需要补写 sidecar, 读时的文件签名)；元信息 None = 读不出来（已隔离）。
 
     sidecar 是唯一快路径：读得到就直接用，会话文件一个字节都不碰。缺 sidecar
     （旧版本写下的会话）或它损坏（解析失败/缺字段/字段类型不对）时退回整份解析
@@ -185,6 +247,10 @@ def _read_meta(path: Path) -> tuple[SessionMeta | None, bool]:
     会话文件读得出来却解析不出会话时，按 ``load()`` 的老规矩改名隔离
     （``.corrupt-*``）：列表路径不能因为不再反序列化就把隔离丢掉，否则损坏文件
     会在每次刷新里被反复重读、永远留在磁盘上。
+
+    第三个返回值是「解析这份内容时会话文件长什么样」，交给 ``_heal_meta`` 在补写
+    前复核：签名变了说明磁盘上已经是别的版本，推导出来的 meta 已经过期。读取期间
+    文件被改写（读前读后签名不一致）时给 None——无法证明签名成立就不许补写。
     """
     try:
         side_raw = _meta_path(path).read_bytes()
@@ -193,16 +259,33 @@ def _read_meta(path: Path) -> tuple[SessionMeta | None, bool]:
     if side_raw is not None:
         meta = _meta_from_sidecar(side_raw, path.stem)
         if meta is not None:
-            return meta, False
+            return meta, False, None
+    before = _file_signature(path)
     try:
         raw = path.read_bytes()
     except OSError:
-        return None, False
+        return None, False, None
+    signature = before if _file_signature(path) == before else None
     meta = _meta_from_payload(raw, path.stem)
     if meta is None:
         _isolate_corrupt(path)
-        return None, False
-    return meta, True
+        return None, False, None
+    return meta, True, signature
+
+
+class _PendingBatch:
+    """一个原子 work item：``ops`` 里的路径在同一个 worker 回合内依次落盘。
+
+    ``version`` 是内容版本号：worker 写完后只有版本没变才把 item 出队——写入
+    期间来了新快照就留着，下一轮用最新 payload 重写（最终一致），否则会把
+    更新后的内容当旧内容丢掉。
+    """
+
+    __slots__ = ("ops", "version")
+
+    def __init__(self) -> None:
+        self.ops: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
+        self.version = 0
 
 
 class _AsyncWriter:
@@ -222,7 +305,9 @@ class _AsyncWriter:
         self.root = root
         self._write = write or _atomic_write
         self._cond = threading.Condition()
-        self._pending: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
+        # work item 队列：键 = item 的首个路径（会话文件），值 = 该 item 的 ops。
+        self._pending: OrderedDict[Path, _PendingBatch] = OrderedDict()
+        self._owners: dict[Path, Path] = {}  # 路径 → 所属 item 键（归属唯一）
         self._submitted = 0
         self._processed = 0
         self._unreported_failures = 0
@@ -236,22 +321,77 @@ class _AsyncWriter:
     # ---------------- 提交侧（任意线程，主要是 GUI） ----------------
 
     def submit(self, path: Path, payload: bytes | None) -> bool:
-        """提交写/删除。返回 False = writer 已关闭，拒绝被调用方可观测。"""
+        """提交单个路径的写/删。返回 False = writer 已关闭，拒绝被调用方可观测。"""
+        return self.submit_batch(((path, payload),))
+
+    def submit_batch(self, ops) -> bool:
+        """**原子批量入队**：``ops`` 是一个 work item，worker 在同一回合内依次落盘。
+
+        为什么必须成批：会话文件与它的 sidecar 是一份数据的两个视图。分两次提交
+        就是两个 work item，worker 写完会话、还没写 sidecar 的那一刹那，读侧
+        （另一个窗口的列表刷新）看到的就是「会话 JSON 是新的、sidecar 还是旧的」
+        ——列表标题与 ``load()`` 给出的正文互相矛盾。绑成一个 item 后，pending
+        查询按 item 粒度同时覆盖两条路径，这段裂缝在正常操作里不存在。
+
+        合并语义按 item 粒度：``ops`` 的第一个路径是这个 item 的键，同键的再次
+        提交原地替换 ops（流式 delta 只落最终快照，不产生新的待处理操作，否则
+        flush 的目标计数永远等不到被合并掉的那次提交）；ops 里任何路径原先挂在
+        别的 item 上，就从那个 item 摘掉——同一路径永远只属于一个 item。
+        """
+        pairs = [(Path(path), payload) for path, payload in ops]
+        if not pairs:
+            return True
         with self._cond:
             if self._closing:
-                log.warning("会话写盘 worker 已关闭，拒绝提交: %s", path.name)
+                log.warning("会话写盘 worker 已关闭，拒绝提交: %s", pairs[0][0].name)
                 return False
-            # 同路径合并：替换 payload；已合并的提交不产生新的待处理操作，
-            # 否则 flush 的目标计数会把合并掉的提交也算进去（永远等不到）。
-            if path not in self._pending:
+            key = pairs[0][0]
+            batch = self._pending.get(key)
+            if batch is None:
+                batch = _PendingBatch()
+                self._pending[key] = batch
                 self._submitted += 1
-            self._pending[path] = payload
+            for path, payload in pairs:
+                self._detach(path, batch)
+                batch.ops[path] = payload
+                self._owners[path] = key
+            batch.version += 1
             self._cond.notify_all()
             return True
 
+    def _detach(self, path: Path, batch: _PendingBatch) -> None:
+        """把 path 从它当前所属的另一个 item 里摘掉（路径归属唯一）。
+
+        摘空的旧 item 直接出队，并补一次 ``_processed``：它的内容已经被新 item
+        接管，不会有自己的落盘回合——不补偿的话 flush 的目标计数永远等不到它。
+        """
+        owner = self._owners.get(path)
+        if owner is None:
+            return
+        old = self._pending.get(owner)
+        if old is None or old is batch:
+            return
+        old.ops.pop(path, None)
+        self._owners.pop(path, None)
+        old.version += 1
+        if not old.ops:
+            self._pending.pop(owner, None)
+            self._processed += 1
+            self._cond.notify_all()
+
     def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
         with self._cond:
-            return {p: v for p, v in self._pending.items() if p.parent == folder}
+            return {
+                path: payload
+                for batch in self._pending.values()
+                for path, payload in batch.ops.items()
+                if path.parent == folder
+            }
+
+    def pending_batches(self) -> list[dict[Path, bytes | None]]:
+        """待写队列快照：每个 work item 一个 dict，键序即落盘顺序。"""
+        with self._cond:
+            return [dict(batch.ops) for batch in self._pending.values()]
 
     # ---------------- 等待/关闭 ----------------
 
@@ -313,29 +453,43 @@ class _AsyncWriter:
         # peek 而非 pop：写入期间条目保留在 _pending 里，读侧（load/list）
         # 全程可见最新已提交快照——否则"正在写"的窗口期里 load 会穿透到
         # 磁盘旧文件甚至报 FileNotFoundError，把会话误判成不存在。
+        # 一个 item 的 ops 在本回合内依次落盘：这是「会话 + sidecar 不撕裂」的
+        # 执行侧保证（提交侧见 submit_batch）。
         while True:
             with self._cond:
                 while not self._pending and not self._closing:
                     self._cond.wait()
                 if not self._pending:
                     return  # closing 且无积压
-                path, payload = next(iter(self._pending.items()))
-            try:
-                if payload is None:
-                    _unlink_with_retry(path)
-                    _fsync_dir(path.parent)
-                else:
-                    self._write(path, payload)
-            except Exception:
-                log.exception("会话写盘失败: %s", path)
-                with self._cond:
-                    self._unreported_failures += 1
+                key = next(iter(self._pending))
+                batch = self._pending[key]
+                version = batch.version
+                ops = list(batch.ops.items())
+            failed = False
+            for path, payload in ops:
+                try:
+                    if payload is None:
+                        _unlink_with_retry(path)
+                        _fsync_dir(path.parent)
+                    else:
+                        self._write(path, payload)
+                except Exception:
+                    # 后面的路径不再写：半个 item 落盘比整批放弃更容易撕裂
+                    # （会话是新的、sidecar 是旧的），失败由 flush 诚实上报。
+                    log.exception("会话写盘失败: %s", path)
+                    failed = True
+                    break
             with self._cond:
-                # 写完后只有内容没被更新过才移除；写入期间来了新快照则
-                # 保留条目，下一轮用最新 payload 重写（最终一致）。
-                current = self._pending.get(path)
-                if current is payload or path not in self._pending:
-                    self._pending.pop(path, None)
+                if failed:
+                    self._unreported_failures += 1
+                # 写完后只有内容没被更新过才出队；写入期间来了新快照则保留
+                # 条目，下一轮用最新 payload 重写（最终一致）。失败也照此出队
+                # （同一份内容重试只会同样失败）：失败由 flush 诚实上报。
+                if self._pending.get(key) is batch and batch.version == version:
+                    self._pending.pop(key, None)
+                    for path in batch.ops:
+                        if self._owners.get(path) == key:
+                            self._owners.pop(path, None)
                     self._processed += 1
                 self._cond.notify_all()
 
@@ -676,9 +830,16 @@ class SessionStore:
     def save(self, session) -> bool:
         """序列化（调用线程）+ 提交异步落盘。返回 False = writer 已关闭被拒绝。
 
-        会话文件与它的 sidecar 在**同一把 io 锁内**、按顺序提交给同一个串行
-        worker：读侧要么两个文件都还没落盘（走 pending），要么都已落盘，不会
-        看到「会话是新的、列表标题还是旧的」这种撕裂。
+        会话文件与它的 sidecar 在**同一把 io 锁内**作为**一个原子 work item**
+        （``_AsyncWriter.submit_batch``）提交：worker 在同一回合里依次写这两个
+        文件，读侧要么两个都还没落盘（走 pending，pending 查询按 item 粒度同时
+        覆盖两条路径），要么都已落盘。中间那一刹那不再是可观测状态——分成两个
+        work item 时，另一个窗口的列表刷新会看到「会话是新的、列表标题还是旧的」。
+
+        崩溃边界：两次落盘之间进程被 kill -9，磁盘上会留下「会话新 / sidecar 旧」
+        或「会话新 / sidecar 缺失」的半截状态。那是崩溃边界而不是正常操作路径：
+        缺 sidecar 由列表路径的自愈迁移补写（见 ``_heal_meta``），旧 sidecar 就是
+        旧标题，恢复后第一次保存即覆盖。这里不做跨文件事务，也不假装能防住它。
         """
         session.updated_at = utc_now()
         payload = json.dumps(session.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
@@ -689,9 +850,7 @@ class SessionStore:
             return False
         path = self._path(session.character_id, session.session_id)
         with _io_lock_for(self.root):
-            if not w.submit(path, payload):
-                return False
-            return w.submit(_meta_path(path), meta)
+            return w.submit_batch(((path, payload), (_meta_path(path), meta)))
 
     def append_message(self, session, message):
         """单消息便捷封装，语义见 append_messages。"""
@@ -730,14 +889,15 @@ class SessionStore:
     def _parse(self, raw: bytes):
         try:
             return ChatSession.from_dict(json.loads(raw.decode("utf-8")))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError):
             return None
 
     def load(self, session_id, character_id=None):
         # pending 优先：未落盘快照/删除立即生效（read-your-writes）。
         # character_id 缺省时磁盘 glob 找不到未落盘的新会话，也必须查 pending。
-        found, payload = _pending_for_session(self.root, session_id, character_id)
-        if found:
+        for path, payload in _pending_paths(self.root, session_id, character_id).items():
+            if _is_sidecar(path):
+                continue  # sidecar 的 pending 只是元信息，会话正文仍以会话文件为准
             return None if payload is None else self._parse(payload)
         paths = [self._path(character_id, session_id)] if character_id \
             else list(self.root.glob(f'*/{session_id}.json'))
@@ -746,7 +906,7 @@ class SessionStore:
         path = paths[0]
         try:
             return ChatSession.from_dict(json.loads(path.read_text(encoding='utf-8')))
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
             _isolate_corrupt(path)
             return None
 
@@ -817,24 +977,37 @@ class SessionStore:
                     continue  # sidecar 不是会话
                 if path.stem in pending_json or path.stem in pending_meta:
                     continue  # pending 已覆盖：磁盘内容是旧的，读它只会读到竞态
-                meta, heal = _read_meta(path)
+                meta, heal, signature = _read_meta(path)
                 if meta is None:
                     continue
                 found[path.stem] = meta
                 if heal:
-                    self._heal_meta(path, meta)
+                    self._heal_meta(path, meta, signature)
         return sorted(found.values(), key=lambda x: x.updated_at, reverse=True)
 
-    def _heal_meta(self, path: Path, meta: SessionMeta) -> None:
+    def _heal_meta(
+        self, path: Path, meta: SessionMeta, signature: tuple[int, int, int] | None,
+    ) -> None:
         """补写缺失/损坏的 sidecar（自愈迁移）：写盘关闭/失败只是下次再补。
 
         读侧已经为这个会话整份解析过一次，这里把结果补回去——迁移每会话只发生
-        一次。补写前在同一把 io 锁内复查 pending：若这一刻正好有保存落地，它自带
-        的 sidecar 才是新的，不能用刚读到的旧内容覆盖。
+        一次。但「读」与「补写」之间隔着整份解析（几十毫秒到几百毫秒），期间
+        另一个窗口完全可能保存或删除这条会话。补写前在同一把 io 锁内复核读时的
+        前提是否**仍然成立**，任一条不成立就放弃（放弃的代价只是下次刷新再解析
+        一次；写错则是列表永久显示旧标题）：
+
+        1. pending：此刻有该会话的保存/删除在飞（会话文件或 sidecar 任一路径），
+           它们带来的内容才是新的，不能用刚读到的旧内容覆盖；
+        2. 文件签名：读那份内容时会话文件长什么样（``_read_meta`` 记下
+           mtime_ns+size+inode），现在必须还是那样。保存已经 flush 完成时 pending
+           是空的——只有这一道能拦住「旧 meta 覆盖新 sidecar」；会话已被删除时
+           签名变成 None，这一道同时拦住「复活已删会话的孤儿 sidecar」。
+        签名取不到（读取期间文件被改写/无法证明稳定）同样放弃。
         """
         with _io_lock_for(self.root):
-            covered, _ = _pending_for_session(self.root, path.stem, path.parent.name)
-            if covered:
+            if _pending_paths(self.root, path.stem, path.parent.name):
+                return
+            if signature is None or _file_signature(path) != signature:
                 return
             w = _writer_for(self.root)
             if w is None:
@@ -861,9 +1034,10 @@ class SessionStore:
             return False
         path = self._path(session.character_id, session.session_id)
         with _io_lock_for(self.root):
-            removed = w.submit(path, None)
-            # sidecar 跟着会话走：漏删就在目录里留下指向已删会话的孤儿文件
-            return w.submit(_meta_path(path), None) and removed
+            # sidecar 跟着会话走，且两者是同一个原子 work item：漏删就在目录里
+            # 留下指向已删会话的孤儿文件，分两次提交还会让列表读到「会话已删、
+            # sidecar 还在」的中间态。
+            return w.submit_batch(((path, None), (_meta_path(path), None)))
 
     def clear(self, session):
         session.messages.clear()
@@ -871,19 +1045,36 @@ class SessionStore:
         return session
 
 
-def _pending_for_session(root: Path, session_id: str, character_id) -> tuple[bool, bytes | None]:
-    """在共享 writer 的 pending 里按 session_id（可选限定角色目录）找未落盘操作。"""
+def _session_id_from_path(path: Path) -> str:
+    """路径 → 会话 id：``s1.json`` 与 ``s1.meta.json`` 都归到 ``s1``。
+
+    只比 ``path.stem`` 是不够的：sidecar 的 stem 是 ``s1.meta``，永远盖不住
+    ``s1``——保存/删除的 sidecar 那一半因此在 pending 查询里看不见。
+    """
+    name = path.name
+    if name.endswith(_META_SUFFIX):
+        return name[:-len(_META_SUFFIX)]
+    return path.stem
+
+
+def _pending_paths(root: Path, session_id: str, character_id) -> dict[Path, bytes | None]:
+    """该会话在待写队列里的全部路径 → payload（含会话文件与它的 sidecar）。
+
+    work item 粒度：同一个 item 内的路径同时可见，所以「会话已提交、sidecar 还没
+    提交」这种半截状态在 pending 层不存在。
+    """
     w = _registry.get_writer(root)
     if w is None:
-        return False, None
-    with w._cond:
-        for path, payload in w._pending.items():
-            if path.stem != session_id:
+        return {}
+    matched: dict[Path, bytes | None] = {}
+    for ops in w.pending_batches():
+        for path, payload in ops.items():
+            if _session_id_from_path(path) != session_id:
                 continue
             if character_id and path.parent.name != str(character_id):
                 continue
-            return True, payload
-    return False, None
+            matched[path] = payload
+    return matched
 
 
 def _pending_for_dir(root: Path, folder: Path) -> dict[Path, bytes | None]:
