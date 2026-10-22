@@ -17,10 +17,17 @@
 - 崩溃安全与旧版一致（tmp + fsync + os.replace）；进程被 kill -9 时未落盘快照丢失
   （窗口 ≈毫秒级，worker 连续消费无人工延迟）——已知权衡，写在这里；
 - 不做任何跨进程协调（多实例靠 instance_id 分目录隔离，那是既有机制）。
-- 会话旁挂一个机器生成的 sidecar（`<session_id>.meta.json`，与 `.json` 同一个原子
+- 会话旁挂一个机器生成的 sidecar（`<session_id>.meta`，与 `.json` 同一个原子
   work item 提交、成对删除）：列表路径只读它，一条消息都不反序列化；缺 sidecar 的
   旧会话整份解析一次并补写（自愈迁移，补写前复核读时的文件签名）；sidecar 损坏
   （解析失败/缺字段/**字段类型不对**）则同样回退整份解析再补写。
+- sidecar **不在 `*.json` 命名空间里**（后缀是 `.meta`，不是 `.meta.json`）：旧名字
+  会让只认 `*.json` 的旧 `list()`（4.4.0 回退）把 sidecar 当空会话列出幻影行。
+  上一版留下的 `.meta.json` 由 `list_meta` 就地面名迁移（mtime 保留，陈旧判据照旧）。
+- sidecar 陈旧性有判据：快路径要求 sidecar 的 `st_mtime_ns >= 会话 json 的`（同一
+  批写入 json 在前、sidecar 在后，正常恒成立）。瞬时写失败/崩溃半截留下的旧
+  sidecar 因此不会被永久采信——不成立就按「没有 sidecar」整份解析并补写。
+  会话文件已经不在的孤儿 sidecar 由 `list_meta` 顺手删掉。
 - 共享 writer 注册表与永久关闭屏障收编进 `_WriterRegistry`（N2a）：模块级
   函数只是委托给模块底部单例 `_registry` 的薄壳，公开重置接口
   `reset_writers_for_tests()` 供测试隔离（conftest 不再触碰 `_shutdown` 私有）。
@@ -41,8 +48,13 @@ from .models import ChatSession, utc_now
 
 log = logging.getLogger("dsh-pet-standalone")
 
-#: sidecar 文件名后缀：会话 ``<session_id>.json`` 旁边的 ``<session_id>.meta.json``。
-_META_SUFFIX = ".meta.json"
+#: sidecar 文件名后缀：会话 ``<session_id>.json`` 旁边的 ``<session_id>.meta``。
+#: **故意不带 ``.json``**：4.4.0 的 ``list()`` 把目录里每个 ``*.json`` 当会话，sidecar
+#: 用 ``.meta.json`` 时侧栏会多出一行空会话（幻影行），在那一行里发消息还会覆盖真实
+#: 会话文件。后缀换成 ``.meta`` 后 ``*.json`` 只剩会话本身。
+_META_SUFFIX = ".meta"
+#: 上一版（4.4.1 中期）的 sidecar 后缀，只在迁移时读：见到就改名成 ``.meta``。
+_LEGACY_META_SUFFIX = ".meta.json"
 #: sidecar 的必需字段：本模块全量写出，少一个（或类型不对）就当损坏回退全量解析。
 _META_FIELDS = frozenset({
     "session_id", "character_id", "created_at", "updated_at",
@@ -61,7 +73,8 @@ class SessionMeta:
 
     ``preview`` 是「第一条非空 user 消息」原文：列表在没有自定义标题时靠它
     还原与全量解析完全一样的标题，因此不必为了标题反序列化所有消息。
-    ``message_count`` 是写 sidecar 那一刻的消息条数，列表路径不读它，留给核对/诊断。
+    ``message_count`` 是**写侧记账**：写 sidecar 那一刻的消息条数，读侧只用它校验
+    sidecar 是否自洽（类型/非负），列表路径不消费它，没有展示用途。
     """
 
     session_id: str
@@ -73,18 +86,14 @@ class SessionMeta:
     preview: str = ""
     message_count: int = 0
 
-    @property
-    def title(self) -> str:
-        return self.custom_title
-
 
 def _meta_path(path: Path) -> Path:
-    """会话文件 → 旁边的 sidecar 路径（``s1.json`` → ``s1.meta.json``）。"""
+    """会话文件 → 旁边的 sidecar 路径（``s1.json`` → ``s1.meta``）。"""
     return path.with_name(path.stem + _META_SUFFIX)
 
 
 def _is_sidecar(path: Path) -> bool:
-    """``*.meta.json`` 是 sidecar，不是会话（扫目录列会话时必须跳过）。"""
+    """``*.meta`` 是 sidecar，不是会话（扫目录列会话时必须跳过）。"""
     return path.name.endswith(_META_SUFFIX)
 
 
@@ -242,14 +251,64 @@ def _isolate_corrupt(path: Path) -> None:
         pass
 
 
-def _read_meta(path: Path) -> tuple[SessionMeta | None, bool, tuple[int, int, int] | None]:
+def _mtime_ns(target) -> int | None:
+    """``Path`` 或 ``os.DirEntry`` 的 ``st_mtime_ns``；不存在/读不到给 None。
+
+    DirEntry 的 ``stat()`` 用的是目录枚举时拿到的结果（Windows 上直接来自
+    FindFirstFile，不再触盘），所以扫描一遍目录就顺手拿到了全部 mtime——
+    陈旧判据因此不需要额外系统调用。
+    """
+    try:
+        return target.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _sidecar_is_current(sidecar_mtime_ns: int | None, session_mtime_ns: int | None) -> bool:
+    """sidecar 是不是**和当前这份会话文件同一批**写下的那一份（陈旧判据）。
+
+    保存把会话文件与 sidecar 放在同一个 work item 里，worker 先写 ``.json`` 后写
+    ``.meta``（见 ``save``），所以正常路径上 sidecar 的 mtime 恒 ``>=`` 会话文件的
+    mtime；同一时钟刻度内落盘时二者相等，因此判据是 ``>=`` 而不是 ``>``。
+
+    判据不成立就是陈旧：瞬时写失败（杀软/索引服务占用 sidecar，WinError 32）、
+    崩溃停在两个文件之间、手改会话 JSON（标题/置顶改在 json 里）都会造成它。
+    旧实现只要 sidecar 能解析就直接采信，于是这几种情况下侧栏永久显示旧标题，
+    而 ``load()`` 读的是新正文（probe5 实测：``save`` 返回 True、``load`` 是新标题、
+    ``list_meta`` 永远旧标题）。
+
+    任一侧取不到 mtime（并发删除、stat 失败）返回 False：让慢路径去判「文件没了」，
+    而不是拿一个无法验证的 sidecar 当权威。
+
+    这是**概率性**判据（与 ``_file_signature`` 同一层次）：同一个 100ns 刻度内
+    写完两个文件、且 sidecar 恰好没变，mtime 就分不出来。那种情形下的陈旧内容只
+    会活到下一次保存——用户可见的窗口有界，比「永久陈旧」好得多。
+    """
+    if sidecar_mtime_ns is None or session_mtime_ns is None:
+        return False
+    return sidecar_mtime_ns >= session_mtime_ns
+
+
+def _read_meta(
+    path: Path,
+    *,
+    session_mtime_ns: int | None = None,
+    sidecar_mtime_ns: int | None = None,
+) -> tuple[SessionMeta | None, bool, tuple[int, int, int] | None]:
     """(元信息, 是否需要补写 sidecar, 读时的文件签名)；元信息 None = 读不出来（已隔离）。
 
-    sidecar 是唯一快路径：读得到就直接用，会话文件一个字节都不碰。缺 sidecar
-    （旧版本写下的会话）或它损坏（解析失败/缺字段/字段类型不对）时退回整份解析
-    推导 meta，并让调用方补写——迁移每会话只发生一次。由此 **sidecar 是权威源**：
-    手改会话 JSON 里的标题/置顶时必须连 sidecar 一起删掉（或改），否则列表仍按
-    sidecar 显示旧元信息。
+    sidecar 是快路径：读得到、解析得出、且**不比会话文件旧**（``_sidecar_is_current``）
+    就直接用，会话文件一个字节都不碰。缺 sidecar（旧版本写下的会话）、它损坏（解析
+    失败/缺字段/字段类型不对）或它陈旧时退回整份解析推导 meta，并让调用方补写——
+    迁移每会话只发生一次，陈旧则是写失败那一次的补偿。
+
+    由此 sidecar 不再是「无条件权威」：手改会话 JSON 里的标题/置顶不需要再同步
+    sidecar，下一次列表刷新会按 mtime 发现不一致、整份解析一次并按文件内容补写。
+
+    ``session_mtime_ns`` / ``sidecar_mtime_ns`` 是调用方**已经拿到**的 mtime
+    （``list_meta`` 从目录枚举里带过来，见 ``_mtime_ns``）：给了就不 stat。
+    不给（None，测试与直接调用）则自己现取——此时语义是「读之前那一刻的 mtime」，
+    方向判定与枚举值一致（陈旧时多解析一次，绝不采信旧内容）。
 
     会话文件读得出来却解析不出会话时，按 ``load()`` 的老规矩改名隔离
     （``.corrupt-*``）：列表路径不能因为不再反序列化就把隔离丢掉，否则损坏文件
@@ -259,14 +318,20 @@ def _read_meta(path: Path) -> tuple[SessionMeta | None, bool, tuple[int, int, in
     前复核：签名变了说明磁盘上已经是别的版本，推导出来的 meta 已经过期。读取期间
     文件被改写（读前读后签名不一致）时给 None——无法证明签名成立就不许补写。
     """
+    side = _meta_path(path)
     try:
-        side_raw = _meta_path(path).read_bytes()
+        side_raw = side.read_bytes()
     except OSError:
         side_raw = None
     if side_raw is not None:
-        meta = _meta_from_sidecar(side_raw, path.stem)
-        if meta is not None:
-            return meta, False, None
+        if sidecar_mtime_ns is None:
+            sidecar_mtime_ns = _mtime_ns(side)
+        if session_mtime_ns is None:
+            session_mtime_ns = _mtime_ns(path)
+        if _sidecar_is_current(sidecar_mtime_ns, session_mtime_ns):
+            meta = _meta_from_sidecar(side_raw, path.stem)
+            if meta is not None:
+                return meta, False, None
     before = _file_signature(path)
     try:
         raw = path.read_bytes()
@@ -278,6 +343,68 @@ def _read_meta(path: Path) -> tuple[SessionMeta | None, bool, tuple[int, int, in
         _isolate_corrupt(path)
         return None, False, None
     return meta, True, signature
+
+
+def _scan_sessions_dir(
+    folder: Path,
+) -> tuple[dict[str, os.DirEntry], dict[str, os.DirEntry], dict[str, os.DirEntry]]:
+    """一次目录枚举分出（会话, sidecar, 旧名 sidecar），键 = 会话 id，值 = DirEntry。
+
+    为什么不用 ``glob('*.json')`` + 逐文件 ``stat``：Windows 上每次 stat 约 50µs（杀软
+    拦截每一次文件访问），40 会话多两次 stat 就是 ~4ms——列表刷新的帧预算里凭空多
+    一截。``os.scandir`` 一次枚举就把名字和 mtime 一起拿到（``_mtime_ns`` 用 DirEntry
+    的缓存值，不再触盘），陈旧判据因此是零额外系统调用；孤儿 sidecar 的判断也复用
+    同一份枚举，不必再扫第二遍目录。
+
+    名字比较一律转小写：``Path.glob`` 在 Windows 上的大小写敏感性随版本变，
+    ``*.json`` 曾能匹到 ``S1.JSON``；这里显式转小写，行为不依赖宿主实现。会话 id
+    仍取原文件名（``load()`` 认的是存储键，不能被改小写）。
+    """
+    sessions: dict[str, os.DirEntry] = {}
+    sidecars: dict[str, os.DirEntry] = {}
+    legacy: dict[str, os.DirEntry] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue  # 目录/设备不是会话也不是 sidecar
+            except OSError:
+                continue  # 枚举期间被删：当作不存在
+            name = entry.name
+            lowered = name.lower()
+            if lowered == 'memory.json':
+                continue  # 对话全局记忆不是会话（同 list()）
+            if lowered.endswith(_LEGACY_META_SUFFIX):
+                session_id = name[:-len(_LEGACY_META_SUFFIX)]
+                # ``x.meta.json`` 既是上一版的 sidecar，也长得像「id 恰好以 .meta
+                # 结尾的会话」（``x.meta`` 的存储文件就叫这个）。有 ``x.json`` 的
+                # 一定是旧 sidecar；没有的按内容判一次，宁可多解析一次也不把可能是
+                # 真实会话的文件当派生物改名/删掉。
+                if (folder / f'{session_id}.json').is_file() or _looks_like_sidecar(
+                    Path(entry.path)
+                ):
+                    legacy[session_id] = entry
+                else:
+                    sessions[f'{session_id}{_META_SUFFIX}'] = entry
+            elif lowered.endswith(_META_SUFFIX):
+                sidecars[name[:-len(_META_SUFFIX)]] = entry
+            elif lowered.endswith('.json') and '.corrupt-' not in lowered:
+                sessions[name[:-len('.json')]] = entry
+    return sessions, sidecars, legacy
+
+
+def _looks_like_sidecar(path: Path) -> bool:
+    """``x.meta.json`` 是旧 sidecar，还是「id 以 .meta 结尾的会话」？看内容。
+
+    两者同形（会话 id 为 ``x.meta`` 时存储键就是 ``x.meta.json``）。sidecar 是
+    ``_META_FIELDS`` 那八个字段的定长小对象、没有 ``messages``；会话文件一定有
+    ``messages``。读不出来一律当会话（保守方向：多解析一次，不误删）。
+    """
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(data, dict) and _META_FIELDS <= set(data) and 'messages' not in data
 
 
 class _PendingBatch:
@@ -866,8 +993,9 @@ class SessionStore:
 
         崩溃边界：两次落盘之间进程被 kill -9，磁盘上会留下「会话新 / sidecar 旧」
         或「会话新 / sidecar 缺失」的半截状态。那是崩溃边界而不是正常操作路径：
-        缺 sidecar 由列表路径的自愈迁移补写（见 ``_heal_meta``），旧 sidecar 就是
-        旧标题，恢复后第一次保存即覆盖。这里不做跨文件事务，也不假装能防住它。
+        缺 sidecar 由列表路径的自愈迁移补写（见 ``_heal_meta``），旧 sidecar 由陈旧
+        判据认出来（``_sidecar_is_current``：它的 mtime 落后于会话文件）并重建，
+        所以半截状态活不过下一次列表刷新。这里不做跨文件事务，也不假装能防住它。
         """
         session.updated_at = utc_now()
         payload = json.dumps(session.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
@@ -941,9 +1069,14 @@ class SessionStore:
     def list(self, character_id):
         """会话列表（**完整对象，逐会话反序列化消息体**）。
 
-        GUI 列表路径不要用它——列表只需要元信息，走 ``list_meta()``（4.4.1：
-        首开对话窗曾因此把该角色所有会话全量解析两遍，40 会话实测 ~470ms /
-        3.3MB 峰值）。本方法保留给需要每条会话消息的调用方与对照测试。
+        生产代码不调用：GUI 列表路径一律走 ``list_meta()``。本方法现在的用途只有
+        两个——测试里的**对照 oracle**（``list_meta`` 的每一项与它逐条比对，见
+        ``test_list_meta_matches_full_list_content``）和需要每条会话正文的一次性
+        脚本。新增生产调用前先问一句：是不是只要元信息？
+
+        代价参照（同一批 40 会话 × 13 条 = 229KB，本机热态中位数，口径见
+        ``list_meta``）：本方法把每条会话都反序列化一遍；4.4.1 之前首开对话窗走
+        **两遍**全量反序列化，冷态实测 1474ms / +24.8MB 堆峰值。
         """
         sessions = []
         for meta in self.list_meta(character_id):
@@ -955,11 +1088,31 @@ class SessionStore:
     def list_meta(self, character_id) -> list[SessionMeta]:
         """会话列表（轻量元信息：不反序列化消息体，按 updated_at 倒序）。
 
-        会话旁边有一个机器生成的 sidecar（``<session_id>.meta.json``，写路径见
+        会话旁边有一个机器生成的 sidecar（``<session_id>.meta``，写路径见
         ``save()``），列表只读 sidecar：消息体一个字节都不进 Python 对象。只有
-        **缺 sidecar** 的旧会话或 sidecar 损坏时才整份解析一次并补写（自愈迁移，
-        见 ``_read_meta``/``_heal_meta``），此后每会话都走快路径。读不出会话的
+        **缺 sidecar** 的旧会话、sidecar 损坏、或 sidecar 比会话文件旧（写失败/
+        崩溃半截/手改会话 json）时才整份解析一次并补写（自愈迁移，见
+        ``_read_meta``/``_heal_meta``），此后每会话都走快路径。读不出会话的
         文件按 ``load()`` 的老规矩改名隔离（``.corrupt-*``）后跳过。
+
+        目录遍历只做**一次** ``os.scandir``（``_scan_sessions_dir``）：顺手分出会话、
+        sidecar 和上一版的 ``<id>.meta.json``，把旧名字就地改名成 ``<id>.meta``
+        （``_migrate_legacy_sidecars``，sidecar 不许待在 ``*.json`` 命名空间里），
+        再把会话文件已经不在的 sidecar 删掉（``_drop_orphan_sidecars``）。枚举本身
+        带着 mtime，陈旧判据因此不额外 stat（见 ``_mtime_ns``）。
+
+        **性能口径（唯一口径，本机实测可复现：``.scratch/sidecar-bench/bench3.py``；
+        Windows 11 / NTFS / Defender 实时防护开，Python 3.13，样本 40 会话 × 13 条
+        消息 = 229KB 会话 JSON，热态取 9 次中位数，连跑三次取区间）**：
+        - 本方法 7.5–8.0ms，``ChatSession.from_dict`` **0 次**（加陈旧判据之前同一批
+          7.8–8.1ms：差在噪声内，枚举已带 mtime，判据本身不额外 stat）；
+        - 首开 ``latest()`` 7.4–8.0ms = 本方法 + 命中那一条的整份解析（1 次 / 13 条
+          消息，单条 ``load()`` 0.5ms）；
+        - 未迁移目录首开 65–67ms：每会话一次全量解析 + 补写 sidecar（落盘另 43–46ms），
+          **一次性**成本，之后同一目录 7.1–7.8ms。
+        旧路径的历史数字（470ms / 1474ms / 46.9ms）出自三个不同实现与测量条件
+        （单遍全量 ``list()`` / 首开两遍 / 截断解析版），换实现后彼此不再可比，
+        只留作「为什么改」的证据；引用性能时一律用上面三个。
 
         **先取 pending 快照，再读磁盘，且 pending 已覆盖（保存/删除）的路径一律
         不读磁盘**：先读磁盘后取快照会留下一个窗口——读到的旧文件内容配上「刚
@@ -974,10 +1127,11 @@ class SessionStore:
         pending_json: dict[str, bytes | None] = {}
         pending_meta: dict[str, bytes | None] = {}
         for path, payload in pending.items():
+            session_id = _session_id_from_path(path)
             if _is_sidecar(path):
-                pending_meta[path.name[:-len(_META_SUFFIX)]] = payload
+                pending_meta[session_id] = payload
             else:
-                pending_json[path.stem] = payload
+                pending_json[session_id] = payload
 
         found: dict[str, SessionMeta] = {}
         # pending 覆盖的会话：未落盘的保存/删除在这里立即生效（不读磁盘）
@@ -996,22 +1150,82 @@ class SessionStore:
             if meta is not None:
                 found[session_id] = meta
         if folder.is_dir():
-            for path in folder.glob('*.json'):
-                if path.name == 'memory.json':
-                    continue  # 对话全局记忆不是会话（同 list()）
-                if '.corrupt-' in path.stem:
-                    continue  # 已被隔离的损坏文件不是会话
-                if _is_sidecar(path):
-                    continue  # sidecar 不是会话
-                if path.stem in pending_json or path.stem in pending_meta:
+            sessions, sidecars, legacy = _scan_sessions_dir(folder)
+            self._migrate_legacy_sidecars(folder, legacy)
+            for session_id, entry in sessions.items():
+                if session_id in pending_json or session_id in pending_meta:
                     continue  # pending 已覆盖：磁盘内容是旧的，读它只会读到竞态
-                meta, heal, signature = _read_meta(path)
+                side_entry = sidecars.get(session_id)
+                meta, heal, signature = _read_meta(
+                    Path(entry.path),
+                    session_mtime_ns=_mtime_ns(entry),
+                    sidecar_mtime_ns=None if side_entry is None else _mtime_ns(side_entry),
+                )
                 if meta is None:
                     continue
-                found[path.stem] = meta
+                found[session_id] = meta
                 if heal:
-                    self._heal_meta(path, meta, signature)
+                    self._heal_meta(Path(entry.path), meta, signature)
+            self._drop_orphan_sidecars(folder, sessions, sidecars, legacy, pending_json, pending_meta)
         return sorted(found.values(), key=lambda x: x.updated_at, reverse=True)
+
+    def _migrate_legacy_sidecars(self, folder: Path, legacy: dict[str, os.DirEntry]) -> None:
+        """上一版的 ``<id>.meta.json`` 就地改名成 ``<id>.meta``（一次性）。
+
+        为什么必须迁：``*.meta.json`` 待在 ``*.json`` 命名空间里，4.4.0 回退后的
+        ``list()`` 把目录里每个 ``*.json`` 都当会话——sidecar 就变成一行空会话，
+        在那一行里发消息还会覆盖真实会话文件（probe4 实测）。
+
+        **改名而不重写**：rename 保留 mtime，陈旧判据（``_sidecar_is_current``）
+        因此照样成立——上一版留下的旧 sidecar 若本来就比会话文件旧，改名后仍会被
+        判陈旧并重建，不会因为迁移而被「洗白」。新名字已经存在时丢掉旧文件（内容
+        一样是派生物，真旧了照样由同一个判据重建）。会话文件已经不在的旧 sidecar 是
+        孤儿，直接删掉（改名只会把垃圾换个地方放）。改名失败（瞬时占用）就留给下次
+        刷新：本次孤儿清理不动它（会话还在），下次扫描再迁。
+        """
+        for session_id, entry in legacy.items():
+            session_path = folder / f'{session_id}.json'
+            target = _meta_path(session_path)
+            try:
+                if not session_path.is_file():
+                    # 会话已经不在：旧 sidecar 就是孤儿，改名只会把垃圾换个地方放
+                    _unlink_with_retry(Path(entry.path))
+                elif target.exists():
+                    Path(entry.path).unlink(missing_ok=True)
+                else:
+                    _replace_with_retry(Path(entry.path), target)
+            except OSError:
+                log.debug("旧 sidecar 迁移失败，留给下次刷新: %s", entry.name)
+
+    def _drop_orphan_sidecars(
+        self, folder: Path,
+        sessions: dict[str, os.DirEntry],
+        sidecars: dict[str, os.DirEntry],
+        legacy: dict[str, os.DirEntry],
+        pending_json: dict[str, bytes | None],
+        pending_meta: dict[str, bytes | None],
+    ) -> None:
+        """会话文件已经不在的 sidecar 顺手删掉（会话的派生物，没有会话就是垃圾）。
+
+        会话文件被外部删掉（另一个前端、用户手删、同步工具）时 sidecar 会留成孤儿；
+        旧实现只在「隔离损坏文件」时删 sidecar，孤儿于是永远躺在目录里。这里在列出
+        会话的同一趟里清掉，目录枚举的结果直接复用（不再扫第二遍）。
+
+        ``sessions`` 是本次枚举看到的会话 id；不在其中的仍要再 stat 一次
+        ``<id>.json``——枚举与删除之间另一个窗口可能刚落盘了新会话（会话文件先写、
+        sidecar 后写），只按枚举结果删就会误删刚写好的 sidecar。pending 覆盖的路径
+        一律不碰：那是未落盘的保存/删除，由它们自己收口。
+        """
+        covered = set(pending_json) | set(pending_meta)
+        for session_id, entry in (*sidecars.items(), *legacy.items()):
+            if session_id in sessions or session_id in covered:
+                continue
+            if (folder / f'{session_id}.json').is_file():
+                continue  # 枚举之后才落盘的新会话：不是孤儿
+            try:
+                _unlink_with_retry(Path(entry.path))
+            except OSError:
+                log.debug("孤儿 sidecar 删除失败，留给下次刷新: %s", entry.name)
 
     def _heal_meta(
         self, path: Path, meta: SessionMeta, signature: tuple[int, int, int] | None,
@@ -1074,14 +1288,15 @@ class SessionStore:
 
 
 def _session_id_from_path(path: Path) -> str:
-    """路径 → 会话 id：``s1.json`` 与 ``s1.meta.json`` 都归到 ``s1``。
+    """路径 → 会话 id：``s1.json``、``s1.meta``、旧的 ``s1.meta.json`` 都归到 ``s1``。
 
     只比 ``path.stem`` 是不够的：sidecar 的 stem 是 ``s1.meta``，永远盖不住
     ``s1``——保存/删除的 sidecar 那一半因此在 pending 查询里看不见。
     """
     name = path.name
-    if name.endswith(_META_SUFFIX):
-        return name[:-len(_META_SUFFIX)]
+    for suffix in (_LEGACY_META_SUFFIX, _META_SUFFIX):
+        if name.endswith(suffix):
+            return name[:-len(suffix)]
     return path.stem
 
 

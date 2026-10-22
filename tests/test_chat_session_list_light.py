@@ -5,10 +5,21 @@
 首开对话窗又会走两遍（``_get_session`` + ``_refresh_sessions``），40 个会话实测
 1474ms / +24.8MB，quick_chat 走同一条路径。
 
-修法（4.4.1 定稿）：会话旁边挂一个机器生成的小文件 ``<id>.meta.json``，保存/追加
+修法（4.4.1 定稿）：会话旁边挂一个机器生成的小文件 ``<id>.meta``（后缀不带 ``.json``），保存/追加
 时与会话文件**成对提交**、删除时成对删除；``list_meta()`` 只读 sidecar，一条消息
 都不反序列化。缺 sidecar 的旧会话整份解析一次并补写（自愈迁移），sidecar 损坏
 （解析失败/缺必需字段）同样回退整份解析再补写。
+
+sidecar 后缀为什么是 ``.meta`` 而不是 ``.meta.json``：``.meta.json`` 落进
+``*.json`` 命名空间，4.4.0 回退后的 ``list()`` 把目录里每个 ``*.json`` 当会话，
+侧栏就多出一行空会话（幻影行），在幻影行里发消息还会覆盖真实会话文件（probe4
+实测）。上一版留下的旧名字由 ``list_meta`` 就地面名迁移；会话没了的孤儿 sidecar
+顺手删掉。
+
+sidecar 陈旧性有判据：快路径要求 sidecar 的 ``st_mtime_ns >= 会话 json 的``（同一
+批写入 json 在前、sidecar 在后，正常恒成立）。瞬时写失败/崩溃半截/手改 json 留下
+的旧 sidecar 因此不会被永久采信——不成立就按「没有 sidecar」整份解析并补写
+（probe5 实测的「永久陈旧」现在是自愈的）。
 
 为什么不走 53f9b5fc 的「截断解析会话文件」路线：那套要靠「``messages`` 恒为最后
 一键」的假设去对抗手改/异常文件——尾随数组键能骗过末键判定、中间损坏的文件会被
@@ -16,7 +27,10 @@
 不需要（对应代码已删除）。
 
 这里的断言全部是确定性的解析计数/内容比对/文件存在性，不用耗时阈值赌 CI 时序；
-性能数字见提交说明里的实测（40/80 会话 list_meta 中位数与内存峰值）。
+性能口径（本机实测，复现脚本 ``.scratch/sidecar-bench/bench3.py``；40 会话 × 13
+条消息 = 229KB 热态）：``list_meta`` 7.5–8.0ms / ``ChatSession.from_dict`` 0 次；首开
+``latest()`` 7.4–8.0ms / 整份解析 1 条；未迁移目录首开 65–67ms（每会话一次全量解析 +
+补写 sidecar，一次性）。完整口径见 ``session_store.list_meta`` 的 docstring。
 """
 from __future__ import annotations
 
@@ -447,8 +461,9 @@ def test_list_meta_isolates_non_utf8_session_files(store, tmp_path):
 def test_isolating_a_corrupt_session_drops_its_sidecar(store):
     """会话文件读不出来被改名隔离后，指向它的 sidecar 不许留成孤儿。
 
-    也钉住「sidecar 有效、会话文件坏了」的处置口径：列表先照常列出（它不读会话
-    文件），第一次 ``load()`` 就隔离，随后从列表里消失——幽灵行不会永久留在侧栏。
+    也钉住「sidecar 有效、会话文件坏了」的处置口径：手改 json 会让它比 sidecar 新，
+    陈旧判据因此把这次写入看成「sidecar 落后了」，列表当场整份解析、解析失败即隔离
+    ——旧实现只在 ``load()`` 时才隔离，坏文件会在侧栏留一行幽灵会话直到被打开。
     """
     st, _ = store
     _seed(st, count=2, messages=1)
@@ -457,7 +472,8 @@ def test_isolating_a_corrupt_session_drops_its_sidecar(store):
     assert side.is_file()
     path.write_text("{oops", "utf-8")  # sidecar 还是好的
 
-    assert {meta.session_id for meta in st.list_meta(CHARACTER)} == {"s000", "s001"}
+    # 幽灵行当场消失（不是等 load() 才隔离）
+    assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["s001"]
     assert st.load("s000", CHARACTER) is None
     assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["s001"]
     assert list(path.parent.glob("s000.corrupt-*.json"))
@@ -465,7 +481,7 @@ def test_isolating_a_corrupt_session_drops_its_sidecar(store):
 
 
 def test_list_meta_ignores_a_sidecar_without_a_session_file(store):
-    """会话文件被外部删了、sidecar 还在：不能凭 sidecar 列出幽灵会话。"""
+    """会话文件被外部删了、sidecar 还在：不能凭它列出幽灵会话，且要顺手删掉它。"""
     st, _ = store
     _seed(st, count=2, messages=1)
     path = st._path(CHARACTER, "s000")
@@ -473,6 +489,7 @@ def test_list_meta_ignores_a_sidecar_without_a_session_file(store):
     assert ss._meta_path(path).is_file()
 
     assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["s001"]
+    assert ss._meta_path(path).exists() is False  # 孤儿 sidecar 被顺手删掉，不留垃圾
     assert [meta.session_id for meta in st.list(CHARACTER)] == ["s001"]
 
 
@@ -879,8 +896,8 @@ def test_heal_does_not_overwrite_a_concurrent_save(store, monkeypatch):
 
     original = ss._read_meta
 
-    def interleave(target):
-        result = original(target)
+    def interleave(target, **kwargs):
+        result = original(target, **kwargs)
         session.custom_title = "新标题"
         assert st.save(session) and st.flush() is True
         return result
@@ -906,8 +923,8 @@ def test_heal_does_not_resurrect_a_deleted_session(store, monkeypatch):
 
     original = ss._read_meta
 
-    def interleave(target):
-        result = original(target)
+    def interleave(target, **kwargs):
+        result = original(target, **kwargs)
         assert st.delete(session) and st.flush() is True
         return result
 
@@ -1080,13 +1097,187 @@ def test_batch_absorption_keeps_flush_honest(store, monkeypatch):
     st.list_meta(CHARACTER)  # 自愈补写排进队列
     assert started.wait(10) is True
     assert [sorted(p.name for p in batch) for batch in writer.pending_batches()] == [
-        ["s1.meta.json"],
+        ["s1.meta"],
     ]
     session.custom_title = "新标题"
     assert st.save(session) is True  # 吸收掉孤儿 sidecar op
     assert [sorted(p.name for p in batch) for batch in writer.pending_batches()] == [
-        ["s1.json", "s1.meta.json"],
+        ["s1.json", "s1.meta"],
     ]
     release.set()
     assert st.flush(timeout=10) is True  # 被吸收的 item 不拖住 flush
     assert json.loads(side.read_text("utf-8"))["custom_title"] == "新标题"
+
+# ---------------- 陈旧性批次（sidecar 自愈 / 命名空间 / 孤儿清理） ----------------
+
+
+def test_list_meta_heals_a_sidecar_left_stale_by_a_failed_write(store, monkeypatch):
+    """sidecar 写失败一次后，侧栏不许永久陈旧（probe5 回归）。
+
+    写盘侧只有 sidecar 失败（杀软/索引服务占用，WinError 32）：会话 json 已经是新
+    标题/新正文，sidecar 还是旧的。旧实现只要 sidecar 能解析就直接采信，于是
+    ``save()`` 返回 True、``load()`` 是新标题、``list_meta()`` 永远旧标题——刷新多少
+    次都不自愈，``flush()`` 也拉不回来（那次失败已经上报过了）。
+
+    修法：快路径要求 sidecar 的 mtime >= 会话文件的 mtime，不成立就整份解析并补写。
+    写盘实现用构造期注入（``_WriterRegistry`` 工厂参数），不做「先 save 再替换全局」
+    的时序假设；只失败一次，随后的自愈补写必须能真的落盘。
+    """
+    st, _ = store
+    real_write = ss._atomic_write
+    armed = {"on": False}
+
+    def flaky(path, payload):
+        if armed["on"] and ss._is_sidecar(path):
+            armed["on"] = False  # 只失败这一次：自愈补写要能落盘
+            raise PermissionError("模拟 WinError 32：sidecar 被占用")
+        return real_write(path, payload)
+
+    monkeypatch.setattr(
+        ss, "_registry",
+        ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=flaky)),
+    )
+
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.custom_title = "旧标题"
+    session.messages.append(ChatMessage("user", "旧正文"))
+    assert st.save(session) is True
+    assert st.flush() is True
+    side = ss._meta_path(st._path(CHARACTER, "s1"))
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "旧标题"
+
+    session = st.load("s1", CHARACTER)
+    session.custom_title = "用户刚改的标题"
+    session.messages.append(ChatMessage("user", "第二句话"))
+    armed["on"] = True
+    assert st.save(session) is True  # 会话文件提交成功
+    assert st.flush() is False  # sidecar 落盘失败：flush 诚实上报
+    # 磁盘上的 sidecar 确实陈旧（这不是测试造出来的假象，正是缺陷现场）
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "旧标题"
+    assert json.loads(st._path(CHARACTER, "s1").read_text("utf-8"))["title"] == "用户刚改的标题"
+
+    metas = st.list_meta(CHARACTER)  # 陈旧判据：整份解析 + 补写
+    assert [meta.session_id for meta in metas] == ["s1"]
+    assert metas[0].custom_title == "用户刚改的标题"
+    assert metas[0].preview == "旧正文"
+    assert metas[0].message_count == 2
+    assert st.load("s1", CHARACTER).custom_title == "用户刚改的标题"
+
+    assert st.flush() is True  # 自愈补写落盘
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "用户刚改的标题"
+    # 补写之后回到快路径：不再整份解析
+    calls = _count_session_parses(monkeypatch)
+    assert [meta.custom_title for meta in st.list_meta(CHARACTER)] == ["用户刚改的标题"]
+    assert calls == []
+    # 关掉本用例注入的 writer（monkeypatch 之后模块里已经没有它的引用）
+    assert ss._registry.close_all() is True
+
+
+def test_list_meta_self_heals_after_the_session_file_is_hand_edited(store, monkeypatch):
+    """手改会话 json（标题/置顶）：列表按文件内容显示，并把 sidecar 补成一致。
+
+    旧口径要求「手改 json 必须连 sidecar 一起删/改」，否则 sidecar 是权威源、侧栏
+    永久旧标题。现在 mtime 判据发现 json 更新，整份解析一次并补写——用户不需要知道
+    sidecar 的存在。补写之后回到快路径（0 次整份解析）。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "s1"
+    session.custom_title = "程序写的标题"
+    session.messages.append(ChatMessage("user", "开场白"))
+    assert st.save(session) and st.flush() is True
+    path = st._path(CHARACTER, "s1")
+    side = ss._meta_path(path)
+
+    payload = json.loads(path.read_text("utf-8"))
+    payload["title"] = "手改的标题"
+    payload["pinned"] = True
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), "utf-8")  # 只改会话文件
+    # 前提写死在断言里：手改之后会话文件必须更新（不靠「等一下」赌时钟精度）
+    assert path.stat().st_mtime_ns > side.stat().st_mtime_ns
+
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["s1"]
+    assert metas[0].custom_title == "手改的标题"
+    assert metas[0].pinned is True
+    assert st.flush() is True
+    assert json.loads(side.read_text("utf-8"))["custom_title"] == "手改的标题"
+
+    calls = _count_session_parses(monkeypatch)
+    assert st.list_meta(CHARACTER)[0].custom_title == "手改的标题"
+    assert calls == []
+
+
+def test_list_meta_migrates_the_legacy_sidecar_name(store, monkeypatch):
+    """上一版 ``<id>.meta.json``：就地改名成 ``<id>.meta``，不重新解析会话文件。
+
+    4.4.0 回退视角（只认 ``*.json`` 是会话）会把它当空会话列出幻影行，在那一行里
+    发消息还会覆盖真实会话文件（probe4 实测）。改名保留 mtime，陈旧判据照旧成立：
+    内容本来就是与 json 同批写的，改名不该触发一次整份解析。
+    """
+    st, _ = store
+    _seed(st, count=2, messages=2)
+    folder = st.root / CHARACTER
+    renamed: dict[str, Path] = {}
+    before: dict[str, dict] = {}
+    for session_id in ("s000", "s001"):
+        current = ss._meta_path(folder / f"{session_id}.json")
+        before[session_id] = json.loads(current.read_text("utf-8"))
+        legacy = current.with_name(current.name[:-len(ss._META_SUFFIX)] + ss._LEGACY_META_SUFFIX)
+        current.rename(legacy)
+        renamed[session_id] = legacy
+
+    calls = _count_session_parses(monkeypatch)
+    metas = {meta.session_id: meta for meta in st.list_meta(CHARACTER)}
+    assert calls == []  # 只改名，不整份解析（否则每会话多一次全量反序列化）
+    assert set(metas) == {"s000", "s001"}
+    assert metas["s000"].preview == before["s000"]["preview"]
+    for session_id, legacy in renamed.items():
+        assert legacy.exists() is False  # 旧名字不留下来
+        migrated = ss._meta_path(folder / f"{session_id}.json")
+        assert migrated.is_file()
+        assert json.loads(migrated.read_text("utf-8")) == before[session_id]
+
+
+def test_sidecars_stay_out_of_the_json_namespace(store):
+    """目录里的 ``*.json`` 只有会话本身：4.4.0 视角不再有幻影行（probe4 回归）。
+
+    ``.meta.json`` 时代，只认 ``*.json`` 的旧 ``list()`` 会把 sidecar 当会话整份
+    加载：解析出来是空会话（``messages=[]``），在幻影行里发消息还会保存回
+    ``<id>.meta.json``。sidecar 改用 ``.meta`` 后，旧代码根本看不到它。
+    """
+    st, _ = store
+    _seed(st, count=3, messages=2)
+    folder = st.root / CHARACTER
+
+    assert sorted(path.name for path in folder.glob("*.json")) == [
+        "s000.json", "s001.json", "s002.json",
+    ]
+    assert not list(folder.glob("*.meta.json"))
+    for path in folder.glob("*.json"):
+        session = st.load(path.stem, CHARACTER)
+        assert session is not None and len(session.messages) == 3  # 没有空会话
+    assert {path.stem for path in folder.glob("*.meta")} == {"s000", "s001", "s002"}
+
+
+def test_a_session_id_ending_in_meta_is_not_mistaken_for_a_legacy_sidecar(store):
+    """id 以 ``.meta`` 结尾的会话（存储键 ``x.meta.json``）与旧 sidecar 同形。
+
+    分类规则是「有 ``x.json`` 就是旧 sidecar，否则看内容有没有 ``messages``」：
+    真实会话不能被当派生物改名或删掉（那是丢数据），旧 sidecar 也必须照旧迁走。
+    """
+    st, _ = store
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "notes.meta"
+    session.messages.append(ChatMessage("user", "带点号的 id"))
+    assert st.save(session) and st.flush() is True
+    folder = st.root / CHARACTER
+    assert (folder / "notes.meta.json").is_file()
+
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["notes.meta"]
+    assert metas[0].preview == "带点号的 id"
+    assert st.load("notes.meta", CHARACTER) is not None
+    assert (folder / "notes.meta.json").is_file()  # 真实会话文件没被改名/删除
+    assert ss._meta_path(folder / "notes.meta.json").is_file()  # sidecar 叫 notes.meta.meta
