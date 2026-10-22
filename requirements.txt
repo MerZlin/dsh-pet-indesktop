@@ -25,7 +25,7 @@ tzdata>=2024.1
 # 分析可完整收集（无需 --collect-all）。其农历与节气日已实测校验。
 lunar-python>=1.4.8
 
-# 语音报时（pet/voice_chime_service.py）的在线 TTS：edge-tts 走微软免费在线
+# 语音报时（pet/voice/chime_service.py）的在线 TTS：edge-tts 走微软免费在线
 # 语音服务合成 mp3 后缓存播放。缺失时服务降级为仅气泡提示（不崩溃），但
 # 打包版用户无法自行 pip 安装——所以在此声明为运行时依赖，并在三个构建
 # 脚本里配 --collect-all edge_tts（它用 importlib.metadata 取版本、子模块

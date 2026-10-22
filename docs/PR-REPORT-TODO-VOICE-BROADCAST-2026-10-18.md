@@ -71,7 +71,7 @@
 
 - `pet/overlay_shell.py` / `overlay_window.py` / `window.py` / `self_talk_voice.py` /
   `settings_slot_config.py`：本刀不碰窗口、输入与槽路由。
-- `pet/voice_chime_service.py` / `pet/tts/**`：通道与合成链一个字没改，只当消费者用。
+- `pet/voice/chime_service.py` / `pet/tts/**`：通道与合成链一个字没改，只当消费者用。
 - 条目的打铃时刻、盖戳与归档（`advance_todo_state`）：零改动。
 
 ## 三、实现要点

@@ -4,7 +4,7 @@
 三层覆盖：
 1. 纯逻辑（pet/voice/chime.py）：后端清洗、尝试链顺序、请求体构造、响应解析、
    缓存键按后端隔离；
-2. 服务层（pet/voice_chime_service.py 的 _TTSWorker / _usable_attempts）：
+2. 服务层（pet/voice/chime_service.py 的 _TTSWorker / _usable_attempts）：
    请求形状、音频写盘、缺 Key 与接口报错的降级、后备后端接棒；
 3. 设置页与凭据：新键写回、edge 行按后端显隐、API Key 只进钥匙串不进 config。
 

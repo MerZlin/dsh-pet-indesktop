@@ -27,7 +27,7 @@ from .tts_diagnostics import missing_dependency_hint
 
 logger = logging.getLogger(__name__)
 
-# 惰性构造的独立进程通道子类缓存（模块顶层不 import voice_chime_service）。
+# 惰性构造的独立进程通道子类缓存（模块顶层不 import chime_service）。
 _STANDALONE_CHIME_CLASS = None
 
 
@@ -47,7 +47,7 @@ def show_transient_notice(text: str) -> None:
 
 
 def _edge_tts_available() -> bool:
-    """不 import edge_tts 本体地探测其可用性（与 voice_chime_service 同口径）。"""
+    """不 import edge_tts 本体地探测其可用性（与 chime_service 同口径）。"""
     try:
         return importlib.util.find_spec("edge_tts") is not None
     except (ImportError, ValueError):
@@ -81,7 +81,7 @@ class _StandaloneHost:
     """VoiceChimeService / FestivalReminderService 的最小宿主。
 
     两个服务只依赖 ``config`` / ``win`` / ``system_notify`` /
-    ``ensure_audio_channel`` 这组鸭子面（见 voice_chime_service._bubble 与
+    ``ensure_audio_channel`` 这组鸭子面（见 chime_service._bubble 与
     festival_service._speak），不需要真正的 AppShell。
     """
 

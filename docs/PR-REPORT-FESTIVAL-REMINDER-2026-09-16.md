@@ -175,7 +175,7 @@ AppShell.start()
 | 文件 | 增/删 | 说明 |
 |---|---|---|
 | `pet/app.py` | +97/-3 | 门控与懒启停、让位钩子注入、`ensure_audio_channel`、`start()` 顺序、退出与测试收口、菜单回调 |
-| `pet/voice_chime_service.py` | +108/-6 | 共享音频通道 `speak()`、深度 1 待播队列、`yield_slot` 钩子、无气泡播放路径 |
+| `pet/voice/chime_service.py` | +108/-6 | 共享音频通道 `speak()`、深度 1 待播队列、`yield_slot` 钩子、无气泡播放路径 |
 | `pet/config.py` | +26 | 11 个 `festival_*` 键默认 dict + reload 白名单 |
 | `pet/context_menus/registry.py` | +19 | 两个菜单动作注册 + 图标 |
 | `pet/modern_settings_dialog.py` | +11 | 设置页实例化 / 域收集 / 写回 |
@@ -198,7 +198,7 @@ AppShell.start()
 |---|---|
 | 受版权内容合规 | 三个模块物理隔离，删文件即剥离；声明已逐作品披露 |
 | 新增运行时依赖 | MIT、纯 Python、无数据文件/传递依赖，静态可收集；已实测进包 |
-| 改动 `voice_chime_service.py` | 新增能力**默认不生效**（未注入钩子时既有行为逐位不变，有回归用例）；`speak()` 为新增方法，未改既有调用 |
+| 改动 `pet/voice/chime_service.py` | 新增能力**默认不生效**（未注入钩子时既有行为逐位不变，有回归用例）；`speak()` 为新增方法，未改既有调用 |
 | 新配置键 | 严格三处登记，`test_config_schema.py` 守卫 |
 | 行数预算 | `window.py` 未改动；`modern_settings_dialog.py` 按实测校准 2270→2272 |
 

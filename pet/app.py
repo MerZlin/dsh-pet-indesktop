@@ -3250,7 +3250,7 @@ class AppShell:
         self._release_chat_reply_reader()
         if self.voice_chime_service is not None:
             self.voice_chime_service.stop()
-        # 节日提醒同为进程级懒服务，退出必须一并停（理由同 voice_chime_service）。
+        # 节日提醒同为进程级懒服务，退出必须一并停（理由同 chime_service）。
         if self.festival_service is not None:
             self.festival_service.stop()
         # 退出收口：停掉本进程自拉起的 dsh web（父进程退出不带走 CREATE_NO_WINDOW

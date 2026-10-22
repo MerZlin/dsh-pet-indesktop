@@ -62,7 +62,7 @@ _MAX_CUSTOM_QUOTE_LEN = 120  # 自定义单条台词长度上限（超长截断�
 # ---------------------------------------------------------------- 合成后端
 # 后端清单/标签来自注册表（pet/tts）：新增 provider 后这里自动跟着变，不需要改本文件。
 # 本模块仍是纯逻辑层：只看「后端名 + 参数 + 合成计划」，不 import 任何网络或 TTS 库——
-# 真正的合成在 provider.synth() 里，由 pet/voice_chime_service.py 的后台线程调用。
+# 真正的合成在 provider.synth() 里，由 pet/voice/chime_service.py 的后台线程调用。
 BACKEND_EDGE = _edge_provider.PROVIDER.id
 BACKEND_MIMO = _mimo_provider.PROVIDER.id
 BACKENDS: tuple[str, ...] = tts.provider_ids()
@@ -102,7 +102,7 @@ parse_mimo_audio = _mimo_provider.parse_mimo_audio
 # 有 10 款中文音色已被下架（晓涵/晓辰/晓梦/晓墨/晓秋/晓睿/晓双/晓萱/晓颜/晓悠），
 # 留着它们只会让用户选到「合成没有声音」；这里同时补上了在线的新音色。
 # 服务层另有「配置音色不在在线表里 → 自动改用默认音色并提示」的兜底（见
-# voice_chime_service.resolve_voice），所以这份清单是快照而非唯一真相。
+# chime_service.resolve_voice），所以这份清单是快照而非唯一真相。
 VOICE_OPTIONS: tuple[tuple[str, str], ...] = (
     ("zh-CN-XiaoxiaoNeural", "晓晓（女 · 自然）"),
     ("zh-CN-XiaoyiNeural", "晓伊（女 · 活泼）"),

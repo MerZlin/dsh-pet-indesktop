@@ -37,7 +37,7 @@
 空 = 不提醒；2 月 29 日仅在闰年提醒）。仓库、测试与文档里**不得**出现任何真实
 个人日期，测试一律用合成值。
 
-风格对齐 pet/voice_chime_settings.py：
+风格对齐 pet/voice/chime_settings.py：
 自含 QWidget 页，提供 apply_to_config（与 ``refresh_backend_rows`` 供对话框在
 域构建后回调），由 modern_settings_dialog.py 在「语音」域注册并参与
 ``_write_config`` 保存。

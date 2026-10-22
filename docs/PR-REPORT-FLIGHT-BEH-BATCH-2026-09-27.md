@@ -33,7 +33,7 @@ sprite 补落地边沿，壳的飞行集合不残留死对象。
 | `pet/overlay_shell.py` | +1833 / −144 | `_flying_sprites` 集合；`_on_sprite_flight_changed` 接线；新增 `_sprite_in_flight`/`_bubble_blocked`；全部气泡入口（show_bubble/自言自语×2/识屏 look/两个宿主转发面）改读统一门禁 |
 | `pet/window_alerts.py` | +103 / −45 | 新增模块级 `bubble_blocked(host, sprite)`/`sprite_in_flight`；恢复分支抽取 `restore_after_suppression`（入口复判门禁）；隐藏改道判定改读门禁；`show_alert` 丢弃门只认设置页位 |
 | `pet/festival_service.py` | +9 / −1 | `_bubble` 用 `sprite_in_flight` → 飞行期整条丢弃；其后 `bubble_blocked` 保持既有语义 |
-| `pet/voice_chime_service.py` | +9 / −1 | 同上（函数内惰性 import 约定不变） |
+| `pet/voice/chime_service.py` | +9 / −1 | 同上（函数内惰性 import 约定不变） |
 | `tests/test_flight_bubble_suppression.py` | +423（新增） | 14 条用例（见 §六） |
 
 ## 三、实现要点

@@ -104,7 +104,7 @@
 - **稳态开销**：净减少。删除面 = 跨进程碰撞协调者（每实例一条 `QThread` + `QLocalServer`/`QLocalSocket`
   端点 + 50/500ms 上报定时器 + 2s 岛几何心跳）、slot 文件锁（每次启动一次 `msvcrt.locking`/`flock`）、
   子宠清理（`taskkill` 子进程 + 后台 sweep 线程）。`git grep "QLocalServer\|QLocalSocket" -- pet` 命中 0；
-  `pet/` 内已无 `fcntl`/`msvcrt` 锁（残留仅 `proactive_limiter.py` 自己的跨进程频控锁，属另一功能）；
+  `pet/` 内已无 `fcntl`/`msvcrt` 锁（残留仅 `pet/proactive/limiter.py` 自己的跨进程频控锁，属另一功能）；
   `taskkill` 仅存于 `harness_launcher.py`（dsh 启动器的独立功能）。
 - **新增路径成本**：无新增热路径。`AppShell` 新增一个 D12 指令消费函数，挂在**既有**的 config 目录
   watcher 事件与既有 3s 轮询定时器上（不新起线程、不新增定时器）；单次成本 = 一次

@@ -1976,7 +1976,7 @@ def test_chime_speaks_normally_on_a_plain_day(tmp_path, monkeypatch):
 
 
 def test_service_module_top_level_does_not_import_edge_tts():
-    """首次 import 一份 voice_chime_service：不得把 edge_tts 本体拉进 sys.modules。
+    """首次 import 一份 chime_service：不得把 edge_tts 本体拉进 sys.modules。
 
     在全新解释器里做（见 `_run_python`）：比原来"同进程 re-exec 模块文件"更严——
     没有任何先前状态，且断言不受同进程其它线程的懒加载影响。

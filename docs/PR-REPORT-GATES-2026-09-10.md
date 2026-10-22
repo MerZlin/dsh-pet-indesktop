@@ -49,7 +49,7 @@
   `RateLimitTracker` → `ModelAccessTracker`；`_RATE_CODES` → `_MODEL_ACCESS_CODES`；
   `is_rate_limit()` → `is_model_access()`。
 - 预设键 `rate_limit.one/many` → `model_access.one/many`（`persona_presets/legacy.json`、`whale_maid.json`）。
-- `pet/persona_template.py` 字段名、`pet/agent_event_normalizer.py` 规范名、
+- `pet/persona_template.py` 字段名、`pet/agent_link/event_normalizer.py` 规范名、
   `integrations/dsh-pet-bridge/index.js` 桥接侧事件名，以及三份相关文档。
 - 对应测试：`test_persona_settings.py`、`test_persona_template.py`、`test_proactive.py`、
   `test_semantic_event_field_contract.py`、`test_settings_and_resources.py`。
@@ -211,7 +211,7 @@ result[key] = min(1.0, max(0.0, number))
 | `pet/rate_limit_tracker.py` → `pet/model_access_tracker.py` | 模块与类改名（`RateLimitTracker` → `ModelAccessTracker` 等） |
 | `pet/persona_presets/legacy.json`、`whale_maid.json` | 预设键 `rate_limit.one/many` → `model_access.one/many` |
 | `pet/persona_template.py` | 字段名改名 |
-| `pet/agent_event_normalizer.py` | 规范名改名 |
+| `pet/agent_link/event_normalizer.py` | 规范名改名 |
 | `integrations/dsh-pet-bridge/index.js` | 桥接侧事件名改名 |
 | `docs/DSH-BRIDGE-PET-EVENT-CONTRACT-2026-09-02.md`、`docs/OPEN-SOURCE-HARNESS-RISK-RESEARCH.md`、`docs/PERSONA-TEMPLATE-FIELD-ALIGNMENT-2026-09-05.md` | 文档同步改名 |
 

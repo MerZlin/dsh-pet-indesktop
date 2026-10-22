@@ -342,7 +342,7 @@ E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeN
 （Windows 是 `--exclude-module keyring`，Linux/macOS 是 `excludes="pet.chat,keyring"`），
 收集参数 `--collect-all keyring` 只挂在 `*-chat` 分支里。这个组合是错的：
 
-- 语音报时设置页（`pet/voice_chime_settings.py`）**刻意不依赖 `pet.chat`**（历史事故：
+- 语音报时设置页（`pet/voice/chime_settings.py`）**刻意不依赖 `pet.chat`**（历史事故：
   设置页在打包版整体打不开），它在 chat / no-chat 两条链路上都注册；MiMo 与豆包这两个
   收费后端的 API Key 字段因此对所有变体都可见；
 - 凭据只走 `pet/tts_secrets`：钥匙串优先，写不进去就退化为**写它的那个进程**的内存；

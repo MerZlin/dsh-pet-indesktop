@@ -38,7 +38,7 @@
 | `pet/fps_monitor.py` | +56/−1 | 残留 ETW 会话清理（进程内一次） |
 | `pet/todo_reminder.py` | +50/−22 | 气泡未送达改道通知、每日跨午夜宽限 |
 | `pet/island_bridge.py` | +45/−1 | 墙按岛所在屏绑定/重绑 |
-| `pet/voice_chime_service.py` | +42/−21 | 缓存键 resolved attempt、气泡被占不静默 |
+| `pet/voice/chime_service.py` | +42/−21 | 缓存键 resolved attempt、气泡被占不静默 |
 | `pet/festival_service.py` | +35/−19 | 与报时同型修复 |
 | `pet/game_fps.py` | +34/−0 | `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数） |
 | `pet/modern_settings_dialog.py` | +32/−10 | 点击内容设置显隐解耦 |
@@ -46,7 +46,7 @@
 | `pet/sprite_slingshot.py` | +25/−3 | 会话记 owner，只有 owner 画/Esc 路由 |
 | `pet/dynamic_island.py` | +21/−2 | 岛名走身份视图 |
 | `pet/sprite_menu_facade.py` | +20/−6 | 右键菜单按宿主取控制器、图标取帧 |
-| `pet/voice_chime.py` | +11/−4 | `cache_key` 接受 `values=` |
+| `pet/voice/chime.py` | +11/−4 | `cache_key` 接受 `values=` |
 | `pet/window.py` | +10/−5 | legacy `show_bubble` 返回布尔 |
 | `pet/settings_interaction.py` | +8/−3 | 同上显隐解耦的设置面 |
 | `pet/multi_window_shared.py` | +6/−3 | 扇出目标取壳 |
@@ -65,10 +65,10 @@
 | `pet/app.py` | `_self_talk_speak_wanted` 改读每宠视图；`_self_talk_voice_configs` 修正底层表名（`_instances`）与测试桩容错；`_sync_chat_sessions` 的角色走 `_identity_config()`；`_identity_config()` 新增，供灵动岛/托盘/识屏取当前呈现身份 |
 | `pet/todo_reminder.py` | 气泡返回 False 时改道系统通知（不再吞掉）；`_daily_due` 枚举昨天/今天/明天，跨午夜宽限窗生效 |
 | `pet/window.py` | legacy `show_bubble` 返回布尔，与 overlay 同契约 |
-| `pet/voice_chime_service.py` | 气泡被占时不再静默；缓存键改用 attempt 的 resolved `provider+values`；设置页抑制期的直写抽成 `_bubble_in_slot` |
+| `pet/voice/chime_service.py` | 气泡被占时不再静默；缓存键改用 attempt 的 resolved `provider+values`；设置页抑制期的直写抽成 `_bubble_in_slot` |
 | `pet/festival_service.py` | 与报时同型修复 |
 | `pet/self_talk_voice.py` | 缓存键加 `provider.flavor(values)`；经典文本 wav 降为兼容来源；`_pending_run` 支持补跑与取消 |
-| `pet/voice_chime.py` | `cache_key` 接受 `values=`（三处调用共用同一份 resolved attempt） |
+| `pet/voice/chime.py` | `cache_key` 接受 `values=`（三处调用共用同一份 resolved attempt） |
 | `pet/dynamic_island.py` / `pet/proactive.py` / `pet/multi_window_shared.py` | 角色身份经 provider 取，不再读全局 `character` |
 | `pet/modern_settings_dialog.py` / `pet/settings_interaction.py` | 点击内容设置（文本/配图目录/概率/时长）改为「周期或点击任一开启」即显示；节奏项仍只跟周期 |
 | `pet/game_fps.py` | 新增 `parse_session_names` / `stale_session_names` / `stop_session_args`（纯函数）：按 `dsh-pet-fps-` 前缀列出本应用自己的 ETW 会话、排除本次会话名、生成精确停止命令 |

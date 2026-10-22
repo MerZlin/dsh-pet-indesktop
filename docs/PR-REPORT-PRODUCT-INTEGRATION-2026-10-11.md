@@ -153,8 +153,8 @@ python .scratch/product-delivery-report-20261011/collect_change_details.py
 |---|---|---|
 | `pet/agent_link.py` | +1061/−198 | ① 摄入账本 `EventIdentityLedger`（`note`/`clear`/`_purge`/`_retire_on_signal_loss`/`_is_duplicate_delivery`）按**信号发出身份**去重，替代按内容猜；`read_new_lines_with_cursors` 让摄入带上读取游标；② `TurnCompletionTracker` 接入：`DshMonitor.dsh_turn_completed` 新信号 + `_on_parsed_record(data, cursor)` 基类钩子 + manager 侧 `_dsh_turn_ids` 有界记忆（`_DSH_TURN_ID_MEMORY = 64`）与 `_on_dsh_turn_completed`，与既有 `busy→success` 边沿分工（边沿先排定，身份通道收口边沿看不到的四条来向）；③ 阻塞型交互按**身份**收口：`_interaction_key`/`_session_matches`/`_resolve_matching_interaction`/`_log_ambiguous_resolution` 多候选拒歧义，删除第三套 `_close_interaction_by_id`；④ pending 有上限 `_admit_pending_interaction`/`_prune_pending_interactions`/`_note_pending_overflow` 与补投 `redeliver_pending_interactions`；⑤ 六条路径按 Agent 路由专属文案。（已提交） |
 | `pet/dsh_state.py` | +61/−2 | 新增纯逻辑 `TurnCompletionTracker`（无 Qt/线程/时钟）：`observe(record, cursor) -> identity | None` 用 live 记录算 `(session_id, step, epoch)` 身份，`reset()` 在监视器启停时清空——「已停在 SUCCESS 的收尾」不能由状态转换判定，必须由身份判定。（已提交） |
-| `pet/agent_event_normalizer.py` | +26/−15 | 删除零生产者零消费者的 `ControlResultEvent`；收尾帧归一化不再被前缀分支吃掉；`_resolved_ids` 让 resolved 事件按 ID 集合收敛。（已提交） |
-| `pet/agent_event_protocol.py` | +9/−7 | 清理减法后与实现矛盾的陈旧注释，并把 `callId` 读取回退到信封字段（无行为改动 + 兼容别名）。（已提交） |
+| `pet/agent_link/event_normalizer.py` | +26/−15 | 删除零生产者零消费者的 `ControlResultEvent`；收尾帧归一化不再被前缀分支吃掉；`_resolved_ids` 让 resolved 事件按 ID 集合收敛。（已提交） |
+| `pet/agent_link/event_protocol.py` | +9/−7 | 清理减法后与实现矛盾的陈旧注释，并把 `callId` 读取回退到信封字段（无行为改动 + 兼容别名）。（已提交） |
 
 #### C. 配置、档案与设置进程路由
 
@@ -226,7 +226,7 @@ I'll append.
 | `pet/settings_interaction.py` | +7/−2 | 天气设置行的域归属落到「互动」，与菜单入口一致。（已提交） |
 | `pet/settings_theme_qss.py` | +35/−5 | 视觉层级 QSS（组标题/描述/默认值小字的层级差）+ 14 行标题措辞重写。（已提交） |
 | `pet/festival_settings.py` | +2/−1 | 免打扰期间节日语音静音的设置项接线。（已提交） |
-| `pet/voice_chime_settings.py` | +1/−1 | 同上，报时语音设置项接线。（已提交） |
+| `pet/voice/chime_settings.py` | +1/−1 | 同上，报时语音设置项接线。（已提交） |
 
 #### G. 功能模块（能力补全与收口）
 
@@ -251,7 +251,7 @@ I'll append.
 | `pet/todo_panel.py` | +33/−7 | 待办落盘失败不再被当成保存成功：`_persist_or_warn`/`_save_items` 落盘成功才提交内存态，失败不关编辑器并给出含路径的提示。（已提交） |
 | `pet/todo_reminder.py` | +56/−13 | daily 跨午夜的提前提醒不再迟发：`set_items`/`store_path` 与"下一条"计算按真实时刻判，出了当天窗口不再静默盖戳。（已提交） |
 | `pet/festival_service.py` | +6/−0 | 免打扰期间的节日提醒走交付确认制（有承载面才交付）。（已提交） |
-| `pet/voice_chime_service.py` | +951/−54 | 语音通道家族收口：占用判据收敛为 `_channel_idle()`（无合成在飞 ∧ `_player_engaged`）**一条不变量**（删掉只看 `playbackState` 的旧 `_player_busy`——`setSource` 后立刻 `play()` 有约 300ms 是 `StoppedState` + `LoadingMedia`，会把刚接管的通道误判成空闲）；出队口按**完成路径**收口 `_drain_pending_speech`（免打扰丢弃/合成失败/已停止/预合成都不产生 EndOfMedia）；合成代次 `_next_synthesis_generation`（迟到旧回调会取走新任务的口径）；播放时刻重判接管 `_release_stale_play_pending`/`_mark_play_pending`；回队不盖新；watchdog 前移 `_reararm_watchdog`/`_arm_unlock_timer`/`_disarm_unlock_timer`；免打扰三处闸 `_attach_quiet_listener`/`_on_quiet_state_changed`/`_quiet_muted`；临时文件清扫 `_register_live_temp`/`_sweep_orphan_temp_files`。（已提交） |
+| `pet/voice/chime_service.py` | +951/−54 | 语音通道家族收口：占用判据收敛为 `_channel_idle()`（无合成在飞 ∧ `_player_engaged`）**一条不变量**（删掉只看 `playbackState` 的旧 `_player_busy`——`setSource` 后立刻 `play()` 有约 300ms 是 `StoppedState` + `LoadingMedia`，会把刚接管的通道误判成空闲）；出队口按**完成路径**收口 `_drain_pending_speech`（免打扰丢弃/合成失败/已停止/预合成都不产生 EndOfMedia）；合成代次 `_next_synthesis_generation`（迟到旧回调会取走新任务的口径）；播放时刻重判接管 `_release_stale_play_pending`/`_mark_play_pending`；回队不盖新；watchdog 前移 `_reararm_watchdog`/`_arm_unlock_timer`/`_disarm_unlock_timer`；免打扰三处闸 `_attach_quiet_listener`/`_on_quiet_state_changed`/`_quiet_muted`；临时文件清扫 `_register_live_temp`/`_sweep_orphan_temp_files`。（已提交） |
 | `pet/harness_launcher.py` | +52/−24 | 自启目标语义：`auto` 改为只拉起 dsh 服务（不再探测桌面端），新增 `service` 目标；`service` 即使 `open_browser=true` 也不开浏览器、复用实例时同样不开。（已提交） |
 | `pet/frameseq_provision.py` | +8/−2 | 转换子进程补 `CREATE_NO_WINDOW`，ffmpeg 不再闪终端窗口（实机 `tasklist` 过滤 `WindowsTerminal` 零匹配）。（已提交） |
 | `pet/platform_passthrough.py` | +289/−0 | **新文件**：非 Windows 逐像素输入穿透。纯判定 `_should_click_through_truth_table`（短路在逐像素命中测试之前）、`apply_through` 同时写 Qt 属性与原生标志、外部改写会被**收敛回**、原生窗重建后重放穿透态、显示/隐藏的 start/stop、隐藏时不轮询。（已提交） |

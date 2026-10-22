@@ -76,7 +76,7 @@
 | `pet/app.py` | +2 / −2 | 总开关关掉时气泡里那句去处提示 `设置 → 趣味 里打开` → `设置 → 互动 · 抽签 里打开`（用户照着去找，指向已不存在的域就是误导）；同处段落注释 `每日一签（趣味域）` 同步 |
 | `pet/config.py` | +2 / −2 | `divination_enabled` 上方注释里的归属改为「互动 · 抽签」标签 |
 | `pet/settings_page_guide.py` | +1 / −1 | `SECTION_GUIDE` 的 `"抽签"` 分组注释 `# 趣味` → `# 互动 · 抽签` |
-| `pet/voice_chime_service.py` | +46 / −11 | **旁路预合成与报时预合成分家**：新增 `PRECACHE_ROLE` / `AUX_PRECACHE_ROLE` / `PRECACHE_ROLES` 三个常量（附最长的一段注释说明为什么必须分开）；`precache()` 改用 `AUX_PRECACHE_ROLE`；`_fire` 的缓存命中分支按 `PRECACHE_ROLES` 判断（两条预合成路径都"不播放"）；`_handle_synthesized` 的缺依赖/失败/成功三处按角色分流——旁路**不碰**报时那一组 `_precache_*` 占位字段，也不进播放出口；`_maybe_precache` 与 `_synthesis_role` 的初始化改引用常量 |
+| `pet/voice/chime_service.py` | +46 / −11 | **旁路预合成与报时预合成分家**：新增 `PRECACHE_ROLE` / `AUX_PRECACHE_ROLE` / `PRECACHE_ROLES` 三个常量（附最长的一段注释说明为什么必须分开）；`precache()` 改用 `AUX_PRECACHE_ROLE`；`_fire` 的缓存命中分支按 `PRECACHE_ROLES` 判断（两条预合成路径都"不播放"）；`_handle_synthesized` 的缺依赖/失败/成功三处按角色分流——旁路**不碰**报时那一组 `_precache_*` 占位字段，也不进播放出口；`_maybe_precache` 与 `_synthesis_role` 的初始化改引用常量 |
 
 #### 测试
 
@@ -105,8 +105,8 @@
 | 文件 | 为什么不动 |
 |---|---|
 | `pet/divination.py` / `pet/divination_quotes.py` | 取签算法、48 支签库、档位权重一条不改（用户明确要求保留） |
-| `pet/divination_service.py` | 状态与节奏口径不改；本轮只改它**依赖的**通道角色语义（`pet/voice_chime_service.py`） |
-| `pet/voice_chime_settings.py` | 作者同日把「立即试听」挪进「用什么声音」组、把两个自定义台词框压到 56/90px——那是**用户直接要求**的语音页改动，与本轮归位无关，保留 |
+| `pet/divination_service.py` | 状态与节奏口径不改；本轮只改它**依赖的**通道角色语义（`pet/voice/chime_service.py`） |
+| `pet/voice/chime_settings.py` | 作者同日把「立即试听」挪进「用什么声音」组、把两个自定义台词框压到 56/90px——那是**用户直接要求**的语音页改动，与本轮归位无关，保留 |
 | `pet/context_menus/registry.py`、`pet/menu_templates/modern-default-v1.json`、`pet/sprite_menu_facade.py`、`pet/overlay_shell.py`、`pet/window.py`、`tests/test_menu_layout.py` 的菜单断言 | 右键入口与 overlay 接线已由作者写完并有正反两向用例；本轮不动 |
 | `docs/SETTINGS-CHANGE-GATES.md` 的历史条目 | 只在文末**追加** 2026-10-17 一条（新增键 + 域归位 + 本轮证据），不重写旧记录 |
 
@@ -324,7 +324,7 @@ python scripts/capture_settings_pages.py .scratch/divination-pr290/capture-light
 | 静态检查 | `python -m ruff check pet tests scripts` | **All checks passed!** |
 | 聚焦（本轮改动面，17 个文件） | `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_divination.py tests/test_divination_service.py tests/test_settings_interaction_tabs.py tests/test_settings_slot_config_route.py tests/test_voice_chime.py tests/test_voice_chime_service.py tests/test_settings_page_guide.py tests/test_settings_default_marks.py tests/test_settings_search_aliases.py tests/test_settings_copy_lint.py tests/test_menu_layout.py tests/test_desktop_pet_features.py tests/test_settings_pet_tabs.py tests/test_architecture.py tests/test_config_schema.py tests/test_sprite_menu_parity.py tests/test_pr_report_discipline.py` | **891 passed**（202.65 s） |
 | 受影响时序族高负载复跑 ×3 | 同一命令连跑 3 遍：`pytest -q tests/test_voice_chime.py tests/test_voice_chime_service.py` | 3 遍各 **271 passed**（5.73 / 8.71 / 9.09 s），无 flake |
-| 断言有效性（消融·预合成） | 把 `pet/voice_chime_service.py` 换回 `HEAD` 版本，重跑 `-k aux_precache` | **3 failed**（两条参数化 + 一条完成路径）；恢复后全绿 |
+| 断言有效性（消融·预合成） | 把 `pet/voice/chime_service.py` 换回 `HEAD` 版本，重跑 `-k aux_precache` | **3 failed**（两条参数化 + 一条完成路径）；恢复后全绿 |
 | 断言有效性（消融·归位） | 把 4 个设置页产品文件换回 `HEAD` 版本，重跑 `-k "divination or sidebar_spacing"` | **3 failed / 1 passed**（归属、侧栏间距、搜索三条红；默认标记那条两版都成立——它锁的是覆盖面，不是归属） |
 | 全量 | `QT_QPA_PLATFORM=offscreen python -m pytest -q` | **7967 passed / 15 skipped / 0 failed**（1454.19 s；日志 `.scratch/divination-pr290/full-suite.log`） |
 | 架构红线 | `tests/test_architecture.py`（含行数预算） | 通过（`MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2530`，实测 2530 行） |
@@ -388,7 +388,7 @@ python scripts/capture_settings_pages.py .scratch/divination-pr290/capture-light
 
 | 冲突文件 | 取法 | 为什么 |
 |---|---|---|
-| `pet/voice_chime_service.py`（`_fire` 缓存命中分支） | **两侧都要**：逐后端循环（本支）＋循环内对 `role in PRECACHE_ROLES` 早退（267） | 缓存路径从"一个"变成"逐后端一个"，早退必须落在循环里；只取循环就丢"提前合好不许出声"，只取早退就只查第一个后端 |
+| `pet/voice/chime_service.py`（`_fire` 缓存命中分支） | **两侧都要**：逐后端循环（本支）＋循环内对 `role in PRECACHE_ROLES` 早退（267） | 缓存路径从"一个"变成"逐后端一个"，早退必须落在循环里；只取循环就丢"提前合好不许出声"，只取早退就只查第一个后端 |
 | `pet/modern_settings_dialog.py` | 取 267 侧（`voice_chime_rows` / `festival_rows` 认领） | 语音报时与节日提醒的行已由 provider 声明重建为平卡，旧的 `voice_sections` / `festival_sections` 分组表在合并树里**没有消费方**（留下就是死代码） |
 | `pet/settings_page_guide.py` | 取 267 侧新卡名 + 保留本支「抽签」条目 | 卡片标题从「语音报时 · X / 节日提醒 · X」变成卡片名；「抽签」是本支新增的页内标签落点，两边都要在 |
 | `tests/test_settings_page_guide.py` | 取 267 侧 | 旧的三条「语音报时 · X」卡名在合并树里不存在（`_section(dialog, "语音", …)` 必失败） |
@@ -479,11 +479,11 @@ IsIconic        = False
 |---|---|---|---|
 | ① | `origin/main` `53d0587`（#292 frameseq alpha 档） | `docs/INDEX.md` | 两侧行并集（DIVINATION 行 + FRAMESEQ-ALPHA-FLOOR 行） |
 | ② | 输入链路候选 `498ecd1`（#293 落地前的已验证树） | `docs/INDEX.md` | 两侧行并集（再加 INPUT-GRAB-RELEASE 行） |
-| ③ | `origin/main` `e08c7fb`（#267 / #293 / #289 都在里面） | `pet/voice_chime_service.py`、`pet/settings_page_guide.py`、`tests/test_architecture.py`、`docs/INDEX.md` | 见下 |
+| ③ | `origin/main` `e08c7fb`（#267 / #293 / #289 都在里面） | `pet/voice/chime_service.py`、`pet/settings_page_guide.py`、`tests/test_architecture.py`、`docs/INDEX.md` | 见下 |
 
 ③ 的三处代码冲突（前两段只有 `docs/INDEX.md` 一个文档冲突）：
 
-- **`pet/voice_chime_service.py`**：main 侧（随 267）把缓存命中分支重构成「逐后端一条路径」，
+- **`pet/voice/chime_service.py`**：main 侧（随 267）把缓存命中分支重构成「逐后端一条路径」，
   本支在同一位置加了 `if role in PRECACHE_ROLES: return`（预合成撞上已有缓存不许出声）。
   取**两侧都要**——早退落在重构后的循环里；只取循环会丢「提前合好不许出声」，只取早退就只查第一个后端。
 - **`pet/settings_page_guide.py`**：main 侧（随 267）把语音那几张卡的描述改成卡片名口径，
@@ -499,7 +499,7 @@ IsIconic        = False
 - 与 main **逐字节相同**（因此不出现在 diff 里）：`pet/tts/**`、`tests/test_proactive.py`、
   `pet/overlay_window.py`、`pet/sprite_slingshot.py`、`pet/pet_profiles.py`、
   `tests/test_no_pet_startup_notice.py`、`tests/test_pet_profiles.py`——即 #267 / #293 / #289 的全部产品面。
-- 本支在上游文件上的净增量只有两处：`pet/voice_chime_service.py` **+96/−5**（旁路预合成隔离 +
+- 本支在上游文件上的净增量只有两处：`pet/voice/chime_service.py` **+96/−5**（旁路预合成隔离 +
   `precache()` 走 provider 接口）、`pet/overlay_shell.py` **+11**（每日一签提示接线）。
 
 「零删除行」正是「上游内容一条没丢、本支也没把上游改回去」的机器判据；文档侧还有
