@@ -517,3 +517,20 @@ pet.voice    冷导入 中位=669.4us p95=896.2us  文件字节=76B
 顺序依赖是 `8fcd725`(music) 之后 `785505d`(island) 里改了 `weather/menu.py`，以及
 `e451c6d`(agent_link) 与 `785505d`(island) 之间互改了对方的 import——所以**要么全回滚、
 要么按 1→13 的逆序回滚**）。无落盘残留、无配置文件迁移、无缓存需要清理。
+
+---
+
+## 后续轮次：4.5.0 B-3 清掉本报告登记的「70 处旧路径」（2026-10-23）
+
+本报告 §七 第 3 条如实登记了「70 处注释/文档字符串仍写旧路径」。那一批在 4.5.0 B-3
+（门控体验完善）里清掉了，提交 `4324d3c0`，**只改注释文字，零行为变化**。
+
+| 项 | 结果 |
+|---|---|
+| 扫描口径 | `rg "pet/([a-z_]+)\.py"` 全 `pet/` 逐条核对目标文件是否存在；同一支清扫掉**不带 `pet/` 前缀**的同族引用（`festival.py`、`voice_chime_service.py`、`settings_file_interpret.py` 等），但排除 import 别名（`island_segments` / `island_layout` / `foobar_playing` / `island_extension_host` 等在代码里仍有 `as` 别名，注释这么写是准的）与 `test_*.py` / `provider.py` / 外部脚本这类本来就指别的东西的名字 |
+| 规模 | 38 个文件、80 行注释（`git show --numstat 4324d3c0` = +80 / −80） |
+| 处理方式 | **改路径，不删注释**：命中的每一处都带信息（分层约定、「与谁同一手法」、采样/取词分工、证据索引），删掉会把注释里的事实一起删掉。本报告 §七 提到的三处（`pet/features.py:309`、`tests/test_runtime_dependencies.py:132` 的失败消息、`pet/features.py` 整文件不在原片 diff）这次一并改对 |
+| 漂移行号 | 顺手丢掉已经对不上的行号：`pet/music_lyric.py:772-775` → 只指 `pet/music/lyric.py`；`proactive.py:550/631` → 只指 `pet/proactive/__init__.py`。经复核仍对得上的行号保留（`divination/service.py:279-288`、`file_interpret/__init__.py:236-296`、`agent_link/__init__.py:5547-5579` 与 `2622-2711`、`weather/__init__.py:75-83`） |
+| 故意保留 | `pet/almanac.py` 的两处（`divination/quotes.py`、`divination/settings.py`）：它们说的是「这个文件已删，别捡回来」，是有效信息不是死链 |
+| 复扫 | 同一脚本再跑，`pet/` 下只剩上述两处 `pet/almanac.py`；`ruff check pet` 全绿；`python -m compileall pet/` 通过 |
+| 仍未动 | `docs/` 与 `tests/test_architecture.py` 的预算注释里还有同族旧路径（`docs/AGENT_LINK_PROTOCOL.md`、`docs/ADDING-A-TTS-PROVIDER.md` 等）。它们不影响运行行为，属于下一轮文档清扫，本片未扩范围 |
