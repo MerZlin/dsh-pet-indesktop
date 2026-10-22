@@ -1146,6 +1146,9 @@ class ChatWindow(QDialog):
 
         与 widgets.py 同款：锚点 ``_turn_user_id`` 跨重试不变，不用「本次吸收条数」
         回推（复核 R2 P2：第二次重试 absorbed=0 时会把外部摘要当成待答消息）。
+        锚点找不到时退回「最后一条用户消息」，一条用户消息都没有则返回 ``None``；
+        这条兜底与修复前的旧兜底（按吸收条数回退一位、不区分角色）**不同口径**，
+        详见 widgets.py 同方法的说明（复核 R3 P2）。
         """
         messages = self.session.messages
         if self._turn_user_id:

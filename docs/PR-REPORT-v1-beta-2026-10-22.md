@@ -404,3 +404,27 @@ O(待写项数) 求最小（单目录待写项常态 1~3 条，最坏 = 同目�
 `_written_time` 每条会话 1 个 float 条目（本 worker 写过的路径数，删除会话时同步移除，
 不随消息数增长）；`written_activity`/`pending_activity` 在读侧每次选会话时各扫一遍同目录
 条目（与原 `pending_snapshot` 同量级，仍是 stat 级开销，不解析文件内容）。
+
+
+## 十三、终核（R3）打回：1 阻断 + 3 边界（2026-10-23 同分支）
+
+第三轮复核复跑探针 `.scratch/review-r3-probes.py` 报 2 failed，逐项修完复跑 6 passed
+（0 failed，连跑 3 次稳定）。
+
+| # | 位置 | 改法 | 测试 |
+|---|---|---|---|
+| 阻断／落盘记账丢提交序号，同刻提交排空后改选旧会话 | `pet/chat/session_store.py:64/131/229-256`、`pet/chat/agent_sync.py:72-119` | worker 取 payload 时**在同一把锁里**同时捕获那份快照的 `(submitted_at, seq)`，落盘成功时把这一对一起记账（`_written_time: float` 扩成 `_written_activity: (时刻, 序号)`）；不做「写完后读当前序号」，那时表项可能已被写入期间的新提交推高。读侧磁盘候选不再填死序号 0，改用与待写项同一个排序键 `(活动时刻, 提交序号, session_id)`；本进程没写过的文件退回 `(st_mtime, 0)` | `test_agent_context_bridge.py::test_same_timestamp_keeps_last_submit_before_midway_and_after_drain`（固定时钟 1000.0，z-older→a-newer：①两条都 pending ②z-older 已落盘、a-newer 还挂着 ③全部落盘，三态都选 a-newer）、`::test_written_activity_bills_the_written_snapshot_not_the_current_one`（写入期间来的新提交 `(2000.0, 2)` 不许记到已落盘的 v1 快照上，账必须是 `(1000.0, 1)`） |
+| 边界 1／P2 兜底说明与旧口径不符 | `pet/chat/widgets.py:2522-2539`、`pet/chat/legacy_widgets.py:1144-1152` | 删掉「与修复前同一兜底口径」这句不实描述，如实写清差异：旧写法按「本次吸收条数」回退一位（`messages[-1 - absorbed]`）且**不区分角色**，尾部是外部摘要时会把摘要当成待答消息；新写法跳过非用户消息取最后一条用户消息，没有用户消息时返回 `None`。两者只在「尾部恰好就是那条待答用户消息」时一致，新语义（待答**用户**消息）更合理，故保留新逻辑只改说明 | 只改说明，无行为变化；`test_agent_context_bridge.py::test_retry_twice_keeps_first_prompt_verbatim`（modern/legacy）继续覆盖实际行为 |
+| 边界 2／`pending_snapshot` 排序契约被时钟回拨破坏 | `pet/chat/session_store.py:122-139` | 该方法的契约是「按提交序号升序」，此前直接投影 `pending_activity`（第一分量是 wall clock），时钟回拨 2000→1999 时返回 `[2, 1]`。现在单独按 `_pending_seq` 排序。生产读侧（`agent_sync` 选主会话）用的是另一个口径 `pending_activity`，不受影响 | `test_session_store_async.py::test_pending_snapshot_keeps_submit_order_across_clock_rollback`（回拨后仍 `[(1, first), (2, second)]`，同时断言 `pending_activity` 的时刻口径如实反映回拨） |
+| 顺手／`git diff --check` 报的尾部空行 | `tests/test_agent_timeline_dialog.py` | 删掉文件末尾多余空行 | — |
+
+验收：三条新用例在旧代码上全红（`git stash push -- pet/` → 3 failed → `git stash pop`），
+新代码上全绿并连跑 3 次稳定；聚焦 pytest
+（`test_session_store_async` + `test_agent_context_bridge` + `test_agent_timeline_dialog`）
+54 passed，相关族 `test_file_interpret` + `test_chat_memory` 63 passed；`ruff check .` 全绿；
+复核探针 `review-r3-probes.py` 6 passed（0 failed），`review-r2-probes.py` 35 passed（无回归）。
+
+性能：本轮不新增系统调用/线程/网络。落盘记账仍是每条会话 1 个条目，只是把 float 换成
+`(float, int)` 二元组（每 worker 写过的路径数，删除会话时同步移除）；读侧磁盘候选少一次
+字典值解包，排序键维度不变（仍是三元组）。`pending_snapshot` 由「投影 `pending_activity`」
+改为自己扫一遍并排序，调用方只有测试与按提交先后校验的路径，不在生产热路径上。

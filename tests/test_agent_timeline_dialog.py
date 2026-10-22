@@ -329,4 +329,3 @@ def test_session_preview_marks_truncated_when_file_grows_at_exact_budget(tmp_pat
     assert path.stat().st_size == budget + 64
     assert truncated is True
     assert data is not None, "被切掉的是尾部空白，正文仍然要能解析"
-

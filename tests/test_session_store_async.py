@@ -617,3 +617,44 @@ def test_save_absorbing_dedupes_repeated_ids_in_external_batch(tmp_path):
     assert accepted is True
     assert absorbed == 1, "同一 id 被吸收了两遍"
     assert [message.message_id for message in session.messages] == ["1", "2"]
+
+
+def test_pending_snapshot_keeps_submit_order_across_clock_rollback(tmp_path, monkeypatch):
+    """复核 R3 边界 2：``pending_snapshot`` 按**提交序号**升序，时钟回拨不得改序。
+
+    契约写的是「按提交序号升序」。它曾被实现成 ``pending_activity`` 的直接投影——那一
+    刻第一分量是 wall clock 提交时刻，时钟回拨（2000→1999）时后提交的那条排到前面，
+    返回 ``[2, 1]``：形状对、顺序错，按提交先后消费的调用方会倒着写盘。
+    """
+    from types import SimpleNamespace
+
+    entered = threading.Event()
+    release = threading.Event()
+    clock = [2000.0]
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    monkeypatch.setattr(
+        ss, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
+    writer = ss._AsyncWriter(tmp_path, write=stuck_write)
+    try:
+        path_first = tmp_path / "first.json"
+        path_second = tmp_path / "second.json"
+        writer.submit(path_first, b"1")
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        clock[0] = 1999.0  # 系统时钟回拨：第二笔提交的时刻反而更小
+        writer.submit(path_second, b"2")
+        assert writer.pending_snapshot(tmp_path) == [
+            (1, path_first, b"1"), (2, path_second, b"2"),
+        ], "pending_snapshot 必须按提交序号升序，不能跟着回拨的时钟排"
+        # 活动时刻口径如实反映回拨（混排用），但那是另一个口径，不许污染序号口径
+        assert [at for at, _seq, _path, _payload in writer.pending_activity(tmp_path)] == [
+            1999.0, 2000.0,
+        ]
+    finally:
+        release.set()
+        assert writer.close(timeout=5.0)

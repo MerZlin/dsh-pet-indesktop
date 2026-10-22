@@ -817,3 +817,115 @@ def test_main_session_pick_follows_last_submit_across_drain(tmp_path, monkeypatc
         release_a.set()
         release_b.set()
         assert store.flush(timeout=10)
+
+
+def test_same_timestamp_keeps_last_submit_before_midway_and_after_drain(tmp_path, monkeypatch):
+    """复核 R3 阻断项：固定时钟下同刻提交，三个时刻都必须选**最后提交**的那条。
+
+    旧实现落盘时只记「提交时刻」，序号留在 worker 里没记账；读侧给磁盘候选填序号 0。
+    同刻提交的两条会话在磁盘侧于是只能靠 session_id 兜底定序：排空前按提交序号选中
+    ``a-newer``，排空后按 session_id 倒序改选 ``z-older``——同一份数据在"还没写完"
+    与"已经写完"两种状态下给出相反答案。
+
+    三个时刻各断言一次：①两条都 pending；②z-older 已落盘、a-newer 的写盘还挂着
+    （边写边读）；③全部落盘（这时没有任何 pending 可借力，只能靠落盘时记下的序号，
+    也是旧代码会红的那一步）。
+    """
+    from pet.chat import session_store as ss
+    from pet.chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, _main_session
+
+    entered = {"z-older": threading.Event(), "a-newer": threading.Event()}
+    release = {"z-older": threading.Event(), "a-newer": threading.Event()}
+
+    def gated_write(path, payload):
+        gate = path.stem
+        entered[gate].set()          # 已取到这份快照、正在写
+        assert release[gate].wait(timeout=10.0), "写盘释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    registry = ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=gated_write))
+    monkeypatch.setattr(ss, "_registry", registry)
+    # 固定时钟：两条提交的提交时刻**完全相等**，只有序号能分先后。
+    monkeypatch.setattr(
+        ss, "time", SimpleNamespace(time=lambda: 1000.0, monotonic=time.monotonic))
+    store = ss.SessionStore(tmp_path)
+    older = store.create("char", "p", "sys")
+    older.session_id = "z-older"
+    newer = store.create("char", "p", "sys")
+    newer.session_id = "a-newer"
+    try:
+        store.save(older)
+        assert entered["z-older"].wait(timeout=5.0), "z-older 的写盘未在时限内开始"
+        store.save(newer)                             # 后提交：同刻，但序号更大
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == newer.session_id, "① 两条都 pending 时该按提交序号选 a-newer"
+
+        release["z-older"].set()
+        assert entered["a-newer"].wait(timeout=5.0), "a-newer 的写盘未在时限内开始"
+        path_older = store.root / "char" / "z-older.json"
+        path_newer = store.root / "char" / "a-newer.json"
+        assert path_older.is_file() and not path_newer.is_file(), "混合态：z-older 落盘、a-newer 还挂着"
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == newer.session_id, "② 边写边读（z-older 落盘、a-newer 还 pending）该选 a-newer"
+
+        release["a-newer"].set()
+        assert store.flush(timeout=10)
+        assert path_newer.is_file()
+        written = ss._written_activity_for_dir(store.root, store.root / "char")
+        assert [key[1] for key in written.values()] == [1, 2], (
+            f"落盘账必须记下提交序号，同刻提交才分得清先后: {written}")
+        assert ss._pending_activity_for_dir(store.root, store.root / "char") == []
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == newer.session_id, "③ 排空后仍该选最后提交的 a-newer"
+    finally:
+        for gate in release.values():
+            gate.set()
+        assert store.flush(timeout=10)
+
+
+def test_written_activity_bills_the_written_snapshot_not_the_current_one(tmp_path, monkeypatch):
+    """复核 R3 阻断项：落盘记账用**那份 payload 的** (时刻, 序号)，不是写完后的当前值。
+
+    写入期间又来了新提交时 ``_pending_time`` / ``_pending_seq`` 已被推高；落盘成功后
+    再去读这两张表，就把新提交的账记给了已经落盘的旧快照——磁盘上这条会话于是宣称
+    自己比真实提交更新。所以 (时刻, 序号) 必须和 payload 在同一把锁里一起取出。
+    """
+    from pet.chat import session_store as ss
+
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+    release_second = threading.Event()
+
+    def gated_write(path, payload):
+        if payload == b"v1":
+            first_entered.set()
+            assert release_first.wait(timeout=10.0), "v1 的释放信号未到达"
+        else:
+            second_entered.set()
+            assert release_second.wait(timeout=10.0), "v2 的释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    clock = [1000.0]
+    monkeypatch.setattr(
+        ss, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
+    writer = ss._AsyncWriter(tmp_path, write=gated_write)
+    path = tmp_path / "s.json"
+    try:
+        writer.submit(path, b"v1")
+        assert first_entered.wait(timeout=5.0), "v1 的写盘未在时限内卡住"
+        clock[0] = 2000.0
+        writer.submit(path, b"v2")        # 写入期间的新提交：时刻与序号都被推高
+        release_first.set()
+        assert second_entered.wait(timeout=5.0), "v2 的写盘未在时限内开始"
+        # 此刻磁盘上只有 v1 的内容，账也必须是 v1 那笔（1000.0, 1）
+        assert writer.written_activity(tmp_path)[path] == (1000.0, 1), (
+            "落盘账记成了之后那笔提交的账: %r" % (writer.written_activity(tmp_path),))
+        release_second.set()
+        assert writer.flush(timeout=10)
+        assert path.read_bytes() == b"v2"
+        assert writer.written_activity(tmp_path)[path] == (2000.0, 2)
+    finally:
+        release_first.set()
+        release_second.set()
+        assert writer.close(timeout=10)

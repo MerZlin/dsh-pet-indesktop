@@ -75,17 +75,20 @@ def _session_candidates(store: SessionStore, character_id: str) -> list:
     来源是未落盘的待写快照（``bytes``）或磁盘文件（``Path``）。这里不解析会话内容
     （反序列化留给真正被探测到的那一两条），也不全量 ``list()``。
 
-    **混排口径**（复核 R2 P3）：两类来源必须用同一个量纲比较，不能给待写项
-    ``float("inf")``——那等于宣称"没落盘的一定比落盘的新"，A→B→A 之后 A 先落盘、
-    更旧的 B 还 pending 时就会选中 B，摘要写进错的会话。现在的口径：
-    - 待写项：提交时刻（``time.time()``，见 ``_AsyncWriter.pending_activity``）；
-    - 已落盘文件：本进程写过的那份取**落盘快照的提交时刻**
-      （``_AsyncWriter.written_activity``，与待写项同一时钟）；本进程没写过的
-      （别的进程/上一次运行）退回 ``st_mtime``——Windows 文件时间戳按系统时钟刻度
-      走（~15.6 ms 一跳），直接用 mtime 会在刻度缝里把新旧搞反；
-    - 提交序号只在同一时刻内定序；再同序按 session_id 倒序，只为结果确定。
-    还有一条前提：worker 按提交序号升序消费（``_AsyncWriter._loop``），最终落盘
-    顺序 == 最后提交顺序，mtime 兜底路径才代表"最近活动"。
+    **混排口径**（复核 R2 P3 / R3 阻断项）：两类来源必须用同一个量纲比较，不能给
+    待写项 ``float("inf")``——那等于宣称"没落盘的一定比落盘的新"，A→B→A 之后 A 先
+    落盘、更旧的 B 还 pending 时就会选中 B，摘要写进错的会话。现在的口径：
+    - 待写项：``(提交时刻, 提交序号)``（``_AsyncWriter.pending_activity``）；
+    - 已落盘文件：本进程写过的那份取**落盘快照的提交时刻与提交序号**
+      （``_AsyncWriter.written_activity``，与待写项同一时钟同一序号空间）；本进程
+      没写过的（别的进程/上一次运行）退回 ``(st_mtime, 0)``——Windows 文件时间戳按
+      系统时钟刻度走（~15.6 ms 一跳），直接用 mtime 会在刻度缝里把新旧搞反；
+    - 两者共用同一个排序键 ``(活动时刻, 提交序号, session_id)`` 倒序；序号只在同一
+      时刻内定序（``time.time()`` 分辨率 ~1 ms，同刻提交很常见）。序号必须一起比较：
+      只比时刻时同刻提交只能靠 session_id 兜底定序，而待写项有真实序号，于是「排空
+      前」按序号选中最后提交的那条、「排空后」按 session_id 改选旧会话（复核 R3）；
+    - 还有一条前提：worker 按提交序号升序消费（``_AsyncWriter._loop``），最终落盘
+      顺序 == 最后提交顺序，mtime 兜底路径才代表"最近活动"。
     """
     folder = store.root / character_id
     snapshot = _pending_activity_for_dir(store.root, folder)
@@ -101,15 +104,18 @@ def _session_candidates(store: SessionStore, character_id: str) -> list:
         for path in folder.glob("*.json"):
             if path.name == "memory.json" or path.stem in known:
                 continue  # 对话记忆与会话同目录，但不是会话
-            activity = written.get(path)
-            if activity is None:
+            recorded = written.get(path)
+            if recorded is not None:
+                activity, seq = recorded
+            else:
                 try:
-                    activity = path.stat().st_mtime
+                    activity, seq = path.stat().st_mtime, 0
                 except OSError:
                     continue
-            candidates.append((activity, 0, path.stem, path))
-    # 时刻倒序；同刻按提交序号倒序；再同序（两条已落盘文件的时刻完全相同时）
-    # 按 session_id 倒序，只为结果确定，不代表谁更新。
+            candidates.append((activity, seq, path.stem, path))
+    # 时刻倒序；同刻按提交序号倒序（待写项与已落盘项共用同一序号空间）；再同序
+    # （本进程没写过的文件之间时刻完全相同时）按 session_id 倒序，只为结果确定，
+    # 不代表谁更新。
     candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
     return [(session_id, source) for _, _, session_id, source in candidates[:MAX_PROBE_SESSIONS]]
 

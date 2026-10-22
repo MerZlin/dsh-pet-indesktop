@@ -61,10 +61,13 @@ class _AsyncWriter:
         #: （复核 R2 P3：旧实现给 pending 项 ``inf``，于是一条更旧的待写 B 永远排在
         #: 刚写完的较新 A 前面）。
         self._pending_time: dict[Path, float] = {}
-        #: 已落盘快照的活动时刻（``路径 -> 落盘那份 payload 的提交时刻``）：与待写项
-        #: 同一时钟，读侧混排时不用磁盘 mtime（Windows 文件时间戳按系统时钟刻度走，
-        #: 最长可陈旧 ~15.6 ms，足以让更旧的待写项压过刚落盘的较新会话）。
-        self._written_time: dict[Path, float] = {}
+        #: 已落盘快照的活动键（``路径 -> (落盘那份 payload 的提交时刻, 提交序号)``）：
+        #: 与待写项同一时钟，读侧混排时不用磁盘 mtime（Windows 文件时间戳按系统时钟
+        #: 刻度走，最长可陈旧 ~15.6 ms，足以让更旧的待写项压过刚落盘的较新会话）。
+        #: 序号必须一起记（复核 R3 阻断项）：固定时钟下同刻提交可以撞成同一个时刻，
+        #: 只记时刻的读侧只能退回 session_id 定序，磁盘候选于是排在 pending 候选的
+        #: 另一头——排空前选对、排空后改选旧会话。
+        self._written_activity: dict[Path, tuple[float, int]] = {}
         self._submit_seq = 0
         self._submitted = 0
         self._processed = 0
@@ -103,11 +106,12 @@ class _AsyncWriter:
         """``(提交时刻, 提交序号, 路径, payload)`` 快照，按提交先后升序。
 
         读侧要的是"最近活动优先"，且必须能把待写项**与已落盘文件混排**：所以第一
-        分量是 wall clock 的提交时刻（已落盘一侧优先取 ``written_activity`` 记的同一
+        分量是 wall clock 的提交时刻（已落盘一侧取 ``written_activity`` 记的同一
         时钟时刻，兜底才是 ``st_mtime``），序号只在同一时刻内定序（Windows 的
         ``time.time()`` 分辨率是 ~1 ms，连续提交可以撞在同一个刻度上）。给它 ``inf``
         就等于宣称"没落盘的一定比落盘的新"——A→B→A 之后 A 落盘、旧的 B 还 pending
-        时这条假设直接错（复核 R2 P3）。
+        时这条假设直接错（复核 R2 P3）。序号必须和已落盘一侧的 ``(时刻, 序号)``
+        同一个口径，否则同刻提交在排空前后会排出相反的顺序（复核 R3 阻断项）。
         """
         with self._cond:
             return sorted(
@@ -117,27 +121,40 @@ class _AsyncWriter:
             )
 
     def pending_snapshot(self, folder: Path) -> list[tuple[int, Path, bytes | None]]:
-        """``(提交序号, 路径, payload)`` 快照，按提交先后升序。
+        """``(提交序号, 路径, payload)`` 快照，按**提交序号**升序。
 
-        读侧要的是"最近活动优先"：同一路径被多次提交时只有一条待写项，靠字典
-        位置判断谁最后提交会错（A→B→A 时 B 的键位置反而更靠后）。
+        契约是「按提交序号升序」，与 wall clock 无关：时钟回拨（2000→1999）不能把
+        后提交的那条排到前面。所以这里单独按 ``_pending_seq`` 排序，不投影
+        ``pending_activity`` 的时刻排序结果（复核 R3 边界 2：投影后回拨时钟会返回
+        ``[2, 1]``）。为什么还要按序号而不是字典位置：同一路径被多次提交时只有一条
+        待写项，靠字典位置判断谁最后提交会错（A→B→A 时 B 的键位置反而更靠后）。
+        生产读侧（``agent_sync`` 选主会话）用的是 ``pending_activity``，走时刻口径；
+        本方法保留给按提交先后消费/校验的调用方。
         """
-        return [(seq, path, payload)
-                for _submitted, seq, path, payload in self.pending_activity(folder)]
+        with self._cond:
+            return sorted(
+                ((self._pending_seq.get(p, 0), p, v)
+                 for p, v in self._pending.items() if p.parent == folder),
+                key=lambda item: item[0],
+            )
 
-    def written_activity(self, folder: Path) -> dict[Path, float]:
-        """本 worker 已落盘会话的**活动时刻**（``路径 -> 那份快照的提交时刻``）。
+    def written_activity(self, folder: Path) -> dict[Path, tuple[float, int]]:
+        """本 worker 已落盘会话的**活动键**（``路径 -> (那份快照的提交时刻, 提交序号)``）。
 
         为什么要这张表，不直接读磁盘 ``st_mtime``：Windows 的文件时间戳取自系统时钟
         刻度（默认 ~15.6 ms 一跳），刚写完的文件 mtime 可能比真实的写盘时刻早小半个
         刻度；而 ``time.time()`` 是高精度时钟。两个量纲混排时，这条缝足以让「更旧的
         待写项」压过「刚落盘的较新快照」——正是复核 R2 P3 要消掉的现象。这里记的是
         **落盘那份 payload 被提交的时刻**，与待写项的提交时刻同一个时钟。
-        表里没有的路径（别的进程/上一次运行写的、或记录被顶掉）由调用方退回 mtime。
+
+        序号必须一起记（复核 R3 阻断项）：只记时刻的话，固定时钟下同刻提交的两条
+        会话在磁盘侧只能靠 session_id 定序，而 pending 侧靠序号——同一个排序键在
+        「排空前」与「排空后」得到相反的顺序。表里没有的路径（别的进程/上一次运行
+        写的、或记录被顶掉）由调用方退回 ``st_mtime`` + 序号 0。
         条目数 = 本 worker 写过的会话数，删除会话时同步移除。
         """
         with self._cond:
-            return {p: t for p, t in self._written_time.items() if p.parent == folder}
+            return {p: key for p, key in self._written_activity.items() if p.parent == folder}
 
     # ---------------- 等待/关闭 ----------------
 
@@ -212,7 +229,12 @@ class _AsyncWriter:
                 # 提交顺序」，读完磁盘文件的实现（mtime 兜底路径）才排得对。
                 path = min(self._pending, key=lambda p: self._pending_seq.get(p, 0))
                 payload = self._pending[path]
+                # 时刻与序号必须和 payload **在同一把锁里**取同一份快照：写入期间
+                # 又来的新提交会推高这两个表项，写完后再去读就成了别人的账（复核
+                # R3 阻断项——只记时刻时同刻提交无序号可分，读侧退回 session_id 定序，
+                # 排空前后选中的会话相反）。
                 submitted = self._pending_time.get(path, 0.0)
+                submitted_seq = self._pending_seq.get(path, 0)
             ok = True
             try:
                 if payload is None:
@@ -226,13 +248,14 @@ class _AsyncWriter:
                 with self._cond:
                     self._unreported_failures += 1
             with self._cond:
-                # 落盘成功：把「磁盘上这份快照的相关时刻」记成它的提交时刻——与待写
-                # 项的提交时刻同一时钟，混排比较不会被文件时间戳的刻度误差带偏。
+                # 落盘成功：把「磁盘上这份快照的活动键」记成它的 (提交时刻, 提交序号)
+                # ——与待写项同一时钟同一序号空间，混排比较既不会被文件时间戳的刻度
+                # 误差带偏，同刻提交也仍然分得清先后。
                 if ok:
                     if payload is None:
-                        self._written_time.pop(path, None)  # 删除：磁盘上已没有它
+                        self._written_activity.pop(path, None)  # 删除：磁盘上已没有它
                     else:
-                        self._written_time[path] = submitted
+                        self._written_activity[path] = (submitted, submitted_seq)
                 # 写完后只有内容没被更新过才移除；写入期间来了新快照则
                 # 保留条目，下一轮用最新 payload 重写（最终一致）。
                 current = self._pending.get(path)
@@ -731,8 +754,8 @@ def _pending_activity_for_dir(root: Path, folder: Path) -> list[tuple[float, int
     return w.pending_activity(folder)
 
 
-def _written_activity_for_dir(root: Path, folder: Path) -> dict[Path, float]:
-    """本进程已落盘会话的 ``路径 -> 活动时刻``；无 writer 时为 ``{}``（调用方退回 mtime）。"""
+def _written_activity_for_dir(root: Path, folder: Path) -> dict[Path, tuple[float, int]]:
+    """本进程已落盘会话的 ``路径 -> (活动时刻, 提交序号)``；无 writer 时为 ``{}``（调用方退回 mtime）。"""
     w = _registry.get_writer(root)
     if w is None:
         return {}
