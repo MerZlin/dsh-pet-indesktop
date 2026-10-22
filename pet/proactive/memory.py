@@ -331,7 +331,7 @@ class ProactiveMemory:
           `.json.tmp` 是所有写者共用一个文件）；
         - 替换前 fsync 文件：否则 rename 可能先于内容持久化，掉电后留下空档；
           父目录 fsync 不做——记忆是"最多 20 条的短期陪伴"，丢最后一条可接受，
-          不值得每次记录多一次 open+fsync（口径同 proactive_limiter/slot_manager）；
+          不值得每次记录多一次 open+fsync（口径同 limiter/slot_manager）；
         - 替换走 ``config.atomic_replace_with_retry``（每次尝试 attempts=1，重试
           节奏由本模块按同一口径排在锁外）：骑过 Windows 读句柄造成的瞬时共享
           冲突，与 ``Config.save`` 同一冲突判定；
