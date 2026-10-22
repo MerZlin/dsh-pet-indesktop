@@ -1310,6 +1310,8 @@ class ChatWindow(QDialog):
         self._active_request_id: str | None = None
         self._last_user_text = ""
         self._last_user_payload: list[dict] | None = None
+        #: 本轮待答用户消息的 message_id（提示词边界/审计 turn 的固定锚点）
+        self._turn_user_id = ""
         self._pending_output = ""
         self._pending_finish_text: str | None = None
         self._stream_follow_output = True
@@ -2428,12 +2430,11 @@ class ChatWindow(QDialog):
         self.composer.clear_attachments()
         # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」，
         # 另一前端在本窗打开期间的写入不会被覆盖
-        synced, absorbed = self.store.append_message(
-            self.session, ChatMessage("user", display_text)
-        )
+        message = ChatMessage("user", display_text)
+        synced, absorbed = self.store.append_message(self.session, message)
         if synced is None:
             # 会话已被并发删除等边界：本地兜底（保持旧行为）
-            self.session.messages.append(ChatMessage("user", display_text))
+            self.session.messages.append(message)
         else:
             self.session = synced
             if absorbed:
@@ -2441,6 +2442,9 @@ class ChatWindow(QDialog):
                 self._refresh_sessions()
         self._add("user", display_text)
         self._last_user_text = request_text
+        # 本轮待答用户消息的锚点：重试时用它（不是「本次吸收条数」）定位提示词边界
+        # 与审计 turn，跨多次重试不变（复核 R2 P2）。
+        self._turn_user_id = message.message_id
         self._begin_generation(request_text, image_payloads=image_payloads)
 
     def _chat_memory(self) -> ChatMemory:
@@ -2515,6 +2519,25 @@ class ChatWindow(QDialog):
             ]
         self._begin_generation(text, image_payloads=image_payloads)
 
+    def _turn_user_index(self) -> int | None:
+        """本轮待答用户消息在 ``self.session.messages`` 里的下标（无则 ``None``）。
+
+        锚点是 ``send_message`` 落盘那条用户消息的 ``message_id``（``_turn_user_id``），
+        重试时不变。**不能**用「本次吸收的外部消息条数」回推：首次重试吸收 M+D 之后
+        absorbed>0，第二次重试 absorbed=0 而尾部已是摘要 D，按条数回退就把 D 当成
+        待答消息（复核 R2 P2）。锚点找不到（会话被换掉/历史被裁）时退回「最后一条
+        用户消息」，与修复前同一兜底口径。
+        """
+        messages = self.session.messages
+        if self._turn_user_id:
+            for index in range(len(messages) - 1, -1, -1):
+                if messages[index].message_id == self._turn_user_id:
+                    return index
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].role == "user":
+                return index
+        return None
+
     def _begin_generation(self, text: str, *, image_payloads: list[dict] | None = None) -> None:
         self._typewriter_timer.stop()
         self._pending_output = ""
@@ -2537,11 +2560,16 @@ class ChatWindow(QDialog):
         # 工具循环运行环境（chat_agent_* 全局键）：总开关关 → None，provider 侧零成本
         # v1-beta：本回合审计归属用用户消息的 message_id（request_id 在下面才生成，
         # 不能挪——见 :2535 的时序不变量注释）。
-        # 外部追加（absorbed 条）落在待答用户消息之后：本轮提示只用「吸收前」的会话，
-        # 与修复前的提示词逐字一致；摘要仍留在内存/盘上和界面上，供之后的回合看见。
-        pending_history = self.session.messages[:-(1 + absorbed)]
-        turn_id = (self.session.messages[-1 - absorbed].message_id
-                   if len(self.session.messages) > absorbed else "")
+        # 待答用户消息用**固定锚点**定位，不用「本次吸收条数」（v1-beta 复核 R2 P2）：
+        # 首次重试把外部追加 M+D 吸收进来后，第二次重试 absorbed=0，而尾部已经是摘要
+        # D——按条数回退 1 条就把 D 当成待答消息，turn_id 指到 D、提示词变成
+        # system+U+M+U。锚点（send_message 里落盘的那条用户消息的 message_id）跨重试
+        # 不变，所以两次重试的 pending_history / turn_id 与首次发送逐字一致；
+        # 吸收进来的 M+D 留在内存/盘上和界面上，供之后的回合看见。
+        anchor_index = self._turn_user_index()
+        pending_history = self.session.messages[:anchor_index]
+        turn_id = (self.session.messages[anchor_index].message_id
+                   if anchor_index is not None else "")
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)

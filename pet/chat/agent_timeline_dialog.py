@@ -71,24 +71,30 @@ def _read_session_json(path: Path, max_bytes: int) -> tuple:
 
     尺寸取**已打开句柄**上的 ``fstat``，不用先 ``stat`` 再 ``open``：两者之间的
     窗口里文件可以长大，随后的无参 ``read()`` 会把整份几 MB 文档读进内存，把有界
-    读变成无界读（v1-beta 复核 F4）。每条分支的读取长度都封顶 ``max_bytes``，截断
-    标志按「实际读到的长度 < 文件尺寸」置位（fstat 之后文件又长大时，读满预算同样
-    按已截断处理）。
+    读变成无界读（v1-beta 复核 F4）。每条分支的读取长度都封顶 ``max_bytes``。
+
+    截断口径（v1-beta 复核 R2 P4，统一成一条）::
+
+        truncated = 读满了预算 或 读到的字节数 != 读后 fstat 的尺寸
+
+    - 读满了预算：预算被吃干净，无法证明已经读到 EOF——文件可能恰好多出那几十字节，
+      也可能 fstat 拿到的尺寸是陈旧的。旧实现 ``len(raw) >= max_bytes and size <
+      max_bytes`` 在**等号**上漏报这一格（``size`` 正好等于预算时后半句恒假）。
+      代价是"恰好等于预算"的静态文件也会带一句「只读取末尾 N KB」的提示——宁可多
+      显示一句，也不留静默少报的口子。
+    - 读到的字节数 != 读后尺寸：读少了是 ``seek`` 跳过文件头/读取期间又长大，读多了
+      是尺寸快照陈旧（文件在读取期间被换掉）。两种都说明手上这份 JSON 不能保证完整。
     """
     try:
         with path.open("rb") as handle:
             size = os.fstat(handle.fileno()).st_size
             if size > max_bytes:
                 handle.seek(size - max_bytes)
-                truncated = True
-            else:
-                truncated = False
             raw = handle.read(max_bytes)
+            end_size = os.fstat(handle.fileno()).st_size
     except OSError:
         return None, False
-    if len(raw) >= max_bytes and size < max_bytes:
-        # 读满了预算但 fstat 说文件还没这么大：fstat 之后文件长大了，读到的是前缀。
-        truncated = True
+    truncated = len(raw) >= max_bytes or len(raw) != end_size
     try:
         data = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:

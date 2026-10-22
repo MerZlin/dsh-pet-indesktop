@@ -378,3 +378,29 @@ Key 纪律；真实服务只差端点凭据，报告如实登记。
 
 顺手：§三 V1B-1 关于摘要「不包不可信内容」的描述与 §十一 高 2 矛盾，已改为与
 `mark_untrusted_digest` 实际行为一致（摘要正文前带一行转述标记，时间线读侧去标记显示）。
+
+### 十二之二、第二轮复核（R2）4 项
+
+第二轮复核打回 4 项残留缺陷（3×P3/P2 + 1×P4），同一节记录。每项都有「旧代码必红、
+新代码必绿」的用例：把 `pet/chat/` 五个文件的改动 stash 掉单跑新用例，9 条全红
+（`git stash push -- pet/chat/*.py` → 跑 → `git stash pop`），恢复后 51 条全绿。
+
+| # | 位置 | 改法 | 测试 |
+|---|---|---|---|
+| P2（高）连续重试提示词漂移 | `pet/chat/widgets.py:2447/2522/2569`、`pet/chat/legacy_widgets.py:1075/1144/1176` | 待答用户消息改用**固定锚点**定位：`send_message` 落盘那条用户消息的 `message_id` 记进 `_turn_user_id`，新增 `_turn_user_index()` 在 `session.messages` 里反查下标，`pending_history = messages[:idx]`、`turn_id = messages[idx].message_id`。不再用「本次吸收条数」回推（首次重试 absorbed=2、第二次 absorbed=0，尾部已是摘要 D，回退 1 条就把 D 当待答消息 → turn_id 指向 D、提示词变 system+U+M+U）。modern/legacy 两路同步改，锚点找不到时退回「最后一条用户消息」 | `test_agent_context_bridge.py::test_retry_twice_keeps_first_prompt_verbatim[pet.chat.widgets]`、`[…legacy_widgets]`（两次失败重试后 `provider.calls[2] == provider.calls[0]` 逐字一致、`turn` 三次同值、提示词里没有 M/D） |
+| P3（中）F3 排空过程选错主会话 | `pet/chat/agent_sync.py:72-112`、`pet/chat/session_store.py:102/127/212/234/721/733` | 待写项不再赋 `float("inf")`：`_AsyncWriter` 在 `submit` 记**提交时刻**（`_pending_time`），落盘成功时把「那份 payload 的提交时刻」记进 `_written_time`（`written_activity`），`pending_activity`/`_written_activity_for_dir` 供读侧混排；排序键 = (活动时刻, 提交序号, session_id)，序号只在同刻内定序、session_id 只为结果确定。不用磁盘 `st_mtime` 当主口径的理由：Windows 文件时间戳按系统时钟刻度走（~15.6 ms 一跳），刚写完的文件 mtime 可能比真实写盘时刻早小半个刻度，足以让更旧的待写项压过刚落盘的较新会话；本进程没写过的文件仍退回 mtime。同时 `_loop` 改为**按提交序号升序消费**（字典键顺序是首次提交顺序，A→B→A 时会把 A 的新快照写在前、旧 B 写在后，磁盘顺序与最后提交顺序相反） | `test_agent_context_bridge.py::test_disk_activity_outranks_older_pending_snapshot`（混合态：A 已落盘、更旧的 B 还 pending → 选 A）、`::test_main_session_pick_follows_last_submit_across_drain`（A→B→A：两条都 pending／边写边读／全部落盘三态都选 A）、`test_session_store_async.py::test_writer_consumes_pending_in_submit_order`（落盘顺序 a,b,a）、`::test_pending_activity_orders_by_submit_time_not_promoted` |
+| P3（中）`save_absorbing` 外部批次内部不去重 | `pet/chat/session_store.py:755` | `_absorb_messages` 的 `known` 集合在吸收过程中同步扩充：同一 id 在外部批次里出现两次时第二份也判「已有」，不再双双吸收 | `test_session_store_async.py::test_save_absorbing_dedupes_repeated_ids_in_external_batch`（absorbed == 1，会话 id 序列 `["1","2"]`） |
+| P4（低）恰等预算漏报截断 | `pet/chat/agent_timeline_dialog.py:84-97` | 截断口径统一成 `读满预算 或 读到的字节数 != 读后 fstat 尺寸`：读后再 `fstat` 一次抓「读取期间文件增长」，并补上旧实现 `size < max_bytes` 在等号上的窟窿（`size` 正好等于预算时后半句恒假）。代价是「恰好等于预算」的静态文件也会带一句「只读取末尾 N KB」——宁可多显示一句，不留静默少报的口子（这条取舍钉在 `…exact_budget_file_reports_truncated` 里） | `test_agent_timeline_dialog.py::test_session_preview_exact_budget_file_reports_truncated`、`::test_session_preview_marks_truncated_when_file_grows_at_exact_budget`（fstat 之后文件长大 64 字节）、`::test_session_preview_below_budget_file_is_not_flagged`（预算没用满不误报） |
+
+复核探针（`.scratch/review-r2-probes.py`，含旧/新代码对照参数化）本轮复跑 **35 passed**：
+`test_f4_read_bound_and_flag` 的 `small/equal/above` 三格、`test_f4_actual_growth_after_fstat`、
+`test_f3_order_and_big_int`、`test_f3_latest_activity_during_drain`、
+`test_f3_snapshot_lock_consistency`、`test_f2_real_retry`（modern/legacy 两路）、
+`test_f2_duplicate_ids_in_external_batch`、`test_session_store_existing_contract_ast` 全绿。
+
+性能：新增开销只有记账，没有新的系统调用/线程/网络。`submit` 多一次 `time.time()`
+（~50 ns，与已有的 `OrderedDict` 赋值同量级）；`_loop` 选下一项从 O(1) 变成
+O(待写项数) 求最小（单目录待写项常态 1~3 条，最坏 = 同目录同时待写的会话数）；
+`_written_time` 每条会话 1 个 float 条目（本 worker 写过的路径数，删除会话时同步移除，
+不随消息数增长）；`written_activity`/`pending_activity` 在读侧每次选会话时各扫一遍同目录
+条目（与原 `pending_snapshot` 同量级，仍是 stat 级开销，不解析文件内容）。

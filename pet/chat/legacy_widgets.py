@@ -333,6 +333,8 @@ class ChatWindow(QDialog):
         self._text = ""
         self._active_request_id: str | None = None
         self._last_user_text = ""
+        #: 本轮待答用户消息的 message_id（提示词边界/审计 turn 的固定锚点）
+        self._turn_user_id = ""
         self.accent_color = _DEFAULT_ACCENT
         self._base_accent = _DEFAULT_ACCENT
         self._bg_pixmap = None
@@ -1057,11 +1059,10 @@ class ChatWindow(QDialog):
             return
         self.input.clear()
         # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」
-        synced, absorbed = self.store.append_message(
-            self.session, ChatMessage("user", text)
-        )
+        message = ChatMessage("user", text)
+        synced, absorbed = self.store.append_message(self.session, message)
         if synced is None:
-            self.session.messages.append(ChatMessage("user", text))
+            self.session.messages.append(message)
         else:
             self.session = synced
             if absorbed:
@@ -1069,6 +1070,9 @@ class ChatWindow(QDialog):
                 self._refresh_sessions()
         self._add("user", text)
         self._last_user_text = text
+        # 本轮待答用户消息的锚点：重试用它（不是「本次吸收条数」）定位提示词边界
+        # 与审计 turn，跨多次重试不变（与 widgets.py 同款，复核 R2 P2）。
+        self._turn_user_id = message.message_id
         self._begin_generation(text)
 
     def _chat_memory(self) -> ChatMemory:
@@ -1137,6 +1141,22 @@ class ChatWindow(QDialog):
         self._remove_bubble(self._bubble)
         self._begin_generation(text)
 
+    def _turn_user_index(self) -> int | None:
+        """本轮待答用户消息在 ``self.session.messages`` 里的下标（无则 ``None``）。
+
+        与 widgets.py 同款：锚点 ``_turn_user_id`` 跨重试不变，不用「本次吸收条数」
+        回推（复核 R2 P2：第二次重试 absorbed=0 时会把外部摘要当成待答消息）。
+        """
+        messages = self.session.messages
+        if self._turn_user_id:
+            for index in range(len(messages) - 1, -1, -1):
+                if messages[index].message_id == self._turn_user_id:
+                    return index
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].role == "user":
+                return index
+        return None
+
     def _begin_generation(self, text: str) -> None:
         # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
         # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
@@ -1152,10 +1172,11 @@ class ChatWindow(QDialog):
         config.api_key = self.config.resolve_api_key(config)
         # 工具循环运行环境（chat_agent_* 全局键）：与 widgets.py 同款接线
         # v1-beta：审计归属用用户消息的 message_id；request_id 仍在下面生成。
-        # 与 widgets.py 同款：外部追加落在待答用户消息之后，本轮提示只用吸收前的会话。
-        pending_history = self.session.messages[:-(1 + absorbed)]
-        turn_id = (self.session.messages[-1 - absorbed].message_id
-                   if len(self.session.messages) > absorbed else "")
+        # 与 widgets.py 同款：待答用户消息用固定锚点定位，跨重试不变。
+        anchor_index = self._turn_user_index()
+        pending_history = self.session.messages[:anchor_index]
+        turn_id = (self.session.messages[anchor_index].message_id
+                   if anchor_index is not None else "")
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)

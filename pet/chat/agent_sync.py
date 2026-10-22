@@ -6,8 +6,9 @@
 链路：文件解读完成后，把「文件名 marker + 摘要」写成主会话里的一问一答。之后的
 agent 从 history 天然看见它，不需要新工具、不需要每轮 system 注入、不需要新存储。
 
-选会话口径：按「最近活动优先」**逐个轻量探测**（未落盘的待写快照在前，其余按文件
-mtime 倒序），读到第一条 ``custom_title`` 不以 ``skip_title_prefix`` 开头的会话即停。
+选会话口径：按「最近活动优先」**逐个轻量探测**（未落盘的待写快照按提交时刻、已落盘
+会话按落盘那份快照的提交时刻/文件 mtime，两者混排成一条时间线倒序），读到第一条
+``custom_title`` 不以 ``skip_title_prefix`` 开头的会话即停。
 不做 ``SessionStore.list()`` 的全量解析——40 个会话实测 945 ms、80 个 2027 ms，而
 本模块跑在 GUI 线程上（文件解读完成的回调里），全量解析会冻住桌宠动画。
 
@@ -30,7 +31,11 @@ from pathlib import Path
 
 from ..file_digest import mark_untrusted_digest
 from .models import ChatMessage, ChatSettings
-from .session_store import SessionStore, _pending_snapshot_for_dir
+from .session_store import (
+    SessionStore,
+    _pending_activity_for_dir,
+    _written_activity_for_dir,
+)
 
 log = logging.getLogger(__name__)
 
@@ -67,31 +72,46 @@ def _chat_defaults(config_dir) -> tuple[str, str]:
 def _session_candidates(store: SessionStore, character_id: str) -> list:
     """按「最近活动优先」列候选会话 ``(session_id, 内容来源)``。
 
-    来源是未落盘的待写快照（``bytes``）或磁盘文件（``Path``）。这里只 stat，不解析：
-    反序列化留给真正被探测到的那一两条。未落盘的删除不进候选（磁盘那份已被删），
-    未落盘的保存排在最前（它就是刚刚发生的活动）。
+    来源是未落盘的待写快照（``bytes``）或磁盘文件（``Path``）。这里不解析会话内容
+    （反序列化留给真正被探测到的那一两条），也不全量 ``list()``。
+
+    **混排口径**（复核 R2 P3）：两类来源必须用同一个量纲比较，不能给待写项
+    ``float("inf")``——那等于宣称"没落盘的一定比落盘的新"，A→B→A 之后 A 先落盘、
+    更旧的 B 还 pending 时就会选中 B，摘要写进错的会话。现在的口径：
+    - 待写项：提交时刻（``time.time()``，见 ``_AsyncWriter.pending_activity``）；
+    - 已落盘文件：本进程写过的那份取**落盘快照的提交时刻**
+      （``_AsyncWriter.written_activity``，与待写项同一时钟）；本进程没写过的
+      （别的进程/上一次运行）退回 ``st_mtime``——Windows 文件时间戳按系统时钟刻度
+      走（~15.6 ms 一跳），直接用 mtime 会在刻度缝里把新旧搞反；
+    - 提交序号只在同一时刻内定序；再同序按 session_id 倒序，只为结果确定。
+    还有一条前提：worker 按提交序号升序消费（``_AsyncWriter._loop``），最终落盘
+    顺序 == 最后提交顺序，mtime 兜底路径才代表"最近活动"。
     """
     folder = store.root / character_id
-    snapshot = _pending_snapshot_for_dir(store.root, folder)
-    candidates: list[tuple[float, str, object]] = []
+    snapshot = _pending_activity_for_dir(store.root, folder)
+    written = _written_activity_for_dir(store.root, folder)
+    candidates: list[tuple[float, int, str, object]] = []
     known: set = set()
-    # 待写快照按**提交序号**倒序（最后提交的排最前），与磁盘 mtime 倒序拼成一条
-    # 时间线。不能用字典键顺序猜：同一路径的再次提交只更新 payload、不移动键位置，
-    # A→B→A 的提交序下逆序字典会把 B 当成最新（复核 F3）。
-    for _seq, path, payload in reversed(snapshot):
+    # 待写快照升序遍历（同一路径只有一条，payload 已是最新那份），各自带时刻与序号。
+    for submitted_at, seq, path, payload in snapshot:
         known.add(path.stem)
         if payload is not None:
-            candidates.append((float("inf"), path.stem, payload))
+            candidates.append((submitted_at, seq, path.stem, payload))
     if folder.is_dir():
         for path in folder.glob("*.json"):
             if path.name == "memory.json" or path.stem in known:
                 continue  # 对话记忆与会话同目录，但不是会话
-            try:
-                candidates.append((path.stat().st_mtime, path.stem, path))
-            except OSError:
-                continue
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return [(session_id, source) for _, session_id, source in candidates[:MAX_PROBE_SESSIONS]]
+            activity = written.get(path)
+            if activity is None:
+                try:
+                    activity = path.stat().st_mtime
+                except OSError:
+                    continue
+            candidates.append((activity, 0, path.stem, path))
+    # 时刻倒序；同刻按提交序号倒序；再同序（两条已落盘文件的时刻完全相同时）
+    # 按 session_id 倒序，只为结果确定，不代表谁更新。
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [(session_id, source) for _, _, session_id, source in candidates[:MAX_PROBE_SESSIONS]]
 
 
 def _probe_title(source) -> str | None:

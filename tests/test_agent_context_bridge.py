@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -593,3 +594,226 @@ def test_file_interpret_title_prefix_is_single_source_of_truth(tmp_path):
     sessions = store.list("shenshen")
     assert sessions[0].custom_title.startswith(FILE_INTERPRET_TITLE_PREFIX)
     controller._heartbeat.stop()
+
+
+# ------------------------------------------------- 复核 R2：连续重试的提示词锚点
+
+@pytest.mark.parametrize("module_name", ["pet.chat.widgets", "pet.chat.legacy_widgets"])
+def test_retry_twice_keeps_first_prompt_verbatim(tmp_path, monkeypatch, module_name):
+    """复核 R2 P2：两次失败重试后实际请求的 messages 与首次发送逐字一致。
+
+    首次重试把 busy 期间落盘的 marker+摘要吸收进内存（``absorbed=2``）；第二次重试
+    ``absorbed=0`` 而会话尾部已经是摘要——旧实现按「本次吸收条数」回退 1 条，把摘要
+    当成待答用户消息：``turn_id`` 指向摘要、提示词变成 system+U+M+U。锚点改成
+    「本轮用户消息的 message_id」，跨重试不变。
+    """
+    import copy
+    import importlib
+
+    from pet.app import PetInstance
+
+    module = importlib.import_module(module_name)
+    app = _qapp()
+
+    turns = []
+    real_build = module.build_agent_runtime
+
+    def _build(*args, **kwargs):
+        turns.append(kwargs.get("turn"))
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(module, "build_agent_runtime", _build)
+
+    class _Provider:
+        """受控 provider：第一次挂住（保持 busy），之后每次都失败（用户看到重试）。"""
+
+        def __init__(self):
+            self.calls = []
+            self.gate = threading.Event()
+
+        def stream(self, messages, config, cancel):
+            self.calls.append(copy.deepcopy(messages))
+            if len(self.calls) == 1:
+                self.gate.wait(timeout=10.0)
+            raise RuntimeError("provider 挂了")
+            yield ""  # 生成器：异常在第一次 next() 时抛出，由 worker 转成 failed 信号
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    cfg.set("character", "shenshen")
+    cfg.save()
+
+    provider = _Provider()
+    window = module.ChatWindow(cfg, "shenshen")
+    window.service.provider = provider
+
+    class _Shell:
+        enable_chat = True
+        chat_build_capable = True
+        _instances = ()
+        _decode_hub = None
+
+    owner = PetInstance(_Shell(), cfg)
+    owner.chat_window = window
+    session_id = window.session.session_id
+    try:
+        window.input.setPlainText("原始问题")
+        window.send_message()
+        assert window.service.busy, "受控 provider 卡住期间窗口必须是 busy"
+        turn_user_id = window.session.messages[-1].message_id
+
+        # busy 期间文件摘要经 app 层写进同一会话文件（外部追加 marker M + 摘要 D）
+        owner.sync_file_digest_to_chat("[文件识别] 文件：a.txt（共 1 个）", "摘要正文")
+        assert window.store.flush(timeout=10)
+
+        provider.gate.set()
+        assert _pump_until(lambda: not window.service.busy)
+        assert _pump_until(lambda: window._active_request_id is None)
+
+        window.retry_last()
+        assert _pump_until(lambda: len(provider.calls) >= 2)
+        assert _pump_until(lambda: not window.service.busy)
+        assert _pump_until(lambda: window._active_request_id is None)
+
+        window.retry_last()
+        assert _pump_until(lambda: len(provider.calls) >= 3)
+        assert _pump_until(lambda: not window.service.busy)
+        assert _pump_until(lambda: window._active_request_id is None)
+        assert window.store.flush(timeout=10)
+
+        assert len(provider.calls) == 3
+        assert provider.calls[1] == provider.calls[0], "首次重试的请求体与首次发送不一致"
+        assert provider.calls[2] == provider.calls[0], "第二次重试的请求体漂移了"
+        assert turns == [turn_user_id] * 3, f"turn 锚点漂移: {turns}"
+        body = json.dumps(provider.calls[2], ensure_ascii=False)
+        assert "摘要正文" not in body and "文件识别" not in body, body
+
+        # 摘要仍然在内存与盘上，供之后的回合看见
+        saved = window.store.load(session_id, "shenshen")
+        assert "摘要正文" in "\n".join(item.content for item in saved.messages)
+        assert "摘要正文" in "\n".join(
+            item.content for item in window.session.messages)
+    finally:
+        provider.gate.set()
+        window.service.shutdown()
+        window.close()
+        app.processEvents()
+
+
+# ------------------------------------ 复核 R2：待写项与已落盘会话混排（不许给 pending inf）
+
+def test_disk_activity_outranks_older_pending_snapshot(tmp_path, monkeypatch):
+    """复核 R2 P3：已落盘的较新会话不能被「还挂在 pending 里的旧提交」顶掉。
+
+    旧实现给待写项 ``float("inf")``——"没落盘的一定更新"：只要有一条更旧的提交还
+    挂在 pending 里，它就把刚落盘的较新会话压下去，摘要写进错的会话。现在待写项带
+    提交时刻、已落盘文件取活动时刻，同一个时钟口径下更旧的那条自然排后面。
+    """
+    from types import SimpleNamespace
+
+    from pet.chat import session_store as ss
+    from pet.chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, _main_session
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    store = ss.SessionStore(tmp_path)
+    a = store.create("char", "p", "sys")
+    b = store.create("char", "p", "sys")
+
+    def blocked_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0)
+        ss._atomic_write(path, payload)
+
+    registry = ss._WriterRegistry(
+        lambda root: ss._AsyncWriter(root, write=blocked_write))
+    monkeypatch.setattr(ss, "_registry", registry)
+    try:
+        # B 的提交时刻固定在 2 分钟前（写盘还挂着 → 一直停在 pending 里）。
+        past = time.time() - 120
+        monkeypatch.setattr(
+            ss, "time", SimpleNamespace(time=lambda: past, monotonic=time.monotonic))
+        store.save(b)
+        assert entered.wait(timeout=5.0), "B 的写盘未在时限内卡住"
+        monkeypatch.setattr(ss, "time", time)  # 恢复真实时钟
+
+        # A 的活动更晚：它已经落盘（本进程 writer 没写过它，读侧走 mtime 兜底）。
+        path_a = store.root / "char" / f"{a.session_id}.json"
+        ss._atomic_write(
+            path_a, json.dumps(a.to_dict(), ensure_ascii=False, indent=2).encode("utf-8"))
+        path_b = store.root / "char" / f"{b.session_id}.json"
+        assert path_a.is_file() and not path_b.is_file()
+
+        pending = ss._pending_activity_for_dir(store.root, store.root / "char")
+        assert [path.stem for _at, _seq, path, _payload in pending] == [b.session_id]
+
+        picked = _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX)
+        assert picked is not None
+        assert picked.session_id == a.session_id, "更旧的 pending 顶掉了刚落盘的会话"
+    finally:
+        release.set()
+        assert store.flush(timeout=10)
+
+
+def test_main_session_pick_follows_last_submit_across_drain(tmp_path, monkeypatch):
+    """复核 R2 P3：A→B→A 之后无论「边写边读」还是「全部落盘」都必须选 A。
+
+    三个时刻各断言一次：①两条都 pending；②A 的第一笔已落盘、旧 B 的写盘还挂着
+    （复核描述的混合态）；③全部落盘（这时只按落盘顺序/mtime 判，worker 必须按提交
+    序号升序消费才不会让更旧的 B 写成"最新"）。
+    """
+    from pet.chat import session_store as ss
+    from pet.chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, _main_session
+
+    a_entered = threading.Event()
+    release_a = threading.Event()
+    b_entered = threading.Event()
+    release_b = threading.Event()
+    a_writes = []
+
+    store = ss.SessionStore(tmp_path)
+    a = store.create("char", "p", "sys")
+    b = store.create("char", "p", "sys")
+
+    def gated_write(path, payload):
+        if path.stem == b.session_id:
+            b_entered.set()
+            assert release_b.wait(timeout=10.0), "B 的释放信号未到达"
+        else:
+            a_writes.append(payload)
+            if len(a_writes) == 1:
+                a_entered.set()
+                assert release_a.wait(timeout=10.0), "A 的释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    registry = ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=gated_write))
+    monkeypatch.setattr(ss, "_registry", registry)
+    try:
+        store.save(a)
+        assert a_entered.wait(timeout=5.0), "A 的写盘未在时限内卡住"
+        store.save(b)   # 更旧的提交 B
+        store.save(a)   # A 才是最新活动
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == a.session_id, "① 两条都 pending 时按提交序号该选 A"
+
+        release_a.set()  # A 的第一笔落盘，worker 接着去写 B（挂着）
+        assert b_entered.wait(timeout=5.0), "B 的写盘未在时限内卡住"
+        path_a = store.root / "char" / f"{a.session_id}.json"
+        path_b = store.root / "char" / f"{b.session_id}.json"
+        assert path_a.is_file() and not path_b.is_file(), "混合态：A 落盘、B 还 pending"
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == a.session_id, "② 混合态选了更旧的 B"
+
+        release_b.set()
+        assert store.flush(timeout=10)
+        assert path_a.is_file() and path_b.is_file()
+        assert ss._pending_activity_for_dir(store.root, store.root / "char") == []
+        # 落盘顺序：A-v1 → B → A-v2，最后写的必须是 A（= 最后提交的那条）。
+        assert len(a_writes) == 2
+        assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
+            == a.session_id, "③ 全部落盘后按落盘顺序该选 A"
+    finally:
+        release_a.set()
+        release_b.set()
+        assert store.flush(timeout=10)

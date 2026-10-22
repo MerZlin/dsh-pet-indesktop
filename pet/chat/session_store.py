@@ -55,6 +55,16 @@ class _AsyncWriter:
         #: 字典的键顺序不反映"最后提交"（A→B→A 更新已有键不移动位置），读侧
         #: 需要有序语义时按本表排序，不要逆序遍历 ``_pending``。
         self._pending_seq: dict[Path, int] = {}
+        #: 每个待写路径的**提交时刻**（wall clock，与磁盘 ``st_mtime`` 同口径）。
+        #: 读侧要把「还没落盘的」和「已落盘的」会话拼成一条活动时间线，必须有一个
+        #: 可比较的统一量纲：序号只在本进程内有意义，比值给已落盘文件毫无意义
+        #: （复核 R2 P3：旧实现给 pending 项 ``inf``，于是一条更旧的待写 B 永远排在
+        #: 刚写完的较新 A 前面）。
+        self._pending_time: dict[Path, float] = {}
+        #: 已落盘快照的活动时刻（``路径 -> 落盘那份 payload 的提交时刻``）：与待写项
+        #: 同一时钟，读侧混排时不用磁盘 mtime（Windows 文件时间戳按系统时钟刻度走，
+        #: 最长可陈旧 ~15.6 ms，足以让更旧的待写项压过刚落盘的较新会话）。
+        self._written_time: dict[Path, float] = {}
         self._submit_seq = 0
         self._submitted = 0
         self._processed = 0
@@ -81,6 +91,7 @@ class _AsyncWriter:
             self._pending[path] = payload
             self._submit_seq += 1
             self._pending_seq[path] = self._submit_seq
+            self._pending_time[path] = time.time()
             self._cond.notify_all()
             return True
 
@@ -88,18 +99,45 @@ class _AsyncWriter:
         with self._cond:
             return {p: v for p, v in self._pending.items() if p.parent == folder}
 
+    def pending_activity(self, folder: Path) -> list[tuple[float, int, Path, bytes | None]]:
+        """``(提交时刻, 提交序号, 路径, payload)`` 快照，按提交先后升序。
+
+        读侧要的是"最近活动优先"，且必须能把待写项**与已落盘文件混排**：所以第一
+        分量是 wall clock 的提交时刻（已落盘一侧优先取 ``written_activity`` 记的同一
+        时钟时刻，兜底才是 ``st_mtime``），序号只在同一时刻内定序（Windows 的
+        ``time.time()`` 分辨率是 ~1 ms，连续提交可以撞在同一个刻度上）。给它 ``inf``
+        就等于宣称"没落盘的一定比落盘的新"——A→B→A 之后 A 落盘、旧的 B 还 pending
+        时这条假设直接错（复核 R2 P3）。
+        """
+        with self._cond:
+            return sorted(
+                ((self._pending_time.get(p, 0.0), self._pending_seq.get(p, 0), p, v)
+                 for p, v in self._pending.items() if p.parent == folder),
+                key=lambda item: (item[0], item[1]),
+            )
+
     def pending_snapshot(self, folder: Path) -> list[tuple[int, Path, bytes | None]]:
         """``(提交序号, 路径, payload)`` 快照，按提交先后升序。
 
         读侧要的是"最近活动优先"：同一路径被多次提交时只有一条待写项，靠字典
         位置判断谁最后提交会错（A→B→A 时 B 的键位置反而更靠后）。
         """
+        return [(seq, path, payload)
+                for _submitted, seq, path, payload in self.pending_activity(folder)]
+
+    def written_activity(self, folder: Path) -> dict[Path, float]:
+        """本 worker 已落盘会话的**活动时刻**（``路径 -> 那份快照的提交时刻``）。
+
+        为什么要这张表，不直接读磁盘 ``st_mtime``：Windows 的文件时间戳取自系统时钟
+        刻度（默认 ~15.6 ms 一跳），刚写完的文件 mtime 可能比真实的写盘时刻早小半个
+        刻度；而 ``time.time()`` 是高精度时钟。两个量纲混排时，这条缝足以让「更旧的
+        待写项」压过「刚落盘的较新快照」——正是复核 R2 P3 要消掉的现象。这里记的是
+        **落盘那份 payload 被提交的时刻**，与待写项的提交时刻同一个时钟。
+        表里没有的路径（别的进程/上一次运行写的、或记录被顶掉）由调用方退回 mtime。
+        条目数 = 本 worker 写过的会话数，删除会话时同步移除。
+        """
         with self._cond:
-            return sorted(
-                ((self._pending_seq.get(p, 0), p, v)
-                 for p, v in self._pending.items() if p.parent == folder),
-                key=lambda item: item[0],
-            )
+            return {p: t for p, t in self._written_time.items() if p.parent == folder}
 
     # ---------------- 等待/关闭 ----------------
 
@@ -167,7 +205,15 @@ class _AsyncWriter:
                     self._cond.wait()
                 if not self._pending:
                     return  # closing 且无积压
-                path, payload = next(iter(self._pending.items()))
+                # 按**提交序号升序**消费，不是字典键顺序（复核 R2 P3）。字典序是
+                # 首次提交顺序：A→B→A 时字典里 A 仍在 B 前，于是 worker 先写 A
+                # 的新快照、后写 B 的旧快照，磁盘上的顺序于是宣称"B 比 A 新"——
+                # 而最后提交的明明是 A。按序号升序消费保证「最终落盘顺序 == 最后
+                # 提交顺序」，读完磁盘文件的实现（mtime 兜底路径）才排得对。
+                path = min(self._pending, key=lambda p: self._pending_seq.get(p, 0))
+                payload = self._pending[path]
+                submitted = self._pending_time.get(path, 0.0)
+            ok = True
             try:
                 if payload is None:
                     path.unlink(missing_ok=True)
@@ -175,16 +221,25 @@ class _AsyncWriter:
                 else:
                     self._write(path, payload)
             except Exception:
+                ok = False
                 log.exception("会话写盘失败: %s", path)
                 with self._cond:
                     self._unreported_failures += 1
             with self._cond:
+                # 落盘成功：把「磁盘上这份快照的相关时刻」记成它的提交时刻——与待写
+                # 项的提交时刻同一时钟，混排比较不会被文件时间戳的刻度误差带偏。
+                if ok:
+                    if payload is None:
+                        self._written_time.pop(path, None)  # 删除：磁盘上已没有它
+                    else:
+                        self._written_time[path] = submitted
                 # 写完后只有内容没被更新过才移除；写入期间来了新快照则
                 # 保留条目，下一轮用最新 payload 重写（最终一致）。
                 current = self._pending.get(path)
                 if current is payload or path not in self._pending:
                     self._pending.pop(path, None)
                     self._pending_seq.pop(path, None)
+                    self._pending_time.pop(path, None)
                     self._processed += 1
                 self._cond.notify_all()
 
@@ -664,14 +719,42 @@ def _pending_snapshot_for_dir(root: Path, folder: Path) -> list[tuple[int, Path,
     return w.pending_snapshot(folder)
 
 
+def _pending_activity_for_dir(root: Path, folder: Path) -> list[tuple[float, int, Path, bytes | None]]:
+    """按提交先后升序的待写项 ``(提交时刻, 序号, 路径, payload)``；无 writer 时为空。
+
+    提交时刻与磁盘 ``st_mtime`` 同量纲，供 :mod:`pet.chat.agent_sync` 把两类来源
+    混排成一条活动时间线（序号只在同一时刻内定序）。
+    """
+    w = _registry.get_writer(root)
+    if w is None:
+        return []
+    return w.pending_activity(folder)
+
+
+def _written_activity_for_dir(root: Path, folder: Path) -> dict[Path, float]:
+    """本进程已落盘会话的 ``路径 -> 活动时刻``；无 writer 时为 ``{}``（调用方退回 mtime）。"""
+    w = _registry.get_writer(root)
+    if w is None:
+        return {}
+    return w.written_activity(folder)
+
+
 def _absorb_messages(session, fresh) -> int:
     """把 ``fresh`` 里内存快照没有的消息按原顺序补进 ``session.messages``。
 
     判定用 ``message_id``（每条消息落盘都带，跨前端稳定）。返回补了几条：
     0 表示内存已经是最新（不需要重绘/额外提示）。
+
+    ``known`` 在吸收过程中同步扩充：外部批次里同一条消息出现两次时，第二份也
+    得被认成"已有"，否则同一 id 会被吸收两遍（复核 R2 P3）。
     """
     known = {message.message_id for message in session.messages}
-    missing = [message for message in fresh.messages if message.message_id not in known]
+    missing = []
+    for message in fresh.messages:
+        if message.message_id in known:
+            continue
+        known.add(message.message_id)
+        missing.append(message)
     if not missing:
         return 0
     session.messages.extend(missing)

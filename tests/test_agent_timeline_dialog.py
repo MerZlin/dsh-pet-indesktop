@@ -259,3 +259,74 @@ def test_session_preview_read_stays_bounded_when_file_grows_after_stat(tmp_path,
     assert counter["bytes"] <= budget, f"实际读了 {counter['bytes']} 字节，超出预算 {budget}"
     assert truncated is True
     assert data is not None and data["messages"], "尾部逐条捞消息仍然要能捞到内容"
+
+
+def _exact_budget_session_file(tmp_path):
+    """造一份**恰好** ``len(payload)`` 字节的合法会话 JSON，预算取它的尺寸。"""
+    payload = json.dumps(
+        {"messages": [{"role": "user", "content": "短内容", "message_id": "m0"}]},
+        ensure_ascii=False, indent=2,
+    ).encode("utf-8")
+    path = tmp_path / "exact.json"
+    path.write_bytes(payload)
+    return path, len(payload)
+
+
+def test_session_preview_exact_budget_file_reports_truncated(tmp_path):
+    """复核 R2 P4 等号边界：读满预算（``len(raw) == max_bytes``）一律按已截断上报。
+
+    静态文件恰好等于预算时内容其实一条没丢，这里仍然报截断：读满预算就无法证明
+    已经读到 EOF（旧实现 ``size < max_bytes`` 在等号上恒假，把"文件恰等多出几十
+    字节"这一格静默漏掉了）。口径的选择是「宁可多显示一句提示，不许静默少报」，
+    断言 True 就是在钉住这个选择；正文照常解析出来，不因为多报而丢内容。
+    """
+    from pet.chat import agent_timeline_dialog as atd
+
+    path, budget = _exact_budget_session_file(tmp_path)
+    data, truncated = atd._read_session_json(path, budget)
+
+    assert path.stat().st_size == budget
+    assert truncated is True
+    assert data is not None and data["messages"][0]["message_id"] == "m0"
+
+
+def test_session_preview_below_budget_file_is_not_flagged(tmp_path):
+    """同一口径的另一侧：预算没用满且 ``len(raw) == 尺寸``，不许误报截断。"""
+    from pet.chat import agent_timeline_dialog as atd
+
+    path, size = _exact_budget_session_file(tmp_path)
+    data, truncated = atd._read_session_json(path, size + 64)
+
+    assert truncated is False
+    assert data is not None and data["messages"][0]["message_id"] == "m0"
+
+
+def test_session_preview_marks_truncated_when_file_grows_at_exact_budget(tmp_path, monkeypatch):
+    """复核 R2 P4：恰等预算 + fstat 之后文件继续增长 → 必须记截断。
+
+    旧的 ``len(raw) >= max_bytes and size < max_bytes`` 在等号上漏报：``size`` 正好
+    等于预算时后半句恒假，读满预算被切掉的那一截没人上报。现在读后再 fstat 一次，
+    尺寸变了就说明手上这份不是完整的。
+    """
+    from pet.chat import agent_timeline_dialog as atd
+
+    path, budget = _exact_budget_session_file(tmp_path)
+    real_fstat = os.fstat
+    state = {"grown": False}
+
+    def growing_fstat(fd):
+        info = real_fstat(fd)
+        if not state["grown"]:
+            state["grown"] = True
+            with path.open("ab") as extra:  # fstat 之后文件长大：增长部分读不到
+                extra.write(b" " * 64)
+        return info
+
+    monkeypatch.setattr(atd.os, "fstat", growing_fstat)
+
+    data, truncated = atd._read_session_json(path, budget)
+
+    assert path.stat().st_size == budget + 64
+    assert truncated is True
+    assert data is not None, "被切掉的是尾部空白，正文仍然要能解析"
+
