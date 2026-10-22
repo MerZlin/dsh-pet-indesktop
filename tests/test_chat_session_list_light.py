@@ -1264,8 +1264,10 @@ def test_sidecars_stay_out_of_the_json_namespace(store):
 def test_a_session_id_ending_in_meta_is_not_mistaken_for_a_legacy_sidecar(store):
     """id 以 ``.meta`` 结尾的会话（存储键 ``x.meta.json``）与旧 sidecar 同形。
 
-    分类规则是「有 ``x.json`` 就是旧 sidecar，否则看内容有没有 ``messages``」：
-    真实会话不能被当派生物改名或删掉（那是丢数据），旧 sidecar 也必须照旧迁走。
+    分类规则只看内容：``_META_FIELDS`` 齐备且没有 ``messages`` 才是旧 sidecar，
+    否则一律当真实会话。破坏性迁移（改名/删除）不能只凭「兄弟文件 ``x.json``
+    存在」推定内容类型——真实会话不能被当派生物改名或删掉（那是丢数据），
+    旧 sidecar 也必须照旧迁走。
     """
     st, _ = store
     session = st.create(CHARACTER, "p1", "sys")
@@ -1281,3 +1283,83 @@ def test_a_session_id_ending_in_meta_is_not_mistaken_for_a_legacy_sidecar(store)
     assert st.load("notes.meta", CHARACTER) is not None
     assert (folder / "notes.meta.json").is_file()  # 真实会话文件没被改名/删除
     assert ss._meta_path(folder / "notes.meta.json").is_file()  # sidecar 叫 notes.meta.meta
+
+
+def test_two_real_sessions_where_one_id_ends_in_meta_both_survive(store):
+    """``x`` 与 ``x.meta`` 两个真实会话共存：旧 sidecar 迁移不许吃掉后者。
+
+    现场：``x.json``（会话 x）、``x.meta``（x 的 sidecar）、``x.meta.json``（会话
+    ``x.meta`` 的存储文件）、``x.meta.meta``（x.meta 的 sidecar）。``x.meta.json``
+    与旧名字的 sidecar 同形，旧分类器先看「有没有兄弟 ``x.json``」，有就当旧
+    sidecar 迁移——而迁移目标 ``x.meta`` 已经存在，于是走「丢掉旧文件」分支，
+    把会话 ``x.meta`` 的正文（**唯一真身**）删掉。
+
+    修法：内容验证优先于兄弟文件推定（``_looks_like_sidecar``），内容像真实会话
+    就留在旧名字上不迁移。这里断言两者都在、内容正确、目录里一个文件都没少。
+    """
+    st, _ = store
+    for session_id, text in (("x", "正文-x"), ("x.meta", "正文-x.meta")):
+        session = st.create(CHARACTER, "p1", "sys")
+        session.session_id = session_id
+        session.messages.append(ChatMessage("user", text))
+        assert st.save(session) and st.flush() is True
+    folder = st.root / CHARACTER
+    before = sorted(path.name for path in folder.iterdir())
+    assert before == ["x.json", "x.meta", "x.meta.json", "x.meta.meta"]
+
+    for _ in range(2):  # 迁移/孤儿清理都不得改动任何文件（幂等）
+        metas = {meta.session_id: meta for meta in st.list_meta(CHARACTER)}
+        assert set(metas) == {"x", "x.meta"}
+        assert metas["x"].preview == "正文-x"
+        assert metas["x.meta"].preview == "正文-x.meta"
+        assert sorted(path.name for path in folder.iterdir()) == before
+
+    assert ss._looks_like_sidecar(folder / "x.meta") is True
+    assert ss._looks_like_sidecar(folder / "x.meta.json") is False
+    assert st.load("x", CHARACTER).messages[0].content == "正文-x"
+    assert st.load("x.meta", CHARACTER).messages[0].content == "正文-x.meta"
+    assert st.flush() is True  # 没有残留的自愈补写
+
+
+def test_pending_paths_keep_a_dot_meta_session_id_apart(tmp_path, monkeypatch):
+    """未落盘阶段（pending）的 id 归一：``x.meta.json`` 属于会话 ``x.meta``。
+
+    当前命名只有「``<id>.json`` = 会话、``<id>.meta`` = sidecar」，旧的
+    ``.meta.json`` 后缀规则只该用在迁移层（磁盘上已存在、且内容验证过的旧文件）。
+    pending 路径若还按旧规则剥后缀，刚提交的 ``x.meta`` 会被记在 ``x`` 名下：
+    ``load('x.meta')`` 读不到自己的 pending、``load('x')`` 反而读到 ``x.meta``
+    的正文，列表里也只剩一个错位的 id。
+    """
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    monkeypatch.setattr(
+        ss, "_registry",
+        ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=blocked)),
+    )
+    st = ss.SessionStore(tmp_path)
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "notes.meta"
+    session.messages.append(ChatMessage("user", "未落盘的正文"))
+    try:
+        assert st.save(session) is True
+        assert entered.wait(timeout=5.0), "写盘未在时限内开始"
+        # pending 阶段：id 归一必须分得清 notes 与 notes.meta
+        pending = st.load("notes.meta", CHARACTER)
+        assert pending is not None and pending.messages[0].content == "未落盘的正文"
+        assert st.load("notes", CHARACTER) is None
+        assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["notes.meta"]
+    finally:
+        release.set()
+    w = ss._registry.get_writer(st.root)
+    assert w is not None and w.close(timeout=15.0) is True
+    # 落盘之后仍然只有这一条，且正文/元信息都取自它自己的文件
+    assert st.load("notes.meta", CHARACTER).messages[0].content == "未落盘的正文"
+    assert st.load("notes", CHARACTER) is None
+    metas = st.list_meta(CHARACTER)
+    assert [meta.session_id for meta in metas] == ["notes.meta"]
+    assert metas[0].preview == "未落盘的正文"

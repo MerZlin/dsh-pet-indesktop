@@ -24,6 +24,14 @@
 - sidecar **不在 `*.json` 命名空间里**（后缀是 `.meta`，不是 `.meta.json`）：旧名字
   会让只认 `*.json` 的旧 `list()`（4.4.0 回退）把 sidecar 当空会话列出幻影行。
   上一版留下的 `.meta.json` 由 `list_meta` 就地面名迁移（mtime 保留，陈旧判据照旧）。
+  但 `.meta.json` 与「id 以 `.meta` 结尾的会话」同形，**只按内容判定**（`_looks_like_sidecar`，
+  破坏性改名/删除前再复核一次）：有了兄弟 `<id>.json` 也不能推定它是派生物，否则
+  两个真实会话共存时会删掉后者的正文。内容像真实会话就留在旧名字上不迁移。
+- pending 路径的 id 归一同样只认当前命名（`<id>.json` 会话、`<id>.meta` sidecar）：
+  `x.meta.json` 属于会话 `x.meta`，而不是 `x` 的 sidecar（旧后缀规则只属于迁移层）。
+- `flush` 等的是**序号水印**，不是完成数量：每个 work item 带一个提交序号，被吸收
+  的 item 把序号义务转给接管者，flush 等到「序号 ≤ 调用时水印的全部落盘」才返回。
+  计数版会被无关 item 的完成在数量上抵消，导致接管者一个字节都没写就放行。
 - sidecar 陈旧性有判据：快路径要求 sidecar 的 `st_mtime_ns >= 会话 json 的`（同一
   批写入 json 在前、sidecar 在后，正常恒成立）。瞬时写失败/崩溃半截留下的旧
   sidecar 因此不会被永久采信——不成立就按「没有 sidecar」整份解析并补写。
@@ -377,12 +385,12 @@ def _scan_sessions_dir(
             if lowered.endswith(_LEGACY_META_SUFFIX):
                 session_id = name[:-len(_LEGACY_META_SUFFIX)]
                 # ``x.meta.json`` 既是上一版的 sidecar，也长得像「id 恰好以 .meta
-                # 结尾的会话」（``x.meta`` 的存储文件就叫这个）。有 ``x.json`` 的
-                # 一定是旧 sidecar；没有的按内容判一次，宁可多解析一次也不把可能是
-                # 真实会话的文件当派生物改名/删掉。
-                if (folder / f'{session_id}.json').is_file() or _looks_like_sidecar(
-                    Path(entry.path)
-                ):
+                # 结尾的会话」（``x.meta`` 的存储文件就叫这个）。两者同形，**只能
+                # 按内容分**：有了 ``x.json`` 也不能推定它是 sidecar——``x`` 与
+                # ``x.meta`` 两个真实会话共存时，那个兄弟文件恰好存在，迁移就会把
+                # 会话 ``x.meta`` 的正文当派生物删掉（2026-10-22 终核缺陷：数据
+                # 丢失）。内容像真实会话就留在旧名字上不迁移（宁可多解析一次）。
+                if _looks_like_sidecar(Path(entry.path)):
                     legacy[session_id] = entry
                 else:
                     sessions[f'{session_id}{_META_SUFFIX}'] = entry
@@ -407,6 +415,21 @@ def _looks_like_sidecar(path: Path) -> bool:
     return isinstance(data, dict) and _META_FIELDS <= set(data) and 'messages' not in data
 
 
+def _legacy_entry_is_sidecar(entry: os.DirEntry) -> bool:
+    """旧名条目**此刻**的内容是否仍是 sidecar（破坏性操作前的复核）。
+
+    ``_scan_sessions_dir`` 已经按内容分过一次类，但分类与真正的改名/删除之间隔着
+    整趟列表逻辑：另一窗口可能刚好把 ``<id>.meta`` 这个真实会话又保存了一遍，把
+    自己的正文写回 ``<id>.meta.json``。破坏性动作只认「此刻的内容」——不是 sidecar
+    就当真实会话，这一趟不迁移也不清理（下次刷新再判）。
+
+    ``.meta`` 新名字没有歧义（会话一律是 ``.json``），直接放行。
+    """
+    if not entry.name.lower().endswith(_LEGACY_META_SUFFIX):
+        return True
+    return _looks_like_sidecar(Path(entry.path))
+
+
 class _PendingBatch:
     """一个原子 work item：``ops`` 里的路径在同一个 worker 回合内依次落盘。
 
@@ -414,18 +437,23 @@ class _PendingBatch:
     期间来了新快照就留着，下一轮用最新 payload 重写（最终一致），否则会把
     更新后的内容当旧内容丢掉。
 
-    ``credits`` 是本 item 欠 ``flush()`` 的**完成计数**：自己这一次提交算 1，
-    被吸收（``_detach`` 摘走别的 item 的最后一条路径、使那个 item 出队）时把
-    对方的计数并进来。只有真正落盘完成的那一回合才把这些 credits 记进
-    ``_processed``——「内容搬到了新 item」不等于「内容写完了」。
+    ``seqs`` 是本 item 在 ``flush()`` 眼里**欠下的序号义务集合**：自己那一次
+    提交算一个序号；被吸收（``_detach`` 摘走别的 item 的最后一条路径、使那个
+    item 出队）时把对方的序号并进来。只有真正落盘完成的那一回合才结算这些
+    序号——「内容搬到了新 item」不等于「内容写完了」。
+
+    为什么是序号集合而不是一个计数：计数会在数量上互相抵消。被吸收 item 的义务
+    转给接管者之后，另有一条**无关** item 落盘也会把完成数推上去，等待者就被
+    一个和自己毫无关系的写盘放行（2026-10-22 终核缺陷：自愈 sidecar A 被 C 接管、
+    无关 B 先落盘 → flush 返回 True 而 C 一个字节都没写）。序号能区分「谁欠的」。
     """
 
-    __slots__ = ("ops", "version", "credits")
+    __slots__ = ("ops", "version", "seqs")
 
-    def __init__(self) -> None:
+    def __init__(self, seq: int) -> None:
         self.ops: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
         self.version = 0
-        self.credits = 1
+        self.seqs = {seq}
 
 
 class _AsyncWriter:
@@ -448,8 +476,12 @@ class _AsyncWriter:
         # work item 队列：键 = item 的首个路径（会话文件），值 = 该 item 的 ops。
         self._pending: OrderedDict[Path, _PendingBatch] = OrderedDict()
         self._owners: dict[Path, Path] = {}  # 路径 → 所属 item 键（归属唯一）
+        # 序号记账（flush 的等待口径）：_submitted 是已接受 item 数，也就是下一个
+        # item 的序号；_settled 是**连续完成水印**——序号 < _settled 的义务全部已
+        # 落盘。乱序完成的序号先落在 _settled_early 里，等水印追上来才并进去。
         self._submitted = 0
-        self._processed = 0
+        self._settled = 0
+        self._settled_early: set[int] = set()
         self._unreported_failures = 0
         self._closing = False
         self._close_result: bool | None = None  # 粘滞：第一次 close 的真实结果
@@ -488,7 +520,8 @@ class _AsyncWriter:
             key = pairs[0][0]
             batch = self._pending.get(key)
             if batch is None:
-                batch = _PendingBatch()
+                # 序号 = 已接受 item 数（单调递增，天然是「提交顺序」）
+                batch = _PendingBatch(self._submitted)
                 self._pending[key] = batch
                 self._submitted += 1
             for path, payload in pairs:
@@ -503,15 +536,14 @@ class _AsyncWriter:
         """把 path 从它当前所属的另一个 item 里摘掉（路径归属唯一）。
 
         摘空的旧 item 直接出队，但**不算它完成**：它的内容已经被新 item 接管，
-        落盘责任随之转移——旧 item 的 ``credits`` 并给新 item，等新 item 真正
-        写盘完成才补 ``_processed``。旧实现这里直接 ``_processed += 1``，等于
-        「吸收一次就宣布写完了」：等待中的 ``flush()`` 当场返回 True，而此刻
-        自愈 sidecar 与替代 item 一个字节都还没落盘，随后的真实写入失败也还没
-        被记录（2026-10-22 复核探针确定性复现）。
+        落盘责任随之转移——旧 item 的序号义务并给新 item，等新 item 真正写盘
+        完成才结算。旧实现这里直接 ``_processed += 1``，等于「吸收一次就宣布
+        写完了」；改成计数转移后仍然不够（无关 item 落盘会把计数追平，见
+        ``_PendingBatch.seqs``），所以现在是序号集合转移 + 完成水印。
 
         旧 item 可能正被 worker 写着：那时它的 payload 快照已过时，worker 收尾
-        时 ``_pending.get(key) is batch`` 不成立（已被这里出队），因此不会再记
-        一次完成——转移过来的计数只由接管者的落盘回合结算一次。
+        时 ``_pending.get(key) is batch`` 不成立（已被这里出队），因此不会再结算
+        一次——转移过来的序号只由接管者的落盘回合结算一次。
         """
         owner = self._owners.get(path)
         if owner is None:
@@ -524,7 +556,7 @@ class _AsyncWriter:
         old.version += 1
         if not old.ops:
             self._pending.pop(owner, None)
-            batch.credits += old.credits
+            batch.seqs |= old.seqs
 
     def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
         with self._cond:
@@ -542,25 +574,44 @@ class _AsyncWriter:
 
     # ---------------- 等待/关闭 ----------------
 
+    def _settle(self, seqs: set[int]) -> None:
+        """结算一批**已真正落盘**的序号，并推进连续完成水印（调用方持锁）。
+
+        乱序完成的序号先落在 ``_settled_early`` 里：水印只认「从头连续」的部分，
+        因为 flush 的判据是「序号 ≤ 水印的全部完成」，中间缺一个就还没到。
+        """
+        self._settled_early |= seqs
+        while self._settled in self._settled_early:
+            self._settled_early.discard(self._settled)
+            self._settled += 1
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待所有已提交操作落盘。任一失败或超时返回 False（绝不虚假成功）。
 
-        目标计数按**落盘义务**算（``_submitted`` 每接受一个 work item 加一，
-        被吸收的 item 把义务转给接管者，见 ``_PendingBatch.credits``）：一次
-        提交在内容真正写下去之前不会被记成已完成。因此「保存把上一份待写的
-        sidecar 吸收进新 item」不会让等待中的 flush 提前返回——它等到的是
-        接管者那一回合落盘完成。
+        等待口径是**序号水印**：进入时记下「此刻已提交的最大序号」（``_submitted``
+        就是并发提交后被接受的下一个序号），然后等 ``_settled`` 这个连续完成水印
+        追平它——即「序号 ≤ 水印的 item 全部落盘」，而不是「完成数量追平提交数量」。
+
+        为什么不能用数量：被吸收的 item 把义务转给接管者之后，**另一条无关的 item**
+        落盘同样会把完成数推上去，两个数字在数量上互相抵消，等待者就被一个和自己
+        毫无关系的写盘放行。终核探针的交错是确定性的：自愈 sidecar A 正被写（worker
+        卡住）→ flush 捕获水印 1 → 提交无关 B → 提交 C 接管 A 的路径 → B 先落盘
+        → 旧实现当场返回 True，而 C（A 的最新内容全在它身上）一个字节都没写。
+        序号义务跟着内容一起转移（见 ``_PendingBatch.seqs``），所以这种相互抵消
+        不再可能：C 不落盘，序号 ≤ 1 的义务就没有全部完成。
 
         失败上报语义：_unreported_failures 被本次 flush 清零——每个失败
         至少被一次 flush 观测到，不会被静默吞掉。
         """
         deadline = time.monotonic() + timeout
         with self._cond:
-            target = self._submitted
-            while self._processed < target:
+            watermark = self._submitted
+            while self._settled < watermark:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    log.warning("会话写盘 flush 超时（%s/%s 已处理）", self._processed, target)
+                    log.warning(
+                        "会话写盘 flush 超时（完成水印 %s/%s）", self._settled, watermark,
+                    )
                     self._unreported_failures = 0
                     return False
                 self._cond.wait(remaining)
@@ -643,9 +694,9 @@ class _AsyncWriter:
                     for path in batch.ops:
                         if self._owners.get(path) == key:
                             self._owners.pop(path, None)
-                    # credits 含被吸收 item 转来的份额：吸收方真正落盘完成，
-                    # 等待者才被释放（见 _detach）。
-                    self._processed += batch.credits
+                    # seqs 含被吸收 item 转来的序号：接管者真正落盘完成，等待者
+                    # 才被释放（见 _detach / _settle）。
+                    self._settle(batch.seqs)
                 self._cond.notify_all()
 
 
@@ -1101,6 +1152,13 @@ class SessionStore:
         再把会话文件已经不在的 sidecar 删掉（``_drop_orphan_sidecars``）。枚举本身
         带着 mtime，陈旧判据因此不额外 stat（见 ``_mtime_ns``）。
 
+        ``.meta.json`` 与会话 ``<id>.meta`` 的存储键同形，分类**按内容**（
+        ``_looks_like_sidecar``）而不是按兄弟文件推定：目录里出现这种名字时每次
+        刷新多一次读+解析。正常安装里会话 id 是 uuid4 hex（永不以 ``.meta`` 结尾）、
+        旧名字迁完就消失，所以这条路径平时为 0 次；实测最坏情况（40 个会话的 id
+        全部以 ``.meta`` 结尾）本方法 16.4ms（区间 15.4–16.9ms，同机同批，普通 id
+        同批 7.2ms / 6.7–7.4ms）：多出来的成本是每会话一次分类解析。
+
         **性能口径（唯一口径，本机实测可复现：``.scratch/sidecar-bench/bench3.py``；
         Windows 11 / NTFS / Defender 实时防护开，Python 3.13，样本 40 会话 × 13 条
         消息 = 229KB 会话 JSON，热态取 9 次中位数，连跑三次取区间）**：
@@ -1176,14 +1234,21 @@ class SessionStore:
         ``list()`` 把目录里每个 ``*.json`` 都当会话——sidecar 就变成一行空会话，
         在那一行里发消息还会覆盖真实会话文件（probe4 实测）。
 
+        **只迁移验明是 sidecar 的文件**（``_legacy_entry_is_sidecar``，动作前按内容
+        复核一次）：``<id>.meta.json`` 与会话 ``<id>.meta`` 的存储键同形，凭兄弟
+        ``<id>.json`` 存在就推定它是派生物会删掉真实正文。内容像真实会话就留在
+        旧名字上（宁可留着旧名不迁移，也不做不可逆的误删）。
+
         **改名而不重写**：rename 保留 mtime，陈旧判据（``_sidecar_is_current``）
         因此照样成立——上一版留下的旧 sidecar 若本来就比会话文件旧，改名后仍会被
-        判陈旧并重建，不会因为迁移而被「洗白」。新名字已经存在时丢掉旧文件（内容
-        一样是派生物，真旧了照样由同一个判据重建）。会话文件已经不在的旧 sidecar 是
-        孤儿，直接删掉（改名只会把垃圾换个地方放）。改名失败（瞬时占用）就留给下次
-        刷新：本次孤儿清理不动它（会话还在），下次扫描再迁。
+        判陈旧并重建，不会因为迁移而被「洗白」。新名字 ``<id>.meta`` 已经存在时丢掉
+        旧文件（两者都是同一个派生物，真旧了照样由同一个判据重建）。会话文件已经
+        不在的旧 sidecar 是孤儿，直接删掉（改名只会把垃圾换个地方放）。改名失败
+        （瞬时占用）就留给下次刷新：本次孤儿清理不动它（会话还在），下次扫描再迁。
         """
         for session_id, entry in legacy.items():
+            if not _legacy_entry_is_sidecar(entry):
+                continue  # 同形文件此刻内容像真实会话：不动它
             session_path = folder / f'{session_id}.json'
             target = _meta_path(session_path)
             try:
@@ -1214,7 +1279,8 @@ class SessionStore:
         ``sessions`` 是本次枚举看到的会话 id；不在其中的仍要再 stat 一次
         ``<id>.json``——枚举与删除之间另一个窗口可能刚落盘了新会话（会话文件先写、
         sidecar 后写），只按枚举结果删就会误删刚写好的 sidecar。pending 覆盖的路径
-        一律不碰：那是未落盘的保存/删除，由它们自己收口。
+        一律不碰：那是未落盘的保存/删除，由它们自己收口。旧名（``.meta.json``）条目
+        删之前还要按内容复核（``_legacy_entry_is_sidecar``）：同形文件不是派生物。
         """
         covered = set(pending_json) | set(pending_meta)
         for session_id, entry in (*sidecars.items(), *legacy.items()):
@@ -1222,6 +1288,8 @@ class SessionStore:
                 continue
             if (folder / f'{session_id}.json').is_file():
                 continue  # 枚举之后才落盘的新会话：不是孤儿
+            if not _legacy_entry_is_sidecar(entry):
+                continue  # 同形文件此刻内容像真实会话：不是派生物，绝不删
             try:
                 _unlink_with_retry(Path(entry.path))
             except OSError:
@@ -1288,15 +1356,23 @@ class SessionStore:
 
 
 def _session_id_from_path(path: Path) -> str:
-    """路径 → 会话 id：``s1.json``、``s1.meta``、旧的 ``s1.meta.json`` 都归到 ``s1``。
+    """pending/当前路径 → 会话 id：``s1.json`` 是会话 ``s1``，``s1.meta`` 是它的 sidecar。
 
-    只比 ``path.stem`` 是不够的：sidecar 的 stem 是 ``s1.meta``，永远盖不住
-    ``s1``——保存/删除的 sidecar 那一半因此在 pending 查询里看不见。
+    当前命名只有这两种后缀，**不含**旧 sidecar 的 ``.meta.json``：``x.meta.json``
+    现在是「id 以 ``.meta`` 结尾的会话」（``x.meta``）的存储文件，按旧规则剥成
+    ``x`` 会让 ``load('x.meta')`` 读不到自己刚提交的 pending、``load('x')`` 反而读到
+    ``x.meta`` 的正文（2026-10-22 终核缺陷）。旧后缀只属于迁移层：磁盘上已存在、
+    且内容验证过是 sidecar 的旧文件（见 ``_legacy_entry_is_sidecar``），它们从不进入
+    pending。
+
+    只比 ``path.stem`` 同样不够：sidecar 的 stem 是 ``s1.meta``，永远盖不住
+    ``s1``——保存/删除的 sidecar 那一半就会在 pending 查询里看不见。
     """
     name = path.name
-    for suffix in (_LEGACY_META_SUFFIX, _META_SUFFIX):
-        if name.endswith(suffix):
-            return name[:-len(suffix)]
+    if name.endswith(_META_SUFFIX):
+        return name[:-len(_META_SUFFIX)]
+    if name.endswith(".json"):
+        return name[:-len(".json")]
     return path.stem
 
 
