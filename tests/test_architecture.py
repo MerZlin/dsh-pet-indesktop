@@ -307,7 +307,10 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 按文件约定只随实测校准，不为达标压行（拆分仍是待办）。
 # 2026-10-22 上调到 2722：AI 域新增「场景扮演」组的一行 claim（roleplay_enabled /
 # roleplay_scene），行本体在 _AiSettingsPage。实测 2722。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2722  # 2026-10-22：场景扮演组 claim 一行
+# 2026-10-23 上调到 2724（对话自动压缩合入 4.5.0，本文件净 +2）：AI 域「对话历史」
+# 组的一行 claim（chat_auto_compact）+ 一行口径注释；行本体与文案在
+# _AiSettingsPage。实测 2724。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2724  # 2026-10-23：对话历史组 claim 一行
 
 
 def _read(name: str) -> str:

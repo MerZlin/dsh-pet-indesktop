@@ -2044,6 +2044,8 @@ class ModernSettingsDialog(QDialog):
                         True,
                     ),
                     ("对话窗口", appearance_rows),
+                    # 「对话历史」组：发送侧滚动摘要的开关（只改发给模型那一份，原文不动）。
+                    ("对话历史", claim("chat_auto_compact")),
                     # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
                     # include_ai=False 时 ai_page 不存在、这里整段不构造）。
                     ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage")),

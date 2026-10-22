@@ -16,8 +16,11 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import datetime, timezone
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from pet import config as config_mod
 from pet.chat.compaction import (
@@ -331,3 +334,57 @@ def test_schedule_compaction_guard_below_threshold(tmp_path):
 def test_summary_cap_constant_is_exported():
     # SUMMARY_CHAR_CAP 是消费方/测试共用的上限常量，避免两处各写一个数字。
     assert SUMMARY_CHAR_CAP == 1200
+
+
+# ---------------------------------------------------------------- 设置组
+def _qapp():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_settings_toggle_writes_back_and_defaults_on(tmp_path, monkeypatch):
+    """「对话自动压缩」开关：默认开、拨到关后写回、重开读回关闭态。"""
+    import pet.modern_settings_dialog as settings_mod
+    from pet.chat.ai_settings_page import _AiSettingsPage
+
+    _qapp()
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    config = Config(tmp_path)
+    page = _AiSettingsPage(config)
+    try:
+        assert page.chat_auto_compact.isChecked() is True  # 默认开
+        page.chat_auto_compact.setChecked(False)
+        page.save()
+        assert config.get("chat_auto_compact") is False
+        reopened = _AiSettingsPage(config)
+        try:
+            assert reopened.chat_auto_compact.isChecked() is False
+        finally:
+            reopened.deleteLater()
+    finally:
+        page.deleteLater()
+
+
+def test_settings_row_claimed_in_ai_domain(tmp_path, monkeypatch):
+    """行必须挂在「AI 与对话」域的「对话历史」组里，不掉进「待分类（开发期）」。"""
+    import pet.modern_settings_dialog as settings_mod
+    from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
+
+    _qapp()
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    dlg = ModernSettingsDialog(Config(tmp_path), include_ai=True)
+    try:
+        pages = [dlg.pages.widget(i) for i in range(dlg.pages.count())]
+        row = dlg.findChild(SettingRow, "settingRow_chat_auto_compact")
+        assert row is not None
+        assert any(page.isAncestorOf(row) for page in pages), "行没挂进任何设置域"
+        domain = next(
+            page for page in pages if page.isAncestorOf(row)
+        )
+        assert dlg.sidebar.item(dlg.pages.indexOf(domain)).text() == "AI 与对话"
+        from PySide6.QtWidgets import QLabel
+
+        assert "对话历史" in [label.text() for label in domain.findChildren(QLabel)]
+    finally:
+        dlg.close()
