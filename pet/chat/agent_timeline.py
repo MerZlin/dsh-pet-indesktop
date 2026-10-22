@@ -244,6 +244,14 @@ class _Sessions:
         self.character_id = str(character_id or "")
         self.folder = self.root / self.character_id if self.character_id else self.root
         self._cache: dict[str, dict | None] = {}
+        # 会话反查的总文件预算（回合标题 + 文件摘要共用，最多 MAX_SESSION_FILES 次读）。
+        self._read_files = 0
+
+    def _take_read(self) -> bool:
+        if self._read_files >= MAX_SESSION_FILES:
+            return False
+        self._read_files += 1
+        return True
 
     def _path_for(self, session_id: str) -> Path | None:
         if not session_id:
@@ -259,7 +267,7 @@ class _Sessions:
             return self._cache[session_id]
         path = self._path_for(session_id)
         data = None
-        if path is not None:
+        if path is not None and self._take_read():
             try:
                 raw = json.loads(path.read_text(encoding="utf-8"))
                 data = raw if isinstance(raw, dict) else None
@@ -302,6 +310,8 @@ class _Sessions:
     def file_digests(self, day: date) -> list[TimelineTask]:
         tasks: list[TimelineTask] = []
         for path in self._files_for_day(day):
+            if not self._take_read():
+                break
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
