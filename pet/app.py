@@ -1247,10 +1247,8 @@ class PetInstance:
             # 读每宠键）。身份统一经 ``_identity_config()`` 取当前呈现身份。
             character_id = str(self._identity_config().get(
                 "character", catalog.DEFAULT_CHARACTER))
-            sessions = store.list(character_id)
-            if sessions:
-                session = sessions[0]
-            else:
+            session = store.latest(character_id)
+            if session is None:
                 settings = self.config.chat_settings()
                 session = store.create(
                     character_id,

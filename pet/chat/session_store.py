@@ -26,11 +26,139 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .models import ChatSession, utc_now
 
 log = logging.getLogger("dsh-pet-standalone")
+
+#: 会话文件里消息数组之前的键就是列表需要的全部元信息（写盘顺序见
+#: ``ChatSession.to_dict``：``"messages"`` 恒为最后一键）。
+_MESSAGES_FIELD = b'"messages"'
+#: 标题预览的扫描预算：在这段字节内解码前几条消息找「第一条非空 user 消息」。
+#: 正常会话第一条就是 user 消息（几 KB 内命中），预算只用来给异常文件兜底。
+_PREVIEW_SCAN_BYTES = 64 * 1024
+
+
+@dataclass(frozen=True)
+class SessionMeta:
+    """会话列表用的轻量元信息（**不含消息体**）。
+
+    字段覆盖列表路径的全部用途（标题 ``_short_title``、时间分组、置顶、
+    选中比较），``session_id`` 取文件名（存储键，``load()`` 认的就是它）。
+
+    ``preview`` 是「第一条非空 user 消息」原文：列表在没有自定义标题时靠它
+    还原与全量解析完全一样的标题，因此不必为了标题反序列化所有消息。
+    """
+
+    session_id: str
+    character_id: str
+    created_at: str
+    updated_at: str
+    custom_title: str = ""
+    pinned: bool = False
+    preview: str = ""
+
+    @property
+    def title(self) -> str:
+        return self.custom_title
+
+
+def _meta_from_raw(raw: bytes, session_id: str, character_id: str) -> SessionMeta | None:
+    """会话文件字节 → 轻量元信息；不是可读会话返回 None。
+
+    快路径的前提是 ``"messages"`` 在会话文件里是最后一键（``to_dict`` 的固定
+    顺序）：截到该键之前的字节单独 ``json.loads`` 即可，消息体一个都不进 Python
+    对象。快路径**不可信**（找不到该键 / 截断后 JSON 不合法 / 缺 ``updated_at``）
+    或标题预览撞到扫描预算时，回退整份解析——旧文件、手改文件、消息体里出现
+    ``"messages"`` 字样的文件都走这条兜底链，列表内容因此与全量解析逐字一致。
+    """
+    cut = raw.find(_MESSAGES_FIELD)
+    if cut >= 0:
+        head = raw[:cut].rstrip().rstrip(b",")  # 去掉 "messages" 键前的分隔逗号
+        try:
+            meta = json.loads(head + b"}")
+        except ValueError:
+            meta = None
+        if isinstance(meta, dict) and "updated_at" in meta:
+            preview, truncated = _preview_from_raw(raw, cut)
+            if not truncated:  # 预算内已扫完消息数组：预览就是权威结果
+                return SessionMeta(
+                    session_id=session_id,
+                    character_id=str(meta.get("character_id", character_id)),
+                    created_at=str(meta.get("created_at", "")),
+                    updated_at=str(meta.get("updated_at", "")),
+                    custom_title=str(meta.get("title", meta.get("custom_title", "")) or ""),
+                    pinned=bool(meta.get("pinned", False)),
+                    preview=preview,
+                )
+    try:
+        return _meta_from_session(
+            ChatSession.from_dict(json.loads(raw.decode("utf-8"))), session_id)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _preview_from_raw(raw: bytes, cut: int) -> tuple[str, bool]:
+    """(消息数组里第一条非空 user 消息原文, 是否撞到扫描预算)。
+
+    只在 ``_PREVIEW_SCAN_BYTES`` 预算内解码数组头部：正常会话第一条就是 user
+    消息（`bool` 为 False），异常布局撞到预算时返回 True，由调用方回退整份解析，
+    保证标题不因预算而悄悄变样。
+    """
+    start = raw.find(b"[", cut)
+    if start < 0:
+        return "", False
+    window = raw[start + 1:start + 1 + _PREVIEW_SCAN_BYTES].decode("utf-8", errors="replace")
+    pos = 0
+    decoder = json.JSONDecoder()
+    while pos < len(window):
+        while pos < len(window) and window[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(window):
+            return "", True  # 预算用完还没扫到数组结尾
+        if window[pos] == "]":
+            return "", False
+        try:
+            message, pos = decoder.raw_decode(window, pos)
+        except ValueError:
+            return "", True  # 预算边界截断了这条消息
+        if isinstance(message, dict) and str(message.get("role", "")) == "user":
+            content = message.get("content")
+            if isinstance(content, str) and content.strip():
+                return content, False
+    return "", True
+
+
+def _meta_from_session(session: ChatSession, session_id: str) -> SessionMeta:
+    preview = ""
+    for message in session.messages:
+        if message.role == "user" and str(message.content).strip():
+            preview = str(message.content)
+            break
+    return SessionMeta(
+        session_id=session_id,
+        character_id=str(session.character_id),
+        created_at=str(session.created_at),
+        updated_at=str(session.updated_at),
+        custom_title=str(session.custom_title or ""),
+        pinned=bool(session.pinned),
+        preview=preview,
+    )
+
+
+def _read_meta(path: Path, character_id: str) -> SessionMeta | None:
+    """单个会话文件的轻量元信息；读不到/不是会话返回 None。
+
+    容错链与 ``load()`` 同源（见 ``_meta_from_raw``），但**不改名**：列表是只读
+    路径，隔离动作留给 ``load()``。损坏文件在这里只是被跳过。
+    """
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    return _meta_from_raw(raw, path.stem, character_id)
 
 
 class _AsyncWriter:
@@ -553,33 +681,57 @@ class SessionStore:
             return None
 
     def list(self, character_id):
+        """会话列表（**完整对象，逐会话反序列化消息体**）。
+
+        GUI 列表路径不要用它——列表只需要元信息，走 ``list_meta()``（4.4.1：
+        首开对话窗曾因此把该角色所有会话全量解析两遍，40 会话实测 ~470ms /
+        3.3MB 峰值）。本方法保留给需要每条会话消息的调用方与对照测试。
+        """
+        sessions = []
+        for meta in self.list_meta(character_id):
+            session = self.load(meta.session_id, character_id)
+            if session is not None:
+                sessions.append(session)
+        return sessions
+
+    def list_meta(self, character_id) -> list[SessionMeta]:
+        """会话列表（轻量元信息：不反序列化消息体，只读，按 updated_at 倒序）。
+
+        逐文件只解析消息数组之前的元信息 + 数组头部的标题预览（快路径见
+        ``_meta_from_raw``）；形状不符的文件回退整份解析，仍读不到就跳过。
+        pending 层（未落盘快照/删除）优先，read-your-writes 与 ``list()`` 一致。
+        """
         folder = self.root / character_id
-        pending = _pending_for_dir(self.root, folder)
-        result = {}
+        found: dict[str, SessionMeta] = {}
         if folder.is_dir():
             for path in folder.glob('*.json'):
                 if path.name == 'memory.json':
-                    # 对话全局记忆（pet/chat/memory.py）与会话文件同目录但不是会话：
-                    # 放进来会被 load() 当损坏会话改名（.corrupt-<ts>），记忆文件就没了。
-                    continue
-                result[path.stem] = path
-        for path, payload in pending.items():
+                    continue  # 对话全局记忆不是会话（同 list()）
+                if '.corrupt-' in path.stem:
+                    continue  # 已被 load() 隔离的损坏文件不是会话
+                meta = _read_meta(path, character_id)
+                if meta is not None:
+                    found[path.stem] = meta
+        for path, payload in _pending_for_dir(self.root, folder).items():
             if payload is None:
-                result.pop(path.stem, None)  # 未落盘的删除：列表里直接移除
-            else:
-                x = self._parse(payload)
-                if x:
-                    result[path.stem] = x
+                found.pop(path.stem, None)  # 未落盘的删除：列表里直接移除
                 continue
-        sessions = []
-        for key, item in result.items():
-            if isinstance(item, Path):
-                x = self.load(item.stem, character_id)
-                if x:
-                    sessions.append(x)
-            else:
-                sessions.append(item)
-        return sorted(sessions, key=lambda x: x.updated_at, reverse=True)
+            meta = _meta_from_raw(payload, path.stem, character_id)
+            if meta is not None:
+                found[path.stem] = meta
+        return sorted(found.values(), key=lambda x: x.updated_at, reverse=True)
+
+    def latest(self, character_id):
+        """最近更新的会话（完整对象，含消息体）；没有会话或都读不到返回 None。
+
+        「找最近一条」只需要元信息，命中的那一条才整份加载——首开对话窗不再
+        为了挑一条而把该角色所有会话全量反序列化（old: ``list()[0]``）。
+        """
+        for meta in self.list_meta(character_id):
+            session = self.load(meta.session_id, character_id)
+            if session is not None:
+                return session
+        return None
 
     def delete(self, session) -> bool:
         w = _writer_for(self.root)

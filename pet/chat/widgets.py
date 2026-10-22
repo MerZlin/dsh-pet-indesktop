@@ -1248,8 +1248,9 @@ class ChatWindow(QDialog):
         self.move(best_position_near_pet(pet_rect, size, available, gap))
 
     def _get_session(self):
-        sessions = self.store.list(self.character_id)
-        return sessions[0] if sessions else self._new_session()
+        # 只整份加载最近一条（元信息排的序）：首开不再全量反序列化该角色所有会话。
+        session = self.store.latest(self.character_id)
+        return session if session is not None else self._new_session()
 
     def _new_session(self):
         session = self.store.create(
@@ -1939,7 +1940,8 @@ class ChatWindow(QDialog):
         self._set_empty_state(not self._bubbles)
 
     def _refresh_sessions(self) -> None:
-        sessions = self.store.list(self.character_id)
+        # 侧边栏只读元信息（标题/时间/置顶）：不反序列化任何会话的消息体。
+        sessions = self.store.list_meta(self.character_id)
         if not sessions:
             self.session = self._new_session()
             sessions = [self.session]
@@ -1992,7 +1994,9 @@ class ChatWindow(QDialog):
                 selected = self.session_list.row(item)
         if selected < 0:
             selected = first_session_row
-            self.session = sessions[0]
+            # 当前会话已不在列表里（删除/换角色）：改用最近一条**完整**对象——
+            # 列表项是轻量元信息，不能直接当会话用（没有消息体）。
+            self.session = self._get_session()
         self.session_list.setCurrentRow(selected)
         self.session_list.blockSignals(False)
         self.title_label.setText(_short_title(self.session))
@@ -2136,8 +2140,8 @@ class ChatWindow(QDialog):
             # 幻影消息防护（审查 DS-M6）：删除当前会话前先停打字机并丢弃
             # 未排空的输出——否则残活的逐字排空会把上轮回复写进新加载的会话
             self._reset()
-            remaining = self.store.list(self.character_id)
-            self.session = remaining[0] if remaining else self._new_session()
+            remaining = self.store.latest(self.character_id)
+            self.session = remaining if remaining is not None else self._new_session()
             self._load()
         self._multi_select_mode = False
         self._selected_session_ids.clear()

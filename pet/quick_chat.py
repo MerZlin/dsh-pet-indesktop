@@ -231,8 +231,9 @@ class QuickChatBubble(QFrame):
 
     # ------------------------------------------------------------ 会话
     def _get_session(self):
-        sessions = self.store.list(self.character_id)
-        return sessions[0] if sessions else self._new_session()
+        # 只整份加载最近一条（元信息排的序），不全量反序列化该角色所有会话。
+        session = self.store.latest(self.character_id)
+        return session if session is not None else self._new_session()
 
     def refresh_session(self) -> None:
         """从磁盘重取最近会话（公开 seam；角色切换后外部刷新用，替代私访 _get_session）。"""

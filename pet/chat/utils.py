@@ -27,10 +27,18 @@ def _safe_emit(obj, signal_name: str, *args) -> None:
         pass
 
 
+def _clip_title(text: str) -> str:
+    """标题化：压缩空白后截断到 24 字符（超长加 …）。"""
+    text = " ".join(str(text).split())
+    return text[:24] + ("…" if len(text) > 24 else "")
+
+
 def _short_title(session, *, localize_time: bool = True) -> str:
     """返回会话的显示标题。
 
     规则（与两套 UI 历史实现一致）：
+    0. ``preview``（轻量列表 ``SessionStore.list_meta`` 预解析的第一条 user
+       消息原文）优先于 ``messages``——列表路径不反序列化消息体；
     1. 自定义标题优先（去空白后为空则忽略）；
     2. 否则取第一条非空 user 消息内容，压缩空白后截断到 24 字符（超长加 …）；
     3. 否则回退为「新会话 · HH:MM」，created_at 解析失败则仅「新会话」。
@@ -45,10 +53,12 @@ def _short_title(session, *, localize_time: bool = True) -> str:
     """
     if str(getattr(session, "custom_title", "")).strip():
         return str(session.custom_title).strip()
-    for message in session.messages:
+    preview = str(getattr(session, "preview", "") or "").strip()
+    if preview:
+        return _clip_title(preview)
+    for message in getattr(session, "messages", ()):
         if message.role == "user" and message.content.strip():
-            text = " ".join(message.content.split())
-            return text[:24] + ("…" if len(text) > 24 else "")
+            return _clip_title(message.content)
     try:
         created = datetime.fromisoformat(session.created_at)
         if localize_time:
