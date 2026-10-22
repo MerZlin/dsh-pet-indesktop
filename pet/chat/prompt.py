@@ -86,13 +86,14 @@ class PromptBuilder:
             if prompt.strip(): return prompt.strip()
         return settings.default_system_prompt.strip()
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
-                       roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None):
+                       roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,summary_text=None):
         """时间感知：历史用户消息前加发送时间标记，system 末尾附当前时间与距上条消息的间隔。
         时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，不改动会话文件。
         memory_text（user 层快照，pet/chat/memory.injection_text 渲染）追加在
         system 最末、与 time_context 同级；fact/lesson/topic 的按需命中由
         augment_for_turn 用本次真实用户消息补第二段（首轮不命中）。
-        None/空 = 不注入，输出与无记忆逐字节一致。
+        滚动摘要 summary_text（pet/chat/compaction.render_summary_block 渲染）追加在
+        memory_text 之后、recall 之前；None/空 = 不注入，输出与无摘要逐字节一致。
         roleplay_*：每宠场景卡；未显式传入时从 settings 上读同名属性（测试/旧调用方
         直接构造 ChatSettings() 时为默认关）。只在 roleplay_enabled=True 且 persona
         段确实非空时追加——留空场景卡 = 只有格式引导。"""
@@ -109,6 +110,8 @@ class PromptBuilder:
         system=(system+'\n\n'+time_context(history,now)).strip()
         memory_text=str(memory_text or '').strip()
         if memory_text: system=(system+'\n\n'+memory_text).strip()
+        summary_text=str(summary_text or '').strip()
+        if summary_text: system=(system+'\n\n'+summary_text).strip()
         recall_text=augment_for_turn(history,user_text,now=now)
         if recall_text: system=(system+'\n\n'+recall_text).strip()
         trimmed=self.trim_history(history,settings.history_message_limit,settings.history_char_limit)
