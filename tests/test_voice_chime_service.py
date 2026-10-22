@@ -23,7 +23,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pet.config import Config
-from pet.voice_chime import (
+from pet.voice.chime import (
     DEFAULT_PITCH,
     DEFAULT_RATE,
     DEFAULT_VOICE,
@@ -624,7 +624,7 @@ def test_settings_page_preview_writes_config_and_requests_preview(tmp_path):
 
 def test_settings_page_hint_matches_wired_voice_helper(tmp_path):
     """音色提示必须是真接线：文案承诺「内置 20+ 款音色」，下拉里就得真能选到。"""
-    from pet.voice_chime import VOICE_OPTIONS
+    from pet.voice.chime import VOICE_OPTIONS
     from pet.voice.chime_settings import VoiceChimeSettingsPage
 
     _qapp()

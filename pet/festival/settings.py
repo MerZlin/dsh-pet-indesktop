@@ -49,7 +49,7 @@ modern_settings_dialog.py 的行数预算只剩个位数余量（见该文件顶
 
 关于导入方向：本模块顶层 ``from .modern_settings_dialog import ...`` 看似
 循环导入，实际安全——modern_settings_dialog 在 ``__init__`` 内**函数级**
-import 本模块，模块级依赖是单向的（与 voice_chime_settings 同构）。
+import 本模块，模块级依赖是单向的（与 chime_settings 同构）。
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ from ..modern_settings_dialog import (
     ToggleSwitch,
 )
 from ..settings_widgets import ModernSelect
-from ..voice_chime import clean_flag
+from ..voice.chime import clean_flag
 
 
 class FestivalSettingsPage(QWidget):

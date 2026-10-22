@@ -2,7 +2,7 @@
 """语音报时：纯逻辑决策层（零 Qt、零 edge_tts）。
 
 模块顶部为纯函数与纯数据，可在无 GUI 环境直接导入测试；语音合成与播放
-由 pet/voice_chime_service.py 承担（后台线程 + QtMultimedia）。
+由 pet/voice/chime_service.py 承担（后台线程 + QtMultimedia）。
 
 职责：
 - 配置默认值与逐项清洗（与 config.py 平铺键对应）；
@@ -20,10 +20,10 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-from . import tts
-from .tts import edge as _edge_provider
-from .tts import mimo as _mimo_provider
-from .voice_chime_quotes import CHINESE_QUOTES, ENGLISH_QUOTES
+from .. import tts
+from ..tts import edge as _edge_provider
+from ..tts import mimo as _mimo_provider
+from .chime_quotes import CHINESE_QUOTES, ENGLISH_QUOTES
 
 # 调度模式键（设置页 ModernSelect 的 data 与此对应）。
 SCHEDULE_KEYS = (
