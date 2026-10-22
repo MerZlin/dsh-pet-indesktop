@@ -305,7 +305,8 @@ def test_screen_look_audit_has_no_question_text(tmp_path):
     raw = (tmp_path / "audit.jsonl").read_text(encoding="utf-8")
     assert "这是很私人的问题" not in raw
     line = json.loads(raw.splitlines()[0])
-    assert line["args"]["question_chars"] == len("这是很私人的问题")
+    # 屏幕类工具的参数走白名单：自由文本 question 连长度都不记。
+    assert "question" not in line["args"] and "question_chars" not in line["args"]
     # 审计记的是“抓了多大一块屏”（抓取帧 1920×1080），不是缩放后的发送尺寸。
     assert line["args"]["screen_width"] == 1920
     assert line["args"]["screen_height"] == 1080
@@ -515,6 +516,17 @@ def test_screen_budget_is_per_runtime_and_not_persisted(tmp_path):
     assert "screen_budget" not in json.dumps(cfg.data, ensure_ascii=False)
 
 
+def test_missing_budget_container_fails_closed():
+    """上限容器缺失/类型不对时拒绝，不让「每回合最多 N 次」静默消失（低 11）。"""
+    assert screen._take_budget(None, "ocr", 2) is False
+    assert screen._take_budget("not-a-dict", "ocr", 2) is False
+    budget = {}
+    assert screen._take_budget(budget, "ocr", 2) is True
+    assert screen._take_budget(budget, "ocr", 2) is True
+    assert screen._take_budget(budget, "ocr", 2) is False
+    assert budget == {"ocr": 2}
+
+
 def test_agent_cannot_control_proactive_watcher():
     chat_dir = Path(__file__).resolve().parent.parent / "pet" / "chat"
     forbidden = (
@@ -557,6 +569,39 @@ def test_screen_tools_reject_window_or_process_arguments():
     schema_text = json.dumps([tool.parameters for tool in registry.tools], ensure_ascii=False)
     for key in ("window", "process", "title", "endpoint", "url", "api_key"):
         assert f'"{key}"' not in schema_text
+
+
+def test_rejected_screen_args_keep_sensitive_values_out_of_audit(tmp_path):
+    """被拒绝的敏感参数原值不落审计（三路盲审高 1）。
+
+    拒绝分支也走 ``ToolRegistry.run`` 的审计收口：屏幕类工具的参数只按白名单
+    （region 等抓取元信息）记录，window_title / url / api_key 的原文与长度都不写。
+    """
+    audit = at.AgentAuditLog(tmp_path / "audit.jsonl")
+    runtime = _runtime(FakeScreenAccess(), vision=True, audit=audit)
+    registry = at.agent_registry(runtime)
+
+    outcome = registry.run("screen_ocr", {
+        "window_title": "公司季度财报窗口",
+        "url": "https://secret.example/v1/chat",
+        "api_key": "sk-live-TOPSECRET",
+    })
+    assert outcome.code == "screen_unsupported_argument"
+
+    raw = audit.path.read_text(encoding="utf-8")
+    for value in ("公司季度财报窗口", "https://secret.example/v1/chat", "sk-live-TOPSECRET"):
+        assert value not in raw
+    assert "window_title" not in raw and "api_key" not in raw
+    line = json.loads(raw.splitlines()[0])
+    assert line["code"] == "screen_unsupported_argument"
+    assert line["args"] == {}
+
+    # 白名单之内的抓取元信息照旧进审计（区域/尺寸还能被时间线看见）。
+    ok = registry.run("screen_ocr", {"region": [0, 0, 100, 100]})
+    assert ok.ok is True
+    line = json.loads(audit.path.read_text(encoding="utf-8").splitlines()[-1])
+    assert line["args"]["region"] == [0, 0, 100, 100]
+    assert line["args"]["screen_width"] == 1920
 
 
 # ---------------------------------------------------------------- 视觉端点路由（V1B-4）

@@ -1202,11 +1202,10 @@ class PetInstance:
             from .chat.session_store import SessionStore
 
             store = SessionStore(self.config.dir, getattr(self.config, "instance_id", ""))
-            # ``character`` 是每宠键：会话按角色隔离，读主配置会稳定拿到出厂默认
-            # 角色，slot≠0 的宠聊天就串到默认角色的会话里（同族缺陷：进程级服务
-            # 读每宠键）。身份统一经 ``_identity_config()`` 取当前呈现身份。
-            character_id = str(self._identity_config().get(
-                "character", catalog.DEFAULT_CHARACTER))
+            # ``character`` 是每宠键：会话按角色隔离，读全局面会稳定拿到出厂默认
+            # 角色，slot≠0 的宠聊天就串到默认角色的会话里。身份取本窗的配置视图
+            # （slot≠0 时是那只宠的路由视图），不另造读取口径。
+            character_id = str(self.config.get("character", catalog.DEFAULT_CHARACTER))
             sessions = store.list(character_id)
             if sessions:
                 session = sessions[0]
@@ -1229,22 +1228,33 @@ class PetInstance:
     def sync_file_digest_to_chat(self, marker: str, digest: str) -> None:
         """把文件识别的「文件名 + 摘要」写进主对话会话（v1-beta V1B-1）。
 
-        聊天窗开着 → 走窗口内同步（含界面即时刷新）；否则写当前身份的主会话
-        （只选非文件解读会话，没有就新建）。失败只落日志，绝不影响解读结果冒泡。
+        聊天窗开着 → 走窗口内同步（含界面即时刷新）；窗口正在生成回答时会拒绝插入，
+        此时**退回写会话文件**（聊天窗下次加载即可见，绝不静默丢失）。否则写当前身份
+        的主会话（只选非文件解读会话，没有就新建）。失败只落日志，绝不影响解读结果冒泡。
+
+        摘要正文带一行转述标记：它是模型转述不可信文件内容的产物，不能以普通
+        assistant 消息的形态混进有 fs/web/memory 工具能力的主会话。
         """
         if not self.enable_chat or not str(digest or "").strip():
             return
         try:
-            if self.chat_window is not None and hasattr(self.chat_window, "append_look_sync"):
-                self.chat_window.append_look_sync(str(marker), str(digest))
-                return
-            from .chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, append_to_main_session
+            from .chat.agent_sync import (
+                FILE_INTERPRET_TITLE_PREFIX,
+                append_to_main_session,
+                mark_untrusted_digest,
+            )
 
-            character_id = str(self._identity_config().get(
-                "character", catalog.DEFAULT_CHARACTER))
+            text = mark_untrusted_digest(str(digest))
+            if self.chat_window is not None and hasattr(self.chat_window, "append_look_sync"):
+                if self.chat_window.append_look_sync(str(marker), text):
+                    return
+                logging.warning("对话生成中：文件摘要改写入会话文件（下次打开聊天可见）")
+            # 身份取自本窗的配置视图（slot≠0 时是那只宠的路由视图）：``character``
+            # 是每宠键，读全局面会稳定拿到出厂默认角色，摘要就写串到别的角色的会话里。
+            character_id = str(self.config.get("character", catalog.DEFAULT_CHARACTER))
             append_to_main_session(
                 self.config.dir, getattr(self.config, "instance_id", ""), character_id,
-                str(marker), str(digest), skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
+                str(marker), text, skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
             )
         except Exception:
             logging.exception("同步文件识别摘要到会话记录失败")

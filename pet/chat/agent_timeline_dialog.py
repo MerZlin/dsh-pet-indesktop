@@ -30,13 +30,62 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .agent_timeline import LOOKBACK_DAYS, TimelineTask, load_day
+from .agent_timeline import LOOKBACK_DAYS, MAX_TASKS, TimelineTask, load_day
 
 _WEEKDAYS = "一二三四五六日"
+
+#: 「打开会话」预览的读取预算：只读文件尾部这么多字节。整份 read_text 没有上限，
+#: 一个几 MB 的会话会把读取和 JSON 解析全压在本就只读的 GUI 线程上（盲审低 14）。
+_SESSION_PREVIEW_BYTES = 512 * 1024
 
 
 def _duration_text(value: float) -> str:
     return "<0.1 ms" if float(value or 0.0) < 0.1 else f"{float(value):.1f} ms"
+
+
+def _scan_messages(text: str) -> list:
+    """从（可能从中间开始的）会话 JSON 文本里逐条捞出消息对象。
+
+    会话文件由 ``ChatSession.to_dict`` + ``indent=2`` 落盘：消息对象固定在 4 空格缩进。
+    尾部读法拿不到完整文档，于是按这个边界逐块 ``raw_decode``——半条消息（截断点）
+    与坏块直接跳过，坏一条不影响其余。
+    """
+    decoder = json.JSONDecoder()
+    found = []
+    for chunk in text.split("\n    {"):
+        try:
+            obj, _end = decoder.raw_decode("{" + chunk)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("role"), str):
+            found.append(obj)
+    return found
+
+
+def _read_session_json(path: Path, max_bytes: int) -> tuple:
+    """有界读一份会话文件，返回 ``(data, 是否只读了尾部)``。
+
+    超过 ``max_bytes`` 时只读尾部：整体 ``json.loads`` 必然失败（文档从中间开始），
+    因此改走 :func:`_scan_messages` 逐条捞消息。读不出来返回 ``(None, False)``。
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None, False
+    try:
+        with path.open("rb") as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+                tail = handle.read(max_bytes).decode("utf-8", "replace")
+                return {"messages": _scan_messages(tail)}, True
+            raw = handle.read()
+    except OSError:
+        return None, False
+    try:
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        return {"messages": _scan_messages(raw.decode("utf-8", "replace"))}, False
+    return (data if isinstance(data, dict) else None), False
 
 
 class AgentTimelineDialog(QDialog):
@@ -256,8 +305,11 @@ class AgentTimelineDialog(QDialog):
         ]
         if self._result.skipped_lines:
             parts.append(f"跳过坏行 {self._result.skipped_lines} 行")
-        if self._result.truncated:
-            parts.append("还有更多，缩小日期范围")
+        # 两种"不全"是两回事：审计尾部预算（常态）与当日任务条数上限。
+        if self._result.audit_truncated:
+            parts.append(f"审计文件较大，只统计最近 {self._result.audit_lines} 条记录")
+        if self._result.tasks_truncated:
+            parts.append(f"当日任务超过 {MAX_TASKS} 条，只显示最近的 {MAX_TASKS} 条")
         self.stats_label.setText(" · ".join(parts))
 
     # ------------------------------------------------------------ 任务卡片
@@ -369,10 +421,7 @@ class AgentTimelineDialog(QDialog):
         path = self._session_path(task.session_id, task.character_id)
         text = "会话已不存在。"
         if path is not None:
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                data = None
+            data, truncated = _read_session_json(path, _SESSION_PREVIEW_BYTES)
             if isinstance(data, dict):
                 lines = []
                 for message in (data.get("messages") or [])[-100:]:
@@ -382,6 +431,9 @@ class AgentTimelineDialog(QDialog):
                     content = str(message.get("content") or "")[:2000]
                     lines.append(f"[{role}] {content}")
                 text = "\n\n".join(lines)[-20000:] or "（会话是空的）"
+                if truncated:
+                    text = (f"（会话较大，只读取末尾 {_SESSION_PREVIEW_BYTES // 1024} KB）\n\n"
+                            + text)
         preview = _SessionPreviewDialog(text, self)
         preview.show()
 

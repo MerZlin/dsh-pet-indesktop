@@ -2348,11 +2348,16 @@ class ChatWindow(QDialog):
         self._refresh_sessions()
         self._reset()
 
-    def append_look_sync(self, user_text: str, reply: str) -> None:
+    def append_look_sync(self, user_text: str, reply: str) -> bool:
         """「看看屏幕」的问答同步进当前会话，之后可在聊天历史里回看。
-        正在生成回答时不插入，避免与在飞请求的流式输出交错。"""
+
+        正在生成回答时不插入（避免与在飞请求的流式输出交错），返回 False——调用方
+        必须自行落盘兜底，摘要/问答不许静默丢失。"""
         if self.service.busy:
-            return
+            logging.getLogger(__name__).warning(
+                "对话正在生成，本次同步未插入当前会话（%s），由调用方落盘兜底",
+                self.session.session_id)
+            return False
         synced, absorbed = self.store.append_messages(
             self.session, [ChatMessage("user", user_text), ChatMessage("assistant", reply)]
         )
@@ -2366,6 +2371,7 @@ class ChatWindow(QDialog):
             self._load()
             self._refresh_sessions()
             self._bottom()
+        return True
 
     def refresh_settings(self) -> None:
         self.settings = self.config.chat_settings()

@@ -22,7 +22,9 @@
 隐私与边界：
 
 - 图只在内存里流转，不落盘；
-- 审计只记区域与尺寸（``audit_args``），不记 OCR 正文、不记截图内容；
+- 审计只记区域与尺寸（``audit_args``），不记 OCR 正文、不记截图内容；被拒绝的
+  参数（window_title / url / api_key 等）原值也不进审计（见 ``agent_tools`` 的
+  ``_SCREEN_AUDIT_ARG_KEYS`` 白名单）；
 - **单方向**：agent 永远不可启停主动识屏、不可按窗口/进程/标题抓屏、不可指定
   截图去向；触发权只来自本地守卫 + 用户配置。工具参数里出现 window/process/
   endpoint/url/key 这类字段一律拒绝（fail-closed）。
@@ -198,9 +200,13 @@ def _unsupported_args(args: dict) -> ToolOutcome | None:
 
 
 def _take_budget(budget, key: str, limit: int) -> bool:
-    """在 runtime 的可变计数字典里占用一次抓屏额度；超出返回 False。"""
+    """在 runtime 的可变计数字典里占用一次抓屏额度；超出返回 False。
+
+    没有计数字典（容器缺失/被换成别的类型）时同样返回 False：上限是硬约束，
+    容器坏了不能让额度静默消失（fail-closed）。
+    """
     if not isinstance(budget, dict):
-        return True
+        return False
     used = int(budget.get(key, 0) or 0)
     if used >= int(limit):
         return False

@@ -15,14 +15,19 @@
 from __future__ import annotations
 
 import inspect
+import json
+import logging
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
-from pet.chat.models import ChatMessage, ChatSettings, ProviderConfig
+from pet.chat.models import ChatMessage, ChatSettings, ChatSession, ProviderConfig
 from pet.chat.session_store import SessionStore
 from pet.config import Config
+from pet.file_digest import FILE_DIGEST_UNTRUSTED_HEAD
 from pet.file_interpret import (
     FileInterpretController,
     build_file_digest_marker,
@@ -114,23 +119,33 @@ def _run_interpret(tmp_path, win):
 # ---------------------------------------------------------------- 回写目标选择
 
 def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
+    """回写目标必须是主会话：**解读会话最新**（列表第一条）时也必须跳过它。
+
+    构造顺序刻意让解读会话最后写入（``updated_at`` 最新）。旧用例把解读会话写在前，
+    “取第一条非解读会话”于是永远命中第一条，过滤器形同虚设（v1-beta 三路盲审中 9）。
+    """
     from pet.chat.agent_sync import append_to_main_session, FILE_INTERPRET_TITLE_PREFIX
+    from pet.file_digest import FILE_DIGEST_UNTRUSTED_HEAD
 
     cfg = Config(base=tmp_path)
     cfg.save()
     config_dir = cfg.dir
     store = SessionStore(config_dir, "")
     char = "shenshen"
-    interpret = store.create(char, "openai-main", "sys")
-    interpret.custom_title = f"{FILE_INTERPRET_TITLE_PREFIX}a.txt"
-    store.save(interpret)
-    store.append_message(interpret, ChatMessage("user", "解读请求"))
-    store.append_message(interpret, ChatMessage("assistant", "解读结果"))
     main = store.create(char, "test", "sys")
     main.custom_title = "之前的闲聊"
     store.save(main)
     store.append_message(main, ChatMessage("user", "之前的话"))
     store.append_message(main, ChatMessage("assistant", "之前的回复"))
+
+    interpret = store.create(char, "openai-main", "sys")
+    interpret.custom_title = f"{FILE_INTERPRET_TITLE_PREFIX}a.txt"
+    store.save(interpret)
+    store.append_message(interpret, ChatMessage("user", "解读请求"))
+    store.append_message(interpret, ChatMessage("assistant", "解读结果"))
+
+    # 前提：解读会话确实排在最前，否则这个用例测不到过滤器。
+    assert store.list(char)[0].session_id == interpret.session_id
 
     marker = "[文件识别] 文件：a.txt（共 1 个）"
     ok = append_to_main_session(
@@ -143,7 +158,9 @@ def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
     target = by_id[main.session_id]
     assert [message.role for message in target.messages[-2:]] == ["user", "assistant"]
     assert target.messages[-2].content == marker
-    assert target.messages[-1].content == "这是摘要"
+    # 摘要带固定一行转述标记（高 2）：它不是普通 assistant 输出。
+    assert target.messages[-1].content.startswith(FILE_DIGEST_UNTRUSTED_HEAD)
+    assert target.messages[-1].content.endswith("这是摘要")
     assert all(marker not in message.content for message in by_id[interpret.session_id].messages)
 
 
@@ -173,8 +190,163 @@ def test_digest_sync_falls_back_to_new_session_when_only_interpret_exists(tmp_pa
     assert [message.role for message in fresh.messages] == ["user", "assistant"]
 
 
-# ---------------------------------------------------------------- marker / 摘要长度
+def _write_session_file(folder: Path, session: ChatSession, mtime: float) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{session.session_id}.json"
+    path.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+    return path
 
+
+def test_main_session_probe_skips_list_and_stops_at_first_hit(tmp_path, monkeypatch):
+    """选主会话按 mtime 倒序逐个轻量探测：不全量 list()、不全量解析（中 7）。
+
+    旧实现 ``store.list(character_id)`` 在 GUI 线程里反序列化**全部**会话（实测 40 个
+    945 ms、80 个 2027 ms），把桌宠动画冻住。这里用探针锁死：list 一次都不许调，
+    真正解析的只有最后选中的那一条。
+    """
+    from pet.chat.agent_sync import append_to_main_session, FILE_INTERPRET_TITLE_PREFIX
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    char = "shenshen"
+    folder = Path(cfg.dir) / "sessions" / char
+    base_ts = 1_700_000_000.0
+    for index in range(40):
+        session = ChatSession.create(char, "test", "sys")
+        session.session_id = f"s{index:02d}"
+        # 最新的两条是文件解读会话（过滤器必须跳过），第三条才是主会话。
+        session.custom_title = (f"{FILE_INTERPRET_TITLE_PREFIX}f{index}.txt"
+                                if index >= 38 else f"闲聊 {index}")
+        session.messages = [ChatMessage("user", f"旧消息 {index}")]
+        _write_session_file(folder, session, base_ts + index)
+
+    def _no_list(*_args, **_kwargs):
+        raise AssertionError("选主会话不许走 SessionStore.list()（全量解析）")
+
+    loads: list[str] = []
+    real_load = SessionStore.load
+
+    def _counting_load(self, session_id, character_id=None):
+        loads.append(session_id)
+        return real_load(self, session_id, character_id)
+
+    monkeypatch.setattr(SessionStore, "list", _no_list)
+    monkeypatch.setattr(SessionStore, "load", _counting_load)
+
+    ok = append_to_main_session(
+        cfg.dir, "", char, "[文件识别] 文件：a.txt（共 1 个）", "摘要",
+        skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
+    )
+    assert ok is True
+    # 只解析了被选中的那一条（探针 + append_messages 内部各一次），一条别的都没读。
+    assert set(loads) == {"s37"}, loads
+
+    assert SessionStore(cfg.dir, "").flush(timeout=10)
+    saved = json.loads((folder / "s37.json").read_text(encoding="utf-8"))
+    assert saved["messages"][-2]["content"] == "[文件识别] 文件：a.txt（共 1 个）"
+    assert "摘要" in saved["messages"][-1]["content"]
+    assert (folder / "s38.json").is_file() and (folder / "s39.json").is_file()
+
+
+def test_new_main_session_uses_global_chat_config_for_slot_identity(tmp_path):
+    """slot 身份新建主会话时 provider / 系统提示取主配置，不取档案里的陈旧副本（中 6）。"""
+    from pet.chat.agent_sync import append_to_main_session, FILE_INTERPRET_TITLE_PREFIX
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    raw = json.loads(cfg.path.read_text(encoding="utf-8"))
+    raw["chat"] = {"active_provider": "global-provider", "default_system_prompt": "全局人设"}
+    cfg.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    # 档案快照里放另一套聊天配置：旧实现读 ``config-slot-1.json``，于是落种了陈旧值。
+    (Path(cfg.dir) / "config-slot-1.json").write_text(json.dumps({
+        "chat": {"active_provider": "stale-provider", "default_system_prompt": "档案里的陈旧人设"},
+    }, ensure_ascii=False), encoding="utf-8")
+
+    ok = append_to_main_session(
+        cfg.dir, "slot-1", "shenshen", "[文件识别] 文件：a.txt（共 1 个）", "摘要",
+        skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
+    )
+    assert ok is True
+    store = SessionStore(cfg.dir, "slot-1")
+    sessions = store.list("shenshen")
+    assert len(sessions) == 1
+    assert sessions[0].provider_id == "global-provider"
+    assert sessions[0].system_prompt == "全局人设"
+
+
+def test_digest_sync_falls_back_to_session_file_when_chat_window_busy(tmp_path, caplog):
+    """聊天窗开着但正在生成回答：摘要改写入会话文件 + 留日志，不许静默丢失（中 3）。"""
+    from pet.app import PetInstance
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+
+    class _Shell:
+        enable_chat = True
+        chat_build_capable = True
+        _instances = ()
+        _decode_hub = None
+
+    owner = PetInstance(_Shell(), cfg)
+    attempts = []
+
+    class _BusyWindow:
+        service = SimpleNamespace(busy=True)
+
+        def append_look_sync(self, user_text, reply):
+            attempts.append((user_text, reply))
+            return False
+
+    owner.chat_window = _BusyWindow()
+    with caplog.at_level(logging.WARNING):
+        owner.sync_file_digest_to_chat("[文件识别] 文件：a.txt（共 1 个）", "这是摘要")
+
+    assert attempts, "窗口应当先被尝试过（界面即时刷新优先）"
+    assert attempts[0][1].startswith(FILE_DIGEST_UNTRUSTED_HEAD)
+    assert any("会话文件" in record.getMessage() for record in caplog.records), caplog.text
+
+    store = SessionStore(cfg.dir, getattr(cfg, "instance_id", ""))
+    assert store.flush(timeout=10)
+    sessions = store.list("shenshen")
+    assert sessions, "busy 时摘要最终必须落进会话文件"
+    last = sessions[0].messages[-1]
+    assert last.role == "assistant"
+    assert "这是摘要" in last.content
+
+
+def test_screen_look_sync_persists_when_chat_window_never_opened(tmp_path):
+    """聊天窗从未打开时的识屏问答落盘：身份取本窗配置，不碰不存在的身份方法。
+
+    同族缺陷：``sync_look_to_chat`` 的回退分支曾调 ``self._identity_config()``
+    （只在 AppShell 上存在），异常被吞掉后果是问答一条都没写进会话。
+    """
+    from pet.app import PetInstance
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    cfg.set("character", "shenshen")
+    cfg.save()
+
+    class _Shell:
+        enable_chat = True
+        chat_build_capable = True
+        _instances = ()
+        _decode_hub = None
+
+    owner = PetInstance(_Shell(), cfg)
+    owner.chat_window = None
+    owner.sync_look_to_chat("[看看屏幕] 前台窗口：测试", "屏幕分析结果")
+
+    store = SessionStore(cfg.dir, getattr(cfg, "instance_id", ""))
+    assert store.flush(timeout=10)
+    sessions = store.list("shenshen")
+    assert sessions
+    assert [message.role for message in sessions[0].messages[-2:]] == ["user", "assistant"]
+    assert sessions[0].messages[-1].content == "屏幕分析结果"
+
+
+# ---------------------------------------------------------------- marker / 摘要长度
 def test_digest_marker_has_no_directory_and_is_clipped():
     names = [
         r"C:\Users\me\secret\a.txt",

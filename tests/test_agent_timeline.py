@@ -87,7 +87,7 @@ def test_timeline_groups_same_turn_into_one_task(tmp_path):
     assert task.title == text[:40]
     assert [tool.name for tool in task.tools] == ["fs_list", "fs_read", "screen_ocr"]
     assert task.total_ms == 66.0
-    assert "3" in task.summary_text
+    assert len(task.tools) == 3
     assert result.skipped_lines == 0
 
 
@@ -183,6 +183,16 @@ def test_timeline_never_contains_screen_content(tmp_path):
 
 
 def test_timeline_shows_basename_with_full_path_in_detail(tmp_path):
+    """隐私断言打在**真实渲染**上：卡片只露 basename，完整路径只在展开详情里。
+
+    旧断言读的是 ``TimelineTask.summary_text``——产品代码里没有任何消费者（死属性），
+    断言再多绿也保护不了用户看到的东西（v1-beta 三路盲审中 9）。
+    """
+    from PySide6.QtWidgets import QApplication, QLabel, QToolButton, QWidget
+
+    from pet.chat.agent_timeline_dialog import AgentTimelineDialog
+
+    qapp = QApplication.instance() or QApplication([])
     day = datetime.now().date()
     full_path = r"C:\Users\me\Documents\secret\report.txt"
     _write_audit(tmp_path, [
@@ -193,9 +203,30 @@ def test_timeline_shows_basename_with_full_path_in_detail(tmp_path):
     tool = result.tasks[0].tools[0]
     assert tool.path_basename == "report.txt"
     assert tool.path_full == full_path
-    assert "Users" not in result.tasks[0].summary_text
-    assert "report.txt" in result.tasks[0].summary_text
     assert full_path in tool.detail
+
+    dialog = AgentTimelineDialog(tmp_path, "", CHAR)
+    try:
+        card = dialog._task_card(result.tasks[0])
+        face = [label.text() for label in card.findChildren(QLabel)]
+        assert any("1 次工具调用" in text for text in face)
+        # 卡片正面（时间/标题/元信息）不许出现完整路径的任何一段。
+        assert not any("Users" in text or "secret" in text or "report.txt" in text
+                       for text in face), face
+
+        toggle = card.findChild(QToolButton, "timelineTaskToggle")
+        assert toggle is not None
+        toggle.setChecked(True)
+        qapp.processEvents()
+        detail = card.findChild(QWidget, "timelineTaskDetail")
+        assert detail is not None
+        detail_texts = [label.text() for label in detail.findChildren(QLabel)]
+        assert any("fs_read" in text for text in detail_texts), detail_texts
+        # 完整路径（basename 也在其中）只在展开后的详情里。
+        assert any(full_path in text for text in detail_texts), detail_texts
+    finally:
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_timeline_aggregates_proactive_memory_without_window_title(tmp_path):
@@ -265,9 +296,141 @@ def test_timeline_day_navigation_is_capped_at_seven_days(tmp_path):
     assert future.day == today
 
 
+def test_digest_stays_on_its_day_after_session_is_modified_later(tmp_path):
+    """昨天产生的摘要，今天继续聊（文件 mtime 变成今天）后仍属于昨天。
+
+    旧实现按 mtime 落进目标日才读文件，于是在「今天」的列表里看不到它，在「昨天」
+    的列表里也看不到它——摘要跨日消失（v1-beta 三路盲审中 4）。
+    """
+    import os
+
+    today = datetime.now().date()
+    yesterday = today - timedelta(days=1)
+    session = ChatSession.create(CHAR, "test", "sys")
+    session.session_id = "cross-day"
+    session.messages = [
+        ChatMessage("user", "[文件识别] 文件：yesterday.txt（共 1 个）",
+                    created_at=_iso(yesterday, 18, 0), message_id="u1"),
+        ChatMessage("assistant", "昨天的摘要", created_at=_iso(yesterday, 18, 1), message_id="a1"),
+        ChatMessage("user", "今天接着聊", created_at=_iso(today, 9, 0), message_id="u2"),
+        ChatMessage("assistant", "今天接着答", created_at=_iso(today, 9, 1), message_id="a2"),
+    ]
+    path = _write_session(tmp_path, session)
+    # 文件 mtime = 今天（今天又聊了几句），但摘要那条消息属于昨天。
+    later = datetime(today.year, today.month, today.day, 9, 5, tzinfo=TZ).timestamp()
+    os.utime(path, (later, later))
+
+    yesterday_tasks = [task for task in load_day(tmp_path, "", CHAR, yesterday).tasks
+                       if task.kind == "file_digest"]
+    assert len(yesterday_tasks) == 1
+    assert "yesterday.txt" in yesterday_tasks[0].title
+    today_tasks = [task for task in load_day(tmp_path, "", CHAR, today).tasks
+                   if task.kind == "file_digest"]
+    assert today_tasks == []
+
+
+def test_audit_tail_read_stays_bounded_when_file_grows_after_stat(tmp_path, monkeypatch):
+    """stat 之后并发追加：读取长度仍是 stat 时算出的硬上限（中 5）。
+
+    旧实现 ``handle.read()`` 不带参数，会一路读到新 EOF——上限只在 stat 那一刻成立。
+    """
+    day = datetime.now().date()
+    path = _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 10, 0), tool="fs_list", args={"path": "x" * 300})
+        for _ in range(20)
+    ])
+    assert path.stat().st_size > 1024
+    real_open = Path.open
+    appended = []
+
+    def growing_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        if self == path and not appended:
+            appended.append(True)
+            with real_open(self, "ab") as appender:
+                appender.write(b'{"ts": "2026-10-22T10:00:00+08:00", "tool": "late", "pad": "'
+                               + b"z" * 4096 + b'"}\n')
+        return handle
+
+    monkeypatch.setattr(Path, "open", growing_open)
+    tail = read_audit_tail(path, max_bytes=1024)
+    assert appended, "本次用例没有真的模拟出并发追加"
+    assert tail.bytes_read <= 1024
+    assert all(record["tool"] != "late" for record in tail.records)
+
+
+def test_digest_survives_title_lookup_budget(tmp_path):
+    """60 个回合的标题反查不许把文件摘要的读取预算吃光（中 8）。
+
+    旧实现两份用途共用 50 个文件预算：标题先把预算用尽，摘要整天为 0 且无提示。
+    """
+    day = datetime.now().date()
+    for index in range(60):
+        session = _session_with_turn(day, f"turn-{index}", f"第 {index} 个回合")
+        session.session_id = f"s{index}"
+        _write_session(tmp_path, session)
+    digest_session = ChatSession.create(CHAR, "test", "sys")
+    digest_session.session_id = "digest-budget"
+    digest_session.messages = [
+        ChatMessage("user", "[文件识别] 文件：keep.txt（共 1 个）",
+                    created_at=_iso(day, 12, 0), message_id="u1"),
+        ChatMessage("assistant", "摘要内容", created_at=_iso(day, 12, 1), message_id="a1"),
+    ]
+    _write_session(tmp_path, digest_session)
+    _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 13, 0), tool="fs_list",
+                   turn=f"turn-{index}", session=f"s{index}")
+        for index in range(60)
+    ])
+
+    result = load_day(tmp_path, "", CHAR, day)
+    digests = [task for task in result.tasks if task.kind == "file_digest"]
+    assert len(digests) == 1, [task.kind for task in result.tasks]
+    assert "keep.txt" in digests[0].title
+
+
+def test_budget_exhausted_title_is_not_reported_as_missing_record(tmp_path, monkeypatch):
+    """预算用尽要说「这次没读到」，不许谎报「会话记录已不可用」（中 8 的文案半边）。"""
+    from pet.chat import agent_timeline as timeline
+
+    day = datetime.now().date()
+    _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 10, 0), tool="fs_list", turn="turn-1", session="gone"),
+    ])
+    missing = load_day(tmp_path, "", CHAR, day)
+    turn = next(task for task in missing.tasks if task.kind == "turn")
+    assert turn.note == timeline.NOTE_SESSION_MISSING
+    assert turn.title == timeline.TITLE_SESSION_MISSING
+
+    # 预算为 0：一次文件都读不到，此时必须说「本次没读到」而不是「记录已不可用」。
+    monkeypatch.setattr(timeline, "MAX_SESSION_FILES", 0)
+    limited = load_day(tmp_path, "", CHAR, day)
+    turn = next(task for task in limited.tasks if task.kind == "turn")
+    assert turn.note == timeline.NOTE_SESSION_BUDGET
+    assert turn.title == timeline.TITLE_SESSION_BUDGET
+
+
 def test_timeline_module_is_qt_free_and_offline():
     source = Path(__file__).resolve().parent.parent / "pet" / "chat" / "agent_timeline.py"
     text = source.read_text(encoding="utf-8")
     for forbidden in ("PySide6", "PyQt", "urllib", "socket", "requests.", "http.client"):
         assert forbidden not in text
     assert "proactive_memory" not in text
+
+
+def test_file_digest_marker_prefix_has_single_source():
+    """``[文件识别]`` 只在一处定义：写侧（file_interpret）与读侧（时间线）共用（低 13）。"""
+    from pet.chat.agent_timeline import FILE_DIGEST_MARKER_PREFIX as timeline_prefix
+    from pet.file_digest import FILE_DIGEST_MARKER_PREFIX
+    from pet.file_interpret import FILE_DIGEST_MARKER_PREFIX as interpret_prefix
+
+    assert FILE_DIGEST_MARKER_PREFIX == interpret_prefix == timeline_prefix == "[文件识别]"
+
+    pet_dir = Path(__file__).resolve().parents[1] / "pet"
+    literal = '"' + "[文件识别]" + '"'
+    offenders = sorted(
+        str(path.relative_to(pet_dir)).replace("\\", "/")
+        for path in pet_dir.rglob("*.py")
+        if literal in path.read_text(encoding="utf-8")
+    )
+    assert offenders == ["file_digest.py"], offenders

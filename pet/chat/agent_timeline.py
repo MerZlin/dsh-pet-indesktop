@@ -23,35 +23,47 @@ from dataclasses import dataclass
 from datetime import date, datetime, time as datetime_time, timedelta
 from pathlib import Path
 
+from ..file_digest import FILE_DIGEST_MARKER_PREFIX, strip_untrusted_digest
 from .agent_tools import AUDIT_FILE_NAME
 
 #: 审计读取预算（spec §3.3 V1B-3.4 的硬数字）。
 AUDIT_TAIL_BYTES = 512 * 1024
 AUDIT_TAIL_LINES = 2000
-#: 聚合结果行数上限；超出显示「还有更多，缩小日期范围」。
+#: 聚合结果行数上限；超出显示「当日任务超过上限」。
 MAX_TASKS = 500
-#: 反查会话最多读多少个文件。
+#: 反查会话最多读多少个文件（标题反查与文件摘要**各自**一份预算，互不挤占）。
 MAX_SESSION_FILES = 50
 #: 最多回看 7 天（含今天）。
 LOOKBACK_DAYS = 7
 #: 老数据（无 turn）按 60 秒窗口 + 同 tool 聚合。
 LEGACY_WINDOW_SECONDS = 60
-#: 文件识别回写 marker 的前缀（与 file_interpret/agent_sync 同源语义）。
-FILE_DIGEST_PREFIX = "[文件识别]"
+#: 文件识别回写 marker 的前缀（唯一来源：``pet/file_digest.py``，读侧与写侧共用）。
 DIGEST_DISPLAY_CHARS = 120
 PROACTIVE_MEMORY_FILE = "proactive_screen_memory.json"
 EMPTY_AUDIT = "chat-agent-audit.jsonl"
 
+#: 回合标题读不到时的两种如实文案：文件不存在 ≠ 本次预算用尽。
+TITLE_SESSION_MISSING = "无标题任务（会话记录不可用）"
+TITLE_SESSION_BUDGET = "无标题任务（本次未读到会话文件）"
+NOTE_SESSION_MISSING = "会话记录已不可用"
+NOTE_SESSION_BUDGET = "会话文件读取预算已用尽，切换日期或刷新再试"
+
 
 @dataclass(frozen=True)
 class AuditTail:
-    """审计尾部读取结果；``truncated`` 表示撞到了字节或行数预算。"""
+    """审计尾部读取结果。
+
+    ``bytes_hit`` / ``lines_hit`` 分开记：撞字节预算（审计文件超过 512 KB 是常态）与
+    撞行数预算的文案不同，用户看到的提示必须说明「只统计了最近多少」。
+    """
 
     records: tuple
     lines_seen: int
     bytes_read: int
     truncated: bool
     skipped: int
+    bytes_hit: bool = False
+    lines_hit: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,32 +95,26 @@ class TimelineTask:
     session_id: str = ""
     character_id: str = ""
 
-    @property
-    def summary_text(self) -> str:
-        """只含 basename 的摘要文本（完整路径只在 ``tools[].detail`` 里）。"""
-        tool_text = "、".join(
-            tool.name + (f"（{tool.path_basename}）" if tool.path_basename else "")
-            for tool in self.tools
-        )
-        parts = [self.title]
-        if self.label:
-            parts.append(self.label)
-        if tool_text:
-            parts.append(tool_text)
-        parts.append(f"{len(self.tools)} 次工具调用")
-        return " · ".join(parts)
-
 
 @dataclass(frozen=True)
 class TimelineDay:
-    """某个本地日的聚合结果。"""
+    """某个本地日的聚合结果。
+
+    ``audit_truncated``（审计只统计了最近一段）与 ``tasks_truncated``（当日任务超过
+    ``MAX_TASKS``）是两件事，文案不能混；``truncated`` 只是二者的并集。
+    """
 
     day: date
     tasks: tuple
-    truncated: bool = False
+    audit_truncated: bool = False
+    tasks_truncated: bool = False
     audit_lines: int = 0
     audit_bytes: int = 0
     skipped_lines: int = 0
+
+    @property
+    def truncated(self) -> bool:
+        return bool(self.audit_truncated or self.tasks_truncated)
 
     @property
     def has_more(self) -> bool:
@@ -146,29 +152,34 @@ def read_audit_tail(
 ) -> AuditTail:
     """有界读取 JSONL 审计尾部；坏行/缺字段/多余字段都容忍。
 
-    只从文件尾部读 ``max_bytes`` 字节，再取最后 ``max_lines`` 行。从中间开始时
-    第一条可能是半行，直接丢弃；解析失败与缺 ``ts``/``tool`` 的行计入
-    ``skipped``，绝不让时间线整体失败。
+    只从文件尾部读 ``max_bytes`` 字节，再取最后 ``max_lines`` 行。**读取长度是硬上限**：
+    ``stat`` 之后并发追加时也照旧只读掉 stat 时算出的那份预算（``read`` 不带参数会跟着
+    文件长到新 EOF，上限就形同虚设）。从中间开始时第一条可能是半行，直接丢弃；解析失败
+    与缺 ``ts``/``tool`` 的行计入 ``skipped``，绝不让时间线整体失败。
     """
     path = Path(path)
     try:
         size = path.stat().st_size
     except OSError:
         return AuditTail((), 0, 0, False, 0)
-    start = max(0, size - max(1, int(max_bytes)))
+    budget = max(1, int(max_bytes))
+    start = max(0, size - budget)
+    remaining = max(0, size - start)
     try:
         with path.open("rb") as handle:
             if start:
                 handle.seek(start)
-            raw = handle.read()
+            raw = handle.read(remaining)
     except OSError:
         return AuditTail((), 0, 0, False, 0)
 
     lines = raw.decode("utf-8", "replace").splitlines()
     if start > 0 and lines:
         lines = lines[1:]  # 半行
-    truncated = start > 0 or len(lines) > max_lines
-    if len(lines) > max_lines:
+    bytes_hit = start > 0
+    lines_hit = len(lines) > max_lines
+    truncated = bytes_hit or lines_hit
+    if lines_hit:
         lines = lines[-max_lines:]
 
     records: list[dict] = []
@@ -206,7 +217,8 @@ def read_audit_tail(
             record["duration_ms"] = 0.0
         record["_ts"] = moment
         records.append(record)
-    return AuditTail(tuple(records), len(lines), len(raw), truncated, skipped)
+    return AuditTail(tuple(records), len(lines), len(raw), truncated, skipped,
+                     bytes_hit, lines_hit)
 
 
 def _tool(record: dict, *, name: str | None = None, count: int = 1,
@@ -235,7 +247,12 @@ def _tool(record: dict, *, name: str | None = None, count: int = 1,
 
 
 class _Sessions:
-    """按需读会话文件（只读、有界），反查回合标题与文件识别摘要。"""
+    """按需读会话文件（只读、有界），反查回合标题与文件识别摘要。
+
+    标题反查与文件摘要**各有一份文件读取预算**（``MAX_SESSION_FILES``）。共用一份时，
+    同日 60 个回合的标题就把预算吃光、文件摘要整天为 0 且没有任何提示（v1-beta 三路
+    盲审中 8）。已解析的会话进缓存，两边共享：不重复读盘，也不重复占预算。
+    """
 
     def __init__(self, config_dir, instance_id: str, character_id: str) -> None:
         identity = str(instance_id or "").strip()
@@ -244,13 +261,14 @@ class _Sessions:
         self.character_id = str(character_id or "")
         self.folder = self.root / self.character_id if self.character_id else self.root
         self._cache: dict[str, dict | None] = {}
-        # 会话反查的总文件预算（回合标题 + 文件摘要共用，最多 MAX_SESSION_FILES 次读）。
-        self._read_files = 0
+        # 按用途分开的文件读取预算：{用途: 已读文件数}。
+        self._budgets = {"title": 0, "digest": 0}
 
-    def _take_read(self) -> bool:
-        if self._read_files >= MAX_SESSION_FILES:
+    def _take(self, kind: str) -> bool:
+        """占一次该用途的文件读取预算；返回 False = 这份预算已用尽。"""
+        if self._budgets[kind] >= MAX_SESSION_FILES:
             return False
-        self._read_files += 1
+        self._budgets[kind] += 1
         return True
 
     def _path_for(self, session_id: str) -> Path | None:
@@ -262,62 +280,83 @@ class _Sessions:
             return candidate
         return None
 
-    def _load(self, session_id: str) -> dict | None:
-        if session_id in self._cache:
-            return self._cache[session_id]
-        path = self._path_for(session_id)
-        data = None
-        if path is not None and self._take_read():
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                data = raw if isinstance(raw, dict) else None
-            except (OSError, ValueError):
-                data = None
-        self._cache[session_id] = data
+    def _read_json(self, path: Path) -> dict | None:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            data = raw if isinstance(raw, dict) else None
+        except (OSError, ValueError):
+            data = None
+        self._cache[path.stem] = data
         return data
 
-    def user_text(self, session_id: str, message_id: str) -> str:
-        data = self._load(session_id)
-        if not data:
-            return ""
+    def _load(self, session_id: str, *, kind: str = "title") -> tuple:
+        """返回 ``(会话数据, 原因)``；原因是 ``""`` / ``"missing"`` / ``"budget"``。"""
+        if session_id in self._cache:
+            data = self._cache[session_id]
+            return data, ("" if data is not None else "missing")
+        path = self._path_for(session_id)
+        if path is None:
+            self._cache[session_id] = None
+            return None, "missing"
+        if not self._take(kind):
+            # 不缓存：下次打开/刷新还有机会读到这条会话。
+            return None, "budget"
+        data = self._read_json(path)
+        return data, ("" if data is not None else "missing")
+
+    def user_text(self, session_id: str, message_id: str) -> tuple:
+        """回合标题 ``(正文, 原因)``：正文为空时原因是 ``missing`` 或 ``budget``。"""
+        data, reason = self._load(session_id)
+        if data is None:
+            return "", reason
         for message in data.get("messages") or ():
             if not isinstance(message, dict):
                 continue
             if (str(message.get("message_id") or "") == str(message_id)
                     and message.get("role") == "user"):
-                return str(message.get("content") or "")
-        return ""
+                return str(message.get("content") or ""), ""
+        return "", "missing"
 
     def _files_for_day(self, day: date) -> list[Path]:
+        """目标日的候选会话文件（mtime 只作**粗筛下界**）。
+
+        文件在目标日开始前就没再改过，才不可能含有目标日的消息；mtime 落在目标日之后
+        不算排除条件——昨天产生的摘要，今天继续聊天后文件 mtime 已经是今天了，按 mtime
+        归日会让旧日摘要从旧日期里消失（v1-beta 三路盲审中 4）。是否属于目标日一律由
+        消息时间判定。留一天余量吸收时区/时钟抖动。
+        """
         folder = self.folder
         if not folder.is_dir():
             return []
         start = datetime.combine(day, datetime_time.min).astimezone()
-        end = start + timedelta(days=1)
+        floor = (start - timedelta(days=1)).timestamp()
         found = []
         for path in folder.glob("*.json"):
             if path.name == "memory.json":
                 continue  # 对话记忆与会话同目录，但不是会话
             try:
-                modified = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+                mtime = path.stat().st_mtime
             except OSError:
                 continue
-            if start <= modified < end:
-                found.append(path)
-        found.sort(key=lambda item: item.stat().st_mtime, reverse=True)
-        return found[:MAX_SESSION_FILES]
+            if mtime < floor:
+                continue
+            found.append((mtime, path))
+        found.sort(key=lambda item: item[0], reverse=True)
+        return [path for _mtime, path in found[:MAX_SESSION_FILES]]
 
     def file_digests(self, day: date) -> list[TimelineTask]:
         tasks: list[TimelineTask] = []
         for path in self._files_for_day(day):
-            if not self._take_read():
-                break
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict):
-                continue
+            if path.stem in self._cache:
+                data = self._cache[path.stem]
+                if data is None:
+                    continue
+            else:
+                if not self._take("digest"):
+                    break
+                data = self._read_json(path)
+                if data is None:
+                    continue
             session_id = str(data.get("session_id") or path.stem)
             character_id = str(data.get("character_id") or self.character_id)
             messages = data.get("messages")
@@ -327,7 +366,7 @@ class _Sessions:
                 if not isinstance(message, dict) or message.get("role") != "user":
                     continue
                 content = str(message.get("content") or "")
-                if not content.startswith(FILE_DIGEST_PREFIX):
+                if not content.startswith(FILE_DIGEST_MARKER_PREFIX):
                     continue
                 moment = _parse_ts(message.get("created_at")) or _parse_ts(data.get("created_at"))
                 if moment is None or _local_date(moment) != day:
@@ -336,7 +375,8 @@ class _Sessions:
                 if index + 1 < len(messages) and isinstance(messages[index + 1], dict):
                     following = messages[index + 1]
                     if following.get("role") == "assistant":
-                        reply = str(following.get("content") or "")
+                        # 卡片自己已标「模型转述」：去掉回写时加的转述标记，省显示预算。
+                        reply = strip_untrusted_digest(following.get("content") or "")
                 digest = reply[:DIGEST_DISPLAY_CHARS]
                 if len(reply) > DIGEST_DISPLAY_CHARS:
                     digest += "…"
@@ -439,7 +479,7 @@ def load_day(
     records = list(tail.records)
     audit_lines = tail.lines_seen
     audit_bytes = tail.bytes_read
-    truncated = tail.truncated
+    audit_truncated = tail.truncated
     skipped = tail.skipped
     # 轮转备份只在看「昨天」时读；同样有界。
     if target == today - timedelta(days=1):
@@ -447,7 +487,7 @@ def load_day(
         records.extend(backup.records)
         audit_lines += backup.lines_seen
         audit_bytes += backup.bytes_read
-        truncated = truncated or backup.truncated
+        audit_truncated = audit_truncated or backup.truncated
         skipped += backup.skipped
 
     day_records = [record for record in records
@@ -466,15 +506,23 @@ def load_day(
     tasks: list[TimelineTask] = []
     for (session_id, turn_id), group in grouped.items():
         group.sort(key=lambda item: item["_ts"])
-        text = sessions.user_text(session_id, turn_id).strip()
+        text, reason = sessions.user_text(session_id, turn_id)
+        text = text.strip()
+        if text:
+            title, note = text[:40], ""
+        elif reason == "budget":
+            # 预算用尽 ≠ 记录不存在：说清「这次没读到」，别谎报会话已丢失。
+            title, note = TITLE_SESSION_BUDGET, NOTE_SESSION_BUDGET
+        else:
+            title, note = TITLE_SESSION_MISSING, NOTE_SESSION_MISSING
         tasks.append(TimelineTask(
             kind="turn",
             started=group[0]["_ts"].astimezone(),
-            title=text[:40] if text else "无标题任务（会话记录不可用）",
+            title=title,
             label="任务",
             tools=tuple(_tool(record) for record in group),
             total_ms=sum(float(item.get("duration_ms") or 0.0) for item in group),
-            note="" if text else "会话记录已不可用",
+            note=note,
             session_id=session_id,
             character_id=str(character_id or ""),
         ))
@@ -486,7 +534,8 @@ def load_day(
     return TimelineDay(
         day=target,
         tasks=tuple(tasks[:MAX_TASKS]),
-        truncated=truncated or len(tasks) > MAX_TASKS,
+        audit_truncated=audit_truncated,
+        tasks_truncated=len(tasks) > MAX_TASKS,
         audit_lines=audit_lines,
         audit_bytes=audit_bytes,
         skipped_lines=skipped,

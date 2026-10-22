@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, QTimer
 
 from .catalog import DEFAULT_CHARACTER
 from .config import _bool_or_default, _float_or_default
+from .file_digest import FILE_DIGEST_MARKER_PREFIX
 from .file_eater import _ScanBudget
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ _TEXT_EXTENSIONS = frozenset({
 _MAX_TEXT_CHARS = 200_000
 
 # v1-beta：回写主会话的 marker / 摘要长度（spec §3.1 V1B-1.3 的硬数字）。
-FILE_DIGEST_MARKER_PREFIX = "[文件识别]"
+# marker 前缀来自 ``pet/file_digest.py``（时间线读侧与这里共用同一份字面量）。
 FILE_DIGEST_LIST_MAX = 3
 FILE_DIGEST_MARKER_MAX_CHARS = 120
 FILE_DIGEST_MAX_CHARS = 800

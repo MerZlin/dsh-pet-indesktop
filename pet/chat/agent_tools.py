@@ -77,6 +77,10 @@ _FS_TOOL_NAMES = frozenset({'fs_read', 'fs_list'})
 _WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo'})
 _MEMORY_TOOL_NAMES = frozenset({'memory_remember', 'memory_forget'})
 _SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
+#: 屏幕工具的审计参数**白名单**：只记抓取元信息（region + 工具自己补的
+#: screen_* 尺寸），其余字段连原值长度都不记——被拒绝的 window_title / url /
+#: api_key 一旦进审计，等于把模型提交的敏感原文写进 JSONL（v1-beta 三路盲审高 1）。
+_SCREEN_AUDIT_ARG_KEYS = frozenset({'region'})
 
 
 def _outside_message(roots) -> str:
@@ -174,6 +178,18 @@ def summarize_args(args: dict) -> dict:
         else:
             summary[name] = type(value).__name__
     return summary
+
+
+def audit_args_for(name, args) -> dict:
+    """按工具挑审计参数：屏幕类工具只走白名单，其余走 ``summarize_args``。
+
+    屏幕工具的拒绝分支（``screen_unsupported_argument``）同样经过这里：模型提交的
+    window_title / url / api_key 既不记原值也不记长度，审计行只剩抓取元信息。
+    """
+    if str(name or '') in _SCREEN_TOOL_NAMES:
+        return summarize_args({key: value for key, value in (args or {}).items()
+                               if str(key) in _SCREEN_AUDIT_ARG_KEYS})
+    return summarize_args(args)
 
 
 class AgentAuditLog:
@@ -278,7 +294,7 @@ class ToolRegistry:
                               tuple(outcome.status), outcome.code,
                               extra_audit if isinstance(extra_audit, dict) else None)
         if self._audit is not None:
-            audit_args = summarize_args(args_map)
+            audit_args = audit_args_for(name, args_map)
             if isinstance(extra_audit, dict):
                 audit_args.update(extra_audit)
             self._audit.record(name, audit_args, wrapped.ok,

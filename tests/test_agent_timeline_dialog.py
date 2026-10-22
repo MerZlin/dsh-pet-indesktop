@@ -107,3 +107,87 @@ def test_settings_row_is_claimed_and_not_leftover(tmp_path, monkeypatch):
     finally:
         dialog.close()
         dialog.deleteLater()
+
+
+def test_stats_copy_separates_audit_tail_from_task_cap(tmp_path):
+    """两种「不全」各有各的文案：审计只统计最近 N 条 ≠ 当日任务超过上限（低 12）。"""
+    from pet.chat import agent_timeline as timeline
+
+    _qapp()
+    _write_audit(tmp_path, count=2600)
+    dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
+    try:
+        assert _pump_until(lambda: dialog.task_count >= 1)
+        stats = dialog.stats_label.text()
+        assert "只统计最近" in stats
+        assert "缩小日期范围" not in stats
+        assert "当日任务超过" not in stats
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+    cap_dir = tmp_path / "capped"
+    cap_dir.mkdir()
+    rows = [
+        json.dumps({
+            "ts": datetime.now().astimezone().replace(hour=9, minute=minute, second=0,
+                                                      microsecond=0).isoformat(timespec="seconds"),
+            "tool": "fs_list", "args": {}, "ok": True, "turn": "", "session": "",
+            "duration_ms": 1.0,
+        }, ensure_ascii=False)
+        for minute in (0, 10, 20)
+    ]
+    (cap_dir / "chat-agent-audit.jsonl").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+    original = timeline.MAX_TASKS
+    timeline.MAX_TASKS = 2
+    try:
+        capped = AgentTimelineDialog(cap_dir, "", "shenshen")
+        try:
+            assert _pump_until(lambda: capped.task_count >= 1)
+            stats = capped.stats_label.text()
+            assert "当日任务超过" in stats
+            assert "只统计最近" not in stats
+        finally:
+            capped.close()
+            capped.deleteLater()
+    finally:
+        timeline.MAX_TASKS = original
+
+
+def test_open_session_reads_bounded_tail_of_large_session(tmp_path):
+    """「打开会话」有读取预算：几 MB 的会话只读尾部，不是整份拖进 GUI 线程（低 14）。"""
+    from PySide6.QtWidgets import QDialog, QPlainTextEdit
+
+    from pet.chat.agent_timeline import TimelineTask
+    from pet.chat.models import ChatMessage, ChatSession
+
+    _qapp()
+    session = ChatSession.create("shenshen", "test", "sys")
+    session.session_id = "big"
+    session.messages = [
+        ChatMessage("user", f"第 {index} 条消息：" + "内容" * 200, message_id=f"m{index}")
+        for index in range(400)
+    ]
+    folder = tmp_path / "sessions" / "shenshen"
+    folder.mkdir(parents=True)
+    path = folder / "big.json"
+    path.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    assert path.stat().st_size > 512 * 1024
+
+    dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
+    try:
+        task = TimelineTask(kind="file_digest", started=datetime.now().astimezone(),
+                            title="[文件识别] 文件：big.txt（共 1 个）",
+                            session_id="big", character_id="shenshen")
+        dialog._open_session(task)
+        preview = dialog.findChild(QDialog, "chat-agent-timeline-session-preview")
+        assert preview is not None
+        view = preview.findChild(QPlainTextEdit)
+        text = view.toPlainText()
+        assert "只读取末尾 512 KB" in text
+        assert "第 399 条消息" in text          # 末尾的消息读到了
+        assert len(text) <= 20100               # 末 100 条 + 20000 字符裁剪仍在
+    finally:
+        dialog.close()
+        dialog.deleteLater()
