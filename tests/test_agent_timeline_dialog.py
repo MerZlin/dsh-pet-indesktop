@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import datetime
 
@@ -191,3 +192,70 @@ def test_open_session_reads_bounded_tail_of_large_session(tmp_path):
     finally:
         dialog.close()
         dialog.deleteLater()
+
+
+def test_session_preview_read_stays_bounded_when_file_grows_after_stat(tmp_path, monkeypatch):
+    """复核 F4：以**已打开句柄**的 fstat 定尺寸，stat 时小、open 后变大的文件也不得无界读。
+
+    旧实现先 ``stat`` 再 ``open``：谎报的旧尺寸（stat 时 4 KB）让它走无参
+    ``read()``，实际把几 MB 整份文档读进 GUI 线程。这里让 fstat 先说小、文件
+    实际很大，断言真正读出的字节数不超过预算且截断标志正确。
+    """
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from pet.chat import agent_timeline_dialog as atd
+
+    budget = 64 * 1024
+    path = tmp_path / "grown.json"
+    body = json.dumps(
+        {"messages": [{"role": "user", "content": "长内容" * 40, "message_id": f"m{i}"}
+                      for i in range(4000)]},
+        ensure_ascii=False, indent=2,
+    )
+    path.write_text(body, encoding="utf-8")
+    assert path.stat().st_size > budget * 4
+
+    counter = {"bytes": 0, "fake_size": None}
+    real_open = Path.open
+    real_fstat = os.fstat
+
+    class _Counting:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, size=-1):
+            data = self._handle.read(size)
+            counter["bytes"] += len(data)
+            return data
+
+        def seek(self, *args):
+            return self._handle.seek(*args)
+
+        def fileno(self):
+            return self._handle.fileno()
+
+        def __enter__(self):
+            self._handle.__enter__()
+            return self
+
+        def __exit__(self, *exc_info):
+            return self._handle.__exit__(*exc_info)
+
+    def _open(self, *args, **kwargs):
+        return _Counting(real_open(self, *args, **kwargs))
+
+    def _fstat(fd):
+        if counter["fake_size"] is not None:
+            return SimpleNamespace(st_size=counter["fake_size"])
+        return real_fstat(fd)
+
+    monkeypatch.setattr(Path, "open", _open)
+    monkeypatch.setattr(atd.os, "fstat", _fstat)
+    counter["fake_size"] = 4096  # 谎报：fstat 说只有 4 KB
+
+    data, truncated = atd._read_session_json(path, budget)
+
+    assert counter["bytes"] <= budget, f"实际读了 {counter['bytes']} 字节，超出预算 {budget}"
+    assert truncated is True
+    assert data is not None and data["messages"], "尾部逐条捞消息仍然要能捞到内容"

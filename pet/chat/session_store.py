@@ -51,6 +51,11 @@ class _AsyncWriter:
         self._write = write or _atomic_write
         self._cond = threading.Condition()
         self._pending: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
+        #: 每个待写路径的提交序号（递增）：同一路径的合并提交也会推高它。
+        #: 字典的键顺序不反映"最后提交"（A→B→A 更新已有键不移动位置），读侧
+        #: 需要有序语义时按本表排序，不要逆序遍历 ``_pending``。
+        self._pending_seq: dict[Path, int] = {}
+        self._submit_seq = 0
         self._submitted = 0
         self._processed = 0
         self._unreported_failures = 0
@@ -74,12 +79,27 @@ class _AsyncWriter:
             if path not in self._pending:
                 self._submitted += 1
             self._pending[path] = payload
+            self._submit_seq += 1
+            self._pending_seq[path] = self._submit_seq
             self._cond.notify_all()
             return True
 
     def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
         with self._cond:
             return {p: v for p, v in self._pending.items() if p.parent == folder}
+
+    def pending_snapshot(self, folder: Path) -> list[tuple[int, Path, bytes | None]]:
+        """``(提交序号, 路径, payload)`` 快照，按提交先后升序。
+
+        读侧要的是"最近活动优先"：同一路径被多次提交时只有一条待写项，靠字典
+        位置判断谁最后提交会错（A→B→A 时 B 的键位置反而更靠后）。
+        """
+        with self._cond:
+            return sorted(
+                ((self._pending_seq.get(p, 0), p, v)
+                 for p, v in self._pending.items() if p.parent == folder),
+                key=lambda item: item[0],
+            )
 
     # ---------------- 等待/关闭 ----------------
 
@@ -164,6 +184,7 @@ class _AsyncWriter:
                 current = self._pending.get(path)
                 if current is payload or path not in self._pending:
                     self._pending.pop(path, None)
+                    self._pending_seq.pop(path, None)
                     self._processed += 1
                 self._cond.notify_all()
 
@@ -519,6 +540,24 @@ class SessionStore:
                 log.warning("会话追加未落盘（写盘已关闭）: %s", session.session_id)
             return fresh, absorbed
 
+    def save_absorbing(self, session) -> tuple[bool, int]:
+        """整会话保存前先吸收外部追加，返回 ``(是否被接受, 吸收的消息条数)``。
+
+        ``save`` 用调用方的内存快照覆盖整个文件：本窗生成中（busy）时别的前端
+        落盘的写入——典型是文件识别摘要经 ``append_to_main_session`` 写进会话
+        ——会在下一次整会话 save 时被旧快照抹掉（v1-beta 复核 F2：busy→摘要落盘
+        →生成失败→重试，摘要消失）。这里在与 ``append_messages`` 同一把 io 锁内
+        读最新快照，把内存里没有的（按 ``message_id`` 判定）外部消息按原顺序补进
+        ``session.messages`` 再保存。
+
+        只增不减：内存里已有的消息（含"会话被并发删除后本地兜底"只在内存的那几条）
+        一条都不会因为这次保存消失。
+        """
+        with _io_lock_for(self.root):
+            fresh = self.load(session.session_id, session.character_id)
+            absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
+            return self.save(session), absorbed
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待本目录所有已提交写盘完成；有失败/超时返回 False。"""
         w = _registry.get_writer(self.root)
@@ -615,3 +654,25 @@ def _pending_for_dir(root: Path, folder: Path) -> dict[Path, bytes | None]:
     if w is None:
         return {}
     return w.pending_for_dir(folder)
+
+
+def _pending_snapshot_for_dir(root: Path, folder: Path) -> list[tuple[int, Path, bytes | None]]:
+    """按**提交先后**升序的待写快照（``(序号, 路径, payload)``）；无 writer 时为空。"""
+    w = _registry.get_writer(root)
+    if w is None:
+        return []
+    return w.pending_snapshot(folder)
+
+
+def _absorb_messages(session, fresh) -> int:
+    """把 ``fresh`` 里内存快照没有的消息按原顺序补进 ``session.messages``。
+
+    判定用 ``message_id``（每条消息落盘都带，跨前端稳定）。返回补了几条：
+    0 表示内存已经是最新（不需要重绘/额外提示）。
+    """
+    known = {message.message_id for message in session.messages}
+    missing = [message for message in fresh.messages if message.message_id not in known]
+    if not missing:
+        return 0
+    session.messages.extend(missing)
+    return len(missing)

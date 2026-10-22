@@ -478,3 +478,42 @@ def test_permanent_close_started_during_reset_keeps_barrier(store, monkeypatch):
     assert st.save(session) is True
     assert st.flush() is True
     assert (tmp / "sessions" / "shenshen" / "s1.json").is_file()
+
+
+def test_pending_snapshot_orders_by_submit_not_dict_position(tmp_path):
+    """复核 F3：pending 快照按**提交序号**排序，字典键位置不代表提交先后。
+
+    同一路径再次提交只更新 payload、不移动 ``OrderedDict`` 键位置：A→B→A 的
+    提交序下最后提交的是 A，而逆序字典会把 B 当成最新。读侧（``agent_sync``
+    选主会话）必须按序号排序，不能猜键位置。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    # 构造期注入：worker 的第一笔写盘就卡住，三条提交因此同时停在 pending 里
+    writer = ss._AsyncWriter(tmp_path, write=stuck_write)
+    try:
+        path_a = tmp_path / "a.json"
+        path_b = tmp_path / "b.json"
+        writer.submit(path_a, b"A-v1")
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        writer.submit(path_b, b"B-v1")
+        writer.submit(path_a, b"A-v2")  # 再次提交 A：A 才是最新活动
+
+        # 旧口径（逆序字典位置）会把 B 排在 A 前面——这就是缺陷本身
+        assert [path.name for path in writer.pending_for_dir(tmp_path)] == ["a.json", "b.json"]
+
+        snapshot = writer.pending_snapshot(tmp_path)
+        assert [(path.name, payload) for _seq, path, payload in snapshot] == [
+            ("b.json", b"B-v1"), ("a.json", b"A-v2"),
+        ]
+        assert snapshot[0][0] < snapshot[1][0]
+    finally:
+        release.set()
+        writer.close(timeout=5.0)

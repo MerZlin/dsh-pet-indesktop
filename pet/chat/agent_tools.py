@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import functools
@@ -81,6 +82,8 @@ _SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
 #: screen_* 尺寸），其余字段连原值长度都不记——被拒绝的 window_title / url /
 #: api_key 一旦进审计，等于把模型提交的敏感原文写进 JSONL（v1-beta 三路盲审高 1）。
 _SCREEN_AUDIT_ARG_KEYS = frozenset({'region'})
+#: 白名单键的非法值占位：只有键在名单里不够，值也得过结构校验（v1-beta 复核 F1）。
+_INVALID_REGION = '<invalid>'
 
 
 def _outside_message(roots) -> str:
@@ -180,15 +183,56 @@ def summarize_args(args: dict) -> dict:
     return summary
 
 
+def _canonical_region(value):
+    """把 region 归一成审计能记的 4 元整数列表；非规范形态返回 None。
+
+    字段名白名单只管**键**：``{"region": "PRIVATE_WINDOW_TITLE"}`` 的字符串值会
+    原样落进 JSONL。这里只放行屏幕工具真正接受的形态（4 个有限数值，或它的 JSON
+    字符串写法，口径同 ``agent_screen.clamp_region``），归一后即与模型提交的原文
+    无关；其余形态由调用方记成 ``<invalid>``，原值一个字符都不写。
+    """
+    parsed = value
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(parsed, (list, tuple)) or len(parsed) != 4:
+        return None
+    numbers = []
+    for item in parsed:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return None
+        try:
+            number = float(item)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not math.isfinite(number):
+            return None
+        numbers.append(int(round(number)))
+    return numbers
+
+
 def audit_args_for(name, args) -> dict:
     """按工具挑审计参数：屏幕类工具只走白名单，其余走 ``summarize_args``。
 
     屏幕工具的拒绝分支（``screen_unsupported_argument``）同样经过这里：模型提交的
     window_title / url / api_key 既不记原值也不记长度，审计行只剩抓取元信息。
+    白名单内的 region 还要过 :func:`_canonical_region`：值不是规范矩形就只记
+    ``<invalid>``——白名单键配上任意字符串同样是一条泄露通道。
     """
     if str(name or '') in _SCREEN_TOOL_NAMES:
-        return summarize_args({key: value for key, value in (args or {}).items()
-                               if str(key) in _SCREEN_AUDIT_ARG_KEYS})
+        summary: dict[str, Any] = {}
+        for key, value in (args or {}).items():
+            name_key = str(key)
+            if name_key not in _SCREEN_AUDIT_ARG_KEYS:
+                continue
+            if name_key == 'region':
+                region = _canonical_region(value)
+                summary[name_key] = region if region is not None else _INVALID_REGION
+            else:
+                summary.update(summarize_args({name_key: value}))
+        return summary
     return summarize_args(args)
 
 

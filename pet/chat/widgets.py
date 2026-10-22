@@ -2520,25 +2520,32 @@ class ChatWindow(QDialog):
         self._pending_output = ""
         self._pending_finish_text = None
         self._stream_follow_output = True
+        # 整会话冗余 save：send_message 已经过 append_message 原子落盘，
+        # 这里是「会话被并发删除后本地兜底 append」路径的复活机制
+        # （append_message 返回 None 时消息只在内存）。保存前先吸收外部追加：
+        # busy 期间由 app 落盘的写入（如文件识别摘要）不能被旧内存快照整会话覆盖
+        # （v1-beta 复核 F2：busy→摘要落盘→生成失败→重试，摘要消失）。
+        _saved, absorbed = self.store.save_absorbing(self.session)
+        if absorbed:
+            self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
         self._bubble = self._add("assistant", "")
         self._bubble.set_state("streaming")
         self._bubble.retry_requested.connect(self.retry_last)
         self._text = ""
-        # 整会话冗余 save：send_message 已经过 append_message 原子落盘，
-        # 这里是「会话被并发删除后本地兜底 append」路径的复活机制
-        # （append_message 返回 None 时消息只在内存）。与并发 append 的
-        # 覆盖窗口是同调用栈内的微秒级，可接受（R3 复审结论：保留）。
-        self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
         # 工具循环运行环境（chat_agent_* 全局键）：总开关关 → None，provider 侧零成本
         # v1-beta：本回合审计归属用用户消息的 message_id（request_id 在下面才生成，
         # 不能挪——见 :2535 的时序不变量注释）。
-        turn_id = self.session.messages[-1].message_id if self.session.messages else ""
+        # 外部追加（absorbed 条）落在待答用户消息之后：本轮提示只用「吸收前」的会话，
+        # 与修复前的提示词逐字一致；摘要仍留在内存/盘上和界面上，供之后的回合看见。
+        pending_history = self.session.messages[:-(1 + absorbed)]
+        turn_id = (self.session.messages[-1 - absorbed].message_id
+                   if len(self.session.messages) > absorbed else "")
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)
-        messages = self.prompt_builder.build_messages(self.settings, self.character_id, self.session.messages[:-1], text, memory_text=self._memory_injection())
+        messages = self.prompt_builder.build_messages(self.settings, self.character_id, pending_history, text, memory_text=self._memory_injection())
         if image_payloads:
             messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]
         self._last_user_payload = messages[-1].get("content") if image_payloads else None

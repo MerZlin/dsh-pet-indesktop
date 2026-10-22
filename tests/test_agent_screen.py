@@ -604,6 +604,39 @@ def test_rejected_screen_args_keep_sensitive_values_out_of_audit(tmp_path):
     assert line["args"]["screen_width"] == 1920
 
 
+def test_screen_region_value_must_be_structured_not_arbitrary_text(tmp_path):
+    """复核 F1：白名单键也要校验**值**——字段名挡不住字符串原文。
+
+    ``region: "PRIVATE_WINDOW_TITLE"`` 走白名单进审计，旧实现按普通字符串把原文
+    写进 JSONL。修复后只有结构校验通过的 4 元数值矩形才落审计，其余记 ``<invalid>``。
+    """
+    audit = at.AgentAuditLog(tmp_path / "audit.jsonl")
+    registry = at.agent_registry(_runtime(FakeScreenAccess(), vision=True, audit=audit))
+
+    # 任意字符串（含被禁止的窗口标题口径）：原文一个字符都不进审计。
+    registry.run("screen_ocr", {"region": "PRIVATE_WINDOW_TITLE"})
+    registry.run("screen_ocr", {"region": {"title": "另一个窗口标题"}})
+    registry.run("screen_ocr", {"region": [1, 2, 3]})
+    raw = audit.path.read_text(encoding="utf-8")
+    for value in ("PRIVATE_WINDOW_TITLE", "另一个窗口标题", "title"):
+        assert value not in raw
+    regions = [json.loads(line)["args"]["region"]
+               for line in raw.splitlines() if line.strip()]
+    assert regions == ["<invalid>", "<invalid>", "<invalid>"]
+
+    # 规范形态照旧可读：4 元数值列表原样归一（含 clamp_region 也接受的 JSON 字符串写法）。
+    # 每次抓屏都消耗本回合预算，合法形态另起一个运行时（预算归零）。
+    fresh = at.agent_registry(_runtime(FakeScreenAccess(), vision=True, audit=audit))
+    ok = fresh.run("screen_ocr", {"region": [10, 20, 300, 400]})
+    assert ok.ok is True
+    line = json.loads(audit.path.read_text(encoding="utf-8").splitlines()[-1])
+    assert line["args"]["region"] == [10, 20, 300, 400]
+    ok = fresh.run("screen_ocr", {"region": "[1, 2, 30, 40]"})
+    assert ok.ok is True
+    line = json.loads(audit.path.read_text(encoding="utf-8").splitlines()[-1])
+    assert line["args"]["region"] == [1, 2, 30, 40]
+
+
 # ---------------------------------------------------------------- 视觉端点路由（V1B-4）
 
 def _independent_config(endpoint, *, chat_key="chat-key", vision_key="vision-key"):

@@ -30,7 +30,7 @@ from pathlib import Path
 
 from ..file_digest import mark_untrusted_digest
 from .models import ChatMessage, ChatSettings
-from .session_store import SessionStore, _pending_for_dir
+from .session_store import SessionStore, _pending_snapshot_for_dir
 
 log = logging.getLogger(__name__)
 
@@ -72,11 +72,13 @@ def _session_candidates(store: SessionStore, character_id: str) -> list:
     未落盘的保存排在最前（它就是刚刚发生的活动）。
     """
     folder = store.root / character_id
-    pending = _pending_for_dir(store.root, folder)
+    snapshot = _pending_snapshot_for_dir(store.root, folder)
     candidates: list[tuple[float, str, object]] = []
     known: set = set()
-    # 待写快照按提交顺序倒序（最后提交的排最前），与磁盘 mtime 倒序拼成一条时间线。
-    for path, payload in reversed(list(pending.items())):
+    # 待写快照按**提交序号**倒序（最后提交的排最前），与磁盘 mtime 倒序拼成一条
+    # 时间线。不能用字典键顺序猜：同一路径的再次提交只更新 payload、不移动键位置，
+    # A→B→A 的提交序下逆序字典会把 B 当成最新（复核 F3）。
+    for _seq, path, payload in reversed(snapshot):
         known.add(path.stem)
         if payload is not None:
             candidates.append((float("inf"), path.stem, payload))

@@ -1138,22 +1138,28 @@ class ChatWindow(QDialog):
         self._begin_generation(text)
 
     def _begin_generation(self, text: str) -> None:
+        # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
+        # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
+        # 保存前先吸收外部追加，别让旧内存快照覆盖 busy 期间落盘的写入（复核 F2）。
+        _saved, absorbed = self.store.save_absorbing(self.session)
+        if absorbed:
+            self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
         self._bubble = self._add("assistant", "")
         self._bubble.set_state("streaming")
         self._bubble.retry_requested.connect(self.retry_last)
         self._text = ""
-        # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
-        # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
-        self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
         # 工具循环运行环境（chat_agent_* 全局键）：与 widgets.py 同款接线
         # v1-beta：审计归属用用户消息的 message_id；request_id 仍在下面生成。
-        turn_id = self.session.messages[-1].message_id if self.session.messages else ""
+        # 与 widgets.py 同款：外部追加落在待答用户消息之后，本轮提示只用吸收前的会话。
+        pending_history = self.session.messages[:-(1 + absorbed)]
+        turn_id = (self.session.messages[-1 - absorbed].message_id
+                   if len(self.session.messages) > absorbed else "")
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)
-        messages = self.prompt_builder.build_messages(self.settings, self.character_id, self.session.messages[:-1], text, memory_text=self._memory_injection())
+        messages = self.prompt_builder.build_messages(self.settings, self.character_id, pending_history, text, memory_text=self._memory_injection())
         # 与 widgets.py 同款：id 必须先落本窗在途状态再 send（`started` 在
         # send() 内同步发出，晚赋值会让 `_started` 的 id 过滤恒命中）。
         request_id = uuid.uuid4().hex

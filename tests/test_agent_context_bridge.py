@@ -18,9 +18,11 @@ import inspect
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -313,6 +315,148 @@ def test_digest_sync_falls_back_to_session_file_when_chat_window_busy(tmp_path, 
     last = sessions[0].messages[-1]
     assert last.role == "assistant"
     assert "这是摘要" in last.content
+
+
+def test_main_session_pick_uses_submit_order_not_pending_dict_position(tmp_path, monkeypatch):
+    """复核 F3：pending 里 A→B→A 的提交序下必须选中 A（最后提交的那条）。
+
+    同一会话再次提交只更新 payload、不移动字典键位置：旧实现逆序遍历 pending，
+    于是把 B 当成「最近活动」，摘要就写进了错的主会话。这里让三条提交同时停在
+    pending 里（写盘卡住），再按提交序号判定。
+    """
+    from pet.chat import session_store as ss
+    from pet.chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX, _main_session
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    entered = threading.Event()
+    release = threading.Event()
+    orig_write = ss._atomic_write
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        return orig_write(path, payload)
+
+    monkeypatch.setattr(
+        ss, "_registry",
+        ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=stuck_write)))
+
+    store = SessionStore(cfg.dir, "")
+    char = "shenshen"
+    first = store.create(char, "test", "sys")
+    first.custom_title = "会话A"
+    second = store.create(char, "test", "sys")
+    second.custom_title = "会话B"
+    try:
+        store.save(first)
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        store.save(second)
+        store.save(first)  # 再次提交 A：最新活动是 A
+
+        # 前提：字典键位置与提交顺序相反（旧实现据此选错），否则用例测不到缺陷。
+        folder = store.root / char
+        assert [path.stem for path in ss._pending_for_dir(store.root, folder)][-1] == second.session_id
+
+        picked = _main_session(store, char, FILE_INTERPRET_TITLE_PREFIX)
+        assert picked is not None
+        assert picked.session_id == first.session_id
+    finally:
+        release.set()
+        store.flush(timeout=10)
+
+
+def _pump_until(predicate, budget=10.0):
+    import time
+
+    app = _qapp()
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+@pytest.mark.parametrize("module_name", ["pet.chat.widgets", "pet.chat.legacy_widgets"])
+def test_retry_after_failed_generation_keeps_busy_digest(tmp_path, module_name):
+    """复核 F2：busy 期间落盘的摘要不被「生成失败→重试」的整会话 save 覆盖。
+
+    真实 ChatWindow + ChatService + SessionStore + 受控 provider：第一条请求挂在
+    provider 上（窗口 busy）→ app 层走落盘回退把摘要写进会话文件 → provider 失败
+    → 用户点重试 → ``_begin_generation`` 曾用旧内存快照整会话覆盖，把摘要抹掉。
+    修复后保存前先吸收外部追加，摘要必须仍在盘上。modern 与 legacy 两个窗口同测。
+    """
+    import importlib
+
+    from pet.app import PetInstance
+
+    module = importlib.import_module(module_name)
+    app = _qapp()
+
+    class _Provider:
+        """受控 provider：第一次调用卡住（保持 busy），之后立即失败。"""
+
+        def __init__(self):
+            self.calls = 0
+            self.gate = threading.Event()
+
+        def stream(self, messages, config, cancel):
+            self.calls += 1
+            if self.calls == 1:
+                self.gate.wait(timeout=10.0)
+            raise RuntimeError("provider 挂了")
+            yield ""  # 生成器：异常在第一次 next() 时抛出，由 worker 转成 failed 信号
+
+    cfg = Config(base=tmp_path)
+    cfg.save()
+    cfg.set("character", "shenshen")
+    cfg.save()
+
+    provider = _Provider()
+    window = module.ChatWindow(cfg, "shenshen")
+    window.service.provider = provider
+
+    class _Shell:
+        enable_chat = True
+        chat_build_capable = True
+        _instances = ()
+        _decode_hub = None
+
+    owner = PetInstance(_Shell(), cfg)
+    owner.chat_window = window
+    session_id = window.session.session_id
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert window.service.busy, "受控 provider 卡住期间窗口必须是 busy"
+
+        owner.sync_file_digest_to_chat("[文件识别] 文件：a.txt（共 1 个）", "摘要正文")
+        assert window.store.flush(timeout=10)
+        on_disk = window.store.load(session_id, "shenshen")
+        assert "摘要正文" in "\n".join(item.content for item in on_disk.messages)
+
+        # provider 失败 → 窗口回到就绪态（用户看到重试按钮）
+        provider.gate.set()
+        assert _pump_until(lambda: not window.service.busy)
+        assert _pump_until(lambda: window._active_request_id is None)
+
+        window.retry_last()
+        assert _pump_until(lambda: provider.calls >= 2)
+        assert _pump_until(lambda: not window.service.busy)
+        assert _pump_until(lambda: window._active_request_id is None)
+        assert window.store.flush(timeout=10)
+
+        saved = window.store.load(session_id, "shenshen")
+        texts = "\n".join(item.content for item in saved.messages)
+        assert "摘要正文" in texts, "重试的整会话保存把 busy 期间落盘的摘要覆盖掉了"
+        assert "摘要正文" in "\n".join(item.content for item in window.session.messages)
+    finally:
+        provider.gate.set()
+        window.service.shutdown()
+        window.close()
+        app.processEvents()
 
 
 def test_screen_look_sync_persists_when_chat_window_never_opened(tmp_path):

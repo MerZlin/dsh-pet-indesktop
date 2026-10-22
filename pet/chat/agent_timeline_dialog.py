@@ -12,6 +12,7 @@ Qt 呈现，不做网络、不做模型调用、不写任何文件。
 from __future__ import annotations
 
 import json
+import os
 import queue
 import threading
 from datetime import datetime, timedelta
@@ -67,25 +68,32 @@ def _read_session_json(path: Path, max_bytes: int) -> tuple:
 
     超过 ``max_bytes`` 时只读尾部：整体 ``json.loads`` 必然失败（文档从中间开始），
     因此改走 :func:`_scan_messages` 逐条捞消息。读不出来返回 ``(None, False)``。
+
+    尺寸取**已打开句柄**上的 ``fstat``，不用先 ``stat`` 再 ``open``：两者之间的
+    窗口里文件可以长大，随后的无参 ``read()`` 会把整份几 MB 文档读进内存，把有界
+    读变成无界读（v1-beta 复核 F4）。每条分支的读取长度都封顶 ``max_bytes``，截断
+    标志按「实际读到的长度 < 文件尺寸」置位（fstat 之后文件又长大时，读满预算同样
+    按已截断处理）。
     """
     try:
-        size = path.stat().st_size
-    except OSError:
-        return None, False
-    try:
         with path.open("rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
             if size > max_bytes:
                 handle.seek(size - max_bytes)
-                tail = handle.read(max_bytes).decode("utf-8", "replace")
-                return {"messages": _scan_messages(tail)}, True
-            raw = handle.read()
+                truncated = True
+            else:
+                truncated = False
+            raw = handle.read(max_bytes)
     except OSError:
         return None, False
+    if len(raw) >= max_bytes and size < max_bytes:
+        # 读满了预算但 fstat 说文件还没这么大：fstat 之后文件长大了，读到的是前缀。
+        truncated = True
     try:
         data = json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
-        return {"messages": _scan_messages(raw.decode("utf-8", "replace"))}, False
-    return (data if isinstance(data, dict) else None), False
+        return {"messages": _scan_messages(raw.decode("utf-8", "replace"))}, truncated
+    return (data if isinstance(data, dict) else None), truncated
 
 
 class AgentTimelineDialog(QDialog):
