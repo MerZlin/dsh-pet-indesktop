@@ -1,0 +1,92 @@
+# -*- coding: utf-8 -*-
+"""Personal Agent v1-beta：审计时间线对话框（V1B-3.3 / V1B-3.5）。
+
+- 空状态如实说明「今天还没有记录」；
+- 打开时同步读一次，宽松上界内完成（PR 报告另外记录实测 ≤50ms 的数字）；
+- 设置行落在「AI 与对话 / 工具（Agent）」组里，不掉「待分类」。
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from datetime import datetime
+
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+
+from pet.chat.agent_timeline_dialog import AgentTimelineDialog
+from pet.config import Config
+
+TZ = datetime.now().astimezone().tzinfo
+
+
+def _qapp():
+    return QApplication.instance() or QApplication([])
+
+
+def _write_audit(config_dir, count=2000):
+    path = config_dir / "chat-agent-audit.jsonl"
+    rows = []
+    for index in range(count):
+        rows.append(json.dumps({
+            "ts": datetime.now().astimezone().replace(microsecond=0).isoformat(timespec="seconds"),
+            "character": "shenshen",
+            "tool": "fs_list",
+            "args": {"path": rf"C:\Users\me\Documents\f{index}.txt"},
+            "ok": True,
+            "code": "",
+            "result_chars": 10,
+            "duration_ms": 1.5,
+            "turn": f"turn-{index // 3}",
+            "session": f"session-{index // 3}",
+        }, ensure_ascii=False))
+    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def test_dialog_renders_empty_state(tmp_path):
+    _qapp()
+    dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
+    try:
+        empty = dialog.findChild(QLabel, "timelineEmptyState")
+        assert empty is not None
+        assert "还没有记录" in empty.text()
+        assert dialog.findChild(QPushButton, "timelineRefreshBtn") is not None
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_dialog_open_is_under_time_budget(tmp_path):
+    _qapp()
+    _write_audit(tmp_path)
+    start = time.perf_counter()
+    dialog = AgentTimelineDialog(tmp_path, "", "shenshen")
+    elapsed = time.perf_counter() - start
+    try:
+        assert elapsed < 2.0, f"时间线打开耗时 {elapsed * 1000:.1f} ms（宽松上界 2000 ms）"
+        assert dialog.task_count >= 1
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+
+
+def test_settings_row_is_claimed_and_not_leftover(tmp_path, monkeypatch):
+    import pet.modern_settings_dialog as settings_mod
+    from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
+
+    _qapp()
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    dialog = ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
+    try:
+        row = dialog.findChild(SettingRow, "settingRow_chat_agent_timeline")
+        assert row is not None
+        pages = [dialog.pages.widget(index) for index in range(dialog.pages.count())]
+        assert any(page.isAncestorOf(row) for page in pages), "时间线行必须落在域页里"
+        labels = [label.text() for label in dialog.findChildren(QLabel)]
+        assert "待分类（开发期）" not in labels
+        button = dialog.findChild(QPushButton, "chatAgentTimelineBtn")
+        assert button is not None
+        assert button.text() == "查看…"
+    finally:
+        dialog.close()
+        dialog.deleteLater()

@@ -27,9 +27,7 @@ import pytest
 
 from pet import config as config_mod
 from pet.config import Config
-from pet.island_segments import CPU, NETWORK
-
-# reload() 白名单键集合现状快照（与 pet/config.py reload() 的
+from pet.island_segments import CPU, NETWORK# reload() 白名单键集合现状快照（与 pet/config.py reload() 的
 # "for key in (...)" 元组一致；任何增删必须同步更新本快照）。
 RELOAD_WHITELIST_SNAPSHOT = frozenset(
     {
@@ -1073,3 +1071,22 @@ def test_dirty_value_scan_covers_every_config_key(tmp_path):
             except Exception as exc:  # noqa: BLE001 - 探针要把任何异常都记下来
                 failures.append(f"{key}={label}: {type(exc).__name__}: {exc}")
     assert failures == [], "脏值不得阻断 Config() 构造：\n" + "\n".join(failures)
+
+
+def test_file_interpret_sync_digest_default_and_normalization(tmp_path):
+    """V1B-1.4：`file_interpret.sync_digest_to_chat` 默认 True，脏值归一成布尔。"""
+    cfg = Config(base=tmp_path)
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is True
+
+    cfg.set("file_interpret", {"sync_digest_to_chat": "off"})
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is False
+    cfg.save()
+
+    cfg2 = Config(base=tmp_path)
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is False
+
+    raw = json.loads(cfg2.path.read_text(encoding="utf-8"))
+    raw["file_interpret"].pop("sync_digest_to_chat", None)
+    cfg2.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    cfg2.reload()
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is True

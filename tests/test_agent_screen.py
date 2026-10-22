@@ -369,20 +369,27 @@ class _FakeEndpoint:
 
         self.responses = list(responses)
         self.requests: list[dict] = []
+        self.auth: list[str | None] = []
         endpoint = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8"))
                 endpoint.requests.append(body)
+                endpoint.auth.append(self.headers.get("Authorization"))
                 kind, *rest = endpoint.responses.pop(0)
                 if kind == "json":
                     out = json.dumps({"choices": [{"message": rest[0]}]}).encode()
+                    status = 200
+                elif kind == "status":
+                    status, payload = rest
+                    out = str(payload).encode("utf-8")
                 else:
                     out = b"".join(
                         b"data: " + json.dumps({"choices": [item]}).encode() + b"\n\n" for item in rest[0]
                     ) + b"data: [DONE]\n\n"
-                self.send_response(200)
+                    status = 200
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
@@ -441,6 +448,254 @@ def test_provider_attaches_screen_look_image_to_final_user_message():
     image_parts = [part for part in content if part.get("type") == "image_url"]
     assert len(image_parts) == 1
     assert image_parts[0]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+# ---------------------------------------------------------------- 每回合抓屏上限（V1B-2）
+
+def test_screen_capture_is_capped_per_turn(tmp_path):
+    audit = at.AgentAuditLog(tmp_path / "audit.jsonl")
+    access = FakeScreenAccess()
+    runtime = _runtime(access, audit=audit)
+    registry = at.agent_registry(runtime)
+
+    outcomes = [registry.run("screen_ocr", {}) for _ in range(3)]
+    assert [outcome.ok for outcome in outcomes] == [True, True, False]
+    assert outcomes[-1].code == "screen_rate_limited"
+    assert "这一轮已经看过了" in outcomes[-1].text
+    assert at.UNTRUSTED_NOTE in outcomes[-1].text
+    assert len(access.capture_calls) == 2
+
+    lines = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == 3
+    assert lines[-1]["code"] == "screen_rate_limited"
+
+
+def test_screen_look_is_capped_per_turn():
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True)
+    registry = at.agent_registry(runtime)
+    assert registry.run("screen_look", {}).ok is True
+    second = registry.run("screen_look", {})
+    assert second.ok is False
+    assert second.code == "screen_rate_limited"
+    assert len(access.capture_calls) == 1
+    assert len(runtime.pending_images) == 1
+
+
+def test_screen_budget_resets_per_turn(tmp_path):
+    from pet.config import Config
+
+    cfg = Config(base=tmp_path)
+    access = FakeScreenAccess()
+
+    first = at.build_agent_runtime(cfg, "", screen_access=access)
+    first_registry = at.agent_registry(first)
+    assert first_registry.run("screen_ocr", {}).ok is True
+    assert first_registry.run("screen_ocr", {}).ok is True
+    assert first_registry.run("screen_ocr", {}).ok is False
+
+    second = at.build_agent_runtime(cfg, "", screen_access=access)
+    second_registry = at.agent_registry(second)
+    assert second_registry.run("screen_ocr", {}).ok is True
+    assert second is not first
+    assert second.screen_budget is not first.screen_budget
+
+
+def test_agent_cannot_control_proactive_watcher():
+    chat_dir = Path(__file__).resolve().parent.parent / "pet" / "chat"
+    forbidden = (
+        "import pet.proactive",
+        "from .proactive",
+        "from ..proactive",
+    )
+    offenders = []
+    for path in chat_dir.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        for needle in forbidden:
+            if needle in text:
+                offenders.append(f"{path.name}: {needle}")
+    assert offenders == []
+
+    names = set(at.agent_registry(_runtime(FakeScreenAccess())).names)
+    assert not any("proactive" in name or "watch" in name.lower() for name in names)
+
+
+def test_screen_tools_reject_window_or_process_arguments():
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True)
+    registry = at.agent_registry(runtime)
+
+    forbidden = (
+        {"window": "记事本"},
+        {"process": "notepad.exe"},
+        {"title": "秘密窗口"},
+        {"endpoint": "https://elsewhere.example/v1"},
+        {"url": "https://elsewhere.example/v1"},
+        {"api_key": "sk-evil"},
+    )
+    for args in forbidden:
+        outcome = registry.run("screen_ocr", args)
+        assert outcome.ok is False, args
+        assert outcome.code == "screen_unsupported_argument", args
+        assert "不支持" in outcome.text
+    assert access.capture_calls == []
+
+    schema_text = json.dumps([tool.parameters for tool in registry.tools], ensure_ascii=False)
+    for key in ("window", "process", "title", "endpoint", "url", "api_key"):
+        assert f'"{key}"' not in schema_text
+
+
+# ---------------------------------------------------------------- 视觉端点路由（V1B-4）
+
+def _independent_config(endpoint, *, chat_key="chat-key", vision_key="vision-key"):
+    config = ProviderConfig("t", base_url=endpoint.url, model="chat-m", api_key=chat_key)
+    config.web_search = WebSearchSettings(enabled=False)
+    config.vision_same_as_chat = False
+    config.vision_model = "vision-m"
+    config.vision_base_url = endpoint.url
+    config.vision_api_key = vision_key
+    return config
+
+
+def _queue_screen_look(runtime):
+    at.agent_registry(runtime).run("screen_look", {"question": "看看"})
+    assert len(runtime.pending_images) == 1
+
+
+def _has_image_url(body) -> bool:
+    return "image_url" in json.dumps(body, ensure_ascii=False)
+
+
+def test_independent_vision_route_posts_to_vision_endpoint():
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True)
+    _queue_screen_look(runtime)
+    with _FakeEndpoint([
+        ("json", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "screen_look", {"question": "看看"})]}),
+        ("json", {"role": "assistant", "content": "无需工具"}),
+        ("json", {"role": "assistant", "content": "画面里有一只鱼"}),
+        ("sse", [{"delta": {"content": "看到了"}, "finish_reason": "stop"}]),
+    ]) as endpoint:
+        config = _independent_config(endpoint)
+        config.agent = runtime
+        out = list(OpenAICompatibleProvider().stream(
+            [{"role": "user", "content": "看看我现在在做什么"}], config, threading.Event(),
+        ))
+
+    assert "".join(item for item in out if isinstance(item, str)) == "看到了"
+    vision_indexes = [i for i, body in enumerate(endpoint.requests) if body.get("model") == "vision-m"]
+    assert len(vision_indexes) == 1
+    vision_index = vision_indexes[0]
+    assert _has_image_url(endpoint.requests[vision_index])
+    assert endpoint.auth[vision_index] == "Bearer vision-key"
+
+    final = endpoint.requests[-1]
+    assert final["model"] == "chat-m"
+    assert not _has_image_url(final)
+    assert endpoint.auth[-1] == "Bearer chat-key"
+    system_text = final["messages"][0]["content"]
+    assert "截图描述" in system_text
+    assert at.UNTRUSTED_NOTE in system_text
+
+
+def test_independent_vision_failure_never_falls_back(tmp_path):
+    audit = at.AgentAuditLog(tmp_path / "audit.jsonl")
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True, audit=audit)
+    _queue_screen_look(runtime)
+    with _FakeEndpoint([
+        ("json", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "screen_look", {"question": "看看"})]}),
+        ("json", {"role": "assistant", "content": "无需工具"}),
+        ("status", 500, '{"error": {"message": "boom"}}'),
+        ("sse", [{"delta": {"content": "没看清"}, "finish_reason": "stop"}]),
+    ]) as endpoint:
+        config = _independent_config(endpoint)
+        config.agent = runtime
+        out = list(OpenAICompatibleProvider().stream(
+            [{"role": "user", "content": "看看我现在在做什么"}], config, threading.Event(),
+        ))
+
+    assert "".join(item for item in out if isinstance(item, str)) == "没看清"
+    final = endpoint.requests[-1]
+    assert final["model"] == "chat-m"
+    assert not _has_image_url(final)
+    system_text = final["messages"][0]["content"]
+    assert "看图失败" in system_text
+    assert "没拿到画面描述" in system_text
+    assert "HTTP 500" in system_text
+    # 失败说明不得泄漏 URL / Key / 异常原文
+    assert "127.0.0.1" not in system_text
+    assert "boom" not in system_text
+    assert "vision-key" not in system_text
+
+    records = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    failed = [row for row in records if row["tool"] == "screen_look_describe"]
+    assert failed and failed[-1]["ok"] is False
+    assert failed[-1]["code"] == "vision_endpoint_failed"
+
+
+def test_vision_endpoint_uses_vision_key_only():
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True)
+    _queue_screen_look(runtime)
+    with _FakeEndpoint([
+        ("json", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "screen_look", {})]}),
+        ("json", {"role": "assistant", "content": "无需工具"}),
+        ("json", {"role": "assistant", "content": "描述"}),
+        ("sse", [{"delta": {"content": "好"}, "finish_reason": "stop"}]),
+    ]) as endpoint:
+        config = _independent_config(endpoint)
+        config.agent = runtime
+        list(OpenAICompatibleProvider().stream(
+            [{"role": "user", "content": "看看屏幕"}], config, threading.Event(),
+        ))
+
+    vision_indexes = [i for i, body in enumerate(endpoint.requests) if body.get("model") == "vision-m"]
+    assert vision_indexes
+    for index in vision_indexes:
+        assert endpoint.auth[index] == "Bearer vision-key"
+    chat_indexes = [i for i, body in enumerate(endpoint.requests) if body.get("model") == "chat-m"]
+    assert chat_indexes
+    for index in chat_indexes:
+        assert endpoint.auth[index] == "Bearer chat-key"
+        assert not _has_image_url(endpoint.requests[index])
+
+
+def test_chat_inline_route_keeps_existing_behaviour():
+    provider = ProviderConfig("t", base_url="https://chat.example/v1", model="kimi-vision", api_key="ck")
+    assert screen.vision_route(provider) == "chat_inline"
+
+    messages = [{"role": "user", "content": "看看"}]
+    out = screen.attach_pending_images(
+        messages, [screen.PendingImage(png=PNG_BYTES, width=10, height=10)],
+    )
+    assert _has_image_url(out)
+
+
+def test_derived_vision_model_route_uses_vision_model_name():
+    access = FakeScreenAccess()
+    runtime = _runtime(access, vision=True)
+    _queue_screen_look(runtime)
+    with _FakeEndpoint([
+        ("json", {"role": "assistant", "content": "", "tool_calls": [_tool_call("c1", "screen_look", {})]}),
+        ("json", {"role": "assistant", "content": "无需工具"}),
+        ("json", {"role": "assistant", "content": "描述"}),
+        ("sse", [{"delta": {"content": "好"}, "finish_reason": "stop"}]),
+    ]) as endpoint:
+        config = ProviderConfig("t", base_url=endpoint.url, model="deepseek-v4-flash", api_key="chat-key")
+        config.web_search = WebSearchSettings(enabled=False)
+        config.agent = runtime
+        assert screen.vision_route(config) == "vision_endpoint"
+        list(OpenAICompatibleProvider().stream(
+            [{"role": "user", "content": "看看屏幕"}], config, threading.Event(),
+        ))
+
+    vision = [body for body in endpoint.requests if body.get("model") == "deepseek-v4-flash-vision-exp"]
+    assert len(vision) == 1
+    assert _has_image_url(vision[0])
+    final = endpoint.requests[-1]
+    assert final["model"] == "deepseek-v4-flash"
+    assert not _has_image_url(final)
 
 
 # ---------------------------------------------------------------- 真 Qt 适配器

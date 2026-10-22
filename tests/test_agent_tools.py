@@ -567,3 +567,61 @@ def test_tool_error_codes_on_expected_failures(tmp_path):
     with pytest.raises(at.ToolError) as exc3:
         at.resolve_in_roots("NUL", (root,))
     assert exc3.value.code == 'fs_outside_whitelist'
+
+
+def test_audit_records_turn_and_session(tmp_path):
+    """V1B-3.1：审计行带回合与会话标识，时间线才能把一次提问的 N 次调用折叠成任务。"""
+    audit = at.AgentAuditLog(
+        tmp_path / "audit.jsonl", character="shenshen", turn="turn-1", session="session-1",
+    )
+    registry = at.ToolRegistry(at._fs_tools((tmp_path,)), audit=audit)
+    registry.run("fs_list", {"path": str(tmp_path)})
+
+    line = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert line["turn"] == "turn-1"
+    assert line["session"] == "session-1"
+    assert line["character"] == "shenshen"
+
+
+def test_audit_reader_tolerates_missing_new_fields(tmp_path):
+    """V1B-3.1 读侧：老行没有 turn/session、未来行多字段、坏行都不得让时间线崩。"""
+    from pet.chat.agent_timeline import read_audit_tail
+
+    path = tmp_path / "audit.jsonl"
+    old = {
+        "ts": "2026-10-22T09:00:00+08:00",
+        "character": "shenshen",
+        "tool": "fs_list",
+        "args": {},
+        "ok": True,
+        "code": "",
+        "result_chars": 3,
+        "duration_ms": 1.25,
+        "future_field": {"kept": True},
+    }
+    path.write_text(
+        "\n".join([json.dumps(old), "{broken", json.dumps({"tool": "fs_read"})]) + "\n",
+        encoding="utf-8",
+    )
+
+    tail = read_audit_tail(path)
+    assert tail.skipped == 2
+    assert len(tail.records) == 1
+    record = tail.records[0]
+    assert record["turn"] == ""
+    assert record["session"] == ""
+    assert record["future_field"] == {"kept": True}
+
+
+def test_build_agent_runtime_passes_turn_and_session(tmp_path):
+    """V1B-3.1：``build_agent_runtime`` 把本回合的 turn/session 透传给审计器。"""
+    from pet.config import Config
+
+    cfg = Config(base=tmp_path)
+    runtime = at.build_agent_runtime(cfg, "", turn="turn-1", session="session-1")
+    assert runtime is not None
+    registry = at.ToolRegistry((), audit=runtime.audit)
+    registry.run("missing", {})
+    line = json.loads((tmp_path / "chat-agent-audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert line["turn"] == "turn-1"
+    assert line["session"] == "session-1"

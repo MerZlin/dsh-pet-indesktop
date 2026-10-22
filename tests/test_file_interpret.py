@@ -6,6 +6,7 @@ ChatService 以注入替身替换（同 tests/test_chat_service.py 的注入模�
 """
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 
@@ -538,3 +539,48 @@ def test_extract_text_never_reads_whole_file(tmp_path, monkeypatch):
     assert "x" * 2000 in content
     assert "x" * 2001 not in content
     assert "已截断" in content
+
+
+def test_sync_digest_flag_default_true_and_normalized(tmp_path):
+    cfg = Config(base=tmp_path)
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is True
+
+    cfg.set("file_interpret", {"enabled": True, "sync_digest_to_chat": "false"})
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is False
+    assert cfg.save() is True
+
+    cfg2 = Config(base=tmp_path)
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is False
+
+    # 老配置没有这个子键：reload 时补默认 True，而不是当成关闭。
+    raw = json.loads(cfg2.path.read_text(encoding="utf-8"))
+    raw["file_interpret"].pop("sync_digest_to_chat", None)
+    cfg2.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    cfg2.reload()
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is True
+
+
+def test_sync_flag_off_still_interpret(tmp_path):
+    _qapp()
+    calls: list[tuple[str, str]] = []
+    win = _FakeWin(tmp_path, data={
+        "file_interpret": {"enabled": True, "sync_digest_to_chat": False},
+    })
+    win.on_file_digest = lambda marker, digest: calls.append((marker, digest))
+    service = FakeChatService()
+    controller = FileInterpretController(win, service_factory=lambda: service)
+    note = tmp_path / "note.md"
+    note.write_text("内容", encoding="utf-8")
+
+    controller.offer([str(note)])
+    _confirm_button(win)()
+    service.finished.emit("rid-1", "这是摘要")
+
+    assert calls == []
+    assert any("解读完成" in bubble for bubble in win.bubbles)
+    sessions = SessionStore(tmp_path, "").list("shenshen")
+    assert any(
+        message.content == "这是摘要"
+        for session in sessions for message in session.messages
+    )
+    controller._heartbeat.stop()
