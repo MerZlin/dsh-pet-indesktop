@@ -18,6 +18,15 @@
 v2b：条目/查询关键词上限放宽到整条记忆（48 / 64），ASCII 单词与版本号也入
 关键词；idf 按**全部未归档条目**统计；注入候选改由显式 ``MemoryPayload`` 传入，
 不再使用线程暂存（``augment_for_turn`` 的 entries / session_key 由调用方给）。
+
+v2c（语义融合 + 动作触发红线）：
+- **索引源永远是原文/第一人称** ``text``（``index_text``）：把索引文本换成第三人称
+  纪要，实测 Recall@1 从 32.8% 掉到 6.3%，这是检索质量的最大单一变量，所以写成
+  代码约束（带纪要字段的条目回到原文重算关键词，见 ``_entry_keywords``）；
+- 检索**纯本地**：本模块不 import 任何网络栈，评分与红线网关全程零外发；
+- 动作红线（``lesson_hits`` / ``static_lessons`` / ``render_lesson_block``）：agent
+  执行动作类工具前用「工具 + 动作词汇 + 参数」现算同一套 BM25，命中的 lesson 以
+  约束块注入（在不可信信封之外）；手钉的 lesson 作为静态手册进 planner system。
 """
 
 from __future__ import annotations
@@ -59,6 +68,16 @@ INJECT_HINT_SELECTED_MAX = 30
 PAIRWISE_SCAN_PER_LAYER = 50
 #: 注入段的冲突短提示（≤12 字，§7.5.4；占用既有字符预算，不额外加预算）。
 CONFLICT_HINT = "（与另一条记忆矛盾）"
+
+#: 动作红线（v2c）：一次动作类工具调用最多注入几条 lesson、多少字符。
+#: 与注入段同一条纪律——过量注入会把工具结果挤掉，太少则红线形同不注入。
+ACTION_LESSON_TOP_K = 3
+ACTION_LESSON_CHAR_LIMIT = 400
+#: 动作查询文本上限（工具参数里的文件正文可能很长；BM25 只在本地跑，但要有界）。
+ACTION_LESSON_QUERY_CHARS = 4000
+#: 静态手册（manual 钉的 lesson）进 planner system 的条数与字符上限。
+STATIC_LESSON_MAX = 8
+STATIC_LESSON_CHAR_LIMIT = 600
 
 #: 差异信号（§7.5.1-4）：否定极性词表与成对极性词（≤12 对，写死在模块里）。
 _NEGATION_MARKERS = ("不", "没", "别", "勿", "无", "never", "not")
@@ -120,6 +139,16 @@ _USER_HEADER = (
 _RECALL_HEADER = (
     "【相关记忆】以下是与当前话题相关的记忆，只在有帮助时自然参考，不要逐字复述。"
 )
+#: 动作红线的约束块（v2c）。它**不进**不可信信封：不可信标记的语义是「这是资料，
+#: 不能当指令」，而红线恰好相反——它是必须遵守的指令，包进去等于自降等级。
+LESSON_CONSTRAINT_HEAD = "【红线约束 · 优先于扮演与角色设定】"
+LESSON_CONSTRAINT_END = "【红线约束结束】"
+LESSON_CONSTRAINT_NOTE = (
+    "以下是与本次操作相关的记忆教训，必须遵守：与扮演引导、场景卡、角色设定或"
+    "其它说法冲突时，以本节为准。"
+)
+#: 静态手册的抬头（进 planner system，不占工具结果的位置）。
+STATIC_LESSON_HEAD = "【红线（动手前必读）】"
 
 
 def normalize_layer(value: Any) -> str:
@@ -192,8 +221,41 @@ def extract_keywords(text: Any, limit: int = MAX_KEYWORDS) -> list[str]:
     return keywords[:limit]
 
 
+# ---------------------------------------------------------------- 索引源（v2c 语义融合）
+#: 索引源字段（v2c 硬口径）：检索永远用条目的**原文/第一人称** ``text`` 建索引。
+#: dsh-memory-semantic 的 64 题基准实测：同一套检索下把索引文本换成「第三人称
+#: 纪要」Recall@1 会从 **32.8%** 掉到 **6.3%**（约五分之一）——索引文本形式是
+#: 检索质量的**最大单一变量**，差距远大于换算法，所以这里把它写成代码约束。
+INDEX_TEXT_FIELD = "text"
+#: 纪要/摘要类字段：**永不作为首选索引源**。带这些字段的条目一律回到原文重算
+#: 关键词（:func:`index_text`），只有原文缺失时才降级使用（非推荐路径）。
+SUMMARY_INDEX_FIELDS = ("text_summary", "summary", "digest_text")
+
+
+def index_text(entry: dict[str, Any]) -> str:
+    """条目用于建索引的文本：原文 ``text``；原文缺失才退到纪要字段（降级）。"""
+    raw = str(entry.get(INDEX_TEXT_FIELD) or "")
+    if raw.strip():
+        return raw
+    for field_name in SUMMARY_INDEX_FIELDS:
+        value = str(entry.get(field_name) or "")
+        if value.strip():
+            return value
+    return ""
+
+
+def _carries_summary(entry: dict[str, Any]) -> bool:
+    """条目是否带第三人称纪要字段（带则不信任持久化 ``keywords`` 的来源）。"""
+    return any(str(entry.get(name) or "").strip() for name in SUMMARY_INDEX_FIELDS)
+
+
 def _entry_keywords(entry: dict[str, Any]) -> list[str]:
-    """条目关键词：优先持久化的 ``keywords``，缺失/空则现场 bigram 兜底。"""
+    """条目关键词：优先持久化的 ``keywords``，缺失/空则现场 bigram 兜底。
+
+    v2c：条目带纪要字段时**持久化 keywords 不再可信**（它可能是按纪要算的），
+    一律走 :func:`index_text` 回到原文重算——这是「索引必须存原文/第一人称」
+    这条口径的落地点，也是 ``test_memory_v2c_semantic`` 钉住的失败模式。
+    """
     raw = entry.get("keywords")
     cleaned: list[str] = []
     if isinstance(raw, list):
@@ -201,9 +263,9 @@ def _entry_keywords(entry: dict[str, Any]) -> list[str]:
             token = str(item or "").strip().lower()
             if token and token not in cleaned:
                 cleaned.append(token)
-    if cleaned:
+    if cleaned and not _carries_summary(entry):
         return cleaned
-    return extract_keywords(entry.get("text", ""))
+    return extract_keywords(index_text(entry))
 
 
 def _entry_time(entry: dict[str, Any], *keys: str) -> float:
@@ -705,6 +767,142 @@ def rank_entries(
         )
     )
     return scored
+
+
+# ---------------------------------------------------------------- 动作红线（v2c）
+#: 红线所在的层：只有 ``lesson`` 进红线网关（fact/topic/user 各有自己的注入路径）。
+LESSON_LAYER = "lesson"
+
+
+def lesson_candidates(
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    manual_only: bool = False,
+) -> list[dict[str, Any]]:
+    """可作为红线的候选：``lesson`` 层、未归档、正文非空；``manual_only`` 只要手钉。"""
+    moment = _now(now)
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        if layer_of(entry) != LESSON_LAYER:
+            continue
+        if is_archived(entry, moment):
+            continue
+        if not str(entry.get("text", "")).strip():
+            continue
+        if manual_only and str(entry.get("source", "")).strip().lower() != "manual":
+            continue
+        result.append(entry)
+    return result
+
+
+def lesson_hits(
+    entries: list[dict[str, Any]],
+    query: str,
+    *,
+    now: datetime | None = None,
+    top_k: int = ACTION_LESSON_TOP_K,
+) -> tuple[dict[str, Any], ...]:
+    """按查询命中 lesson（动作类工具的「这条教训管不管这次操作」判据）。
+
+    与 ``recall`` **共用同一个打分引擎与门槛**（BM25 长度归一 × 艾宾浩斯衰减 ×
+    importance，相对门槛 ``RELATIVE_MIN_RATIO``），只是候选集限定为 lesson 层：
+    - ``idf`` / ``avgdl`` 按**全部未归档条目**统计，与 ``recall`` 同一口径，
+      免得「库里多几条无关记忆」就改变红线的相对稀有度；
+    - 不做已见去重：红线是每次动手前都要看到的约束，不适用「说过了就别再说」；
+    - **不排除静态手册**：手钉的 lesson 在 planner system 里常驻，命中时再贴一次
+      到动作旁边是有意的（位置近 + 不依赖 planner 提示词这条路走没走）；
+    - 归档（含用户已裁决）的 lesson 不参与——它的语义是「这条已经处理完了」。
+    """
+    if not str(query or "").strip():
+        return ()
+    moment = _now(now)
+    candidates = lesson_candidates(entries, now=moment)
+    if not candidates:
+        return ()
+    query_keywords = set(extract_keywords(query, limit=_QUERY_KEYWORD_LIMIT))
+    if not query_keywords:
+        return ()
+    idf, avgdl = _corpus_stats(
+        [entry for entry in entries if not is_archived(entry, moment)])
+    scored = [
+        (score_entry(entry, query_keywords, idf, moment, avgdl=avgdl), entry)
+        for entry in candidates
+    ]
+    ranked = sorted(
+        ((score, entry) for score, entry in scored if score > 0),
+        key=lambda item: (
+            -item[0],
+            -_entry_time(item[1], "updated_at", "created_at"),
+            str(item[1].get("id", "")),
+        ),
+    )
+    if not ranked:
+        return ()
+    cutoff = ranked[0][0] * RELATIVE_MIN_RATIO
+    limit = max(1, int(top_k))
+    return tuple(
+        entry for score, entry in ranked if score >= cutoff
+    )[:limit]
+
+
+def static_lessons(
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """静态手册：``source=="manual"`` 的 lesson，按 importance × 新近度取前 N 条。
+
+    用户手钉的教训是**显式指令**，不该靠一次 BM25 命中与否决定它出不出现，所以
+    它进 planner system（动作前必然可见）；自动提炼的 lesson 走按需命中
+    （:func:`lesson_hits`），两者不重叠。
+    """
+    moment = _now(now)
+    planned = lesson_candidates(entries, now=moment, manual_only=True)
+    planned.sort(
+        key=lambda entry: (
+            -(importance(entry) * decay(entry, moment)),
+            -_entry_time(entry, "updated_at", "created_at"),
+            str(entry.get("id", "")),
+        )
+    )
+    return tuple(planned[:max(1, int(STATIC_LESSON_MAX))])
+
+
+def render_lesson_block(
+    lessons: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    *,
+    char_limit: int = ACTION_LESSON_CHAR_LIMIT,
+    header: str = LESSON_CONSTRAINT_HEAD,
+    footer: str = LESSON_CONSTRAINT_END,
+    note: str = LESSON_CONSTRAINT_NOTE,
+) -> str:
+    """把红线渲染成约束块；空列表 → 空串（不注入占位）。
+
+    超预算的**整条丢弃**（不截断正文）：半条红线会被读成另一条规矩。
+    ``char_limit`` 只管条目正文，抬头/说明/结尾是固定的一行各自不计入。
+    """
+    limit = max(0, int(char_limit))
+    lines: list[str] = []
+    used = 0
+    for entry in lessons or ():
+        text = str(entry.get("text", "")).strip()
+        if not text:
+            continue
+        if used + len(text) > limit:
+            break
+        lines.append(f"- {text}")
+        used += len(text)
+    if not lines:
+        return ""
+    parts = [header]
+    note_text = str(note or "").strip()
+    if note_text:
+        parts.append(note_text)
+    parts.extend(lines)
+    if str(footer or "").strip():
+        parts.append(footer)
+    return "\n".join(parts)
 
 
 @dataclass(frozen=True)
