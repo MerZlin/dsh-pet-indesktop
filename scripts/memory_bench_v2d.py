@@ -467,7 +467,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="附某一臂的逐探针明细")
     args = parser.parse_args(argv)
 
-    data = load_library(args.library)
+    try:
+        data = load_library(args.library)
+    except (OSError, ValueError) as exc:
+        # 场景库读不到/结构不对：给一句人话 + 非零退出，不甩一屏 traceback
+        print(f"读不了场景库 {args.library}：{exc}", file=sys.stderr)
+        return 2
     result = measure(data)
     if args.json:
         payload: dict[str, Any] = dict(result)
