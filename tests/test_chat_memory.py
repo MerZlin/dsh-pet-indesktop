@@ -291,7 +291,14 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     path = tmp_path / "memory.json"
     stale_at = datetime.now().astimezone() - timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     old = ChatMemory(path, clock=lambda: stale_at)
-    topic, _ = old.add("那个鉴权 bug 用 token", layer="topic")
+    # P2（SPEC-v2c-dream §3）之后手动钉的 topic 不再因超期归档，所以这条用例的
+    # 样本必须用**自动来源**（apply_ops）造——被验证的语义（自动重申不得复活
+    # 隐式超期 topic）没有变化，变的只是样本来源。
+    assert old.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = old.load()[0]
+    assert topic["source"] == "auto"
     before = next(
         e for e in json.loads(path.read_text(encoding="utf-8"))["entries"]
         if e["id"] == topic["id"])
@@ -354,7 +361,11 @@ def test_auto_reaffirm_never_renews_topic_activity(tmp_path):
     path = tmp_path / "memory.json"
     state = {"now": datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)}
     mem = ChatMemory(path, clock=lambda: state["now"])
-    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    # P2 之后手动钉的 topic 永不归档，样本改用自动来源（语义不变，只换来源）。
+    assert mem.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = mem.load()[0]
     created = topic["created_at"]
 
     for day in (13, 26, 39):
@@ -787,7 +798,10 @@ def test_memory_manager_groups_layers_changes_layer_and_restores_topic(tmp_path,
         path = memory_path(config.dir, "", str(config.get("character")))
         stale_at = datetime.now().astimezone() - timedelta(days=16)
         stale_mem = ChatMemory(path, clock=lambda: stale_at)
-        stale, _ = stale_mem.add("旧话题", layer="topic")
+        # P2 之后手动钉的 topic 不再自动归档，归档样本必须用自动来源造。
+        assert stale_mem.apply_ops(
+            [{"op": "ADD", "text": "旧话题", "layer": "topic"}], source="auto") is True
+        stale = stale_mem.load()[0]
         mem = ChatMemory(path)
         user, _ = mem.add("我不吃辣", layer="user")
         fact, _ = mem.add("周三有课", layer="fact")

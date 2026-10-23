@@ -224,6 +224,15 @@ def _clean_keyword_list(value: Any) -> list[str]:
     return cleaned
 
 
+def _is_priority_protected(entry: dict[str, Any]) -> bool:
+    """P3：manual 与 lesson 条目在限额淘汰里**优先保留**（不是永不删除）。
+
+    判据与 dream 的 §8.2 受保护字段表同源：``source == "manual"`` 或
+    ``layer "lesson"``。全库只剩这类条目且仍超限时照旧淘汰，并记一条 warning。
+    """
+    return str(entry.get("source", "")).strip().lower() == "manual" or layer_of(entry) == "lesson"
+
+
 def _keyword_jaccard(left: str, right: str) -> float:
     """两条文本的关键词 Jaccard（与 ``extract_keywords`` 同一口径）。"""
     left_keywords = set(extract_keywords(left))
@@ -637,7 +646,9 @@ class ChatMemory:
         for entry in entries or []:
             item = dict(entry)
             hit = cached.get(str(item.get("id", "")))
-            if hit is not None and layer_of(item) == "topic":
+            # P5（§3）：去抖窗口内的命中在副本上也对所有层生效，否则 GUI 侧
+            # 看到的活跃时间与盘上不一致（fact 封存判定会拿旧值）。
+            if hit is not None:
                 item["last_hit_at"] = hit.isoformat()
             loaded.append(_normalized_entry(item, now=moment))
         return loaded
@@ -712,20 +723,30 @@ class ChatMemory:
                     if str(entry.get("text", "")) == raw:
                         entry["updated_at"] = now
                         entry["hits"] = int(entry.get("hits", 0) or 0) + 1
+                        # P1（SPEC-v2c-dream §3）：``add`` 是唯一的手动通道
+                        # （``apply_ops`` 从不调用它，提炼只走 ``apply_ops``），
+                        # 所以「用户又钉了一遍」必须让条目真的变成 manual——
+                        # 否则一条自动提炼出来的 auto 条目重钉后仍是 auto，
+                        # dream 会把它当自动条目合并/吸收，用户以为钉住了却没有。
+                        entry["source"] = "manual"
                         if explicit_layer is not None:
                             entry["layer"] = explicit_layer
-                            entry.pop("archived", None)
                         else:
                             entry["layer"] = layer_of(entry)
                         entry["keywords"] = (
                             _clean_keyword_list(entry.get("keywords")) or keywords
                         )
+                        # P4（§3）：手动重钉 = 复活。手动通道的任何重钉都清软封存，
+                        # 不区分有没有显式 layer——否则「没有 layer 的普通 fact」
+                        # 重钉一条已封存条目时 archived 标记会保留，用户「重新说了
+                        # 一遍」这个显式动作就失效了。``is_archived`` 对**显式**
+                        # archived 的尊重不受影响（这里改的是"用户主动重钉"这条通道）。
+                        entry.pop("archived", None)
+                        entry.pop("archived_at", None)
+                        entry.pop("archived_reason", None)
                         if layer_of(entry) == "topic":
+                            # topic 仍顺带刷活跃时间（既有语义，§3-P4 保留那三行）
                             entry["last_hit_at"] = now
-                            # L4：手动钉 = 恢复。``add`` 是唯一手动通道，所以这里
-                            # 无条件丢掉归档标记；自动通道必须走 ``apply_ops``，
-                            # 不得改走 ``add()``（否则自动提炼会借手动通道复活归档）。
-                            entry.pop("archived", None)
                         entries.remove(entry)
                         entries.insert(0, entry)
                         # v2f L5：去重刷新也要走限额，否则盘上超预算的老条目
@@ -995,8 +1016,10 @@ class ChatMemory:
                     # v2f L6：命中不只刷新 last_hit_at，还要累加 hits——淘汰与
                     # 注入排序都看 hits，旧实现让真实命中永远停在 1。
                     entry["hits"] = int(entry.get("hits", 0) or 0) + 1
-                    if layer_of(entry) == "topic":
-                        entry["last_hit_at"] = moment.isoformat()
+                    # P5（SPEC-v2c-dream §3）：``last_hit_at`` 扩到**所有层**——
+                    # fact 的软封存唯一依赖「最近活跃时间」，基线只给 topic 写
+                    # 它会让「创建 130 天、昨天刚被真实召回」的 fact 被误封。
+                    entry["last_hit_at"] = moment.isoformat()
                     changed = True
                 if sweep_moment is not None:
                     changed = archive_stale_topics(entries, sweep_moment) or changed
@@ -1008,21 +1031,35 @@ class ChatMemory:
 
     def _enforce_limits(self, entries: list[dict[str, Any]], *, protected: tuple = ()) -> None:
         """条目数 / 总字符超限：按 hits 少 + 最老淘汰；刚加入的条目受保护
-        （单条已截到 MAX_ENTRY_CHARS，必然能在预算内存活，循环必然终止）。"""
+        （单条已截到 MAX_ENTRY_CHARS，必然能在预算内存活，循环必然终止）。
+
+        P3（SPEC-v2c-dream §3）：淘汰键前加一个「受保护」分量——manual 与
+        lesson 条目排**最后**，当且仅当非保护候选为空（全库只剩受保护条目）时
+        才淘汰受保护条目并记一条 ``log.warning``。口径是**优先保留**，不是
+        「永不删除」：预算必须仍然硬生效，不能因为保护而让库无界增长。
+        """
         protected_ids = {id(e) for e in protected}
 
         def over() -> bool:
             return (len(entries) > self.max_entries
                     or sum(len(str(e.get("text", ""))) for e in entries) > self.max_total_chars)
 
+        warned = False
         while over():
             candidates = [e for e in entries if id(e) not in protected_ids]
             if not candidates:
                 break
             victim = min(
                 candidates,
-                key=lambda e: (int(e.get("hits", 0) or 0), _iso_sort_key(e.get("created_at"))),
+                key=lambda e: (1 if _is_priority_protected(e) else 0,
+                               int(e.get("hits", 0) or 0),
+                               _iso_sort_key(e.get("created_at"))),
             )
+            if _is_priority_protected(victim) and not warned:
+                warned = True
+                log.warning(
+                    "记忆超限且非受保护候选已空，淘汰受保护条目（优先保留而非永不删除）: %s",
+                    self.path)
             entries.remove(victim)
 
     def remove(self, entry_id: str) -> bool:

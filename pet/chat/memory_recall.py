@@ -201,7 +201,14 @@ def importance(entry: dict[str, Any]) -> float:
     return weight
 
 
-def _topic_last_activity(entry: dict[str, Any]) -> float:
+def _last_activity(entry: dict[str, Any]) -> float:
+    """条目活跃时间（epoch 秒）：``max(last_hit_at, updated_at, created_at)``。
+
+    P2/P5（SPEC-v2c-dream §3、§11.1.1）：topic 的 14 天归档与 fact 的软封存
+    共用这一套口径；缺的字段忽略，三者都缺/不可解析 → ``0.0``（不判过期）。
+    原来是 ``_topic_last_activity``，dream 需要 fact 的封存也用它，所以提升为
+    通用名（旧名保留为别名，避免既有调用点漂移）。
+    """
     return max(
         _entry_time(entry, "last_hit_at"),
         _entry_time(entry, "updated_at"),
@@ -209,28 +216,47 @@ def _topic_last_activity(entry: dict[str, Any]) -> float:
     )
 
 
+def _topic_last_activity(entry: dict[str, Any]) -> float:
+    """历史名（与 ``_last_activity`` 同一实现）。"""
+    return _last_activity(entry)
+
+
 def _topic_is_stale(entry: dict[str, Any], now: datetime) -> bool:
-    last = _topic_last_activity(entry)
+    last = _last_activity(entry)
     if last <= 0:
         return False
     return (_now(now).timestamp() - last) / _SECONDS_PER_DAY >= TOPIC_ARCHIVE_DAYS
 
 
 def is_archived(entry: dict[str, Any], now: datetime | None = None) -> bool:
-    """topic 是否归档：显式 ``archived`` 或连续 14 天未命中。非 topic 恒 False。"""
-    if layer_of(entry) != "topic":
-        return False
+    """条目是否已归档/封存。
+
+    P2（SPEC-v2c-dream §3）：显式 ``archived`` 字段**对所有层**生效（这是
+    dream 的 fact 软封存唯一生效点）；**隐式超期**只对 ``topic`` 且
+    ``source != "manual"`` 生效——手动钉的话题不能因为 14 天没被召回就自己
+    从注入里消失（那是明确违反「manual 永不动」红线的行为）。
+    存量口径：旧逻辑可能已把某条 manual topic 写成 ``archived=true``，这里
+    仍然返回 True（尊重盘上状态、不自作主张清标记，用户在记忆管理里点「恢复」）。
+    """
     if bool(entry.get("archived")):
         return True
+    if layer_of(entry) != "topic":
+        return False
+    if str(entry.get("source", "")).strip().lower() == "manual":
+        return False
     return _topic_is_stale(entry, _now(now))
 
 
 def archive_stale_topics(entries: list[dict[str, Any]], now: datetime | None = None) -> bool:
-    """把连续 14 天未命中的 topic 标成 ``archived``；返回是否有改动（纯内存）。"""
+    """把连续 14 天未命中的 topic 标成 ``archived``；返回是否有改动（纯内存）。
+
+    P2：跳过 ``source="manual"`` 的条目（手动钉的话题永不自动归档）。
+    """
     moment = _now(now)
     changed = False
     for entry in entries:
         if (layer_of(entry) == "topic"
+                and str(entry.get("source", "")).strip().lower() != "manual"
                 and not bool(entry.get("archived"))
                 and _topic_is_stale(entry, moment)):
             entry["archived"] = True

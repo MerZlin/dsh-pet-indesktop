@@ -522,14 +522,18 @@ def test_recall_empty_hit_does_not_render_placeholder():
 
 
 def test_archived_topic_excluded_from_recall():
+    # P2（SPEC-v2c-dream §3）：手动钉的 topic 不再隐性超期归档，隐式归档的
+    # 样本必须用自动来源——被测语义（归档条目不参与命中）不变。
     stale = _entry(
         "旧话题",
         layer="topic",
+        source="auto",
         keywords=["bug"],
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
         last_hit_at=(NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1)).isoformat(),
     )
-    fresh = _entry("新话题", layer="topic", keywords=["bug"], updated_at=NOW)
+    fresh = _entry("新话题", layer="topic", source="auto",
+                   keywords=["bug"], updated_at=NOW)
     assert is_archived(stale, NOW) is True
     assert is_archived(fresh, NOW) is False
     result = recall([stale, fresh], "bug", now=NOW)
@@ -538,14 +542,17 @@ def test_archived_topic_excluded_from_recall():
 
 
 def test_archive_stale_topics_only_touches_topics():
+    # 自动来源（P2：manual topic 不再自动归档）
     stale_topic = _entry(
         "话题",
         layer="topic",
+        source="auto",
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
     )
     old_fact = _entry(
         "事实",
         layer="fact",
+        source="auto",
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
     )
     assert archive_stale_topics([stale_topic, old_fact], NOW) is True
@@ -561,7 +568,10 @@ def test_topic_auto_archive_persists_via_product_path(tmp_path):
     """
     path = tmp_path / "memory.json"
     first = ChatMemory(path, clock=lambda: NOW)
-    entry, _ = first.add("那个 Bug", layer="topic")
+    # 自动来源（P2：manual topic 不再自动归档）
+    assert first.apply_ops([{"op": "ADD", "text": "那个 Bug", "layer": "topic"}],
+                           source="auto") is True
+    entry = first.load()[0]
     later = NOW + timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     later_mem = ChatMemory(path, clock=lambda: later)
     payload = memory_payload(later_mem, True)
@@ -588,7 +598,9 @@ def test_note_recalled_empty_ids_archive_via_internal_api(tmp_path):
     """F 补充：覆盖内部异步批量 API——空命中同样触发归档巡检并最终落盘。"""
     path = tmp_path / "memory.json"
     first = ChatMemory(path, clock=lambda: NOW)
-    entry, _ = first.add("那个 Bug", layer="topic")
+    assert first.apply_ops([{"op": "ADD", "text": "那个 Bug", "layer": "topic"}],
+                           source="auto") is True
+    entry = first.load()[0]
     later = NOW + timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     later_mem = ChatMemory(path, clock=lambda: later)
     later_mem.note_recalled([])
@@ -632,8 +644,10 @@ def test_note_hits_reports_all_injected_layers(tmp_path):
     }
     assert persisted[fact["id"]]["hits"] == 2
     assert persisted[lesson["id"]]["hits"] == 2
-    # last_hit_at 仍只刷新 topic（分层纪律不变）
-    assert "last_hit_at" not in persisted[fact["id"]]
+    # P5（SPEC-v2c-dream §3）：last_hit_at 扩到所有层——fact 的活跃时间
+    # （fact 软封存的唯一判据）就来自这里，基线"只给 topic 写"是实现缺口。
+    assert "last_hit_at" in persisted[fact["id"]]
+    assert "last_hit_at" in persisted[lesson["id"]]
 
 
 # ---------------------------------------------------------------- 手动钉四前缀
