@@ -153,6 +153,14 @@ class ToolSpec:
     description: str
     parameters: dict
     handler: Callable[[dict], ToolOutcome]
+    #: 审计归属（受控执行 v2 §2.5.1）：「generic」= 由本模块的通用审计行负责；
+    #: 「none」= 该工具自己按专用 schema 收口（`exec_shell` 就是这样），本模块
+    #: **不调 `audit_args_for`、不写通用行**，异常路径同样不写。
+    audit_mode: str = 'generic'
+
+    def __post_init__(self):
+        if self.audit_mode not in ('generic', 'none'):
+            raise ValueError("audit_mode 只能是 'generic' 或 'none'")
 
     def schema(self) -> dict:
         return {'type': 'function',
@@ -337,7 +345,7 @@ class ToolRegistry:
         wrapped = ToolOutcome(wrap_untrusted(outcome.text), bool(outcome.ok),
                               tuple(outcome.status), outcome.code,
                               extra_audit if isinstance(extra_audit, dict) else None)
-        if self._audit is not None:
+        if self._audit is not None and getattr(tool, 'audit_mode', 'generic') == 'generic':
             audit_args = audit_args_for(name, args_map)
             if isinstance(extra_audit, dict):
                 audit_args.update(extra_audit)
