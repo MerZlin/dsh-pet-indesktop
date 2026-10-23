@@ -458,3 +458,35 @@ def test_tools_the_scheduler_cannot_mount_are_refused_at_creation():
     assert model.REJECT_TOOL_NOT_MOUNTED in model.REJECT_CODES
     for tool in ("fs_read", "fs_write", "memory_remember"):
         assert policy.tool_mounted(tool) is True
+
+
+def test_state_cleaning_keeps_the_persisted_failure_reason_and_tolerates_old_state():
+    """`last_end.detail` 进白名单；**旧 state 没有这个字段**照样加载（向后兼容）。
+
+    向后兼容是硬要求：上次升级前落盘的 state 里没有 `detail` 键，读侧不许炸，
+    也不许把整份 state 判成损坏（那会把所有任务转成暂停）。
+    """
+    # 新形态：原因码读得回来
+    state = model.empty_state()
+    runtime = model.task_runtime(state, "t1")
+    runtime["last_end"] = {"status": "failed", "code": "tool_error", "ts_wall": "",
+                           "planned_utc": "", "detail": "tool_args_type"}
+    cleaned = model.clean_state(state)
+    assert cleaned["tasks"]["t1"]["last_end"]["detail"] == "tool_args_type"
+
+    # 旧形态：没有 detail 键（升级前的盘上文件）
+    legacy = model.empty_state()
+    legacy_runtime = model.task_runtime(legacy, "t2")
+    legacy_runtime["last_end"] = {"status": "failed", "code": "tool_error",
+                                  "ts_wall": "", "planned_utc": ""}
+    cleaned_legacy = model.clean_state(legacy)
+    assert cleaned_legacy is not None
+    assert cleaned_legacy["tasks"]["t2"]["last_end"]["status"] == "failed"
+    assert cleaned_legacy["tasks"]["t2"]["last_end"]["detail"] == ""
+
+    # 畸形 detail（非字符串 / 超长垃圾）→ 清洗成空串或限长文本，不炸
+    dirty = model.empty_state()
+    dirty_runtime = model.task_runtime(dirty, "t3")
+    dirty_runtime["last_end"] = {"status": "failed", "code": "tool_error",
+                                 "ts_wall": "", "planned_utc": "", "detail": {"x": 1}}
+    assert model.clean_state(dirty)["tasks"]["t3"]["last_end"]["detail"] == ""

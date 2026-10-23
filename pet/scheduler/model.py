@@ -95,6 +95,10 @@ MAX_ARG_CHARS = 4000
 #: 的关键参数就是正文，用户在批准前必须看见要落盘的那句话，所以它不再被剔除；超过上限
 #: 截断显示（不改变落盘内容）。控制字符先清掉，凭据由创建期的凭据闸挡在卡片之前。
 CARD_PARAM_CHARS = 120
+#: 运行态里 `last_end.detail`（终态具体原因码）的清洗上限。原因码是短标识符
+#: （`tool_args_type` / 异常类型名 / `hard`），64 字足够；限长只是为了不让手改过的
+#: 盘上文件把整份 state 撑大。
+RUNTIME_DETAIL_CHARS = 64
 
 #: 「系统会话」的常量 session_id（D11：不建对话线程、不进会话列表、不写聊天消息）。
 SESSION_ID = "scheduler"
@@ -672,6 +676,11 @@ def clean_runtime(raw) -> dict:
             "code": str(last_end.get("code") or ""),
             "ts_wall": str(last_end.get("ts_wall") or ""),
             "planned_utc": str(last_end.get("planned_utc") or ""),
+            # 第四轮复审：具体原因码随终态一起持久化，气泡错过/重启之后面板才有话可说。
+            # 向后兼容：**老 state 没有这个键** → 空串（不炸、不补写历史）；非字符串值
+            # （手改过的盘上文件）同样清洗成空串，限长只影响显示无关紧要的垃圾。
+            "detail": clean_text(last_end.get("detail"), limit=RUNTIME_DETAIL_CHARS)
+            if isinstance(last_end.get("detail"), str) else "",
         }
     return runtime
 

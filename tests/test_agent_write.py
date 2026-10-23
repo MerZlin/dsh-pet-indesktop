@@ -1999,3 +1999,182 @@ def test_fs_edit_holds_the_lock_from_read_to_write(tmp_path, monkeypatch):
         for item in (workspace / agent_write.BACKUP_DIR_NAME).rglob("text.txt.*.bak")
     ]
     assert "alpha\nBETA\n" in backups, f"编辑的结果没有先落地（被旧快照盖掉）：{backups}"
+
+
+# --------------------------------------------------- 事务面残余（复审第五轮）
+#
+# 一处**代码里根本没有**的检查（不是极窄的跨进程窗口）：``fs_move`` 发布目标并记下
+# ``(dev, ino, size, mtime_ns)`` 之后，外部写者**原地改写**目标（同 inode，``open(w)``
+# 不走 ``os.replace``），随后事务的任一步失败走回滚——回滚里的删除判据只比 ``(dev, ino)``，
+# 于是把别人刚改进去的内容当自己的删掉，而那份内容不在任何备份里。
+# 上一轮只在两条**成功路径**上加了四元组比对，失败回滚分支调用的删除函数仍然只比归属。
+
+
+def _backup_files(workspace: Path) -> list[Path]:
+    return list((workspace / agent_write.BACKUP_DIR_NAME).rglob("*.bak"))
+
+
+def _move_journal_record(workspace: Path) -> dict:
+    journals = _journals(workspace)
+    assert len(journals) == 1, f"本次移动应当只有一条日志：{journals}"
+    return json.loads(journals[0].read_text(encoding="utf-8"))
+
+
+def test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_source_changed(
+        tmp_path, monkeypatch):
+    """源也变了 → 走 ``source_changed`` 回滚：目标的原地改写**不许**被连带删掉。
+
+    日志写完、源复核之前是这条分支的入口。目标的 (dev, ino) 没变、size/mtime 变了，
+    只比归属的回滚会把这份改动删掉——它不在任何备份里（备份的是移动开始时的源）。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_journal = agent_write._write_journal
+
+    def journal_then_rewrite_target_and_touch_source(root, entry):
+        path = real_journal(root, entry)
+        info = source.stat()
+        os.utime(str(source), ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+        _rewrite_in_place(target, OTHER_TEXT)
+        return path
+
+    monkeypatch.setattr(
+        agent_write, "_write_journal", journal_then_rewrite_target_and_touch_source)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_source_changed", outcome.text
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+    assert target.read_bytes() == OTHER_TEXT, "回滚删掉了别人对目标的原地改写"
+    assert "已撤销新文件" not in outcome.text, f"目标还在却说撤掉了：{outcome.text}"
+    assert str(target) in outcome.text, f"没告诉用户目标处留了一份：{outcome.text}"
+    assert _backup_files(workspace), "目标没删掉就把这次移动的唯一副本删了"
+    record = _move_journal_record(workspace)
+    assert record["target_removed"] is False, record
+    assert record["target_leftover"] is True, record
+
+
+def test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_backup_dir_is_blocked(
+        tmp_path, monkeypatch):
+    """准备阶段失败（备份目录被同名文件占住）也走回滚，同一条判据：别人的改动不删。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    moved = workspace / agent_write.BACKUP_DIR_NAME / agent_write.MOVED_BACKUP_DIR_NAME
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    moved.write_text("同名文件占位", encoding="utf-8")
+    registry = _move_registry(workspace)
+
+    real_backup_path = agent_write._move_backup_path
+
+    def rewrite_then_take_the_backup_path(where, root):
+        _rewrite_in_place(target, OTHER_TEXT)
+        return real_backup_path(where, root)
+
+    monkeypatch.setattr(agent_write, "_move_backup_path", rewrite_then_take_the_backup_path)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_write_failed", outcome.text
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+    assert target.read_bytes() == OTHER_TEXT, "回滚删掉了别人对目标的原地改写"
+    assert "已撤销新文件" not in outcome.text, f"目标还在却说撤掉了：{outcome.text}"
+    assert str(target) in outcome.text, f"没告诉用户目标处留了一份：{outcome.text}"
+
+
+def test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_journal_write_fails(
+        tmp_path, monkeypatch):
+    """准备阶段失败（journal 写不进去）也走回滚：别人的改动不删，备份也不许跟着删。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    def rewrite_then_fail_journal(root, entry):
+        _rewrite_in_place(target, OTHER_TEXT)
+        raise ToolError("写移动日志失败（模拟）", code="fs_write_failed")
+
+    monkeypatch.setattr(agent_write, "_write_journal", rewrite_then_fail_journal)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_write_failed", outcome.text
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+    assert target.read_bytes() == OTHER_TEXT, "回滚删掉了别人对目标的原地改写"
+    assert "已撤销新文件" not in outcome.text, f"目标还在却说撤掉了：{outcome.text}"
+    assert str(target) in outcome.text, f"没告诉用户目标处留了一份：{outcome.text}"
+    assert _backup_files(workspace), "目标没删掉就把这次移动的唯一副本删了"
+
+
+def test_fs_move_rollback_still_deletes_an_untouched_target(tmp_path, monkeypatch):
+    """正常回滚（目标没被改过）必须照旧：目标删掉、备份清掉、日志如实标 removed。
+
+    收紧判据不许把正常路径一起收掉——否则每次失败都留一份多余文件。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_journal = agent_write._write_journal
+
+    def journal_then_touch_source(root, entry):
+        path = real_journal(root, entry)
+        info = source.stat()
+        os.utime(str(source), ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+        return path
+
+    monkeypatch.setattr(agent_write, "_write_journal", journal_then_touch_source)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_source_changed", outcome.text
+    assert "已撤销新文件" in outcome.text, f"正常回滚也没敢删目标：{outcome.text}"
+    assert not target.exists(), "目标没被改过就该被撤掉"
+    assert not _backup_files(workspace), "目标真删掉了，这次移动的备份也要清掉"
+    record = _move_journal_record(workspace)
+    assert record["target_removed"] is True, record
+    assert record["target_leftover"] is False, record
+
+
+def test_fs_undo_does_not_delete_a_target_rewritten_in_place_during_the_restore(
+        tmp_path, monkeypatch):
+    """撤销侧走同一个判据：恢复源之后发现目标被原地改写，不删、把刚恢复的源撤回。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(ORIGINAL_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    real_stage = agent_write._stage_copy
+
+    def stage_then_rewrite_in_place(*args, **kwargs):
+        staged = real_stage(*args, **kwargs)
+        _rewrite_in_place(target, EDITED_TEXT)
+        return staged
+
+    monkeypatch.setattr(agent_write, "_stage_copy", stage_then_rewrite_in_place)
+
+    outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_target_changed", outcome.text
+    assert target.read_bytes() == EDITED_TEXT, "撤销删掉了别人对目标的原地改写"
+    assert not source.exists(), "撤销没有执行完，刚恢复的源要撤回"

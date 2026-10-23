@@ -840,3 +840,149 @@ def test_error_detail_helper_scrubs_credentials_and_keeps_the_reason():
     # 非 JSON 正文同样过闸
     plain = providers._safe_error_detail(f'upstream said: {secret}')
     assert secret not in plain and plain, plain
+
+
+# ---------------------------------------------------------------- 9. 边界分支（第四轮复审）
+
+def test_the_classic_chat_window_hands_both_guards_to_the_provider(tmp_path, monkeypatch):
+    """装配点：**经典窗口**同样把人物卡交严格档、场景卡留在宽松档。
+
+    经典窗口走的是另一份 widget（`pet/chat/legacy_widgets.py`，入口
+    `pet/app.open_legacy_chat`）。上一轮只给现代窗接了线，经典窗的 `_begin_generation`
+    既没传 `status_guard` 也没设 `agent_status_guard_strict` —— 于是经典窗启用工具后，
+    播报复述人物姓名一路放行（默认空 guard）。这条用例跑的是**真 `LegacyChatWindow`**
+    的发送路径，看 provider 拿到的两个参数。
+    """
+    from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    config.data["roleplay_enabled"] = True
+    config.data["roleplay_scene"] = "海底咖啡馆，窗边有红桌子"
+    config.data["roleplay_cast"] = "李明，王芳"
+    window = LegacyChatWindow(config, "shenshen")
+    captured: list = []
+    monkeypatch.setattr(window.service, "send",
+                        lambda messages, cfg, request_id=None: captured.append(cfg))
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert captured, "发送路径没有被走到"
+        sent_config = captured[0]
+        assert sent_config.agent is not None
+        assert sent_config.agent.status_guard == ("海底咖啡馆，窗边有红桌子", "李明，王芳"), (
+            "场景卡与人物卡都要进宽松档（与现代窗同口径）")
+        assert sent_config.agent_status_guard_strict == ("李明，王芳",), (
+            "人物卡必须以严格档传给 provider，否则姓名一路放行")
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_a_later_tool_round_failure_is_reported_not_swallowed(workspace):
+    """第二轮的 planner 失败必须留一条可见事实，不许静默改用已有资料。
+
+    旧实现只对**首轮**失败播报，`round_no > 0` 的 `ProviderError` 直接 `break`——
+    用户看到的是"第一轮工具成功后一切正常"，实际第二轮根本没跑成。
+    """
+    secret = 'sk-proj-' + 'M4n5B6v7C8x9Z0l1K2j3H4g5F6d7S8a9P0o1I2u3'
+    with _FakeEndpoint([
+        _tool_round('', _tool_call('c1', 'fs_list', {'path': str(workspace)})),
+        ('http', 500, f'Incorrect API key provided: {secret}.'),
+        _answer('好的，我按已有资料回答'),
+    ]) as ep:
+        out = _run(_agent_config(ep.url, workspace))
+    lines = _statuses(out)
+    joined = '\n'.join(lines)
+    assert any('第 2 轮' in line and '失败' in line for line in lines), (
+        f'第二轮失败必须有一条看得见的行：{lines}')
+    assert '已有资料' in joined, f'要写清「改用已有资料回答」：{lines}'
+    # 服务端正文同样过凭据闸（这一行会随回答落盘）
+    assert secret not in joined and 'sk-proj' not in joined and 'M4n5B6v7' not in joined, joined
+    # 回答照常产出（降级成功）
+    assert ''.join(item for item in out if isinstance(item, str)) == '好的，我按已有资料回答'
+
+
+def test_the_chat_registry_refuses_a_null_write_content(workspace, tmp_path):
+    """聊天注册表这条路也要挡住 `content: null`（它不经过调度器的 runner）。
+
+    真实触发：已启用写工具，模型返回 `fs_write` 且 `content` 为 `null`。旧行为是
+    「备份旧文件 → 覆写为空 → 报成功」。显式空串 ``""`` 是合法写空文件。
+    """
+    write_root = workspace.parent / 'workspace'
+    write_root.mkdir(exist_ok=True)
+    note = write_root / 'notes.txt'
+    note.write_text('重要内容', encoding='utf-8')
+
+    def _write_config(url):
+        config = ProviderConfig('t', base_url=url, model='m')
+        config.web_search = WebSearchSettings(enabled=False)
+        config.agent = at.AgentRuntime(fs_roots=(workspace,), write_root=write_root,
+                                       progress=ap.ProgressNarrator())
+        config.agent_status_guard_strict = ()
+        return config
+
+    with _FakeEndpoint([
+        _tool_round('', _tool_call('c1', 'fs_write', {'path': 'notes.txt', 'content': None})),
+        _no_tools(),
+        _answer('好的'),
+    ]) as ep:
+        out = _run(_write_config(ep.url))
+    lines = _statuses(out)
+    assert any('参数' in line for line in lines), lines
+    assert note.read_text(encoding='utf-8') == '重要内容', '被拒的写调用不许动文件'
+
+    with _FakeEndpoint([
+        _tool_round('', _tool_call('c2', 'fs_write', {'path': 'notes.txt', 'content': ''})),
+        _no_tools(),
+        _answer('好的'),
+    ]) as ep:
+        _run(_write_config(ep.url))
+    assert note.read_text(encoding='utf-8') == '', '显式空串照旧写空文件'
+
+
+def test_web_fetch_target_only_ever_shows_a_validated_http_host():
+    """播报只许出现**验证过的 HTTP(S) 主机名**；验证不了就留空。
+
+    `_host_only` 原来只解析不验证：`urlsplit` 不把反斜杠当路径分隔符，于是
+    `https://example.com\\private-note` 的 hostname 里带着 `\\private-note` 被播报出去
+    （start 事件在**执行前**发出，且这行会随回答落盘）。非 http(s) scheme 也没有统一
+    拒绝。判据：不认识就退化成空串——宁可少显示一句。
+    """
+    cases = (
+        # (url, 期望播报, 说明)
+        ('https://example.com\\private-note', '', '反斜杠把路径塞进 hostname'),
+        ('example.com\\private-note', '', '无反斜杠 scheme 的同一形态'),
+        ('javascript:alert(document.cookie)', '', 'javascript: 伪协议'),
+        ('javascript://example.com/%0aalert(1)', '', '伪协议带 //'),
+        ('file:///etc/passwd', '', 'file:// 本地文件'),
+        ('file://example.com/etc/passwd', '', 'file:// 带主机名'),
+        ('ftp://example.com/pub/file', '', 'ftp:// 非 HTTP(S)'),
+        ('data:text/html,<b>x</b>', '', 'data: 伪协议'),
+        ('https://exa mple.com/page', '', '主机名里有空格'),
+        ('https://exa%6dple.com/page', '', '主机名里有百分号编码'),
+        ('https://user:pw@example.com/', '', '含 userinfo（旧口径保持整段留空）'),
+        ('https://[2001:db8::1]:8443/page', '2001:db8::1', 'IPv6 字面量带端口'),
+        ('http://93.184.216.34/x', '93.184.216.34', 'IPv4 字面量'),
+        ('https://example.com/a/b?q=1#f', 'example.com', '路径/查询串/片段都丢掉'),
+        ('HTTPS://Example.COM/Path', 'example.com', 'scheme 大小写无关、主机名归一化'),
+        ('example.com:8443/page', 'example.com', '缺 scheme 的 host:port'),
+        ('localhost:8000/health', 'localhost', '单标签主机名'),
+        ('https://example.com', 'example.com', '只有主机名'),
+        ('', '', '空参数'),
+        ('/home/user/notes.txt', '', '纯路径没有主机'),
+        ('C:\\Users\\me\\notes.txt', '', 'Windows 绝对路径'),
+    )
+    for url, expected, why in cases:
+        got = ap.target_of('web_fetch', {'url': url})
+        assert got == expected, (why, url, got, expected)
+
+    # 走完整播报：所有畸形形态都不许出现在任何一行里
+    narrator = ap.ProgressNarrator()
+    for url, _expected, why in cases:
+        lines = narrator.narrate(ap.start_progress('web_fetch', {'url': url}))
+        lines += narrator.narrate(ap.result_progress('web_fetch', {'url': url}, ok=True))
+        for line in lines:
+            for leaked in ('private-note', 'passwd', 'alert(', 'text/html', '@', '\\'):
+                assert leaked not in line, (why, url, line)

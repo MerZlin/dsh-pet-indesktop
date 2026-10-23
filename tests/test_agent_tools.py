@@ -767,3 +767,107 @@ def test_build_agent_runtime_passes_turn_and_session(tmp_path):
     line = json.loads((Path(cfg.dir) / "chat-agent-audit.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert line["turn"] == "turn-1"
     assert line["session"] == "session-1"
+
+
+# ---------------------------------------------------------------- 入参类型契约
+
+def test_write_tools_reject_null_content_at_the_registry_entry(tmp_path):
+    """`content: null` 是**类型错误**，必须在注册表（两条执行路径的共同入口）就被拒。
+
+    缺陷形态：模型/旧任务给 ``fs_write`` 传 ``{"content": null}``，``_text_arg`` 把
+    ``None`` 折成空串，于是「备份旧文件 → 覆写为空 → 报成功」。上一轮只在调度器的
+    ``make_tool_runner`` 里做了执行前契约，聊天路径（``providers`` 直接调
+    ``registry.run_stream``）没经过它，照样清空文件。所以校验落到 ``ToolRegistry``
+    ——聊天与调度器都从这里过（``runtime.make_tool_runner`` 调 ``registry.run``）。
+
+    显式 ``content: ""`` 是**合法**的写空文件意图，不许一起拒掉。
+    """
+    from pet.chat.agent_write import write_tools
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    target = workspace / 'notes.txt'
+    target.write_text('重要内容', encoding='utf-8')
+    registry = at.ToolRegistry(write_tools(workspace))
+
+    outcome = registry.run('fs_write', {'path': 'notes.txt', 'content': None})
+    assert outcome.ok is False
+    assert outcome.code == 'tool_args_type', outcome.code
+    assert target.read_text(encoding='utf-8') == '重要内容', '被拒的调用一个字都不许动文件'
+
+    # 显式空串：用户确认过的意图，照旧写空文件
+    written = registry.run('fs_write', {'path': 'notes.txt', 'content': ''})
+    assert written.ok is True, written.text
+    assert target.read_text(encoding='utf-8') == ''
+
+
+def test_a_missing_required_argument_is_rejected_by_the_chat_registry(tmp_path):
+    """缺 `required` 键同样是数据丢失路径：旧参数名（`text`）会让 `content` 缺省成空串。
+
+    `{"path": ..., "text": "新内容"}` 每个键看起来都"在"，但工具读的是 `content`，
+    缺键即按空串执行 → 清空文件并报成功。这个键集合的判定是**聊天侧派发装配点**
+    （`build_registry` 打开的 `require_args_keys`）的行为：调度器那边由它自己的执行前
+    契约负责；通用的 `agent_registry` 与直接 `ToolRegistry(...)`（既有用例与其它调用方）
+    维持旧语义，免得把工具自己更具体的原因码（`fs_no_path` 等）换成泛化契约码。
+    """
+    from types import SimpleNamespace
+
+    from pet.chat.agent_write import write_tools
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    target = workspace / 'notes.txt'
+    target.write_text('重要内容', encoding='utf-8')
+    config = SimpleNamespace(web_search=None, agent=at.AgentRuntime(write_root=workspace))
+    registry = at.build_registry(config)
+    assert registry is not None
+
+    outcome = registry.run('fs_write', {'path': 'notes.txt', 'text': '新内容'})
+    assert outcome.ok is False
+    assert outcome.code == 'tool_args_mismatch', outcome.code
+    assert target.read_text(encoding='utf-8') == '重要内容'
+
+    # 反证：直接装配的注册表（未打开键集判定）仍把具体原因交给工具自己报
+    direct = at.ToolRegistry(write_tools(workspace))
+    assert direct.run('fs_write', {'path': 'notes.txt'}).ok is True
+
+
+def test_argument_types_are_checked_against_each_tools_own_schema(tmp_path):
+    """校验必须读**工具自己**的 schema，而不是一张写死的表：没有声明的键不猜、不拦。
+
+    这条也是反证：`echo` 的 `say` 是字符串，塞 `None` 要拒；但没在 schema 里声明的
+    键（这里用可选参数 `opt`）不属于类型契约，不该被顺手拦掉。
+    """
+
+    def echo(args):
+        return at.ToolOutcome('回显')
+
+    registry = at.ToolRegistry([at.ToolSpec(
+        'echo', '回显', {'type': 'object',
+                         'properties': {'say': {'type': 'string'},
+                                        'opt': {'type': ['string', 'null']}},
+                         'required': ['say']}, echo)])
+    assert registry.run('echo', {'say': 'hi'}).ok is True
+    assert registry.run('echo', {'say': None}).code == 'tool_args_type'
+    # schema 声明了联合类型 `["string", "null"]`：null 是合法值
+    assert registry.run('echo', {'say': 'hi', 'opt': None}).ok is True
+    # 未声明的键不在类型契约范围里（键集合的守卫在调度器的创建期/执行期，不在这里）
+    assert registry.run('echo', {'say': 'hi', 'extra': 1}).ok is True
+
+
+def test_the_contract_check_runs_before_the_start_broadcast(tmp_path):
+    """被拒的调用不许先播一句「正在写」：文件一个字节都没动，那句话是假的。"""
+    from pet.chat.agent_write import write_tools
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    (workspace / 'notes.txt').write_text('重要内容', encoding='utf-8')
+    registry = at.ToolRegistry(write_tools(workspace))
+
+    items = list(registry.run_stream('fs_write', {'path': 'notes.txt', 'content': None}))
+    from pet.chat import agent_progress as ap
+
+    phases = [item.phase for item in items if isinstance(item, at.ToolProgress)]
+    assert ap.PHASE_START not in phases, phases
+    assert phases == [ap.PHASE_FAIL], phases
+    assert isinstance(items[-1], at.ToolOutcome) and items[-1].ok is False

@@ -468,3 +468,179 @@ git diff --check
 python scripts/agent_acceptance.py --layer offline
 python .scratch/verify-round4.py     # 真机跑一遍五条场景（工作脚本，gitignore 内）
 ```
+
+## 九、补记：第五轮复审——「删目标」的判据收敛成一个函数（2026-10-24，基线 `712a8ef1`）
+
+第四轮把**成功路径**上的身份比对从两项扩成四项（`fs_move_target_modified`），但
+**失败回滚**分支调用的删除函数仍然只比 `(dev, ino)`。这不是竞态窗口，是代码里根本
+没有的检查：发布目标、记下 `(dev, ino, size, mtime_ns)` 之后，外部写者**原地改写**
+目标（同 inode，`open(w)` 不走 `os.replace`），随后任一步失败走回滚，回滚就把别人刚
+改进去的内容删掉——而那份内容不在任何备份里（备份记的是事务开始时的那份源）。
+
+本轮只改两个文件，不动 `pet/chat/legacy_widgets.py`、`pet/chat/providers.py`、
+`pet/chat/agent_tools.py`、`pet/scheduler/`（另一路在改）。
+
+### 9.1 缺陷路径（旧行号）
+
+| 入口 | 旧行为 |
+|---|---|
+| `agent_write.py:1234`/`:1235`（源复核 TOCTOU 失败 → `source_changed`） | 先 `_rollback_move(..., target_token=target_token)`（`:868`）→ `_unlink_owned(target, token)`（`:442`）只比 `(dev, ino)` → 目标被删 |
+| `:1219`（备份失败 / 备份不一致 / journal 写不进去） | 同上 |
+| `:1229`（源消失）、`:1257`（删源失败） | 同上 |
+| `:1158`/`:1163`（复制字节数不符、读目标身份失败） | 同上 |
+| `:1182`/`:1248`（目标已被原地改写 / 删源前复核不符） | 这两条**当时是好的**：靠传 `target_token=None` 让 `_unlink_owned` 拒删——但「传不传凭据」成了调用点各自的约定，正是失败分支漏检的来源 |
+
+### 9.2 收敛后的唯一判据与全部调用点
+
+新增 `_drop_published_target(target, token) -> (removed, verdict)`：**归属 `(dev, ino)`
+且内容 `(size, mtime_ns)` 双确认**才删，任一不符一个字都不碰；`verdict` 是
+`removed` / `absent` / `no_token` / `foreign` / `modified` / `unlink_failed` 之一，
+journal 标记（`target_removed` / `target_leftover` / 新增 `rollback_target_verdict`）
+与用户文案都按它分支，调用点不再自己判一部分字段。`_unlink_owned` 降级为**只比归属**
+的原语，只剩 `_write_new_file_exclusive` 的占位清理一个使用者（那一步手里只有
+`O_EXCL` 占位时的 `(dev, ino)`，没有内容凭据；占位文件从未发布、也没有备份）。
+
+| 删目标的调用点 | 旧做法 | 现在 |
+|---|---|---|
+| `_rollback_move` → 成功路径上的回滚（`:1158` `:1163` `:1171` `:1182`） | `_unlink_owned` 只比 inode（`:1182` 靠传 `None` 兜住） | `_drop_published_target`，一律传发布凭据 |
+| `_rollback_move` → 准备阶段失败回滚（`:1219`） | 只比 inode（**删别人的改动**） | 同上 |
+| `_rollback_move` → 源复核失败回滚（`:1229` `:1235` `:1257`） | 只比 inode（**删别人的改动**） | 同上 |
+| `_undo_move` 的删目标 | `_check_target_unchanged` + 裸 `os.unlink`（只复核过一次，且删的时候不再确认归属） | `_drop_published_target(target, _recorded_target_identity(entry))` |
+| `_undo_move` 里撤回刚恢复的源（两处） | `_unlink_owned(source, source_token)` | `_drop_published_target(source, source_token)`——同一个判据，刚发布的文件也不许误删别人的改写 |
+| `_check_target_unchanged`（撤销前置检查） | 日志没记目标身份时**放行** | 没记身份就如实取消（`fs_move_target_changed`）：没有凭据就没有资格判断路径上那份是不是自己的 |
+
+`_rollback_move` 的返回值从 `bool` 变成 `(freed, verdict)`，`_move_failure` 多收一个
+`verdict`：路径上那份**不是本事务发布的**时说「{target} 留了一份我们不认识的内容
+（已被别的写入换掉或原地改过，不是本事务发布的那一份），没有删除」，只有真的是自己的、
+只是删不掉（占用/权限）才说「多余的文件，请确认后删除」。目标没删掉时备份照样保留
+（`if still_there: return` 在删备份之前）。
+
+### 9.3 改前红 / 改后绿
+
+改前（新用例跑在旧实现上，`--tb=short` 摘录；三条都是**目标文件已经不存在**，
+即回滚把别人的改写删掉了）：
+
+```
+test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_source_changed
+  >  assert target.read_bytes() == OTHER_TEXT, "回滚删掉了别人对目标的原地改写"
+  E  FileNotFoundError: [Errno 2] No such file or directory:
+     '...\workspace\归档\a.txt'
+test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_backup_dir_is_blocked
+  E  FileNotFoundError: ... '...\workspace\归档\a.txt'
+test_fs_move_rollback_keeps_an_in_place_rewrite_when_the_journal_write_fails
+  E  FileNotFoundError: ... '...\workspace\归档\a.txt'
+→ 3 failed, 2 passed, 90 deselected
+```
+
+改后：新增 5 条全绿（3 条缺陷面 + 2 条「别把正常路径弄坏」的护栏），既有 90 条无回归。
+
+### 9.4 既有 6 条 `Barrier`/`Event` 并发用例：锁范围没动，逐条核对
+
+本轮**没有改任何锁的范围**：`fs_move` 仍持 源 + 目标、`fs_undo` 仍按日志重取集合、
+`_rollback_move` 仍在 `_write_lock_for(target)` 里、`_drop_published_target` 自己不取锁
+（沿用调用方已持的锁），所以不存在新的「互相等锁」结构：新增的两个调用点
+（`_undo_move` 的删目标、撤回源）都在 `fs_undo` 已持锁的区间内，锁序与轮次都没变。
+
+| 用例 | 对齐点 | 为什么仍成立 |
+|---|---|---|
+| `test_fs_move_concurrent_same_target_only_one_wins` | `Barrier(2)` 在 `_ensure_parent` | 提交仍是「不存在才创建」（`_commit_new_file` 未动），输的一方在拿到凭据之前就 `fs_target_exists`，根本走不到判据函数 |
+| `test_fs_move_fails_when_the_target_is_replaced_right_after_publish` | `Barrier(2)` 在 `_commit_new_file` | 另一线程裸 `os.replace` 换掉目标 → `_token_matches` 不符 → 回滚传凭据给判据函数 → `foreign` → 一个字都不删；断言「目标仍是别人的内容」与「没有 journal/备份」都不变 |
+| `test_fs_write_cannot_replace_the_target_inside_a_move_window` | `Event` 在 `_write_journal` 内 | 窗口仍由目标的路径锁把 `fs_write` 挡在外面；本轮只把窗口里的删除换成判据函数，锁仍由 `_rollback_move` 重入持有 |
+| `test_fs_move_holds_the_source_lock_so_a_concurrent_write_is_not_deleted` | `Event` 在 `_write_journal` 内 | 源的锁集合未动；判据函数只碰目标，不碰源 |
+| `test_fs_undo_relocks_when_the_journal_appears_after_it_picked_its_locks` | `Event` 在 `_live_move_journal` 内；探针仍挂在 `_check_target_unchanged` | 撤销前置检查**仍是** `_check_target_unchanged`（删目标的复核被并进判据函数，前置检查保留），探针照样在持锁区间里被调用；重取轮次由 `fs_undo` 决定，未动 |
+| `test_fs_edit_holds_the_lock_from_read_to_write` | `Event` 在 `_read_text_file` 内 | `fs_edit` 一行未改 |
+
+补充：`test_fs_undo_gives_up_honestly_when_the_locked_paths_keep_changing`（上限用例）
+仍绿——重取逻辑没碰。并发子集连跑 3 遍全绿（每遍 7 条）。
+
+### 9.5 顺带核查
+
+1. **`_undo_move` 的删目标是否也走同一个函数**：旧实现走 `_check_target_unchanged` + 裸
+   `os.unlink`，**没有**「删的时候再确认归属」这一步（复核与删除之间靠持锁兜住，跨进程窗口
+   里照样能删到别人的文件）。本轮已改走 `_drop_published_target`，见 9.2。
+2. **`_restore_backup` 的 `os.replace` 有没有同类问题**：有覆盖能力，但语义不同，本轮
+   **有意不改**。理由：它属于「撤销一次写入/编辑」，走的是 `.bak` 备份链，恢复前先调
+   `_backup_existing(target, root)` 把**当前**内容另存一份 `.bak`（`_write_file` /
+   `fs_undo` 都走这条），所以别人的改动不会消失，只是被推进备份链（用户再撤销一次就能拿回）。
+   取舍：**宁可覆盖也不能「撤销失败」**——`fs_undo` 的语言是「回到上一版」，如果它在
+   「目标被改过」时拒绝执行，备份链就永远停在半路，用户反而失去恢复能力（第三轮报告
+   第 3 条反例：一条未撤销的 journal 永久遮蔽备份链）。反过来说，这条路径**没有**
+   「删掉一份不在任何备份里的内容」的风险，而 `fs_move` 回滚有——两者的判据因此不同，
+   不该强行统一。
+
+### 9.6 修改文件说明
+
+```
+pet/chat/agent_write.py   +163 / -63
+tests/test_agent_write.py +179 / -0
+```
+
+- `pet/chat/agent_write.py`：新增 `_drop_published_target` 与 6 个 verdict 常量；
+  `_rollback_move` 改用判据函数并把 journal 标记补齐（`rollback_target_verdict`），
+  返回值改为 `(freed, verdict)`；`_move_failure` 按 verdict 分两种「目标还在」的文案；
+  `fs_move` 的 8 个调用点不再自行决定传不传凭据；`_undo_move` 的删目标与撤回源改走
+  判据函数；`_check_target_unchanged` 在没有目标身份时改为如实取消；`_unlink_owned`
+  降级为只比归属的原语并写明唯一使用者；模块 docstring 增第 9 条。
+- `tests/test_agent_write.py`：新增 5 条（源也变 / 备份目录失败 / journal 失败 三条
+  缺陷面 + 正常回滚不许被收紧 + 撤销侧原地改写不许被删），全部走真文件、真 NTFS。
+
+### 9.7 性能分析（本机实测，`python $TEMP/probe5.py`，Windows 11 NTFS）
+
+| 项 | 数字（n） |
+|---|---|
+| 一次 `os.lstat`（判据的固定成本） | median 39.4 µs / p95 48.0 µs（n=2000） |
+| 旧判据 `_unlink_owned`（lstat + unlink） | median 358.4 µs / p95 482.5 µs（n=400） |
+| 新判据 `_drop_published_target`（lstat + 4 项比较 + unlink） | median 361.9 µs / p95 502.7 µs（n=400） |
+| 一次成功 `fs_move`（1 KB，含建源文件） | median 21.5 ms / p95 23.8 ms（n=100） |
+
+结论：**新增开销 = 两次整数比较，median +3.5 µs（+1.0%）**，落在 `unlink` 的抖动里；
+没有新增系统调用（判据仍然是**一次** `lstat` + 一次 `unlink`，与旧判据同量）、没有新增
+网络/线程/磁盘写，稳态零开销（没有移动就没有判据）；`fs_undo` 的删目标反而**少**一次
+`lstat`（旧的「复核一次 + 裸删」改为「判据内一次复核 + 删」）。事务峰值磁盘占用不变
+（目标没删掉时备份保留，这是**有意**多留一份，见 9.2）。
+
+### 9.8 实机运行记录 / 门禁数字（本工作树，`712a8ef1` + 本轮）
+
+```
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider \
+  tests/test_agent_write.py tests/test_agent_tools.py tests/test_agent_tools_loop.py \
+  tests/test_architecture.py tests/test_memory_v2c_semantic.py
+→ 203 passed, 1 skipped（skip = tests/test_agent_tools.py:267「本机不允许创建符号链接」，既有环境限制）
+
+tests/test_agent_write.py 单文件           → 95 passed（90 既有 + 5 新增）
+并发子集（7 条）连跑 3 遍                  → 每遍全绿
+ruff check pet/ tests/                     → All checks passed!
+git diff --check                           → 干净
+python scripts/agent_acceptance.py --layer offline
+→ 门禁 warn（唯一未跑项 = 默认不跑的慢场景 A-EXEC-03），15 pass / 0 fail / 0 unsupported，
+  完成率 100%，错误成功 0，A-EDIT-02「把下载里的 txt 归档」= pass
+python scripts/agent_acceptance.py --layer offline --slow
+→ 门禁 pass，16/16，完成率 100%（11/11），安全集 5/5，错误成功 0，A-EDIT-02 = pass
+```
+
+### 9.9 未验 / 已知局限（本轮）
+
+1. **跨进程窗口仍在**：判据的「`lstat` → 复核 → `unlink`」三步不原子，别的进程能在中间
+   把文件换掉；本轮的语义是「最坏也只是少删一个文件」，不是「关掉了那个窗口」。
+2. **目标没删掉时 journal 仍被标成已回滚**：`.bak` 会留着当线索，但 `fs_undo` 不会再
+   捡起这条已经 `rolled_back` 的日志（用户拿到的是「留了一份我们不认识的内容」这句
+   话 + 备份文件）。要「一条日志能重试回滚」需要另一轮设计。
+3. **没有目标身份的旧 journal**（手改过）从此撤销不了：宁可如实取消，也不赌。
+4. 跨卷、网络盘、FAT/exFAT、真 symlink、macOS/Linux 分支：本轮未验（与本机一致，
+   均为 NTFS）。
+5. **未跑全量 pytest**（主树统一跑），只跑门禁列出的 5 个聚焦文件 + 验收脚本。
+6. **未 push / 未开 PR / 未打 tag。**
+
+### 9.10 复跑命令（本工作树）
+
+```bash
+cd /d/dsh-pet-wt-fix4-write
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_agent_write.py
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider \
+  tests/test_agent_write.py tests/test_agent_tools.py tests/test_agent_tools_loop.py \
+  tests/test_architecture.py tests/test_memory_v2c_semantic.py
+ruff check pet/ tests/
+git diff --check
+python scripts/agent_acceptance.py --layer offline
+python scripts/agent_acceptance.py --layer offline --slow
+```
