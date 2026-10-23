@@ -133,6 +133,8 @@ class PromptBuilder:
             user_text,
             now=now,
             note_hits=memory_payload.note_hits if memory_payload is not None else None,
+            dismissed=memory_payload.dismissed if memory_payload is not None
+            else frozenset(),
         )
         if recall_text: system=(system+'\n\n'+recall_text).strip()
         trimmed=self.trim_history(history,settings.history_message_limit,settings.history_char_limit)

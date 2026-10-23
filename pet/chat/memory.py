@@ -330,10 +330,12 @@ def injection_text(
         return ""
     memory = ChatMemory(memory_path(config_dir, instance_id, character_id))
     entries = memory.load()
-    user_section = render_user_snapshot(entries, now=now)
+    dismissed = memory.load_decisions().dismissed
+    user_section = render_user_snapshot(entries, now=now, dismissed=dismissed)
     if user_text is None:
         return user_section
-    result = recall(entries, str(user_text), seen=seen, now=now, turn_index=turn_index)
+    result = recall(entries, str(user_text), seen=seen, now=now, turn_index=turn_index,
+                    dismissed=dismissed)
     return "\n\n".join(part for part in (user_section, result.text) if part)
 
 
@@ -344,12 +346,17 @@ class MemoryPayload:
     ``text`` 是 system 末尾的 user 层快照；``entries`` 是全量条目（按需命中用）；
     ``session_key`` 是 ``_SEEN`` 的命名空间（记忆文件路径）；``note_hits`` 是
     命中回写回调（通常是 ``ChatMemory.note_recalled``）。
+
+    ``dismissed`` 是「都留着」的裁决集合（``conflict_key`` 集合）：它在
+    ``memory_payload()`` 里**读一次**，一路传到 ``recall`` 的命中段渲染
+    （user 段的提示在 ``memory_payload()`` 内渲染 ``text`` 时就已用同一份）。
     """
 
     text: str = ""
     entries: list[dict[str, Any]] = field(default_factory=list)
     session_key: str = ""
     note_hits: Callable[[list[str]], Any] | None = None
+    dismissed: frozenset[str] = frozenset()
 
 
 def memory_payload(
@@ -360,19 +367,25 @@ def memory_payload(
 ) -> MemoryPayload:
     """纯读地生成一轮注入快照：不暂存、不写盘。
 
-    ``enabled=False`` 或没有条目时返回空 payload；命中回写回调只在本进程的
-    内存里记录（真正的落盘由 ``note_recalled`` 的 daemon 线程去做）。
+    Q4 的**唯一**读盘点（§7.5.4，P1-a ①）：先 ``load_decisions()`` 读一次，再把
+    同一份 ``dismissed`` 分发给两条路——
+    （a）``render_user_snapshot(..., dismissed=)`` 生成 ``payload.text``；
+    （b）``MemoryPayload.dismissed`` → ``build_messages → augment_for_turn →
+    recall``（命中段）。**只给 recall 传、不传 user 段**会让用户的「都留着」在
+    恒定注入段永远不生效，而且不报错。
     """
     if not enabled:
         return MemoryPayload()
     entries = memory.load()
     if not entries:
         return MemoryPayload(session_key=str(memory.path))
+    dismissed = memory.load_decisions().dismissed
     return MemoryPayload(
-        text=render_user_snapshot(entries, char_limit=char_limit),
+        text=render_user_snapshot(entries, char_limit=char_limit, dismissed=dismissed),
         entries=entries,
         session_key=str(memory.path),
         note_hits=memory.note_recalled,
+        dismissed=dismissed,
     )
 
 

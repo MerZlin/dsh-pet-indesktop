@@ -30,6 +30,10 @@ from pathlib import Path
 
 from .models import ChatSession, utc_now
 
+#: dream 的旁路子目录名（SPEC-v2c-dream §5.1）。会话枚举必须显式跳过它：
+#: 同址的 json 会被当损坏会话改名（``.corrupt-<ts>``），撤销快照/裁决就没了。
+DREAM_DIRNAME = ".dream"
+
 log = logging.getLogger("dsh-pet-standalone")
 
 
@@ -558,11 +562,18 @@ class SessionStore:
         result = {}
         if folder.is_dir():
             for path in folder.glob('*.json'):
+                if path.parent.name == DREAM_DIRNAME:
+                    continue                      # 递归 glob 时旁路文件不是会话
                 if path.name == 'memory.json':
                     # 对话全局记忆（pet/chat/memory.py）与会话文件同目录但不是会话：
                     # 放进来会被 load() 当损坏会话改名（.corrupt-<ts>），记忆文件就没了。
                     continue
                 result[path.stem] = path
+            # 防御钉子（SPEC-v2c-dream §5.1/§12.1）：dream 的旁路目录是 `.dream/`，
+            # 当前非递归 glob 本来就命中不到它；这一行防的是将来有人把它改成
+            # 递归 glob——那时子目录里的 json 会被枚举成会话、解析失败再被改名，
+            # 撤销快照/审计/裁决就被吃掉了。
+            result.pop(DREAM_DIRNAME, None)
         for path, payload in pending.items():
             if payload is None:
                 result.pop(path.stem, None)  # 未落盘的删除：列表里直接移除
