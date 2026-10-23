@@ -2329,3 +2329,85 @@ def test_every_menu_action_is_owned_or_pinned_core():
     assert not stray, (
         f"菜单动作既不在 features 清单也不在核心白名单（会永不被门控）: {stray}；"
         "新功能请登记 features.py 的 menu_action_ids，核心能力才进 CORE_MENU_ACTION_IDS")
+
+
+# ---------------------------------------------------------------- quick_launch 回调闸
+#: 一条普通的快捷项（kind=app 走 os/QProcess 拉起，不走默认浏览器那条）。
+_QUICK_ITEM = {"name": "记事本", "path": "C:/Windows/system32/notepad.exe", "kind": "app"}
+
+
+def _record_launch_calls(monkeypatch):
+    """把「真的拉起外部程序」的两个出口换成记录器——测试不启动任何程序。
+
+    不能直接给 ``QProcess.startDetached`` 打补丁（PySide6 类型属性只读），
+    所以连 ``quick_launch`` 模块里的 ``QProcess`` 引用一起换掉；``os.startfile``
+    在非 Windows 上不存在，用 ``raising=False`` 造一个。
+    """
+    from pet.context_menus import quick_launch as ql
+
+    calls: list[tuple] = []
+
+    class _FakeQProcess:
+        @staticmethod
+        def startDetached(*args, **_kwargs):
+            calls.append(("startDetached", args))
+            return True
+
+    monkeypatch.setattr(ql, "QProcess", _FakeQProcess)
+    monkeypatch.setattr(
+        ql.os, "startfile", lambda path: calls.append(("startfile", path)), raising=False
+    )
+    return calls
+
+
+def test_quick_launch_callback_gated_when_inactive(monkeypatch):
+    """模块停用 → 建造器不建子菜单、直达启动被拦；激活后两层都正常。
+
+    菜单层（``available_ids`` 投影）已经把这条例行拦在外面，这里钉的是**回调闸**
+    ——旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用后还能建子菜单
+    或拉起外部程序。``quick_launch`` 的子菜单建造器就是注册表里的那个回调。
+    """
+    from PySide6.QtWidgets import QMenu
+
+    from pet.context_menus import quick_launch as ql
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    _qapp()
+    calls = _record_launch_calls(monkeypatch)
+    cfg = _cfg_obj(quick_launch_apps=[dict(_QUICK_ITEM)])
+    menu = QMenu()
+    pet = _MusicPet()  # 只作投影宿主：__getattr__ 兜出 on_* 回调
+
+    _freeze_all_but("quick_launch")
+    assert "quick_launch" not in MENU_ACTIONS.available_ids(pet)  # 菜单层
+    assert ql.add_quick_launch_menu(menu, cfg) is None  # 建造器 = 回调入口
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is False  # 直达启动
+    assert calls == []
+    menu.close()
+
+    fa.freeze_snapshot_for_tests(MIGRATION_BASELINE)  # 未冻结/全激活：行为与旧版一致
+    assert "quick_launch" in MENU_ACTIONS.available_ids(pet)
+    submenu = ql.add_quick_launch_menu(menu, cfg)
+    assert submenu is not None
+    assert [action.text() for action in submenu.actions()] == ["记事本"]
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is True
+    assert len(calls) == 1
+    menu.close()
+
+
+def test_quick_launch_gate_only_blocks_the_shortcut_module(monkeypatch):
+    """其它模块停用不影响快捷启动（闸不能写成「有任一模块关掉就全关」）。"""
+    from PySide6.QtWidgets import QMenu
+
+    from pet.context_menus import quick_launch as ql
+
+    _qapp()
+    calls = _record_launch_calls(monkeypatch)
+    cfg = _cfg_obj(quick_launch_apps=[dict(_QUICK_ITEM)])
+    menu = QMenu()
+    _freeze_all_but("music", "chat")  # quick_launch 仍在启用集里
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is True
+    assert len(calls) == 1
+    assert ql.add_quick_launch_menu(menu, cfg) is not None
+    menu.close()
+

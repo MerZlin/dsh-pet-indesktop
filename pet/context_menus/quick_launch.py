@@ -2,6 +2,7 @@
 """Configurable application shortcuts used only by the modern menu."""
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -12,6 +13,24 @@ from PySide6.QtWidgets import QFileIconProvider, QMenu
 from ..config import DEFAULT_QUICK_LAUNCH_APPS
 from .icons import vector_menu_icon
 from .shared import add_submenu, connect_action
+
+log = logging.getLogger(__name__)
+
+
+def _quick_launch_gated() -> bool:
+    """快捷启动模块未激活 → True（右键快捷启动动作的**回调**闸）。
+
+    菜单层已按激活快照投影（``registry.available_ids``，``quick_launch`` 在
+    ``features.quick_launch.menu_action_ids`` 里），这里兜底绕过菜单的直达回调：
+    旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用后还能建子菜单
+    或拉起外部程序。``is_active`` 在快照未冻结（测试/工具）时恒真，行为与旧版一致。
+    """
+    from .. import feature_activation
+
+    if feature_activation.is_active("quick_launch"):
+        return False
+    log.info("快捷启动模块未激活，忽略右键快捷启动动作")
+    return True
 
 
 def configured_quick_apps(config) -> list[dict]:
@@ -65,6 +84,8 @@ def fitted_application_icon(icon: QIcon, size: int, widget) -> QIcon:
 
 
 def launch_quick_app(item: dict) -> bool:
+    if _quick_launch_gated():
+        return False
     if item.get("kind") == "default_browser":
         return bool(QDesktopServices.openUrl(QUrl("https://www.google.com/")))
     path = os.path.abspath(os.path.expanduser(str(item.get("path") or "")))
@@ -83,7 +104,12 @@ def launch_quick_app(item: dict) -> bool:
     return bool(QProcess.startDetached(path, []))
 
 
-def add_quick_launch_menu(menu: QMenu, config) -> QMenu:
+def add_quick_launch_menu(menu: QMenu, config) -> QMenu | None:
+    if _quick_launch_gated():
+        # 模块未激活：连子菜单都不建（菜单层已投影过滤，这是绕过菜单直调
+        # 建造器的兜底）。返回 None 是菜单装配约定的「什么都没建」形态，
+        # 同 music 的建造器。
+        return None
     apps = configured_quick_apps(config)
     submenu = add_submenu(menu, "快捷启动", "application")
     if not apps:
