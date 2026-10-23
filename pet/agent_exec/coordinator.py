@@ -306,7 +306,10 @@ class RequestPort(Protocol):
       抛 :class:`pet.agent_exec.schema.RequestRejected`。
     - ``build(candidate, request_id)``：T2。建替身目录、构造真实环境映射与真实 cwd、算
       `content_digests` / `dir_identity` / `workspace_fingerprint` / `request_digest`，
-      返回深不可变的 :class:`ExecutionRequest`。
+      返回深不可变的 :class:`ExecutionRequest`。**它是有副作用的**（建替身）：在返回之前
+      任何一步失败都允许已经建出目录，拒绝时抛 :class:`pet.agent_exec.schema.RequestRejected`
+      即可——替身目录由协调器按 `request_id` 处置（`_dispose_sandbox_for`），不需要 port
+      自己清（也不许指望它清）。
     - ``verify(request)``：T9 与提交临界区 9b 的重算。一致返回 ``None``；否则返回
       §2.7.4 的码：`stale_at_commit` / `identity_changed` / `cwd_missing`（代次与回合由
       协调器自己判，不走这里）。
@@ -638,15 +641,29 @@ class ExecCoordinator:
         with self._lock:
             self._anomalies.append(label)
 
-    def _anomaly(self, label: str, live: _Live | None = None, *, digest: str | None = None) -> None:
-        """记一条 `exec_anomaly`（诊断事件；不改变状态、不计终态）。"""
+    def _anomaly(
+        self,
+        label: str,
+        live: _Live | None = None,
+        *,
+        digest: str | None = None,
+        request_id: str | None = None,
+    ) -> None:
+        """记一条 `exec_anomaly`（诊断事件；不改变状态、不计终态）。
+
+        `request_id` 只在没有 `_Live` 时用（例如 `build` 半途失败后的替身处置）：诊断
+        行仍要说清是哪个请求留下的垃圾。
+        """
         self._anomaly_sink(label)
+        envelope = _envelope_kwargs(live)
+        if live is None and request_id is not None:
+            envelope["request_id"] = request_id
         event = audit_module.build_event(
             "exec_anomaly",
             source="coordinator",
             code=label,
             request_digest=digest,
-            **_envelope_kwargs(live),
+            **envelope,
         )
         try:
             self.audit.append(event)
@@ -789,15 +806,17 @@ class ExecCoordinator:
             return self._dispatch_exception(context, exc)
 
     def _dispatch_exception(self, context: _Context, exc: BaseException) -> ExecResult:
-        """§2.3.7 的异常分派：未进原子段 → `denied/internal_error`；已进 → 收尾出终态。"""
-        submission = context.submission
+        """§2.3.7 的异常分派：未进原子段 → `denied/internal_error`；已进 → 收尾出终态。
+
+        **按 `attempt_id` 认自己的 live，不按 `turn_uid`**（T1 的所有权口径）：同一回合
+        里可以同时有别的在途请求。按回合找会找到别人的 `_Live`——例如 A 待确认时 B 被
+        `denied_busy` 拒掉、异常恰好发生在 B 的拒绝审计上，分派就会拿 A 的 live 替 A 写
+        终态、删 A 的 live、交还 A 的槽位，而 A 连批准都还没拿到。`attempt_id` 是这次
+        提交自己的身份（与 `_Reservation.attempt_id` 同一个值），只可能匹配到自己那条。
+        """
         with self._lock:
             live = next(
-                (
-                    item
-                    for item in self._live.values()
-                    if item.turn_uid == submission.turn_uid and not item.terminal
-                ),
+                (item for item in self._live.values() if item.attempt_id == context.attempt_id),
                 None,
             )
             state = None if live is None else live.state
@@ -846,12 +865,18 @@ class ExecCoordinator:
             )
 
         # ---- 闸门第 7 步：T2 构造请求 ---------------------------------
+        # `build` 的**事务契约**：它可能已经建出替身目录才失败（建目录 → 算身份 →
+        # 算 digest 的中间任何一步都可能拒绝）。协调器不指望 port 自己收拾——拒绝路径
+        # 一律按 `request_id` 处置替身（`_dispose_sandbox_for`），因为「拒绝 ≠ 可以留
+        # 垃圾」与 T2 之后的每一条拒绝路径同一口径（§2.3.7 ④）。
         request_id = uuid.uuid4().hex
         try:
             request = self.port.build(candidate, request_id)
         except RequestRejected as exc:
+            self._dispose_sandbox_for(request_id)
             return self._finish_denied(context, None, exc.code, detail=exc.detail)
         except Exception as exc:  # noqa: BLE001
+            self._dispose_sandbox_for(request_id)
             return self._finish_denied(context, None, "internal_error",
                                        detail=f"{type(exc).__name__}: {exc}")
 
@@ -1160,8 +1185,20 @@ class ExecCoordinator:
 
     def _atomic_and_settle(self, context: "_Context", live: _Live) -> ExecResult:
         request = live.request
-        # ---- T11a：原子段入口的前置检查（零执行、授权未消费） ----
+        # ---- 归属先于一切：二次进入不许碰第一次的终态、槽位与 exec_end ----
+        # `live.consumed` 必须在**前置拒绝之前**查。反过来的话（本实现上一版），一次
+        # 取消 / latch / 回合切换发生在第一次进入已消费授权之后，第二次进入会先看见
+        # 前置拒绝码，于是抢到终态认领、写出 `denied/cancelled_before_start`、提前交还
+        # 槽位；等第一次真的收尾时 `_claim_terminal` 已经认领过了——**`exec_end` 丢掉**，
+        # 而槽位在任务还在跑的时候就被放走（单槽互斥失效）。
+        # 授权已被消费 = 第一次进入正在或已经走完它的原子段，它拥有终态与收尾。
         with self._lock:
+            if live.consumed:
+                # T19：二次进入原子段。**不写任何终态**（第一次进入的那条路径负责写），
+                # 只记 `already_consumed` 并返回既有结果/占位结果。
+                self._anomaly("already_consumed", live)
+                return live.result or _in_progress_result(live)
+            # ---- T11a：原子段入口的前置检查（零执行、授权未消费） ----
             blocked = None
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
@@ -1172,11 +1209,6 @@ class ExecCoordinator:
                 blocked = "denied_exec_disabled"
             elif not self._turn_valid(live.turn_uid):
                 blocked = "turn_superseded"
-            elif live.consumed:
-                # T19：二次进入原子段。**不写任何终态**（第一次进入的那条路径负责写），
-                # 只记 `already_consumed` 并返回既有结果/占位结果。
-                self._anomaly("already_consumed", live)
-                return live.result or _in_progress_result(live)
         if blocked is not None:
             return self._finish_denied(context, live, blocked)
 
@@ -1198,6 +1230,11 @@ class ExecCoordinator:
         # 授权不退还（§2.3.3 第 4 步）与「零执行」两条同时成立时，账本与用户看到的
         # 结论就互相矛盾。这一段就是 T11a 与 T9b 之间的最后一道闸。
         with self._lock:
+            if live.consumed:
+                # 与入口同一口径：另一个进入已经把授权消费掉了（并发二次进入），本线程
+                # 只回占位结果，**不写终态、不释放槽位**——收尾归它。
+                self._anomaly("already_consumed", live)
+                return live.result or _in_progress_result(live)
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
                 blocked = self._cancel_denial_code(intent)
@@ -1205,9 +1242,6 @@ class ExecCoordinator:
                 blocked = "denied_exec_disabled"
             elif not self._turn_valid(live.turn_uid):
                 blocked = "turn_superseded"
-            elif live.consumed:
-                self._anomaly("already_consumed", live)
-                return live.result or _in_progress_result(live)
             else:
                 blocked = None
                 live.consumed = True
@@ -1810,12 +1844,20 @@ class ExecCoordinator:
         return True
 
     def _dispose_sandbox(self, live: _Live) -> None:
+        self._dispose_sandbox_for(live.request_id, live)
+
+    def _dispose_sandbox_for(self, request_id: str, live: _Live | None = None) -> None:
+        """按 `request_id` 处置替身目录（§2.3.7 ④）。
+
+        `request_id` 是唯一凭据，所以**没有 `_Live` 也要处置**：`build` 半途失败时请求
+        对象还不存在，但替身目录可能已经建好了（拒绝路径上的残留就是上一版漏掉的那一类）。
+        """
         try:
-            layout = env_module.sandbox_layout(self.config_dir, live.request_id)
+            layout = env_module.sandbox_layout(self.config_dir, request_id)
         except env_module.EnvContractError:
             return
         if not env_module.dispose_sandbox(layout):
-            self._anomaly("sandbox_cleanup_failed", live)
+            self._anomaly("sandbox_cleanup_failed", live, request_id=request_id)
 
     def _close_record(self, live: _Live, *, settled_cleanly: bool) -> None:
         """⑤ `phase=done` + ⑥ 删 in-flight 文件；不成立就停在 ④（§2.3.7）。"""
@@ -2176,7 +2218,13 @@ class ExecCoordinator:
         return updated
 
     def _recover_corrupt(self, request_id: str) -> str:
-        """损坏/未知 phase 的记录：追加 `result_unknown/phase_corrupt` 再移进 corrupt 目录。"""
+        """损坏/未知 phase 的记录：追加 `result_unknown/phase_corrupt` 再移进 corrupt 目录。
+
+        两步都是**必须成立**的：审计行写不出去已经在 `_append_recovery_event` 里 latch；
+        把记录移进 `exec-inflight-corrupt/` 失败同样是「这条记录没被处置」——它原地不动，
+        下次重启会再扫到。这一支上一版只把 `recovery_write_failed` 填进返回报告，`latch`
+        本身没置位（报告说禁用了、执行功能照旧），所以这里自己置。
+        """
         event = audit_module.build_event(
             "exec_end",
             source="recovery",
@@ -2199,7 +2247,10 @@ class ExecCoordinator:
         if not self._append_recovery_event(event):
             return "failed"
         target = self.phases.quarantine(request_id)
-        return "quarantined" if target is not None else "failed"
+        if target is None:
+            self.latch_up("recovery_write_failed", self.phases.corrupt_root)
+            return "failed"
+        return "quarantined"
 
     # ---- 恢复期的写 ------------------------------------------------------
 

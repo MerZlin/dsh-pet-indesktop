@@ -150,6 +150,21 @@ def test_audit_failure_never_breaks_the_tool_call(tmp_path):
     assert '回显：hi' in outcome.text
 
 
+def test_a_lone_surrogate_in_the_session_id_still_writes_a_readable_audit_line(tmp_path):
+    """编码面规范化：孤立代理只许被替换，不许让通用审计写入自己抛异常。
+
+    `json.dumps(ensure_ascii=False)` 原样保留 `"\\ud800"`，随后 `.encode('utf-8')`
+    抛的是 `UnicodeEncodeError`（不是 `OSError`），旧实现里它直接穿透 `record()`。
+    """
+    audit = at.AgentAuditLog(tmp_path / 'audit.jsonl', character='pet', session='s1\ud800')
+    registry = _echo_registry(audit=audit)
+    outcome = registry.run('echo', {'say': 'hi'})
+
+    assert outcome.ok is True
+    lines = _audit_lines(audit.path)  # 读不出来就是落盘面留下了非法 UTF-8
+    assert lines and lines[0]['session'] == 's1\ufffd'
+
+
 def test_audit_mode_none_closes_the_generic_bypass(tmp_path):
     """受控执行 v2 §2.5.1：`audit_mode="none"` 的工具在通用 JSONL 里**零新增行**。
 

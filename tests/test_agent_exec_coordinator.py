@@ -16,6 +16,7 @@ import contextlib
 import os
 import threading
 import time
+import uuid
 
 import pytest
 
@@ -1199,6 +1200,56 @@ def test_u12d_a_real_second_commit_writes_no_second_terminal(coord, broker, env_
     assert len(events_of(env_dirs[0], "exec_end")) == 1
 
 
+def _disturb(coord, request_id, kind):
+    """在「第一次进入已消费授权」之后、收尾之前制造一次状态翻转。"""
+    if kind == "cancel":
+        coord.request_cancel(request_id, "cancelled")
+    elif kind == "latch":
+        coord.latch_up("audit_blocked", "/nowhere/audit")
+    elif kind == "turn_switch":
+        coord.request_turn_supersede("t2")
+    else:  # pragma: no cover - 参数表有限
+        raise AssertionError(kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "first_status"),
+    [("cancel", "cancelled"), ("latch", "cancelled"), ("turn_switch", "completed")],
+)
+def test_a_repeated_atomic_entry_never_settles_the_first_entry(
+    coord, broker, env_dirs, hooks, kind, first_status
+):
+    """归属守卫必须先于前置拒绝：取消 / latch / 回合切换之后的二次进入不许抢终态。
+
+    旧版把「取消意图 → latch → 回合有效」三个前置拒绝放在 `live.consumed` 之前，于是
+    二次进入会认领终态、写一条 `denied/<码>`、提前交还槽位；等第一次真的收尾时出口已被
+    认领，**`exec_end` 就此丢失**，而任务还在跑时单槽已经被放走。
+    """
+    config_dir, _ = env_dirs
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    try:
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        request_id = _approve_when_asked(broker)
+        assert reached.wait(WAIT), "第一次进入没有停在收尾前"
+        live = _live_of(coord)
+        _disturb(coord, request_id, kind)
+        second_thread, second_box = _second_commit(coord, live)
+        second_thread.join(WAIT)
+        assert coord.is_busy(), "二次进入不许提前交还第一次的槽位"
+        release.set()
+        thread.join(WAIT)
+    finally:
+        unregister()
+
+    second = second_box["result"]
+    assert second.status == "result_unknown", f"二次进入只回占位结果：{second}"
+    assert "already_consumed" in coord.anomalies()
+    assert box["result"].status == first_status, box["result"]
+    assert len(terminal_rows_for(config_dir, request_id)) == 1, "同一 request_id 只许一条终态"
+    assert len(events_of(config_dir, "exec_end")) == 1, "二次进入不许吃掉第一次的 exec_end"
+    assert not coord.is_busy()
+
+
 # --------------------------------------------------------------------------
 # T9b 的两个窗口：构造期的新输入、重算之后消费授权之前的新输入
 # --------------------------------------------------------------------------
@@ -1458,3 +1509,101 @@ def test_audit_rows_never_carry_absolute_paths(env_dirs, broker):
     assert row["argv_display"][1] == "<workspace>/hello.py", row["argv_display"]
     assert row["cwd"].startswith(("<workspace>", "<config>", "<home>")), row["cwd"]
     assert not os.path.isabs(row["cwd"])
+
+
+# --------------------------------------------------------------------------
+# 异常分派的所有权（§2.3.7 + T1）：只许收自己的尾
+# --------------------------------------------------------------------------
+
+
+def test_an_exception_on_a_busy_second_request_never_settles_the_pending_first(coord, broker, env_dirs):
+    """A 待确认时 B 的异常分派必须按 `attempt_id` 认自己的 live，绝不碰 A。
+
+    旧版按 `turn_uid` 找 live：A 与 B 同回合，于是 B 的异常分派找到 A，替 A 写终态、
+    删 A 的 live、交还 A 的槽位——A 连批准都还没拿到就被判了刑。
+    """
+    config_dir, _ = env_dirs
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    first_id = broker.presentations()[-1].request_id
+    assert coord.state_of(first_id) == coordinator.PENDING_CONFIRM
+
+    stranger = coordinator._Context(
+        attempt_id=uuid.uuid4().hex,
+        submission=submission({"argv": (PYTHON, "-c", "print(2)")}),
+    )
+    result = coord._dispatch_exception(stranger, RuntimeError("B 的拒绝审计炸了"))
+
+    assert (result.status, result.code) == ("denied", "internal_error"), result
+    assert result.request_id is None, "B 没有请求可认领"
+    assert coord.state_of(first_id) == coordinator.PENDING_CONFIRM, "分派不许替 A 写终态"
+    assert coord.is_busy(), "单槽仍归 A"
+    assert terminal_rows_for(config_dir, first_id) == [], "A 一条终态都不该有"
+    denied = events_of(config_dir, "exec_denied")
+    assert len(denied) == 1 and denied[0]["attempt_id"] == stranger.attempt_id
+
+    assert broker.answer(first_id, "allow")
+    thread.join(WAIT)
+    assert box["result"].status == "completed", box["result"]
+    assert len(terminal_rows_for(config_dir, first_id)) == 1
+
+
+def test_a_session_id_with_a_lone_surrogate_still_writes_a_readable_audit_row(env_dirs, broker):
+    """孤立代理字符只许被规范化，不许让审计写入自己抛 `UnicodeEncodeError`。
+
+    `json.dumps(ensure_ascii=False)` 原样保留 `"\\ud800"`，随后的 `.encode("utf-8")`
+    抛的不是 `AuditWriteError`，于是 fail-closed 兜不住它：整条提交路径会异常穿透。
+    """
+    config_dir, workspace = env_dirs
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    coord.request_turn_supersede("t1")
+    polluted = coordinator.Submission(
+        turn_uid="t1",
+        session_id="s1\ud800",
+        character="pet",
+        payload={"argv": (PYTHON, "-c", QUICK)},
+    )
+
+    thread, box = run_in_thread(lambda: coord.submit(polluted))
+    _approve_when_asked(broker)
+    thread.join(WAIT)
+
+    assert box["result"].status == "completed", box["result"]
+    rows = read_events(config_dir)  # 读不出来就是落盘面留下了非法 UTF-8
+    assert rows
+    for row in rows:
+        assert row["session_id"] == "s1\ufffd", row["session_id"]
+    assert not audit.PhaseStore(config_dir).exists(box["result"].request_id), "记录已按规则删掉"
+
+
+# --------------------------------------------------------------------------
+# build 的事务契约：建完替身才失败，拒绝路径照样处置
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("rejection", "code"),
+    [("reject", "protected_path"), ("boom", "internal_error")],
+)
+def test_a_build_that_dies_half_way_still_disposes_the_sandbox(env_dirs, broker, rejection, code):
+    """`build` 建出替身目录之后才失败（拒绝或异常）→ 协调器按 `request_id` 清掉它。"""
+    config_dir, workspace = env_dirs
+
+    class HalfwayPort(FakePort):
+        def build(self, candidate, request_id):
+            super().build(candidate, request_id)  # 真实的副作用：替身目录已经建好
+            if rejection == "reject":
+                raise RequestRejected("protected_path", "算身份时发现目标落在保护根之下")
+            raise RuntimeError("digest 计算炸了")
+
+    port = HalfwayPort(config_dir=config_dir, workspace_root=workspace)
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+
+    result = coord.submit(submission({"argv": (PYTHON, "-c", QUICK)}))
+
+    assert (result.status, result.code) == ("denied", code), result
+    assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == [], "半途失败留下的替身必须清掉"
+    assert broker.ask_count == 0, "没有请求就不弹确认框"
+    assert not coord.is_busy()
+    assert events_of(config_dir, "exec_request") == [], "T2 的审计行不该出现"

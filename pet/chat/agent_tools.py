@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..agent_exec.audit import audit_file_lock as AUDIT_FILE_LOCK
+from ..agent_exec.audit import utf8_safe_value as _utf8_safe_value
 
 log = logging.getLogger(__name__)
 
@@ -264,7 +265,7 @@ class AgentAuditLog:
         self.session = str(session or '')
 
     def record(self, tool, args_summary, ok, result_chars, duration_ms, code='') -> None:
-        line = json.dumps({
+        line = json.dumps(_utf8_safe_value({
             'ts': datetime.now().astimezone().isoformat(timespec='seconds'),
             'character': self.character,
             'turn': self.turn,
@@ -275,7 +276,10 @@ class AgentAuditLog:
             'code': str(code or ''),
             'result_chars': int(result_chars),
             'duration_ms': round(float(duration_ms), 3),
-        }, ensure_ascii=False)
+        }), ensure_ascii=False)
+        # 编码面规范化（与执行事件同一口径）：同一份审计文件的两个写者里，任何一方把
+        # 孤立代理写进 json 行，`.encode('utf-8')` 抛的都不是 OSError——它会直接穿透
+        # `record()`，把「审计行写不出去」变成工具调用自己崩掉。
         payload = (line + '\n').encode('utf-8')
         try:
             # 与执行事件共用**同一把进程级锁**（§2.5.1）：两个写者各持一把锁时，

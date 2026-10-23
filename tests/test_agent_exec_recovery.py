@@ -184,6 +184,30 @@ def test_u10_6_corrupt_record_is_reported_and_quarantined(dirs):
     assert os.listdir(os.path.join(config_dir, "exec-inflight-corrupt"))
 
 
+def test_a_failed_quarantine_sets_the_latch_and_keeps_the_evidence(dirs):
+    """quarantine 失败 = 记录没被处置 → latch（`recovery_write_failed`），不是只填报告。
+
+    旧版这一支只把码填进 `RecoveryReport.latches`，`self._latch` 没置位：报告说「禁用
+    执行功能」，实际执行功能照旧可用，而下次重启会再扫到同一条记录。
+    """
+    config_dir, _ = dirs
+    store = audit.PhaseStore(config_dir)
+    os.makedirs(store.root, exist_ok=True)
+    with open(store.path_for("r7b"), "wb") as handle:
+        handle.write(b"{oops")
+    # 让 `quarantine` 必然失败：corrupt 目录的位置被一个普通文件占着（makedirs 抛 OSError）
+    with open(os.path.join(config_dir, audit.INFLIGHT_CORRUPT_DIRNAME), "wb") as handle:
+        handle.write(b"")
+
+    coord, report, _observer = _recover(dirs)
+
+    assert coord.latch is not None, "移不走证据也是「没处置」，必须真置 latch"
+    assert coord.latch.reason == "recovery_write_failed"
+    assert "recovery_write_failed" in report.latches
+    assert report.quarantined == 0
+    assert os.path.exists(store.path_for("r7b")), "移不走就原地留着（证据不许丢）"
+
+
 def test_u10_7_recovery_write_failure_keeps_the_record_and_latches(dirs):
     config_dir, _ = dirs
     make_phase_record(config_dir, request_id="r8", phase="approved")

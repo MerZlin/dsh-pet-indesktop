@@ -67,6 +67,8 @@ __all__ = [
     "redact_secret_like",
     "relativize_path",
     "terminal_reason",
+    "utf8_safe",
+    "utf8_safe_value",
 ]
 
 #: 与 ``AgentAuditLog`` 共用同一份文件与同一份单文件轮转口径（§2.5.1）。
@@ -661,6 +663,46 @@ def validate_event(payload: Mapping) -> dict:
 # --------------------------------------------------------------------------
 
 
+#: 孤立代理字符的替代字符（U+FFFD，Unicode 的「这块不可表示」标记）。
+REPLACEMENT_CHAR = "\ufffd"
+
+
+def _is_utf8(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def utf8_safe(text: str) -> str:
+    """把无法编码成 UTF-8 的字符（孤立代理，如 ``"\\ud800"``）换成 U+FFFD。
+
+    为什么必须在落盘前做：``json.dumps(..., ensure_ascii=False)`` 会**原样保留**孤立
+    代理，随后的 ``.encode("utf-8")`` 抛 ``UnicodeEncodeError``——那不是
+    :class:`AuditWriteError`（它不是 ``OSError``），所以协调器的 fail-closed 兜不住它：
+    异常会穿透 ``_append_denied`` / ``_append_end``，把「审计写不出去」变成「提交路径
+    自己炸了」。信封字段（``session_id`` / ``character`` / ``turn_uid``）来自上层标识，
+    其中一个字符不合 UTF-8 不能让整条执行路径失控，所以在**编码面**规范化一次。
+    """
+    if _is_utf8(text):
+        return text
+    return "".join(char if _is_utf8(char) else REPLACEMENT_CHAR for char in text)
+
+
+def utf8_safe_value(value):
+    """递归地对一条待落盘负载做 :func:`utf8_safe`（dict / list / tuple / str）。"""
+    if isinstance(value, str):
+        return utf8_safe(value)
+    if isinstance(value, Mapping):
+        return {key: utf8_safe_value(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return tuple(utf8_safe_value(item) for item in value)
+    if isinstance(value, list):
+        return [utf8_safe_value(item) for item in value]
+    return value
+
+
 class ExecutionAudit:
     """执行事件的唯一写入口（§2.5.1）：进程级一把锁，轮转与追加同一临界区。"""
 
@@ -679,7 +721,8 @@ class ExecutionAudit:
     def append(self, event: Mapping) -> None:
         """:raise AuditSchemaError: schema 不合。:raise AuditWriteError: 落盘失败（含轮转）。"""
         normalized = validate_event(event)
-        payload = (json.dumps(normalized, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
+        text = json.dumps(utf8_safe_value(normalized), ensure_ascii=False, sort_keys=False)
+        payload = (text + "\n").encode("utf-8")
         with audit_file_lock:
             try:
                 self._rotate_if_needed(len(payload))
@@ -947,7 +990,10 @@ class PhaseStore:
         """:raise PhaseRecordError: 任何一步失败（含 fsync）。"""
         target = self.path_for(record.request_id)
         temp = target + ".tmp"
-        payload = json.dumps(record.to_json(), ensure_ascii=False, sort_keys=False).encode("utf-8")
+        # 阶段记录与审计行同一编码面口径：孤立代理不能把写失败变成异常穿透
+        # （`PhaseRecordError` 只覆盖 OSError）。
+        text = json.dumps(utf8_safe_value(record.to_json()), ensure_ascii=False, sort_keys=False)
+        payload = text.encode("utf-8")
         try:
             os.makedirs(self.root, exist_ok=True)
             with open(temp, "wb") as handle:
