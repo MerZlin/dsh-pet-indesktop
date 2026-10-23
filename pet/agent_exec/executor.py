@@ -204,11 +204,23 @@ class LaunchHooks:
       fsync → d `resume()`** 的顺序做完；要求不 Resume 时抛 `LaunchAbort`。因为 `resume`
       是由接缝在锁内调用的，所以**写入既插不到最终检查之前、也插不到检查与 Resume
       之间**（U11d 的两个卡点各验一次）。
-    - `on_stopping(stop)`（第 ⑦ 步）：进入 `cleaning` 的时刻，把停止原因写进阶段记录。
-      **不得抛异常**（协调器自己兜；收尾链不允许被一个观测者打断）。
 
-    `hooks=None` 时 `start()` 的行为与阶段二**逐字节相同**（建 Job → 挂起创建 → 入组 →
-    Resume），所以阶段二的全部用例不受影响。
+      **交给接缝的 `resume` 是一次性代理，不是 `SuspendedProcess.resume` 本身**：
+      裸方法交出去，接缝可以在锁外调、可以调两次（第二次把挂起计数继续往下减，是内核
+      事实层面的误用，不是 Python 异常）。代理只有三种状态——`armed`（只在
+      `commit()` 回调执行期间）/ `used` / `closed`：`closed` 之后调用、或第二次调用
+      一律抛 `LaunchAbort("internal_error")`。回调返回后 `start()` 还要求
+      `process.resumed` 为真（没 Resume 就说明接缝违约）。
+    - `on_stopping(stop)`（第 ⑦ 步）：进入 `cleaning` 的时刻，把停止原因写进阶段记录
+      并追加 `exec_stop`（协调器做；`exited` 族的 `code` 要等退出码，故由协调器在收尾
+      路径补写）。**不得抛异常**（协调器自己兜；收尾链不允许被一个观测者打断）。
+
+    `hooks=None` 时的行为兼容声明（可验证，不是「逐字节相同」）：
+    **步骤序列完全相同**（建 Job → 挂起创建 → 入组 → Resume → 观测 → 收尾），
+    **异常面变宽了一档**——提交段现在兜 `BaseException` 而不是只兜 `JobError`，
+    因此「接缝/替身抛出的非 `JobError` 异常」也不再穿透，而是走 J4b 收尾；
+    另外 Resume 之后抛异常改为按运行期清理收（见 `start()`）。阶段二的执行器用例
+    全部不受影响（它们不传 hooks，也没有非 `JobError` 异常从提交段穿出）。
     """
 
     on_spawned: Callable[[int], None] | None = None
@@ -1143,12 +1155,40 @@ def start(spec: LaunchSpec, *, hooks: "LaunchHooks | None" = None) -> ExecutionH
         if hooks is not None and hooks.commit is not None:
             # 第 9 步：提交临界区。`resume` 由接缝在锁内调用，所以「最终检查」与
             # `ResumeThread` 之间不存在可被写入或取消插入的窗口。
-            hooks.commit(process.pid, process.resume)
+            # 交出去的是**一次性代理**：接缝拿到的不是裸的 `process.resume`。
+            resume_state = {"phase": "armed"}
+
+            def resume_once() -> None:
+                if resume_state["phase"] == "used":
+                    raise LaunchAbort(
+                        "internal_error", detail="commit 回调二次调用 resume（接缝违约）"
+                    )
+                if resume_state["phase"] != "armed":
+                    raise LaunchAbort(
+                        "internal_error", detail="resume 在提交回调之外被调用（接缝违约）"
+                    )
+                resume_state["phase"] = "used"
+                process.resume()
+
+            try:
+                hooks.commit(process.pid, resume_once)
+            finally:
+                # 回调一返回就作废代理：接缝若把它存起来稍后再调，必须立刻炸掉。
+                resume_state["phase"] = "closed"
             if not process.resumed:
                 raise LaunchAbort("internal_error", detail="提交临界区没有调用 resume（接缝违约）")
         else:
             process.resume()  # J8d
     except BaseException as exc:  # noqa: BLE001 - 同上：取消先赢/检查失败/Resume 失败都要收尾
+        if process.resumed:
+            # **Resume 之后**抛异常 ≠ 启动失败：目标代码可能已经在跑（甚至已经跑完），
+            # 按「未执行」落 `failed_to_start` 就是谎报。这里把句柄交回去，让调用方走
+            # 运行期收尾（终止整棵 Job → 有界等清空 → `result_unknown/internal_error`）。
+            handle = ExecutionHandle(
+                spec, process, job, started=started, pid=process.pid, hooks=hooks
+            )
+            handle.cancel("internal_error")
+            return handle
         status, code, detail = _abort_of(exc, default_code="internal_error")
         return _abort_suspended(spec, job, process, base_status=status, base_code=code,
                                 detail=detail, started=started, pid=process.pid)

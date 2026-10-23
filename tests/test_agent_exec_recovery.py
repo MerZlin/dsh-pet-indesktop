@@ -465,3 +465,119 @@ def test_end_to_end_cleanup_failed_record_is_recovered_by_a_new_process(dirs):
     assert report.disposed == 1
     assert observer.calls and observer.calls[0][0] == record.pid
     assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == []
+
+
+# --------------------------------------------------------------------------
+# 恢复的收尾记录：done 里必须是最新凭据；扫描失败必须 latch 且不标「已恢复」
+# --------------------------------------------------------------------------
+
+
+def test_recovery_writes_the_newest_credential_into_the_done_record(dirs):
+    """⑤ 的 `phase=done` 必须带上**本次恢复刚写好的**凭据（不是旧对象）。
+
+    构造：把 `PhaseStore.delete` 变成失败，于是记录留在磁盘上可以检查。上一版的
+    `_infer_terminal` / `_mark_audit_written` 各自 `replace` 出一个新对象就丢掉，
+    `_recover_finish` 继续用旧对象写 done —— 磁盘上留下的是「done + terminal=None」，
+    下次恢复会再推断一条终态。
+    """
+    config_dir, workspace = dirs
+    make_phase_record(config_dir, request_id="r-cred", phase="approved")
+    store = audit.PhaseStore(config_dir)
+    original_delete = store.delete
+    store.delete = lambda request_id: False  # 删不掉 → 记录留在磁盘上供检查
+
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, phases=store)
+    coord.recover()
+
+    record = store.load("r-cred")
+    assert record is not None, "删不掉时记录当然还在"
+    assert record.phase == "done", "⑤ 已经写过 done"
+    assert record.terminal is not None, "done 记录里必须带终态凭据（不是 None）"
+    assert record.terminal.code == "crash_before_resume"
+    assert record.terminal.audit_written is True
+    assert coord.latch is not None and coord.latch.reason == "recovery_write_failed"
+
+    # 第二次恢复（这次删得掉）：**不得**再追加一条终态，处理完就收干净
+    store.delete = original_delete
+    coord2 = make_coordinator(config_dir=config_dir, workspace_root=workspace, phases=store)
+    report2 = coord2.recover()
+    assert len(_end_rows(config_dir, "r-cred")) == 1, "凭据 + audit_written=true 已落盘 → 不重复追加"
+    assert report2.replayed == 1 and report2.inferred == 0
+    assert not store.exists("r-cred")
+
+
+def test_a_failed_scan_latches_and_does_not_mark_the_process_recovered(dirs):
+    """扫描失败 = 不知道有什么残留：latch + **不**标恢复完成（下次调用真的再扫）。"""
+    config_dir, workspace = dirs
+    make_phase_record(config_dir, request_id="r-scan", phase="approved")
+    store = audit.PhaseStore(config_dir)
+    original_scan = store.scan
+    calls = {"n": 0}
+
+    def flaky_scan():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise audit.PhaseRecordCorrupt("in-flight 目录不可读")
+        return original_scan()
+
+    store.scan = flaky_scan
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, phases=store)
+
+    report = coord.recover()
+    assert "recovery_cleanup_failed" in report.latches
+    assert coord.latch is not None and coord.latch.reason == "recovery_cleanup_failed"
+    assert audit.PhaseStore(config_dir).exists("r-scan"), "扫都没扫成，记录一条都不许动"
+    assert _end_rows(config_dir, "r-scan") == []
+
+    # 没有把「已恢复」提前置真：第二次调用会真的再扫一遍，并把这条记录处理掉
+    report2 = coord.recover()
+    assert calls["n"] == 2
+    assert report2.scanned == 1 and report2.inferred == 1
+    assert not audit.PhaseStore(config_dir).exists("r-scan")
+
+
+# --------------------------------------------------------------------------
+# U10：真进程 kill / 真恢复（不注入观察层）
+# --------------------------------------------------------------------------
+
+
+def test_u10_a_real_residual_process_is_terminated_and_the_record_is_swept(dirs):
+    """真残留进程：真实 `OpenProcess` 身份比对 → `TerminateProcess` → 记录可删。
+
+    这条用例**不注入**观察层：写一条带真实 pid / 创建时间 / 映像路径的阶段记录，
+    让恢复流程自己去观察、自己确认身份一致（4a）、自己把进程杀掉并等它退出。
+    上一版只有 `FakeObserver`，等于「观察结论由测试写好」，证不了真内核路径。
+    """
+    import subprocess
+    import sys
+
+    config_dir, workspace = dirs
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        identity = observe.process_identity(child.pid)
+        make_phase_record(
+            config_dir,
+            request_id="r-real",
+            phase="launched",
+            pid=child.pid,
+            creation_time=identity.creation_time,
+            image_path=identity.image_path,
+            with_sandbox=True,
+        )
+        coord = make_coordinator(config_dir=config_dir, workspace_root=workspace)
+        report = coord.recover()
+
+        assert coord.latch is None, "4a（身份一致 + 终止成功）不该 latch"
+        assert report.disposed == 1
+        assert not audit.PhaseStore(config_dir).exists("r-real"), "处置已证明完成 → 写 done 并删记录"
+        rows = _end_rows(config_dir, "r-real")
+        assert len(rows) == 1 and rows[0]["code"] == "crash_during_run"
+        assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == []
+
+        # 真进程被终止（不是「假装杀过」）：等它退出，拿真实退出码
+        assert child.wait(timeout=20) is not None
+        assert child.poll() is not None
+    finally:
+        if child.poll() is None:  # pragma: no cover - 只有断言失败时才会走到
+            child.kill()
+            child.wait(timeout=10)

@@ -7,14 +7,22 @@
 
 三条必须由 broker 契约保证的事，写在接口上而不是某个实现里：
 
-1. **`on_shown()` 是「确认框实际展示」的唯一信号**（T5）。协调器在收到它时才扣确认
-   预算、才写账本——所以 broker **不许**在没真的展示时调用它。fake 在 `ask()` 一开始
-   就调用，因为它的「展示」是立即可见的。
+1. **`on_shown()` 是「确认框实际展示」的唯一信号**（T5）。协调器在收到它时**立刻**
+   扣确认预算、写账本、写 `exec_request{decision:"shown"}`——不是「等用户答完再补」：
+   补记的那个版本在「答完之后」才知道扣了多少，而 T5 的语义是展示即计数。fsync 因此
+   发生在 `on_shown()` 里，所以 `on_shown()` **必须在协调器线程上执行**（§2.5.7 禁止
+   GUI 线程写审计）；GUI 适配器用 queued signal 把「已展示」送回协调器线程再调它。
+   broker **不许**在没真的展示时调用它。
 2. **`close()` 必须能打断一个正在等待的 `ask()`**，并且**在 `ask()` 之前到达的
    `close()` 也要生效**（T9b / 取消入口可能早于窗口创建）。晚到的关闭不许丢掉：
    fake 用 `_closed` 记住它，下一次 `ask()` 立刻返回。
-3. **`ask()` 必须自己守着 deadline**（60s，T8）。超时返回 `expired`；此后再来的点击
-   属于「迟到点击」，**必须丢弃**——fake 把它们记在 `late_decisions` 里供断言。
+3. **`ask()` 必须自己守着 deadline**（60s，T8），并且 deadline 从**实际展示**起算
+   （:class:`ConfirmDeadline`）：超时返回 `expired`；此后再来的点击属于「迟到点击」，
+   **必须丢弃**——fake 把它们记在 `late_decisions` 里供断言。
+4. **回执必须绑定它展示的那份快照**：`answer()` / GUI 的点击回执要带回 `ask()` 收到
+   的 `request_digest` 与 `request_id`。协调器在 `_apply_decision` 里校验这两项，
+   不符即拒绝（并写 `exec_anomaly(decision_mismatch)`）——错 id/错摘要的回执若被当成
+   有效批准，一次性授权就绑到了另一份快照上。
 
 `decision` 的取值是封闭集合：`allow` / `deny` / `expired` / `no_surface` /
 `superseded` / `cancelled`。协调器不解析自由文本，只按这六种走迁移表。
@@ -37,6 +45,7 @@ __all__ = [
     "DECISION_SUPERSEDED",
     "DECISIONS",
     "ConfirmBroker",
+    "ConfirmDeadline",
     "ConfirmDecision",
     "ConfirmPresentation",
     "ManualConfirmBroker",
@@ -94,6 +103,37 @@ class ConfirmDecision:
             raise ValueError(f"decision 不在 {sorted(DECISIONS)} 内：{self.decision!r}")
 
 
+@dataclass
+class ConfirmDeadline:
+    """确认窗口（T5/T8）：**超时从实际展示起算**，不是从「准备展示」起算。
+
+    上一版把 `deadline = now + CONFIRM_TIMEOUT_S` 算在 `ask()` 之前：确认框排队、
+    等窗口动画、切前台花掉的时间里 60s 预算已经在走，用户看到框时剩下的时间已经不足
+    （极端情况为 0，即「一出现就过期」）。这里把「展示时刻」变成唯一的时间起点：
+    broker 在真正展示的那一刻调 :meth:`start`，协调器读同一份对象里的 deadline 做
+    迟到点击判定（§2.3.2 T8「迟到点击丢弃」）。
+    """
+
+    timeout_s: float
+    shown_mono: float | None = None
+    deadline_mono: float | None = None
+
+    def start(self, now: float | None = None) -> float:
+        """展示那一刻钉住 deadline（返回它，broker 直接拿来等）。"""
+        self.shown_mono = float(time.monotonic() if now is None else now)
+        self.deadline_mono = self.shown_mono + float(self.timeout_s)
+        return self.deadline_mono
+
+    def remaining(self, now: float | None = None) -> float:
+        moment = float(time.monotonic() if now is None else now)
+        if self.deadline_mono is None:
+            return max(0.0, float(self.timeout_s))
+        return max(0.0, self.deadline_mono - moment)
+
+    def expired(self, now: float | None = None) -> bool:
+        return self.deadline_mono is not None and self.remaining(now) <= 0.0
+
+
 class ConfirmBroker(ABC):
     """确认框适配层。GUI 实现见阶段三b；测试用 :class:`ManualConfirmBroker`。"""
 
@@ -103,12 +143,16 @@ class ConfirmBroker(ABC):
         presentation: ConfirmPresentation,
         *,
         request_digest: str,
-        deadline_mono: float,
+        window: ConfirmDeadline,
         on_shown: Callable[[], None],
     ) -> ConfirmDecision:
-        """展示确认框并等待决定（最多到 `deadline_mono`）。
+        """展示确认框并等待决定（最多到 `window` 的 deadline）。
 
-        `on_shown()` 必须在**实际展示的那一刻**调用一次，且只调用一次。
+        `on_shown()` 必须在**实际展示的那一刻**调用一次，且只调用一次。它里面会
+        发生一次审计 fsync（T5 的 `exec_request{decision:"shown"}`）——因此
+        **`on_shown()` 必须在协调器线程上执行**（§2.5.7：审计写不在 GUI 线程）。
+        GUI 适配器的正确形状是：GUI 线程把「已展示」用 queued signal 送回去，
+        由**等在那里的协调器线程**调用 `on_shown()`（而不是在 GUI 线程里直接调）。
         """
 
     @abstractmethod
@@ -130,6 +174,10 @@ class ManualConfirmBroker(ConfirmBroker):
         self._answers: dict[str, ConfirmDecision] = {}
         self._closed: dict[str, str] = {}
         self._shown: list[str] = []
+        #: 每个确认框展示时绑定的授权摘要：用户点击回执必须带回**同一份**摘要
+        #: （协调器在 `_apply_decision` 里校验）。真实的 GUI 适配器同理——框上显示的
+        #: 就是那一份快照，回执只能指向它。
+        self._digests: dict[str, str] = {}
         self._asked = threading.Condition(self._lock)
         self.late_decisions: list[ConfirmDecision] = []
         #: 有没有可展示的表面（免打扰/无窗口/父窗销毁）。T6 是**环境属性**，不是用户点击，
@@ -170,14 +218,19 @@ class ManualConfirmBroker(ConfirmBroker):
     # ---- 测试驱动 --------------------------------------------------------
 
     def answer(self, request_id: str, decision: str, *, request_digest: str | None = None) -> bool:
-        """给一个「正在等待」的确认框投答案；返回是否被接受（迟到/已关闭 → False）。"""
+        """给一个「正在等待」的确认框投答案；返回是否被接受（迟到/已关闭 → False）。
+
+        `request_digest` 缺省为**该框展示时绑定的摘要**（正常路径）；显式传别的值
+        就构造「回执指向另一份快照」的违约场景。
+        """
         with self._lock:
             event = self._pending.get(request_id)
             if event is None:
                 return False
             if request_id in self._answers:
                 return False
-            self._answers[request_id] = ConfirmDecision(request_id, decision, request_digest)
+            digest = request_digest if request_digest is not None else self._digests.get(request_id)
+            self._answers[request_id] = ConfirmDecision(request_id, decision, digest)
         event.set()
         return True
 
@@ -193,7 +246,7 @@ class ManualConfirmBroker(ConfirmBroker):
         presentation: ConfirmPresentation,
         *,
         request_digest: str,
-        deadline_mono: float,
+        window: ConfirmDeadline,
         on_shown: Callable[[], None],
     ) -> ConfirmDecision:
         request_id = presentation.request_id
@@ -211,10 +264,12 @@ class ManualConfirmBroker(ConfirmBroker):
                 return ConfirmDecision(request_id, _decision_for_close(closed_reason))
             event = threading.Event()
             self._pending[request_id] = event
+            self._digests[request_id] = str(request_digest)
             self._shown.append(request_id)
+        # 「展示」= 这一刻：T8 的 60s 从这里起算（不是从准备展示起算）。
+        window.start()
         on_shown()
-        remaining = max(0.0, deadline_mono - time.monotonic())
-        answered = event.wait(remaining)
+        answered = event.wait(window.remaining())
         with self._lock:
             if answered:
                 decision = self._answers.pop(request_id, None)
@@ -246,6 +301,7 @@ class ManualConfirmBroker(ConfirmBroker):
             self._answers.clear()
             self._closed.clear()
             self._shown.clear()
+            self._digests.clear()
             self.late_decisions.clear()
             self._pending.clear()
 

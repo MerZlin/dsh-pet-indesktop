@@ -43,6 +43,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from ..agent_exec.audit import audit_file_lock as AUDIT_FILE_LOCK
+
 log = logging.getLogger(__name__)
 
 #: 不可信输入标记（spec §6 的原文，逐字）；同一对标记既用在工具结果消息里，
@@ -65,8 +67,7 @@ FS_LIST_MAX_ENTRIES = 200
 #: 审计文件：`<config_dir>/chat-agent-audit.jsonl`，超过 2 MB 轮转成 `.1`（单份备份）。
 AUDIT_FILE_NAME = 'chat-agent-audit.jsonl'
 AUDIT_MAX_BYTES = 2 * 1024 * 1024
-AUDIT_ARG_CHARS = 120
-#: 参数里属于用户隐私正文的键：审计只留长度，不留原文。
+AUDIT_ARG_CHARS = 120#: 参数里属于用户隐私正文的键：审计只留长度，不留原文。
 #: ``question`` 是 screen_look 的自由文本补充说明，同样按隐私正文处理。
 _SENSITIVE_ARG_KEYS = frozenset({'text', 'content', 'new_text', 'question'})
 
@@ -277,11 +278,14 @@ class AgentAuditLog:
         }, ensure_ascii=False)
         payload = (line + '\n').encode('utf-8')
         try:
-            self._rotate_if_needed(len(payload))
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.path, 'ab') as handle:
-                handle.write(payload)
-                handle.flush()
+            # 与执行事件共用**同一把进程级锁**（§2.5.1）：两个写者各持一把锁时，
+            # 轮转（os.replace）会与另一边的追加交错，写到旧句柄上的行直接丢。
+            with AUDIT_FILE_LOCK:
+                self._rotate_if_needed(len(payload))
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.path, 'ab') as handle:
+                    handle.write(payload)
+                    handle.flush()
         except OSError as exc:
             log.warning('工具审计写入失败：%s (%s)', self.path, exc)
 

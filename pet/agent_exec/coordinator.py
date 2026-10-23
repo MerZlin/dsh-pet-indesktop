@@ -9,15 +9,28 @@
    （``request_cancel`` / ``request_turn_supersede``），不写终态、不写审计。
    提交线程在确认等待与执行等待上是**阻塞**的，但它释放锁等待，所以不是「持锁阻塞」。
 2. **锁序固定**：``WorkspaceGate._lock`` → ``ExecCoordinator._lock``（§2.3.6）。取消入口与
-   新输入发布**只**取协调器锁；写工具**只**取 gate 锁——没有任何路径反向取锁，因此无死锁。
+   新输入发布**只**取协调器锁；写工具**只**取 gate 锁——没有任何路径反向取锁，因此无死锁
+   （回合切换里的 ``gate.reset_touched()`` 因此在协调器锁**外**调用）。
 3. **提交临界区是唯一的取消/启动线性化点**（§2.3.3 第 9 步）：取消检查 → 最终检查 →
    阶段记录 ``launched`` fsync → ``ResumeThread`` 全程持有两把锁。``Resume`` 由
    :class:`pet.agent_exec.executor.LaunchHooks` 在锁内调用，所以「检查」与「Resume」
-   之间不存在可插入的窗口（U11d 的两个卡点各验一次）。
+   之间不存在可插入的窗口（U11d 的两个卡点各验一次）；``_hook_commit`` 另做**持锁校验**
+   与 **Resume 恰好一次**校验（接缝违约 = 零 Resume + ``failed_to_start/internal_error``）。
 4. **终态只有一个出口**：:meth:`ExecCoordinator._emit_terminal`。收尾顺序固定为
    ① 进程清理（执行器已完成，``job_clean`` 表达结论）→ ② ``exec_end`` fsync →
    ③ 终态凭据写阶段记录 → ④ 删替身目录 → ⑤ ``phase=done`` → ⑥ 删 in-flight 文件
    （§2.3.7）。**①②③ 任一步失败或 ① 未证明完成 → 不写 ⑤、不删 ⑥**。
+5. **终态出口幂等**（§2.3.1 / T19）：``_finish_outcome`` / ``_finish_denied`` 先做一次
+   **认领**（``_claim_terminal``），重入只记 ``exec_anomaly(already_terminal)``、**不写第二条
+   终态**。
+6. **槽位按所有者释放**（T1）：``_Reservation`` 记 ``attempt_id``，只有它自己的终态路径能
+   释放槽位——被 ``denied_busy`` 拒掉的第二个请求绝不能替别人交还单槽。
+7. **fail-closed**（§2.5.6）：审计/阶段记录写失败一律 latch + 零执行（含「已批准但
+   ``exec_approved{consumed}`` 写不出去」这一条）；latch 一旦置位，**已接纳但未启动**的请求
+   在原子段入口与提交临界区两处都会被拦下，**正在运行**的任务按 T16 终止。
+8. **审计值脱敏**（§2.5.3 / §2.5.4）：``argv_display`` / ``cwd`` / ``exe_identity`` 里的
+   路径一律相对化到「工作区 / 配置目录 / 用户主目录」三个根之下，绝不落整条绝对路径
+   （``C:\\Users\\<用户名>\\…`` 是最容易顺手写进日志的东西）。
 
 「请求从哪来」不在这里：配方解析、路径校验、分级、环境构造、身份计算属于阶段四的
 装配层，通过 :class:`RequestPort` 注入（`evaluate` → `build` → `verify` 三次调用，
@@ -27,6 +40,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import threading
 import time
 import uuid
@@ -91,17 +106,31 @@ LEDGER_EXECUTION_FAILED = "execution_failed"
 #: 提交线程给执行器的停止标签（执行器的 `_classify` 只认这几个）。
 _EXECUTOR_STOP = {
     "cancelled": "cancelled_running",
+    "app_exit": "cancelled_running",
     "timeout": "timeout",
     "output_limit": "output_limit",
     "internal_error": "internal_error",
 }
-#: 执行器的停止标签 → `exec_stop.reason`（停止原因族）。
-_STOP_FAMILY = {
-    "exited": "exited",
-    "timeout": "timeout",
-    "output_limit": "output_limit",
-    "cancelled_running": "cancelled",
-    "internal_error": "internal_error",
+#: 取消原因 → 未进入原子段时的拒绝码（§2.3.2 T10c：应用退出写 `denied/app_exit`，
+#: 它不是「用户取消」，所以不能落成 `cancelled_before_start`）。
+_CANCEL_DENIAL = {"app_exit": "app_exit"}
+#: `_recheck` 可以原样落成 `denied/<code>` 的重算码（§2.7.4 的 denied 族）。
+#: 其余重算码（`stale_at_commit` / `identity_changed` / `cwd_missing`）在 T9 路径上
+#: 一律落 `denied/request_stale`。
+_DENIED_RECHECK_CODES = frozenset({"request_stale", "session_closed", "policy_changed"})
+#: 提交临界区里「已置 latch」的哨兵（不落审计）：T12b 的 code 集合是封闭的四个值，
+#: 「执行功能在提交前被禁用」没有对应码，因此按**取消先赢**（零 Resume）落
+#: `cancelled/cancelled_before_launch`，真实原因由 latch 自己表达。
+_LATCH_AT_COMMIT = "<latch>"
+#: 执行器的停止标签 → `(exec_stop.reason, exec_stop.code)`（§2.5.3 第一张表）。
+#: `exited` 的 code（`ok` / `non_zero_exit`）要等退出码读出来，因此它在 `None` 这一档：
+#: 进入 cleaning 时不写 `exec_stop`，由收尾路径在知道退出码之后补写。
+_STOP_RECORD: dict[str, tuple[str, str | None]] = {
+    "exited": ("exited", None),
+    "timeout": ("timeout", "timeout"),
+    "output_limit": ("output_limit", "output_limit"),
+    "cancelled_running": ("cancelled", "cancelled_running"),
+    "internal_error": ("internal_error", "internal_error"),
 }
 #: 启动期失败码 → `exec_stop.reason`（§2.5.3「J1–J7 失败 → 审计输出」表）。
 _LAUNCH_STOP_REASON = {
@@ -298,9 +327,11 @@ class RequestPort(Protocol):
 class WorkspaceGate:
     """写工具与启动提交共享的「锁 + 代次 + 本回合触及路径集合」。
 
-    写工具的锁内顺序**固定**（v0.5 修正）：① 规范化目标路径 → ② 检查保护根 →
-    ③ 执行写入 → ④ 递增代次并记入触及集合。第 ①② 步失败 = 目标未被动过 + 旧代次；
-    一旦进入第 ③ 步，**无论写入返回成功还是抛错**，第 ④ 步都在 `finally` 里执行
+    写工具的锁内顺序**固定**（v0.5 修正，本条 v0.9 再修正一次）：① 规范化目标路径 →
+    ② 检查保护根 → ③ 执行写入 → ④ 递增代次并记入触及集合。**①② 也在锁内**——把它们
+    留在锁外会给出一个「检查通过、写入前目标被别的写者改成受保护路径」的窗口，而这两步
+    就是「说不写就绝不碰」的全部依据。第 ①② 步失败 = 目标未被动过 + 旧代次；
+    一旦进入第 ③ 步，**无论写入返回成功还是抛错**，第 ④ 步都在异常路径上执行
     （「可能碰过目标」就必须让观察者看到失效），并记
     `exec_anomaly(write_failed_gen_bumped)`。
     """
@@ -316,6 +347,9 @@ class WorkspaceGate:
         self._touched: dict[str, int] = {}
         self._protected = tuple(_norm_path(root) for root in protected_roots)
         self._anomaly_sink = anomaly_sink
+        #: 持锁标记：只有「经过 :meth:`hold` 的临界区」才记，供提交临界区做持锁校验。
+        self._holder: int | None = None
+        self._depth = 0
 
     # ---- 观测 ------------------------------------------------------------
 
@@ -337,6 +371,30 @@ class WorkspaceGate:
         return any(target == root or target.startswith(root + "\\") or target.startswith(root + "/")
                    for root in self._protected)
 
+    # ---- 持锁标记（提交临界区的持锁校验用） -------------------------------
+
+    @contextlib.contextmanager
+    def hold(self):
+        """在锁内跑一段临界区，并在锁内记下持锁线程（供 :meth:`is_held_by_current_thread`）。
+
+        提交临界区（§2.3.3 第 9 步）必须「持两把锁」才能 Resume，而「持锁」这件事在
+        `RLock` 上没有公开查询接口——所以这里自己记账。用普通 `with gate.lock` 拿锁的
+        写工具不记（它们不需要这个校验），但锁本身是同一把。
+        """
+        with self._lock:
+            self._holder = threading.get_ident()
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+                if self._depth <= 0:
+                    self._depth = 0
+                    self._holder = None
+
+    def is_held_by_current_thread(self) -> bool:
+        return self._holder == threading.get_ident() and self._depth > 0
+
     # ---- 写入 ------------------------------------------------------------
 
     def write(self, target: str, writer: Callable[[str], object]) -> object:
@@ -344,23 +402,27 @@ class WorkspaceGate:
 
         :raise ProtectedPathError: 目标命中保护根（**不动目标、不递增代次**）。
         """
-        normalized = _norm_path(target)
-        if self.is_protected(normalized):
-            raise ProtectedPathError(f"目标落在保护根之下，拒绝写入：{normalized}")
-        failure: BaseException | None = None
-        result = None
         with self._lock:
+            normalized = _norm_path(target)          # ① 规范化（锁内）
+            if self.is_protected(normalized):        # ② 保护根（锁内）
+                raise ProtectedPathError(f"目标落在保护根之下，拒绝写入：{normalized}")
             try:
-                result = writer(target)
-            except BaseException as exc:  # noqa: BLE001 - 代次失效必须在 finally 里发生
-                failure = exc
+                result = writer(target)              # ③ 写入
+            except BaseException:                    # noqa: BLE001 - 可能碰过目标，代次必须失效
+                self._bump_locked(normalized)
+                self._note("write_failed_gen_bumped")
                 raise
-            finally:
-                self._generation += 1
-                self._touched[normalized] = self._generation
-        if failure is not None and self._anomaly_sink is not None:  # pragma: no cover - raise 已返回
-            self._anomaly_sink("write_failed_gen_bumped")
-        return result
+            self._bump_locked(normalized)            # ④ 代次 + 触及集合
+            return result
+
+    def _bump_locked(self, normalized: str) -> None:
+        self._generation += 1
+        self._touched[normalized] = self._generation
+
+    def _note(self, label: str) -> None:
+        """记一条诊断（调用方持 gate 锁；sink 只 append 一个标签，不写审计）。"""
+        if self._anomaly_sink is not None:
+            self._anomaly_sink(label)
 
     def bump_outside_write(self) -> int:
         """非写工具的代次变化入口（外部程序检测到身份变化时用；测试也用它构造代次）。"""
@@ -369,6 +431,10 @@ class WorkspaceGate:
             return self._generation
 
     def reset_touched(self) -> None:
+        """清空「本回合触及路径集合」——回合切换时调用（§2.3.5 的回合隔离）。
+
+        代次**不清**：代次是时序防护，跨回合继续生效。
+        """
         with self._lock:
             self._touched.clear()
 
@@ -404,6 +470,11 @@ class _Live:
     record: audit_module.PhaseRecord | None = None
     result: ExecResult | None = None
     terminal: bool = False
+    #: 终态出口的认领标记（§2.3.1「最多一条终态」的实现手段）：先认领再写，重入只记
+    #: `already_terminal`。与 `terminal` 分开：`terminal` 表示终态**已发布**。
+    terminal_claimed: bool = False
+    #: `exec_stop` 是否已在「进入 cleaning」那一刻写过（T14–T16 只记原因）。
+    stop_recorded: bool = False
 
     @property
     def request_id(self) -> str:
@@ -453,6 +524,12 @@ class ExecCoordinator:
         self._identity_reader = identity_reader
         self._launcher = launcher
         self._clock = clock
+        #: 审计脱敏用的「占位符 → 根」表（§2.5.3/§2.5.4）：工作区、配置目录、用户主目录。
+        #: 用户主目录在这里读一次（`os.path.expanduser`，读 USERPROFILE），因此
+        #: `audit.py` 保持纯逻辑、不碰进程环境。
+        self._privacy_roots: tuple[tuple[str, str], ...] = _privacy_roots(
+            self.workspace_root, self.config_dir
+        )
 
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
@@ -522,12 +599,40 @@ class ExecCoordinator:
     # ==================================================================
 
     def latch_up(self, reason: str, path: str = "") -> ExecLatch:
-        """置 latch：进程内粘滞，只有「重启 + 用户重新确认启用」能清（§2.5.6）。"""
+        """置 latch：进程内粘滞，只有「重启 + 用户重新确认启用」能清（§2.5.6）。
+
+        置位是**一次性状态翻转**，它有两个后效，缺一个就是 §2.5.6 没落地：
+
+        1. **已接纳未启动的请求**：``_early_gate``（新请求）、``_atomic_and_settle`` 入口
+           与提交临界区三处都会看见 latch 并拦下——最后一道在 ``_final_check`` 里，
+           所以「批准之后、Resume 之前才被禁用」也是零 ``Resume``。
+        2. **正在运行的任务按 T16 终止**：这里发布取消意图（只发布，不写终态——终态仍
+           只由协调器线程的收尾路径产生）。只在**翻转那一次**发布；重复置位不改停止
+           原因（§2.3.4「cleaning 里的重复取消只记 anomaly」）。
+        """
         with self._lock:
-            if self._latch is None:
+            flipped = self._latch is None
+            if flipped:
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                 self._latch = ExecLatch(reason=reason, path=path or self.config_dir, ts=stamp)
-            return self._latch
+            latch = self._latch
+            running = (
+                tuple(
+                    live.request_id
+                    for live in self._live.values()
+                    if live.state in (STARTING, RUNNING)
+                )
+                if flipped
+                else ()
+            )
+        for request_id in running:
+            try:
+                # 「会话关闭/应用退出」同一族：运行中任务按 T16 终止（归并出
+                # `cancelled/cancelled_running`），不是悄悄让它跑完。
+                self.request_cancel(request_id, "cancelled")
+            except BaseException:  # noqa: BLE001 - latch 本身就在错误路径上，不许再抛
+                continue
+        return latch
 
     def _anomaly_sink(self, label: str) -> None:
         with self._lock:
@@ -591,6 +696,9 @@ class ExecCoordinator:
             )
         for request_id in affected:
             self.broker.close(request_id, "superseded")
+        # 回合隔离的另一半：本回合触及路径集合同步清空（§2.3.5）。**在协调器锁外**做——
+        # 锁序固定为 gate → coordinator，反向取锁就是死锁来源（§2.3.6）。
+        self._gate.reset_touched()
         for request_id in running:
             # T20：运行中/清理中不迁移、不终止，只留诊断（新回合的请求会 denied_busy）。
             self._anomaly("turn_switched_while_running", self._live.get(request_id))
@@ -614,6 +722,15 @@ class ExecCoordinator:
 
         回执分两阶段：本方法返回的是**即时接纳回执**（意图已记录）；异步终态由
         :class:`ExecResult` 在提交线程里返回。`accepted=False` 时附带当前终态快照。
+
+        `reason` 的取值是封闭集合，其中 ``"app_exit"`` 是 T10c 的入口（应用退出）：
+
+        - 未进入原子段（`pending_confirm` / `approved_not_started`）→
+          `denied/app_exit`（**不是** `cancelled_before_start`：T10c 与 T10a/b 的码不同，
+          「应用退出」也不能被当成用户取消记进账本）；
+        - 已进入原子段（`starting` / `running`）→ 按 T16 的取消族处理
+          （`cancelled/cancelled_before_launch` 或 `cancelled/cancelled_running`），
+          因为 `exec_stop` 的停止原因族里没有 `app_exit` 这一项（§2.5.3）。
         """
         if reason not in _EXECUTOR_STOP:
             raise ValueError(f"未知的取消原因族：{reason!r}")
@@ -647,6 +764,10 @@ class ExecCoordinator:
         with self._lock:
             return self._cancel_intents.get(request_id)
 
+    def _cancel_denial_code(self, intent: _CancelIntent) -> str:
+        """未进入原子段的取消 → 拒绝码（T11a / T10c）。"""
+        return _CANCEL_DENIAL.get(intent.reason, "cancelled_before_start")
+
     # ==================================================================
     # 提交（T1–T11）
     # ==================================================================
@@ -657,15 +778,19 @@ class ExecCoordinator:
         外层兜住一切异常：**执行类调用不许向工具层抛出**（§2.5.1 末段：handler 按状态
         全包异常，否则外层异常分支又是一次潜在审计旁路），并且按 §2.3.7 的异常分派表
         决定写 `exec_denied` 还是走收尾。
-        """
-        try:
-            return self._submit(submission)
-        except BaseException as exc:  # noqa: BLE001 - 执行边界：任何异常都要落成终态
-            return self._dispatch_exception(submission, exc)
 
-    def _dispatch_exception(self, submission: Submission, exc: BaseException) -> ExecResult:
-        """§2.3.7 的异常分派：未进原子段 → `denied/internal_error`；已进 → 收尾出终态。"""
+        `attempt_id` 在**进入闸门之前**生成并一路带着（`_Context`）：它是单槽的所有权凭据
+        （`_Reservation.attempt_id`），异常分派也必须拿同一个 id 才能只释放自己占的槽。
+        """
         context = _Context(attempt_id=uuid.uuid4().hex, submission=submission)
+        try:
+            return self._submit(context)
+        except BaseException as exc:  # noqa: BLE001 - 执行边界：任何异常都要落成终态
+            return self._dispatch_exception(context, exc)
+
+    def _dispatch_exception(self, context: _Context, exc: BaseException) -> ExecResult:
+        """§2.3.7 的异常分派：未进原子段 → `denied/internal_error`；已进 → 收尾出终态。"""
+        submission = context.submission
         with self._lock:
             live = next(
                 (
@@ -691,12 +816,12 @@ class ExecCoordinator:
             return self._finish_outcome(context, live, outcome)
         return self._finish_denied(context, live, "internal_error", detail=detail)
 
-    def _submit(self, submission: Submission) -> ExecResult:
-        attempt_id = uuid.uuid4().hex
-        context = _Context(attempt_id=attempt_id, submission=submission)
+    def _submit(self, context: "_Context") -> ExecResult:
+        submission = context.submission
+        attempt_id = context.attempt_id
 
         # ---- 闸门第 1–4 步（T1） --------------------------------------
-        failure = self._early_gate(submission)
+        failure = self._early_gate(submission, attempt_id)
         if failure is not None:
             return self._finish_denied(context, None, failure)
 
@@ -704,17 +829,14 @@ class ExecCoordinator:
         try:
             candidate = self.port.evaluate(submission)
         except RequestRejected as exc:
-            self._release_slot()
             return self._finish_denied(context, None, exc.code, detail=exc.detail)
         except Exception as exc:  # noqa: BLE001 - 未进原子段的未预期异常
-            self._release_slot()
             return self._finish_denied(context, None, "internal_error",
                                        detail=f"{type(exc).__name__}: {exc}")
 
         # ---- 闸门第 6 步：指纹账本（候选指纹，此时还没有 request_id） --------
         duplicate = self._ledger_hit(submission.turn_uid, candidate.fingerprint)
         if duplicate is not None:
-            self._release_slot()
             return self._finish_denied(
                 context,
                 None,
@@ -728,10 +850,8 @@ class ExecCoordinator:
         try:
             request = self.port.build(candidate, request_id)
         except RequestRejected as exc:
-            self._release_slot()
             return self._finish_denied(context, None, exc.code, detail=exc.detail)
         except Exception as exc:  # noqa: BLE001
-            self._release_slot()
             return self._finish_denied(context, None, "internal_error",
                                        detail=f"{type(exc).__name__}: {exc}")
 
@@ -744,6 +864,15 @@ class ExecCoordinator:
         )
         with self._lock:
             self._live[request_id] = live
+
+        # ---- T9b 窗口甲：`evaluate` / `build` 期间到达的新输入或取消 ----------
+        # 闸门第 2 步看的是「进入这次调用时」的回合；第 5、7 步（schema/路径/建替身/算
+        # 身份）是锁外慢操作，跑完可能已经是旧回合了。这里不复查就会出现「旧回合的确认框
+        # 在新回合里弹出来」——用户的点击会被当成新回合的授权。拒绝用 `live` 走
+        # `_finish_denied`，于是替身目录在本路径上同样被处置（§2.3.7 ④）。
+        late = self._turn_still_current(live)
+        if late is not None:
+            return self._finish_denied(context, live, late)
 
         # T2：exec_request{pending} **fsync**；失败 → denied/audit_blocked + latch
         digest = request.request_digest()
@@ -758,7 +887,7 @@ class ExecCoordinator:
                     character=submission.character,
                     source="coordinator",
                     request_digest=digest,
-                    **_request_event_fields(request),
+                    **self._request_event_fields(request),
                     decision="pending",
                 )
             )
@@ -773,24 +902,28 @@ class ExecCoordinator:
 
         denial = self._apply_decision(live, decision)
         if denial is not None:
-            # 未批准：终态已定（T6/T7/T8/T9b/取消/T10a）
+            # 未批准：终态已定（T6/T7/T8/T9b/取消/T10a–c/broker 违约）
             code, extra = denial
             return self._finish_denied(context, live, code, **extra)
 
         # ---- T9 之后的 stale 重算（§2.3.3 第 2 步的确认侧） -----------
+        # T10a：代次/身份/digest 变了 → `denied/request_stale`（撤账本）；
+        # T10b：会话切换 / 策略代次变化 → `denied/session_closed` \| `denied/policy_changed`。
         stale = self._recheck(request, live)
         if stale is not None:
-            return self._finish_denied(context, live, "request_stale", detail=stale)
+            return self._finish_denied(context, live, self._recheck_denial_code(stale), detail=stale)
 
         # ---- T11–T17：原子段 + 收尾 -----------------------------------
         return self._atomic_and_settle(context, live)
 
     # ---- 闸门 -----------------------------------------------------------
 
-    def _early_gate(self, submission: Submission) -> str | None:
+    def _early_gate(self, submission: Submission, owner_attempt_id: str) -> str | None:
         """闸门第 1–4 步（顺序不得重排，§2.3.5）。返回拒绝码或 `None`。
 
-        通过时**占槽**（连续口径：从被接纳到收尾完成始终占槽）。
+        通过时**占槽**（连续口径：从被接纳到收尾完成始终占槽），并存下发起者自己的
+        `attempt_id`：槽位只归它，别的请求的终态路径不许替它交还（T1 的 `denied_busy`
+        曾经把别人正在进行的请求的槽位释放掉，后面的请求就能越过单槽互斥）。
         """
         with self._lock:
             if self._latch is not None:
@@ -806,13 +939,37 @@ class ExecCoordinator:
                 return "denied_budget"
             if TURN_EXEC_BUDGET_S - self._turn_exec_used_s < 1.0:
                 return "denied_budget"
-            self._slot = _Reservation(attempt_id=uuid.uuid4().hex, since=self._clock())
+            self._slot = _Reservation(attempt_id=owner_attempt_id, since=self._clock())
             return None
 
-    def _release_slot(self) -> None:
+    def _release_slot_locked(self, owner_attempt_id: str | None) -> None:
+        """按所有权释放单槽（调用方持锁）：只有槽位登记者自己能放（`None` = 无条件）。"""
+        slot = self._slot
+        if slot is None:
+            return
+        if owner_attempt_id is not None and slot.attempt_id != owner_attempt_id:
+            # T1：被 `denied_busy` 拒掉的请求**不是**槽的主人，不许交还别人的槽。
+            return
+        self._slot = None
+        self._cond.notify_all()
+
+    def _turn_still_current(self, live: _Live) -> str | None:
+        """T9b 窗口甲 / T11a 收尾窗口：返回拒绝码或 `None`（调用方持锁内不做 I/O）。
+
+        取消意图优先于回合失效：取消是「用户/应用明确要求停」，比「回合过期」更强。
+        """
         with self._lock:
-            self._slot = None
-            self._cond.notify_all()
+            intent = self._cancel_intents.get(live.request_id)
+            if intent is not None:
+                return self._cancel_denial_code(intent)
+            if not self._turn_valid(live.turn_uid):
+                return "turn_superseded"
+            return None
+
+    @staticmethod
+    def _recheck_denial_code(code: str) -> str:
+        """重算失败码 → 未进入原子段的拒绝码（§2.7.4 的 denied 族）。"""
+        return code if code in _DENIED_RECHECK_CODES else "request_stale"
 
     def _ledger_hit(self, turn_uid: str, fingerprint: str) -> LedgerEntry | None:
         """闸门第 6 步（T3/T4/T4b）：命中账本且类别不是 `execution_failed` → 拒绝。
@@ -833,29 +990,35 @@ class ExecCoordinator:
     def _ask_confirmation(self, live: _Live, digest: str) -> confirm_module.ConfirmDecision | None:
         """T5–T9b：展示确认框、等决定。：return None 表示 T5 的审计写失败（已处置）。
 
-        `on_shown` **只记标记**（不写审计、不扣预算）：真 GUI 里它在 GUI 线程上被调用，
-        审计 fsync 不许在那里发生（§2.5.7）。扣预算与 `exec_request{shown}` 由协调器线程
-        在 `ask()` 返回后立刻补做——「实际展示」这个事实已经由 `on_shown` 确定。
+        `on_shown` **立刻做完 T5 的全部记账**（扣预算 + 账本 + `exec_request{shown}` fsync）：
+        T5 的语义是「展示即计数」，把它推迟到作答之后有两个后果——(a) 用户在框上停留
+        多久、答复以什么顺序到达，都会改变预算被扣的时机；(b) 若 `ask()` 因为 abort
+        路径没回来（例如确认框被销毁而回执丢失），T5 就永久丢了。fsync 在 `on_shown`
+        里发生，所以它必须在**协调器线程**上执行（§2.5.7 禁止 GUI 线程写审计；契约写在
+        :class:`pet.agent_exec.confirm.ConfirmBroker`）。
+
+        超时（T8）从**实际展示**起算：窗口对象由 broker 在展示那一刻 `start()`，协调器
+        读同一份对象做迟到判定——不是从「准备展示」起算（那会把排队时间算进用户预算）。
         """
         presentation = self._presentation(live)
-        shown = {"flag": False}
-        deadline = self._clock() + CONFIRM_TIMEOUT_S
+        window = confirm_module.ConfirmDeadline(CONFIRM_TIMEOUT_S)
+        shown = {"ok": True}
 
         def on_shown() -> None:
-            # 只记标记：真 GUI 里这里跑在 GUI 线程上，审计 fsync 不许在那里发生（§2.5.7）。
-            shown["flag"] = True
+            if not self._note_shown(live, digest):
+                shown["ok"] = False
 
         decision = self.broker.ask(
-            presentation, request_digest=digest, deadline_mono=deadline, on_shown=on_shown
+            presentation, request_digest=digest, window=window, on_shown=on_shown
         )
+        if not shown["ok"]:
+            return None
 
-        if shown["flag"]:
-            if not self._note_shown(live, digest):
-                return None
-
-        # 迟到决定丢弃（T8）：即使 broker 说 allow，过了 deadline 也按 expired。
-        if self._clock() > deadline and decision.decision == confirm_module.DECISION_ALLOW:
-            decision = confirm_module.ConfirmDecision(decision.request_id, confirm_module.DECISION_EXPIRED)
+        # 迟到决定丢弃（T8）：即使 broker 说 allow，过了展示起算的 deadline 也按 expired。
+        if decision.decision == confirm_module.DECISION_ALLOW and window.expired(self._clock()):
+            decision = confirm_module.ConfirmDecision(
+                decision.request_id, confirm_module.DECISION_EXPIRED, decision.request_digest
+            )
         return decision
 
     def _note_shown(self, live: _Live, digest: str) -> bool:
@@ -883,7 +1046,7 @@ class ExecCoordinator:
                     character=live.character,
                     source="confirm",
                     request_digest=digest,
-                    **_request_event_fields(live.request),
+                    **self._request_event_fields(live.request),
                     decision="shown",
                 )
             )
@@ -895,14 +1058,33 @@ class ExecCoordinator:
     def _apply_decision(
         self, live: _Live, decision: confirm_module.ConfirmDecision
     ) -> tuple[str, dict] | None:
-        """按迁移表落状态。批准返回 ``None``；否则返回 `(code, 额外字段)`。"""
+        """按迁移表落状态。批准返回 ``None``；否则返回 `(code, 额外字段)`。
+
+        **回执必须先验身再用**：批准是一次性授权的交出点，broker 交回的两项都要与当前
+        请求对得上——`request_id` 必须是这一个请求，`request_digest` 必须是**它展示给
+        用户的那份快照**的摘要。错 id（串框）或错 digest（点了另一个快照的「允许」）
+        被当成有效批准，就等于把授权绑到了另一份快照上；因此这里一律拒绝，并写
+        `exec_anomaly(decision_mismatch)`。错 id 连「拒绝」都不能算——它说的不是这个
+        请求，所以既不撤回合、也不写账本（落 `denied/internal_error`，零执行）。
+        """
+        mismatch = None
+        if decision.request_id != live.request_id:
+            mismatch = f"回执的 request_id 不是本请求：{decision.request_id!r}"
+        elif decision.decision == confirm_module.DECISION_ALLOW:
+            expected = live.request.request_digest()
+            if decision.request_digest != expected:
+                mismatch = "回执的 request_digest 与展示的快照不一致"
+        if mismatch is not None:
+            self._anomaly("decision_mismatch", live)
+            return "internal_error", {"detail": mismatch}
+
         with self._lock:
             # 失效优先于用户决定：新输入（T9b）与取消意图都在这里生效。
             if not self._turn_valid(live.turn_uid):
                 return "turn_superseded", {}
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
-                return "cancelled_before_start", {}
+                return self._cancel_denial_code(intent), {}
             if decision.decision == confirm_module.DECISION_DENY:
                 # T7：用户拒绝 = 本回合后续所有执行请求硬拒绝。
                 self._revoked.add(live.turn_uid)
@@ -940,6 +1122,10 @@ class ExecCoordinator:
             return "audit_blocked", {}
         return None
 
+    def _request_event_fields(self, request) -> dict:
+        """审计用的请求字段（路径已脱敏；见模块级 `_request_event_fields`）。"""
+        return _request_event_fields(request, self._privacy_roots)
+
     def _presentation(self, live: _Live) -> confirm_module.ConfirmPresentation:
         request = live.request
         return confirm_module.ConfirmPresentation(
@@ -974,20 +1160,30 @@ class ExecCoordinator:
 
     def _atomic_and_settle(self, context: "_Context", live: _Live) -> ExecResult:
         request = live.request
-        # ---- T11a：原子段入口前置检查前的取消意图（零执行、授权未消费） ----
+        # ---- T11a：原子段入口的前置检查（零执行、授权未消费） ----
         with self._lock:
-            if live.request_id in self._cancel_intents:
-                return self._finish_denied(context, live, "cancelled_before_start")
-            if not self._turn_valid(live.turn_uid):
-                return self._finish_denied(context, live, "turn_superseded")
-            if live.consumed:
+            blocked = None
+            intent = self._cancel_intents.get(live.request_id)
+            if intent is not None:
+                blocked = self._cancel_denial_code(intent)
+            elif self._latch is not None:
+                # §2.5.6：latch 置位后**已接纳但未启动**的请求也不许启动。它还没消费
+                # 授权，所以按「未进入原子段」落 `denied/denied_exec_disabled`。
+                blocked = "denied_exec_disabled"
+            elif not self._turn_valid(live.turn_uid):
+                blocked = "turn_superseded"
+            elif live.consumed:
+                # T19：二次进入原子段。**不写任何终态**（第一次进入的那条路径负责写），
+                # 只记 `already_consumed` 并返回既有结果/占位结果。
                 self._anomaly("already_consumed", live)
-                return live.result or self._finish_denied(context, live, "internal_error")
+                return live.result or _in_progress_result(live)
+        if blocked is not None:
+            return self._finish_denied(context, live, blocked)
 
-        # ---- 第 2 步：重算（锁外）。失败 → denied/request_stale、授权不消费 ----
+        # ---- 第 2 步：重算（锁外）。失败 → denied/<码>、授权不消费 ----
         stale = self._recheck(request, live)
         if stale is not None:
-            return self._finish_denied(context, live, "request_stale", detail=stale)
+            return self._finish_denied(context, live, self._recheck_denial_code(stale), detail=stale)
 
         # ---- 第 3 步：预留执行预算（§2.3.3 第 3 步） ----
         with self._lock:
@@ -997,12 +1193,27 @@ class ExecCoordinator:
             return self._finish_denied(context, live, "denied_budget")
 
         # ---- 第 4 步：消费授权（一次性）→ starting → 阶段记录 approved fsync ----
+        # 重算在锁外跑过（要读文件系统），期间可能有新输入或取消意图到达。消费授权
+        # **之前**必须再复查一次：否则会出现「授权已消费、却按未开始拒绝」的分裂——
+        # 授权不退还（§2.3.3 第 4 步）与「零执行」两条同时成立时，账本与用户看到的
+        # 结论就互相矛盾。这一段就是 T11a 与 T9b 之间的最后一道闸。
         with self._lock:
-            if live.consumed:
+            intent = self._cancel_intents.get(live.request_id)
+            if intent is not None:
+                blocked = self._cancel_denial_code(intent)
+            elif self._latch is not None:
+                blocked = "denied_exec_disabled"
+            elif not self._turn_valid(live.turn_uid):
+                blocked = "turn_superseded"
+            elif live.consumed:
                 self._anomaly("already_consumed", live)
-                return live.result or self._finish_denied(context, live, "internal_error")
-            live.consumed = True
-            live.state = STARTING
+                return live.result or _in_progress_result(live)
+            else:
+                blocked = None
+                live.consumed = True
+                live.state = STARTING
+        if blocked is not None:
+            return self._finish_denied(context, live, blocked)
         if not self._write_approved_record(live):
             return self._finish_outcome(
                 context,
@@ -1017,7 +1228,15 @@ class ExecCoordinator:
             commit=lambda pid, resume: self._hook_commit(live, pid, resume),
             on_stopping=lambda stop: self._hook_stopping(live, stop),
         )
-        self._audit_approved_consumed(live)
+        if not self._audit_approved_consumed(live):
+            # §2.5.6 fail-closed：授权已消费、`exec_approved{consumed}` 却写不出去 →
+            # **不启动**。这里是「审计写失败 = 零执行」在原子段里的第一道闸（J7 是第二道，
+            # 在提交临界区之前），少了它就会出现「有消费、无审计、还跑了」的请求。
+            return self._finish_outcome(
+                context,
+                live,
+                _synthetic_outcome(live, status="failed_to_start", code="audit_blocked"),
+            )
         handle = self._launcher(spec, hooks=hooks)
         live.handle = None if handle.outcome is not None else handle
 
@@ -1063,8 +1282,13 @@ class ExecCoordinator:
         live.record = record
         return True
 
-    def _audit_approved_consumed(self, live: _Live) -> None:
-        """T11：`exec_approved{consumed}`。写失败 → latch（终态随后由执行器侧失败落表）。"""
+    def _audit_approved_consumed(self, live: _Live) -> bool:
+        """T11：`exec_approved{consumed}` fsync。失败 → latch + **不启动**（§2.5.6）。
+
+        返回 False 表示这条审计行没落盘。消费是一条一次性授权的「收据」：收据写不出来
+        就启动，等于「授权已消费但审计里查不到消费」——§2.5.6 的禁用语义要求这里
+        fail-closed（与 J7 的 `exec_launch` 同一口径，两道闸分别在提交临界区前后）。
+        """
         try:
             self.audit.append(
                 audit_module.build_event(
@@ -1081,6 +1305,8 @@ class ExecCoordinator:
             )
         except audit_module.AuditWriteError:
             self.latch_up("audit_blocked", self.audit.path)
+            return False
+        return True
 
     def _hook_spawned(self, live: _Live, pid: int) -> None:
         """J5：pid + 创建时间 + 映像路径进阶段记录（fsync）。失败 → 不许执行。"""
@@ -1111,9 +1337,17 @@ class ExecCoordinator:
 
         - a（T11b/J8c）：取消先赢 → 不 Resume，抛 `LaunchAbort("cancelled_before_launch")`。
         - b（T12b/J8b）：最终检查失败 → 不 Resume，抛 `LaunchAbort(<code>)`
-          （`turn_superseded` / `stale_at_commit` / `identity_changed` / `cwd_missing`）。
+          （`turn_superseded` / `stale_at_commit` / `identity_changed` / `cwd_missing`）；
+          检查到 latch 时按取消先赢处理（见 `_LATCH_AT_COMMIT` 的说明）。
         - c（J8）：写失败 → 不 Resume，抛 `LaunchAbort("phase_record_failed")`。
         - d（J8d）：`ResumeThread` 失败 → `LaunchAbort("resume")`；成功 → 状态 `running`。
+
+        **接缝防误用**（两处，都是机器可校验的）：
+        `resume` 是执行器给的一次性代理（重复调用 / 在提交回调之外调用都会抛
+        `LaunchAbort`），这里在调用前再做一次**持锁校验**——`gate.hold()` 记了持锁线程，
+        `_lock_is_owned` 查协调器锁；两把锁少一把就零 `Resume` 抛
+        `failed_to_start/internal_error`。没有这两道，一次重构就能把「检查 → Resume」
+        之间的窗口重新打开，而窗口是看不见的。
         """
         # J7：exec_launch 审计 fsync（临界区之前，§2.3.3 第 8 步）。失败零执行 + latch。
         try:
@@ -1127,7 +1361,9 @@ class ExecCoordinator:
                     character=live.character,
                     source="launcher",
                     request_digest=live.request.request_digest(),
-                    exe_identity=[list(pair) for pair in live.request.exe_identity],
+                    exe_identity=audit_module.redact_pairs_for_audit(
+                        live.request.exe_identity, self._privacy_roots
+                    ),
                     pid=int(pid),
                     phase="launched",
                 )
@@ -1138,7 +1374,7 @@ class ExecCoordinator:
 
         testhooks.hit(testhooks.HOOK_BEFORE_COMMIT_PAUSE)
 
-        with self._gate.lock:
+        with self._gate.hold():
             with self._lock:
                 testhooks.hit(testhooks.HOOK_IN_COMMIT_BEFORE_CHECK)
 
@@ -1153,10 +1389,21 @@ class ExecCoordinator:
                     )
 
                 # b. 最终检查（T12b / 9b）：回合有效性（含新输入的失效发布）、代次、
-                #    digest、身份、cwd。任何一项失败都**不 Resume**。
+                #    digest、身份、cwd、latch。任何一项失败都**不 Resume**。
                 code = self._final_check(live)
                 if code is not None:
                     live.state = CLEANING
+                    if code == _LATCH_AT_COMMIT:
+                        # 执行功能在「已批准、未 Resume」之间被禁用：零 Resume，按取消先赢
+                        # 落 `cancelled/cancelled_before_launch`（T12b 的 code 集合是封闭的
+                        # 四个值，没有「被禁用」这一项；真实原因由 latch 自己表达）。
+                        live.stop_reason = "cancelled_before_launch"
+                        live.stop_code = "cancelled_before_launch"
+                        raise executor_module.LaunchAbort(
+                            "cancelled_before_launch",
+                            status="cancelled",
+                            detail="执行功能已被禁用（latch），提交前拦下",
+                        )
                     live.stop_reason = "final_check_failed"
                     live.stop_code = code
                     raise executor_module.LaunchAbort(code, detail=f"提交临界区最终检查失败：{code}")
@@ -1176,7 +1423,8 @@ class ExecCoordinator:
                     ) from None
                 live.record = live.record.advance("launched")
 
-                # d. Resume（在锁内！提交点 = ResumeThread 成功）
+                # d. Resume（在锁内！提交点 = ResumeThread 成功）。调用前做持锁校验。
+                self._assert_commit_locks()
                 try:
                     resume()
                 except executor_module.JobError as exc:
@@ -1189,8 +1437,32 @@ class ExecCoordinator:
 
         testhooks.hit(testhooks.HOOK_COMMITTED)
 
+    def _assert_commit_locks(self) -> None:
+        """持锁校验（§2.3.6 锁序）：Resume 必须在 `gate` + `coordinator` 两把锁内。
+
+        `RLock` 没有公开的「是否被当前线程持有」接口，`threading.Condition` 之类的
+        stdlib 代码用的就是 `_is_owned()`，所以这里也用它（拿不到探针时按「持有」处理：
+        这道校验是防回归的护栏，不是安全边界）。
+        """
+        gate_held = self._gate.is_held_by_current_thread()
+        coord_held = _lock_is_owned(self._lock)
+        if not (gate_held and coord_held):
+            raise executor_module.LaunchAbort(
+                "internal_error",
+                detail=f"提交临界区未持有两把锁（gate={gate_held}, coordinator={coord_held}）",
+            )
+
     def _final_check(self, live: _Live) -> str | None:
-        """9b 的最终检查（调用方已持两把锁）：返回失败码或 None。"""
+        """9b 的最终检查（调用方已持两把锁）：返回失败码或 None。
+
+        返回的码要么是 T12b 的四个之一，要么是 `_LATCH_AT_COMMIT` 哨兵。`verify` 交回
+        `session_closed` / `policy_changed` 时**不能**原样落表：这两个码只存在于
+        `denied` 族（T10b 是未进入原子段的迁移），`failed_to_start` 族里没有它们。
+        它们在提交临界区的语义是「这份快照的会话/策略前提已经变了」= 陈旧，因此按
+        `stale_at_commit` 落表（理由写在返回值处，不猜）。
+        """
+        if self._latch is not None:
+            return _LATCH_AT_COMMIT
         if not self._turn_valid(live.turn_uid):
             return "turn_superseded"
         if self._gate.generation != live.request.workspace_gen:
@@ -1200,23 +1472,43 @@ class ExecCoordinator:
         except Exception:  # noqa: BLE001 - 重算自己失败 = 证明不了没变
             return "identity_changed"
         if verify_code is not None:
-            return verify_code
+            # T10b 的两个码在原子段里没有对应终态行（§2.7.4），统一按「快照陈旧」落表。
+            return "stale_at_commit" if verify_code in ("session_closed", "policy_changed") else verify_code
         return None
 
     def _hook_stopping(self, live: _Live, stop: str) -> None:
-        """进入 `cleaning`（第 ⑦ 步）：记停止原因 + 冻结执行时长。**不得抛异常**。"""
-        family = _STOP_FAMILY.get(stop, "internal_error")
+        """进入 `cleaning`（第 ⑦ 步）：记停止原因 + 冻结执行时长 + `exec_stop`。**不得抛异常**。
+
+        顺序按 §2.3.7「触发停止只记原因，不出终态」：停止原因一确定就写 `exec_stop`
+        （尽力 fsync，失败只 latch），**不是**等收尾完成再补写——补写会让「什么时候停的」
+        在审计里变成「什么时候收完尾」，且收尾链一旦崩就永远没有停止原因。
+
+        一个例外（申报偏离）：`exited` 这一族的 `exec_stop` 必须带 `code`（`ok` /
+        `non_zero_exit`），而退出码要等执行器读完根进程才拿到，所以它在
+        `_finish_outcome` 里写（那里已经知道退出码）。其余七族在进入 cleaning 时就写。
+        阶段记录 `cleaning` 紧跟在 `exec_stop` 之后写（同一次停止的两条记录，先原因后
+        阶段），失败只 latch。
+        """
+        family = _STOP_RECORD.get(stop, ("internal_error", "internal_error"))
+        reason, code = family
         with self._lock:
             if live.started_mono is not None:
                 live.exec_elapsed_s = max(0.0, self._clock() - live.started_mono)
             if live.state in (RUNNING, STARTING):
                 live.state = CLEANING
             if live.stop_reason is None:
-                live.stop_reason = family
-                live.stop_code = family
+                live.stop_reason = reason
+                live.stop_code = code or reason
+            phase = live.record.phase if live.record is not None else "cleaning"
+            write_stop = code is not None and not live.stop_recorded
+            if write_stop:
+                live.stop_recorded = True
+        # 锁外写（不持协调器锁做 fsync：取消入口与回合发布只等这一把锁）。
+        if write_stop:
+            self._append_stop(live, reason, code, phase=phase)
         if live.record is not None and live.record.stop_reason is None:
             try:
-                record = replace(live.record, stop_reason=family)
+                record = replace(live.record, stop_reason=reason)
                 self.phases.write(record.advance("cleaning"))
                 live.record = record.advance("cleaning")
             except (audit_module.PhaseRecordError, audit_module.PhaseOrderError):
@@ -1265,7 +1557,15 @@ class ExecCoordinator:
         `status` 恒为 `denied`、`reason` 由 `(denied, code)` 按 §2.7.4 反查——**不接受**
         调用方传 status/reason：这一类终态在表里只有一种 status，让调用方各传一次就是
         给「把 code 当 status」这类笔误留门（本阶段真的犯过一次）。
+
+        两条附带职责（都不是可选的）：
+        - **幂等**：先认领终态出口，重入只记 `already_terminal`（T19：不新增终态记录）；
+        - **替身目录处置**：走到这里的请求可能已经建过替身（T2 之后的每一条拒绝路径都是
+          这样，包括 T9b 在 `build` 之后的窗口），拒绝不等于「可以留垃圾」。
         """
+        claimed = self._claim_terminal(live)
+        if claimed is not None:
+            return claimed
         status = "denied"
         try:
             reason = audit_module.terminal_reason(status, code)
@@ -1288,7 +1588,20 @@ class ExecCoordinator:
             audit_written=written,
             detail=detail,
         )
-        self._settle(live, result, status, code, request_id=request_id, fingerprint=fingerprint, replayed_from=replayed_from)
+        if live is not None:
+            # ④ 替身目录处置（尝试级：失败只记 sandbox_cleanup_failed，不改终态）
+            self._dispose_sandbox(live)
+        self._settle(
+            live,
+            result,
+            status,
+            code,
+            request_id=request_id,
+            owner_attempt_id=live.attempt_id if live is not None else context.attempt_id,
+            turn_uid=live.turn_uid if live is not None else context.submission.turn_uid,
+            fingerprint=fingerprint,
+            replayed_from=replayed_from,
+        )
         return result
 
     def _append_denied(
@@ -1323,7 +1636,10 @@ class ExecCoordinator:
         return True
 
     def _finish_outcome(self, context: "_Context", live: _Live, outcome) -> ExecResult:
-        """收尾顺序 ①–⑥（§2.3.7）：只由这一条路径产生 `exec_end`。"""
+        """收尾顺序 ①–⑥（§2.3.7）：只由这一条路径产生 `exec_end`（幂等，见 `_claim_terminal`）。"""
+        claimed = self._claim_terminal(live)
+        if claimed is not None:
+            return claimed
         status, code = outcome.status, outcome.code
         try:
             row = audit_module.terminal_row(status, code)
@@ -1340,7 +1656,13 @@ class ExecCoordinator:
         stop_reason, stop_code = stop_event_for(outcome)
 
         # exec_stop：触发停止只记原因，不出终态（§2.3.7）。清理失败时仍记原始原因。
-        self._append_stop(live, stop_reason, stop_code, phase=live.record.phase if live.record else "cleaning")
+        # 进入 cleaning 时已经写过的那一族不再重复写（`_hook_stopping`）；`exited` 族与
+        # 启动期失败必须在这里写——它们要等退出码 / 要等失败码。
+        with self._lock:
+            already_stopped = live.stop_recorded
+            live.stop_recorded = True
+        if not already_stopped:
+            self._append_stop(live, stop_reason, stop_code, phase=live.record.phase if live.record else "cleaning")
 
         # ② exec_end fsync
         credential_phase = live.record.phase if live.record is not None else "cleaning"
@@ -1384,7 +1706,15 @@ class ExecCoordinator:
             audit_written=audit_written,
             detail=str(getattr(outcome, "detail", "") or ""),
         )
-        self._settle(live, result, status, code, request_id=live.request_id)
+        self._settle(
+            live,
+            result,
+            status,
+            code,
+            request_id=live.request_id,
+            owner_attempt_id=live.attempt_id,
+            turn_uid=live.turn_uid,
+        )
         return result
 
     def _append_stop(self, live: _Live, reason: str, code: str, *, phase: str) -> None:
@@ -1500,6 +1830,24 @@ class ExecCoordinator:
         live.record = record
         self.phases.delete(live.request_id)
 
+    def _claim_terminal(self, live: _Live | None) -> ExecResult | None:
+        """终态出口的**认领**（§2.3.1「同一 request_id 最多一条终态」/ T19）。
+
+        返回非空 = 本次调用没有出口权：调用方必须直接把它返回，**不写任何审计**
+        （第二次 `exec_end` / `exec_denied` 就是这么来的）。重入只记
+        `exec_anomaly(already_terminal)`。`live=None` 时没有可认领的对象（未建请求的
+        拒绝路径），直接放行。
+        """
+        if live is None:
+            return None
+        with self._lock:
+            if not live.terminal_claimed:
+                live.terminal_claimed = True
+                return None
+            existing = live.result
+        self._anomaly("already_terminal", live)
+        return existing if existing is not None else _in_progress_result(live)
+
     def _settle(
         self,
         live: _Live | None,
@@ -1508,11 +1856,23 @@ class ExecCoordinator:
         code: str,
         *,
         request_id: str | None,
+        owner_attempt_id: str,
+        turn_uid: str,
         fingerprint: str | None = None,
         replayed_from: str | None = None,
     ) -> None:
-        """发布终态：更新账本、结算预算、释放槽位、唤醒等待者（§2.3.5 / §1.6）。"""
+        """发布终态：更新账本、结算预算、释放槽位、唤醒等待者（§2.3.5 / §1.6）。
+
+        两处隔离，缺一个都会串数据：
+
+        - **槽位按所有者释放**（`owner_attempt_id`）：T1 的拒绝（`denied_busy` 等）不是
+          槽的主人，不许替别人交还单槽；
+        - **账本按回合隔离**（与预算同一口径）：运行中任务不因回合切换而迁移（T20），
+          所以旧回合的任务收尾时**不得**把类别写进新回合的账本——否则新回合里同指纹的
+          请求会被错判成 `duplicate_request`（那正是「旧回合结果污染新回合账本」）。
+        """
         with self._lock:
+            same_turn = bool(turn_uid) and turn_uid == self._turn_uid
             if live is not None:
                 live.state = TERMINAL
                 live.terminal = True
@@ -1520,7 +1880,7 @@ class ExecCoordinator:
                 live.handle = None
                 if live.started_mono is not None and live.exec_elapsed_s <= 0.0:
                     live.exec_elapsed_s = max(0.0, self._clock() - live.started_mono)
-                if live.turn_uid == self._turn_uid:
+                if same_turn:
                     # 运行中任务不因回合切换而迁移：预算只记它创建时的那个回合（T20）。
                     self._turn_exec_used_s += live.exec_elapsed_s
                 self._cancel_intents.pop(request_id, None)
@@ -1531,11 +1891,20 @@ class ExecCoordinator:
             fingerprint = fingerprint if fingerprint is not None else (
                 None if live is None else live.request.fingerprint
             )
-            if fingerprint is not None:
+            if fingerprint is not None and same_turn:
                 category = ledger_category(status, code)
                 if status == "denied" and code == "request_stale":
                     # 「环境已变，不视为同一已决请求」：把 T5 的占位账本撤掉。
                     self._turn_ledger.pop(fingerprint, None)
+                elif category is None and status == "denied":
+                    # 硬拒绝族「不写账本」（§2.3.5 的账本表）——那就连 T5 的占位也不能留：
+                    # 留着占位会把「展示过、没得到有效决定」在闸门第 6 步变成
+                    # `duplicate_request`，等于把「按各自闸门规则重新申请」改成「同回合
+                    # 再也不许试」。只撤**占位**，别的类别（executed / expired /
+                    # cancelled_before_exec / denied）一条都不动。
+                    entry = self._turn_ledger.get(fingerprint)
+                    if entry is not None and entry.category == LEDGER_SHOWN:
+                        self._turn_ledger.pop(fingerprint, None)
                 elif category is not None:
                     entry = self._turn_ledger.get(fingerprint)
                     if entry is None:
@@ -1544,7 +1913,7 @@ class ExecCoordinator:
                         )
                     else:
                         self._turn_ledger[fingerprint] = LedgerEntry(category, entry.request_id)
-            self._slot = None
+            self._release_slot_locked(owner_attempt_id)
             self._cond.notify_all()
 
     # ==================================================================
@@ -1557,13 +1926,23 @@ class ExecCoordinator:
         **恢复不读审计日志**（规则 0）：结论只依赖 per-request 阶段记录，因此日志轮转
         不影响任何判断。同一条记录在同一轮扫描里被命中两次只记
         `exec_anomaly(recovery_repeated)`。
+
+        **扫描本身失败 = 不知道有什么残留**（§2.5.6 fail-closed）：这时既不宣布恢复完成
+        （``_recovered`` 保持 False，下次调用重试），也不假装没有残留——latch 置位、
+        报告里如实写 `recovery_cleanup_failed`。上一版把 `_recovered` 提前置真，
+        于是「目录读不动」被静默当成「没有需要恢复的记录」。
         """
         with self._lock:
             if self._recovered:
                 return RecoveryReport()
+        try:
+            records, corrupt = self.phases.scan()
+        except audit_module.PhaseRecordCorrupt:
+            self.latch_up("recovery_cleanup_failed", self.phases.root)
+            return RecoveryReport(latches=("recovery_cleanup_failed",))
+        with self._lock:
             self._recovered = True
 
-        records, corrupt = self.phases.scan()
         replayed = inferred = disposed = not_disposed = quarantined = 0
         latches: list[str] = []
         seen: set[str] = set()
@@ -1622,18 +2001,27 @@ class ExecCoordinator:
         """
         disposition = self._dispose_residual(record)
 
+        # 记录对象沿调用链**传递**（不是各自 `replace` 一下就丢）：`_mark_audit_written`
+        # 把 `audit_written` 置真、`_infer_terminal` 补写凭据，这两处都必须带到
+        # ⑤⑥ 的 `phase=done` 写入里。上一版用旧对象写 done，于是 done 记录里
+        # `terminal` 是 None / `audit_written=false`——恢复两次就会重放/再推断一遍。
+        record = record
         if record.terminal is not None:
             if not record.terminal.audit_written:
                 # 规则 2(a)：凭据重放（reason 按 (status, code) 反查原族，**不写 recovered**）。
                 if not self._replay_terminal(record):
                     return "failed", disposition
-                if not self._mark_audit_written(record):
+                updated = self._mark_audit_written(record)
+                if updated is None:
                     return "failed", disposition
+                record = updated
             kind = "replayed"
         else:
             # 规则 2 的无凭据分支：按 phase 推断（reason 一律 recovered）。
-            if not self._infer_terminal(record):
+            inferred_record = self._infer_terminal(record)
+            if inferred_record is None:
                 return "failed", disposition
+            record = inferred_record
             kind = "inferred"
 
         # ④ 替身目录处置（尝试级：失败只记 sandbox_cleanup_failed，不阻塞 ⑤⑥）
@@ -1641,6 +2029,9 @@ class ExecCoordinator:
 
         if not disposition:
             # 结论 = not_disposed：**保留记录 + latch**，下次重启重试（规则 4）。
+            # 记录里此刻已是「最新凭据 + audit_written=true」，所以下次重启只会重试
+            # 资源处置，不会重复追加终态（规则 3 的「不重复追加」成立条件）。
+            self._write_recovery_record(record)
             self.latch_up("recovery_cleanup_failed", self.phases.root)
             return kind, False
 
@@ -1730,8 +2121,12 @@ class ExecCoordinator:
         )
         return self._append_recovery_event(event)
 
-    def _infer_terminal(self, record: audit_module.PhaseRecord) -> bool:
-        """无凭据 → 按 phase 推断终态（`reason:"recovered"`，code 只取表内三个值）。"""
+    def _infer_terminal(self, record: audit_module.PhaseRecord) -> "audit_module.PhaseRecord | None":
+        """无凭据 → 按 phase 推断终态（`reason:"recovered"`，code 只取表内三个值）。
+
+        返回**写进磁盘的那份新记录**（带凭据、`audit_written=true`），供调用方把它带进
+        ⑤⑥ 的 `phase=done` 写入。返回值为空 = 写失败（已 latch）。
+        """
         phase = record.phase
         if phase == "done":
             self._recover_anomaly("terminal_lost", record)
@@ -1762,7 +2157,7 @@ class ExecCoordinator:
             **extra,
         )
         if not self._append_recovery_event(event):
-            return False
+            return None
         credential = audit_module.TerminalCredential(
             status=status,
             code=code,
@@ -1775,7 +2170,10 @@ class ExecCoordinator:
             audit_written=True,
             original_stop_reason=record.stop_reason,
         )
-        return self._write_recovery_record(replace(record, terminal=credential))
+        updated = replace(record, terminal=credential)
+        if not self._write_recovery_record(updated):
+            return None
+        return updated
 
     def _recover_corrupt(self, request_id: str) -> str:
         """损坏/未知 phase 的记录：追加 `result_unknown/phase_corrupt` 再移进 corrupt 目录。"""
@@ -1832,12 +2230,15 @@ class ExecCoordinator:
         self._anomaly_sink(label)
         self._append_recovery_anomaly(label, record.request_id)
 
-    def _mark_audit_written(self, record: audit_module.PhaseRecord) -> bool:
+    def _mark_audit_written(self, record: audit_module.PhaseRecord) -> "audit_module.PhaseRecord | None":
+        """凭据重放成功后把 `audit_written` 置真并落盘；返回新记录（失败返回 `None`+latch）。"""
         credential = record.terminal
         if credential is None:  # pragma: no cover - 调用点已判
-            return False
+            return None
         updated = replace(record, terminal=replace(credential, audit_written=True))
-        return self._write_recovery_record(updated)
+        if not self._write_recovery_record(updated):
+            return None
+        return updated
 
     def _write_recovery_record(self, record: audit_module.PhaseRecord) -> bool:
         try:
@@ -1890,8 +2291,59 @@ def _envelope_kwargs(live: _Live | None) -> dict:
     }
 
 
-def _request_event_fields(request) -> dict:
-    """`exec_request` 的专属字段（§2.5.3 允许列表；全部来自不可变请求快照）。"""
+def _privacy_roots(workspace_root: str, config_dir: str) -> tuple[tuple[str, str], ...]:
+    """审计脱敏的「占位符 → 根」表（§2.5.3/§2.5.4）。
+
+    三个根覆盖真实执行路径：工作区（argv 里的目标）、配置目录（替身目录与审计文件）、
+    用户主目录（`C:\\Users\\<用户名>` 这一段是最容易顺手落盘的东西）。主目录在这里读一次
+    —— `audit.py` 因此保持纯逻辑，不碰进程环境。
+    """
+    roots: list[tuple[str, str]] = [
+        ("<workspace>", str(workspace_root)),
+        ("<config>", str(config_dir)),
+    ]
+    try:
+        home = os.path.expanduser("~")
+    except Exception:  # noqa: BLE001 - 读不出主目录只是少脱敏一层，不改行为
+        home = ""
+    if home and home not in (str(workspace_root), str(config_dir)):
+        roots.append(("<home>", home))
+    return tuple(roots)
+
+
+def _lock_is_owned(lock) -> bool:
+    """锁是否被当前线程持有（RLock 没有公开接口；stdlib 的 Condition 同样用 `_is_owned`）。"""
+    probe = getattr(lock, "_is_owned", None)
+    if probe is None:  # pragma: no cover - 非 CPython 实现
+        return True
+    try:
+        return bool(probe())
+    except Exception:  # noqa: BLE001 - 探针自己失败时按「持有」处理（这是护栏不是边界）
+        return True
+
+
+def _in_progress_result(live: _Live) -> ExecResult:
+    """二次进入时「第一次还没收尾」的占位结果（不写任何审计、不改状态）。
+
+    T19 的要求是「不新增终态记录」：这时真正的终态会由第一次进入的那条路径产生，
+    这里只能如实回答「结果还没定」——把 `result_unknown/internal_error` 交出去是表内
+    组合，且比编一个 `completed` 诚实。
+    """
+    return ExecResult(
+        request_id=live.request_id,
+        status="result_unknown",
+        code="internal_error",
+        reason="internal_error",
+        detail="同一请求被二次提交；本次不再写终态，真实终态由第一次提交给出",
+    )
+
+
+def _request_event_fields(request, roots: Iterable[tuple[str, str]]) -> dict:
+    """`exec_request` 的专属字段（§2.5.3 允许列表；全部来自不可变请求快照）。
+
+    路径一律按 §2.5.4 相对化：`argv_display` 与 `cwd` 原文里含着用户名与盘结构，
+    绝对路径不进审计（`argv_digest` 仍然对完整 argv 取摘要，保真度不丢）。
+    """
     return {
         "recipe_id": request.recipe_id,
         "recipe_version": int(request.recipe_version),
@@ -1899,8 +2351,8 @@ def _request_event_fields(request) -> dict:
         "effective_tier": int(request.effective_tier),
         "tier_reasons": [[reason.code, reason.text] for reason in request.tier_reasons],
         "argv_digest": _digest({"argv": list(request.final_argv)}),
-        "argv_display": [audit_module.redact_secret_like(token) for token in request.final_argv],
-        "cwd": request.cwd,
+        "argv_display": audit_module.redact_argv_for_audit(request.final_argv, roots),
+        "cwd": audit_module.redact_path_for_audit(request.cwd, roots),
         "cwd_role": request.cwd_role,
         "workspace_fingerprint": request.workspace_fingerprint,
         "workspace_gen": int(request.workspace_gen),

@@ -1439,3 +1439,68 @@ def test_m3_duration_excludes_cleanup_and_cleanup_is_reported_separately(harness
     )
     assert outcome.cleanup_ms >= 400, f"清理时长必须单列（实测 {outcome.cleanup_ms}ms）"
 
+
+
+# --------------------------------------------------------------------------
+# 接缝（LaunchHooks）的防误用：Resume 恰好一次、Resume 之后不算「未执行」
+# --------------------------------------------------------------------------
+
+
+def test_commit_hook_resumes_exactly_once_and_the_proxy_dies_with_the_callback(harness):
+    """接缝拿到的不是裸 `process.resume`：第二次调用、回调之外调用都必须炸。
+
+    裸方法交出去的后果是内核事实层面的误用（挂起计数被多减一次）而不是一个 Python
+    异常，所以这条守卫必须是代码而不是注释。
+    """
+    from pet.agent_exec.executor import LaunchAbort, LaunchHooks
+
+    marker = harness.scratch / "resume-once.marker"
+    script = harness.script("resume_once.py", MARKER)
+    spec = harness.spec("r-resume-once", (sys.executable, str(script), str(marker)))
+    stash: list = []
+    second_call: list = []
+
+    def commit(pid, resume):
+        resume()
+        try:
+            resume()
+        except LaunchAbort as exc:
+            second_call.append(str(exc))
+        stash.append(resume)
+
+    handle = executor.start(spec, hooks=LaunchHooks(commit=commit))
+    harness.track(handle.pid)
+    assert handle.outcome is None
+    outcome = handle.wait()
+
+    assert outcome.status == "completed", outcome
+    assert marker.exists(), "目标代码真的跑过了（这不是「零执行」路径）"
+    assert second_call and "二次调用" in second_call[0]
+    with pytest.raises(LaunchAbort):
+        stash[0]()
+
+
+def test_exception_after_a_successful_resume_is_not_reported_as_not_executed(harness):
+    """Resume 之后抛异常 ≠ 启动失败：按运行期收尾落 `result_unknown`，且清理必须被证明。
+
+    上一版把这种异常和「J4 之前失败」走同一条 `_abort_suspended`：报 `failed_to_start`
+    等于对用户宣布「代码没跑」，而 Resume 已经成功。
+    """
+    from pet.agent_exec.executor import LaunchHooks
+
+    marker = harness.scratch / "resume-then-raise.marker"
+    script = harness.script("resume_raise.py", MARKER)
+    spec = harness.spec("r-resume-raise", (sys.executable, str(script), str(marker)))
+
+    def commit(pid, resume):
+        resume()
+        raise RuntimeError("接缝在 Resume 之后崩了")
+
+    handle = executor.start(spec, hooks=LaunchHooks(commit=commit))
+    harness.track(handle.pid)
+    assert handle.outcome is None, "Resume 成功 → 必须交回可观测句柄，而不是一个 failed_to_start 终态"
+    outcome = handle.wait()
+
+    assert (outcome.status, outcome.code) == ("result_unknown", "internal_error"), outcome
+    assert outcome.stop == "internal_error"
+    assert outcome.job_clean is True, "运行期收尾必须证明清空（不是「不知道」）"

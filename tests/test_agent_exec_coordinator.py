@@ -26,8 +26,10 @@ from tests.agent_exec_harness import (
     PYTHON,
     QUICK,
     SLOW,
+    DecisionFailingAudit,
     FakeAudit,
     FakePort,
+    GatedPort,
     Tap,
     events_of,
     make_coordinator,
@@ -36,6 +38,7 @@ from tests.agent_exec_harness import (
     run_in_thread,
     submission,
     terminal_rows_for,
+    thread_is_inside,
 )
 
 pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="执行器依赖 Windows Job Object")
@@ -287,9 +290,14 @@ def test_u3_order_a_cancel_before_commit_wins_without_resume(coord, broker, env_
 
 
 def test_u3_order_b_commit_wins_then_cancel_is_a_running_cancel(coord, broker, env_dirs, hooks):
+    """顺序 B：提交先赢 → 取消按运行中处理。
+
+    `ResumeThread` 用**真实**内核调用（`counting_resume` 只是先记账再转调），所以这里
+    的 `cancelled_running` 是「一个真的跑起来的进程被杀掉」的结果，不是「Resume 被替身
+    挡掉、进程还挂着」的假象。
+    """
     config_dir, _ = env_dirs
-    resume = Tap()
-    with patched_api("ResumeThread", resume):
+    with counting_resume() as resume:
         reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
         try:
             thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", SLOW), "timeout_s": 60})
@@ -306,8 +314,9 @@ def test_u3_order_b_commit_wins_then_cancel_is_a_running_cancel(coord, broker, e
 
     result = box["result"]
     assert (result.status, result.code) == ("cancelled", "cancelled_running")
-    assert len(resume) == 1, "提交先赢 → Resume 恰好一次"
+    assert len(resume) == 1, "提交先赢 → 真实 ResumeThread 恰好一次"
     assert len(events_of(config_dir, "exec_end")) == 1, "终态唯一"
+    assert coord.latch is None
 
 
 # --------------------------------------------------------------------------
@@ -384,12 +393,19 @@ def test_u11c_running_task_survives_turn_switch_and_new_request_is_busy(coord, b
 
 @pytest.mark.parametrize("hook_name", [testhooks.HOOK_IN_COMMIT_BEFORE_CHECK, testhooks.HOOK_IN_COMMIT_AFTER_CHECK])
 def test_u11d_workspace_write_is_blocked_at_both_commit_checkpoints(coord, broker, env_dirs, hooks, hook_name):
-    """U11d：写入既插不进「最终检查之前」，也插不进「检查」与「Resume」之间。"""
+    """U11d：写入既插不进「最终检查之前」，也插不进「检查」与「Resume」之间。
+
+    「写入没完成」只有在**证明写者已经到位**时才是证据：只等 0.2s 也可能是写线程还没被
+    调度。这里用帧栈证明写线程此刻正卡在 `WorkspaceGate.write` 里（在锁上等），再断言
+    它在提交临界区结束前不可能完成。
+    """
     reached, release, unregister = _gate_hook(hook_name)
     write_done = threading.Event()
+    entered = threading.Event()
     target = os.path.join(env_dirs[1], "note.txt")
 
     def writer() -> None:
+        entered.set()
         coord.gate.write(target, lambda path: open(path, "w", encoding="utf-8").write("x"))
         write_done.set()
 
@@ -400,6 +416,8 @@ def test_u11d_workspace_write_is_blocked_at_both_commit_checkpoints(coord, broke
             assert reached.wait(WAIT), "没有走到提交临界区的卡点"
             writer_thread = threading.Thread(target=writer, daemon=True)
             writer_thread.start()
+            assert entered.wait(WAIT), "写线程没启动"
+            assert thread_is_inside(writer_thread, "write"), "写线程没在 gate 锁上等（测试前提不成立）"
             assert not write_done.wait(0.2), "提交临界区持锁期间写入不得完成"
             release.set()
             thread.join(WAIT)
@@ -635,6 +653,13 @@ def test_exec_launch_failure_is_zero_exec_and_latches(env_dirs, broker):
 
 
 def test_u12b_reader_error_is_result_unknown_even_with_zero_exit(env_dirs, broker, monkeypatch):
+    """U12b：读线程异常 → `result_unknown`，且**退出码照实报**。
+
+    两条必须分开看：① 读线程在根进程退出之前就崩 → 停止原因抢在退出码读取之前，
+    `exit_code` 只能如实写 `None`（不许把「我们杀的那个退出码」当程序结论，§2.7.4 末段）；
+    ② 根进程**真的以 0 退出**、退出码确实读到了 → 仍然不许判 `completed`
+    （见下面 `test_u12b_a_real_zero_exit_code_is_still_not_completed`）。
+    """
     config_dir, workspace = env_dirs
     coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
 
@@ -656,9 +681,51 @@ def test_u12b_reader_error_is_result_unknown_even_with_zero_exit(env_dirs, broke
     thread.join(WAIT)
     result = box["result"]
     assert (result.status, result.code) == ("result_unknown", "internal_error")
+    assert result.exit_code is None, "抢在退出码读取之前停下 → 不许报一个没读到的退出码"
     assert events_of(config_dir, "exec_denied") == [], "已 Resume 过就不得写 exec_denied"
     end = events_of(config_dir, "exec_end")
     assert len(end) == 1 and end[0]["status"] == "result_unknown"
+    assert end[0]["exit_code"] is None, "审计里的 exit_code 必须与结构化结果一致"
+
+
+def test_u12b_a_real_zero_exit_code_is_still_not_completed(env_dirs, broker, monkeypatch):
+    """根进程**确实以 0 退出**（退出码读到了）→ 读线程异常照样不许判 `completed`。
+
+    构造：读线程把异常**记录下来但不发停止信号**，于是观测循环正常走完三条件、拿到真实
+    退出码 0；`_collect_streams` 在收尾时看到读线程的异常 → `result_unknown`。
+    """
+    config_dir, workspace = env_dirs
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+
+    class ErrorRecordingReader(executor._StreamReader):
+        """记录异常但不通知停止：让「退出码已读到」与「输出不完整」同时成立。"""
+
+        def run(self) -> None:
+            try:
+                while True:
+                    available = job.pipe_available(self._fd)
+                    if available is None:
+                        break
+                    if available:
+                        os.read(self._fd, available)
+                    else:
+                        self._stopping.wait(0.005)
+                self.eof = True
+                self.error = OSError("injected read failure after EOF")
+            finally:
+                self._finished()
+
+    monkeypatch.setattr(executor, "_StreamReader", ErrorRecordingReader)
+    coord.request_turn_supersede("t1")
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    _approve_when_asked(broker)
+    thread.join(WAIT)
+
+    result = box["result"]
+    assert result.exit_code == 0, f"子进程真实退出码是 0（实际 {result.exit_code}）"
+    assert (result.status, result.code) == ("result_unknown", "internal_error"), (
+        "退出码 0 也不许判 completed（完成判定三条件未成立）"
+    )
 
 
 def test_u12a_timeout_plus_cleanup_failure_keeps_the_original_reason(env_dirs, broker, monkeypatch):
@@ -855,8 +922,8 @@ def test_bad_tier_port_exception_becomes_internal_error_without_a_request(env_di
     assert events_of(config_dir, "exec_request") == []
 
 
-def test_launcher_is_called_exactly_once_per_submission(coord, broker, env_dirs):
-    """U6 的协调器侧：一次批准只调一次 launcher，终态只有一条。"""
+def test_launcher_is_called_exactly_once_per_submission(coord, broker, env_dirs, hooks):
+    """U6 的协调器侧：一次批准只调一次 launcher——包括**真二次提交**之后。"""
     config_dir, _ = env_dirs
     calls = Tap()
 
@@ -865,8 +932,529 @@ def test_launcher_is_called_exactly_once_per_submission(coord, broker, env_dirs)
         return executor.start(spec, hooks=hooks)
 
     coord._launcher = counting_launcher
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    try:
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        request_id = _approve_when_asked(broker)
+        assert reached.wait(WAIT)
+        # 真二次提交（不是「再打一次取消回执」）：launcher 调用次数必须还是 1
+        second_thread, second_box = _second_commit(coord, _live_of(coord))
+        second_thread.join(WAIT)
+        release.set()
+        thread.join(WAIT)
+    finally:
+        unregister()
+
+    assert second_box["result"].status == "result_unknown"
+    assert len(calls) == 1, "二次提交不许再启动一次"
+    assert len(terminal_rows_for(config_dir, request_id)) == 1
+
+
+# --------------------------------------------------------------------------
+# 批准回执的验身（broker 违约：错 request_id / 错 digest）
+# --------------------------------------------------------------------------
+
+
+class _MisfeedingBroker(confirm.ManualConfirmBroker):
+    """把回执的 `request_id` / `request_digest` 换掉再交回（broker 违约的构造手段）。
+
+    真实 GUI 适配器的两种违约形态都在这里：串框（回执指向另一个请求）与「点了另一个
+    快照的允许」（摘要属于另一份快照）。二者都必须被协调器拒绝。
+    """
+
+    def __init__(self, *, wrong_id: bool = False, wrong_digest: bool = False) -> None:
+        super().__init__()
+        self.wrong_id = wrong_id
+        self.wrong_digest = wrong_digest
+
+    def ask(self, presentation, *, request_digest, window, on_shown):
+        decision = super().ask(
+            presentation, request_digest=request_digest, window=window, on_shown=on_shown
+        )
+        request_id = "not-this-request" if self.wrong_id else decision.request_id
+        digest = decision.request_digest
+        if self.wrong_digest and decision.decision == confirm.DECISION_ALLOW:
+            digest = "0" * 64
+        return confirm.ConfirmDecision(request_id, decision.decision, digest)
+
+
+def _misfeed_coord(env_dirs, broker):
+    config_dir, workspace = env_dirs
+    instance = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    instance.request_turn_supersede("t1")
+    return instance
+
+
+def test_approval_receipt_with_a_wrong_request_id_is_refused(env_dirs):
+    """错 id 的回执不是批准：拒绝 + `exec_anomaly(decision_mismatch)`，零执行。"""
+    config_dir = env_dirs[0]
+    broker = _MisfeedingBroker(wrong_id=True)
+    coord = _misfeed_coord(env_dirs, broker)
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    assert broker.answer(broker.presentations()[-1].request_id, "allow")
+    thread.join(WAIT)
+
+    result = box["result"]
+    assert (result.status, result.code) == ("denied", "internal_error"), result
+    assert "decision_mismatch" in coord.anomalies()
+    assert events_of(config_dir, "exec_approved") == [], "不可信的回执不许产生批准"
+    assert events_of(config_dir, "exec_launch") == []
+    assert coord.latch is None, "broker 违约不是持久化失败，不该禁用执行"
+    assert not coord.is_busy()
+    assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == []
+
+
+def test_approval_receipt_with_a_wrong_digest_is_refused(env_dirs):
+    """错摘要（回执绑到另一份快照）同样拒绝：一次性授权不能被挪到别的快照上。"""
+    config_dir = env_dirs[0]
+    broker = _MisfeedingBroker(wrong_digest=True)
+    coord = _misfeed_coord(env_dirs, broker)
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    assert broker.answer(broker.presentations()[-1].request_id, "allow")
+    thread.join(WAIT)
+
+    result = box["result"]
+    assert (result.status, result.code) == ("denied", "internal_error"), result
+    assert "decision_mismatch" in coord.anomalies()
+    assert events_of(config_dir, "exec_approved") == []
+    assert events_of(config_dir, "exec_launch") == []
+
+
+def test_a_deny_receipt_for_another_request_does_not_revoke_the_turn(env_dirs):
+    """错 id 的「拒绝」连拒绝都不算：不许撤回合（否则一次串框就冻掉整轮对话）。"""
+    broker = _MisfeedingBroker(wrong_id=True)
+    coord = _misfeed_coord(env_dirs, broker)
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    assert broker.answer(broker.presentations()[-1].request_id, "deny")
+    thread.join(WAIT)
+    assert (box["result"].status, box["result"].code) == ("denied", "internal_error")
+
+    # 回执恢复正常之后，本回合仍然可以申请执行（撤销闸门没被误置）
+    broker.wrong_id = False
+    thread2, box2 = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    _approve_when_asked(broker)
+    thread2.join(WAIT)
+    assert box2["result"].status == "completed", box2["result"]
+    assert coord.turn_uid == "t1"
+
+
+# --------------------------------------------------------------------------
+# fail-closed（§2.5.6）：审计写不出去就不启动；latch 拦已接纳请求、终止在跑任务
+# --------------------------------------------------------------------------
+
+
+def test_a_failed_consumed_audit_row_blocks_the_launch(env_dirs, broker):
+    """T11 的消费审计写不出去 → 零执行（已批准也要拦），落 `failed_to_start/audit_blocked`。"""
+    config_dir, workspace = env_dirs
+    failing = DecisionFailingAudit(config_dir, fail_pairs={("exec_approved", "consumed")})
+    coord = make_coordinator(
+        config_dir=config_dir, workspace_root=workspace, broker=broker, audit_obj=failing
+    )
+    coord.request_turn_supersede("t1")
+    resume = Tap()
+    with patched_api("ResumeThread", resume):
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        _approve_when_asked(broker)
+        thread.join(WAIT)
+
+    result = box["result"]
+    assert (result.status, result.code) == ("failed_to_start", "audit_blocked"), result
+    assert len(resume) == 0, "消费审计写不出去 → 绝不 Resume"
+    assert events_of(config_dir, "exec_launch") == []
+    assert coord.latch is not None and "audit_blocked" in coord.latch.reason
+    ends = events_of(config_dir, "exec_end")
+    assert len(ends) == 1 and ends[0]["status"] == "failed_to_start"
+    assert coord.submit(submission({"argv": (PYTHON, "-c", QUICK)})).code == "denied_exec_disabled"
+
+
+def test_latch_set_while_a_task_is_running_terminates_it(coord, broker, env_dirs, hooks):
+    """§2.5.6：禁用期间正在运行的任务按 T16 终止（不是悄悄让它跑完）。"""
+    config_dir, _ = env_dirs
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    try:
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", SLOW), "timeout_s": 60})
+        _approve_when_asked(broker)
+        assert reached.wait(WAIT)
+        assert coord.state_of(_request_id_of(coord)) == coordinator.RUNNING
+        coord.latch_up("platform_unsupported", "C:/cfg")
+        release.set()
+        thread.join(WAIT)
+    finally:
+        unregister()
+
+    result = box["result"]
+    assert (result.status, result.code) == ("cancelled", "cancelled_running"), result
+    assert coord.latch is not None and coord.latch.reason == "platform_unsupported"
+    assert not coord.is_busy()
+    assert len(events_of(config_dir, "exec_end")) == 1
+
+
+def test_latch_up_between_approval_and_the_atomic_section_is_zero_resume(env_dirs, broker):
+    """已批准、未启动的请求在原子段入口被 latch 拦下：`denied/denied_exec_disabled`、零 Resume。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.verify_gate = threading.Event()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+    resume = Tap()
+    with patched_api("ResumeThread", resume):
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        _approve_when_asked(broker)
+        request_id = _request_id_of(coord)
+        _wait_for(lambda: coord.state_of(request_id) == coordinator.APPROVED_NOT_STARTED)
+        coord.latch_up("phase_record_failed", config_dir)  # 别处写失败导致禁用
+        port.verify_gate.set()
+        thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("denied", "denied_exec_disabled")
+    assert len(resume) == 0
+    assert events_of(config_dir, "exec_launch") == [], "授权不得被消费"
+
+
+def test_the_commit_section_refuses_to_resume_once_the_feature_is_disabled(coord, broker, env_dirs, hooks):
+    """提交临界区内看见 latch 也不 Resume（§2.5.6 的第三道闸，纵深防御）。
+
+    这里直接置 `_latch` 而不是调 `latch_up()`：后者会同时发布取消意图，于是 9a 就先赢了，
+    这条分支（9b 里的 latch 检查）反而测不到。
+    """
+    resume = Tap()
+
+    def disable() -> None:
+        coord._latch = coordinator.ExecLatch(reason="platform_unsupported", path="C:/cfg")
+
+    unregister = testhooks.register(testhooks.HOOK_IN_COMMIT_BEFORE_CHECK, disable)
+    try:
+        with patched_api("ResumeThread", resume):
+            thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+            _approve_when_asked(broker)
+            thread.join(WAIT)
+    finally:
+        unregister()
+
+    assert (box["result"].status, box["result"].code) == ("cancelled", "cancelled_before_launch")
+    assert len(resume) == 0, "禁用之后一次 Resume 都不许有"
+
+
+# --------------------------------------------------------------------------
+# 单槽所有权（T1）：拒绝别的请求不许替它交还槽位
+# --------------------------------------------------------------------------
+
+
+def test_a_denied_second_request_does_not_release_the_first_requests_slot(coord, broker, env_dirs):
+    """A 在待确认 + B 被 `denied_busy` 拒 → 槽仍然归 A，A 还能被批准并跑完。"""
+    config_dir, _ = env_dirs
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    first_id = broker.presentations()[-1].request_id
+
+    second = coord.submit(submission({"argv": (PYTHON, "-c", "print(2)")}))
+    assert (second.status, second.code) == ("denied", "denied_busy"), second
+    assert coord.is_busy(), "T1 拒绝不许替别人交还单槽"
+    assert coord.state_of(first_id) == coordinator.PENDING_CONFIRM
+    assert broker.ask_count == 1, "被拒的请求不弹窗"
+
+    assert broker.answer(first_id, "allow")
+    thread.join(WAIT)
+    assert box["result"].status == "completed", box["result"]
+    assert not coord.is_busy()
+
+
+# --------------------------------------------------------------------------
+# T19：**真**二次提交（不是「打个取消回执」）
+# --------------------------------------------------------------------------
+
+
+def _live_of(coord):
+    with coord._lock:
+        return next(iter(coord._live.values()))
+
+
+def _second_commit(coord, live):
+    """拿同一个 `_Live` 再走一遍原子段 = T19 说的「二次提交」。"""
+    context = coordinator._Context(attempt_id="attempt-second", submission=submission({}))
+    return run_in_thread(lambda: coord._atomic_and_settle(context, live))
+
+
+def test_u12d_a_real_second_commit_writes_no_second_terminal(coord, broker, env_dirs, hooks):
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    try:
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        request_id = _approve_when_asked(broker)
+        assert reached.wait(WAIT)
+        live = _live_of(coord)
+        second_thread, second_box = _second_commit(coord, live)
+        second_thread.join(WAIT)
+        release.set()
+        thread.join(WAIT)
+    finally:
+        unregister()
+
+    assert box["result"].status == "completed", box["result"]
+    assert second_box["result"].status == "result_unknown", "二次提交只回占位结果，不写终态"
+    assert "already_consumed" in coord.anomalies()
+    assert len(terminal_rows_for(env_dirs[0], request_id)) == 1, "同一 request_id 只许一条终态"
+    assert len(events_of(env_dirs[0], "exec_end")) == 1
+
+
+# --------------------------------------------------------------------------
+# T9b 的两个窗口：构造期的新输入、重算之后消费授权之前的新输入
+# --------------------------------------------------------------------------
+
+
+def test_new_input_during_the_build_is_not_confirmed(env_dirs, broker):
+    """`evaluate` / `build` 期间到达的新输入：不弹框、不写 T2、替身照样处置。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.build_gate = threading.Event()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    assert port.build_entered.wait(WAIT), "没走到 build"
+    coord.request_turn_supersede("t2")
+    port.build_gate.set()
+    thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("denied", "turn_superseded")
+    assert broker.ask_count == 0, "旧回合的请求不许在新回合里弹确认框"
+    assert events_of(config_dir, "exec_request") == [], "T2 还没发生就被拦下"
+    assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == [], "建过的替身必须被处置"
+    assert not coord.is_busy()
+
+
+def test_new_input_between_the_recheck_and_the_authorization_consumption(env_dirs, broker):
+    """重算在锁外跑过，期间到达的新输入必须在**消费授权之前**被看见。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.verify_gate = threading.Event()
+    port.verify_gate_calls = {1}  # 批准后的重算放行，原子段第 2 步停住
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+
+    resume = Tap()
+    with patched_api("ResumeThread", resume):
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        _approve_when_asked(broker)
+        assert port.verify_entered.wait(WAIT), "没有停在原子段的重算上"
+        coord.request_turn_supersede("t2")
+        port.verify_gate.set()
+        thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("denied", "turn_superseded")
+    assert len(resume) == 0
+    assert [row["decision"] for row in events_of(config_dir, "exec_approved")] == ["allow"], (
+        "授权不得被消费（`exec_approved{consumed}` 不该出现）"
+    )
+
+
+# --------------------------------------------------------------------------
+# 回合隔离：旧回合的结果不许写进新回合的账本
+# --------------------------------------------------------------------------
+
+
+def test_a_finished_old_turn_task_does_not_pollute_the_new_turn_ledger(coord, broker, env_dirs, hooks):
+    """T20 + 账本隔离：旧回合的任务在新回合里收尾 → 新回合账本仍为空，同指纹可执行。"""
+    payload = {"argv": (PYTHON, "-c", QUICK)}
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    try:
+        thread, box = _submit_async(coord, payload)
+        _approve_when_asked(broker)
+        assert reached.wait(WAIT)
+        request_id = _request_id_of(coord)
+        coord.request_turn_supersede("t2")  # T20：运行中任务不终止、不迁移
+        coord.request_cancel(request_id, "cancelled")
+        release.set()
+        thread.join(WAIT)
+    finally:
+        unregister()
+
+    assert box["result"].status == "cancelled"
+    assert coord.ledger_snapshot() == {}, "旧回合的 executed 不许写进新回合账本"
+
+    thread2, box2 = _submit_async(coord, payload, turn_uid="t2")
+    _approve_when_asked(broker)
+    thread2.join(WAIT)
+    assert box2["result"].status == "completed", "新回合里同指纹必须能执行（不是 duplicate_request）"
+    assert broker.ask_count == 2
+
+
+# --------------------------------------------------------------------------
+# T5：展示即计数；T8：超时从实际展示起算
+# --------------------------------------------------------------------------
+
+
+def test_t5_books_the_shown_row_and_the_budget_at_display_time(coord, broker, env_dirs):
+    """T5 的记账发生在展示那一刻，不是「用户答完之后补记」。"""
+    config_dir, _ = env_dirs
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    # 展示已经发生、答案还没投：这两件事此刻就必须成立
+    _wait_for(lambda: coord.budget_snapshot()[0] == 1, timeout=5.0)
+    _wait_for(
+        lambda: [row["decision"] for row in events_of(config_dir, "exec_request")] == ["pending", "shown"],
+        timeout=5.0,
+    )
+    broker.answer(broker.presentations()[-1].request_id, "allow")
+    thread.join(WAIT)
+    assert box["result"].status == "completed"
+
+
+class _LateShowBroker(confirm.ManualConfirmBroker):
+    """展示前先等一个事件（模拟「确认框还没挂上去」的真实排队）。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.show_gate = threading.Event()
+
+    def ask(self, presentation, *, request_digest, window, on_shown):
+        self.entered.set()
+        self.show_gate.wait(WAIT)
+        return super().ask(
+            presentation, request_digest=request_digest, window=window, on_shown=on_shown
+        )
+
+
+def test_t8_the_confirmation_deadline_starts_when_the_dialog_is_shown(env_dirs, monkeypatch):
+    """展示前的排队时间不许吃掉确认预算（deadline 从实际展示起算）。"""
+    config_dir, workspace = env_dirs
+    monkeypatch.setattr(coordinator, "CONFIRM_TIMEOUT_S", 0.2)
+    broker = _LateShowBroker()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    coord.request_turn_supersede("t1")
+
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    assert broker.entered.wait(WAIT)
+    time.sleep(0.35)  # 排队时间已经超过整个确认预算
+    broker.show_gate.set()
+    broker.wait_until_asked(after=0)
+    request_id = broker.presentations()[-1].request_id
+    assert broker.answer(request_id, "allow")
+    thread.join(WAIT)
+
+    assert box["result"].status == "completed", box["result"]
+    assert coord.budget_snapshot()[0] == 1
+
+
+# --------------------------------------------------------------------------
+# T10b / T10c：会话切换、策略代次、应用退出
+# --------------------------------------------------------------------------
+
+
+def test_t10b_session_closed_from_verify_is_denied_session_closed(env_dirs, broker):
+    """T10b：`verify` 交回 `session_closed` → `denied/session_closed`（不是 request_stale）。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.verify_gate = threading.Event()
+    port.verify_gate_calls = {0}  # 停在批准后的那一次重算
+    port.verify_code = "session_closed"
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+
+    resume = Tap()
+    with patched_api("ResumeThread", resume):
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        _approve_when_asked(broker)
+        assert port.verify_entered.wait(WAIT)
+        port.verify_gate.set()
+        thread.join(WAIT)
+
+    result = box["result"]
+    assert (result.status, result.code) == ("denied", "session_closed"), result
+    assert result.reason == "denied_turn_revoked"
+    assert len(resume) == 0
+
+
+def test_t10b_policy_changed_from_verify_is_denied_policy_changed(env_dirs, broker):
+    """T10b 的另一半：策略代次变化 → `denied/policy_changed`。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.verify_gate = threading.Event()
+    port.verify_gate_calls = {0}
+    port.verify_code = "policy_changed"
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+
     thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
     _approve_when_asked(broker)
+    assert port.verify_entered.wait(WAIT)
+    port.verify_gate.set()
     thread.join(WAIT)
-    assert len(calls) == 1
-    assert len(terminal_rows_for(config_dir, box["result"].request_id)) == 1
+    assert (box["result"].status, box["result"].code) == ("denied", "policy_changed")
+
+
+def test_t10c_app_exit_while_pending_is_denied_app_exit(coord, broker, env_dirs):
+    """T10c：应用退出 → `denied/app_exit`（不是 `cancelled_before_start`），零执行。"""
+    config_dir, _ = env_dirs
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    request_id = broker.presentations()[-1].request_id
+    ack = coord.request_cancel(request_id, "app_exit")
+    assert ack.accepted and ack.stage == coordinator.PENDING_CONFIRM
+    thread.join(WAIT)
+
+    result = box["result"]
+    assert (result.status, result.code, result.reason) == ("denied", "app_exit", "app_exit"), result
+    assert events_of(config_dir, "exec_denied")[-1]["code"] == "app_exit"
+    categories = {entry.category for entry in coord.ledger_snapshot().values()}
+    assert "cancelled_before_exec" not in categories, "应用退出不是用户取消，不许记进取消族账本"
+    assert events_of(config_dir, "exec_launch") == []
+
+
+# --------------------------------------------------------------------------
+# 拒绝路径的收尾：替身目录处置 / WorkspaceGate 的诊断与回合复位 / 审计脱敏
+# --------------------------------------------------------------------------
+
+
+def test_a_denied_request_disposes_its_sandbox(coord, broker, env_dirs):
+    config_dir, _ = env_dirs
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked()
+    assert os.listdir(os.path.join(config_dir, "exec-sandbox")), "T2 之后替身目录已存在"
+    broker.answer(broker.presentations()[-1].request_id, "expired")
+    thread.join(WAIT)
+    assert box["result"].code == "expired"
+    assert os.listdir(os.path.join(config_dir, "exec-sandbox")) == [], "拒绝路径也要处置替身"
+
+
+def test_workspace_gate_reports_write_failures_and_forgets_touched_paths_per_turn(env_dirs):
+    config_dir, workspace = env_dirs
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace)
+    coord.request_turn_supersede("t1")
+    target = os.path.join(workspace, "b.txt")
+
+    def boom(path):
+        raise OSError("磁盘满")
+
+    with pytest.raises(OSError):
+        coord.gate.write(target, boom)
+    assert "write_failed_gen_bumped" in coord.anomalies(), "写失败必须留下诊断（旧版这段是死代码）"
+    assert coord.gate.touched_paths() != ()
+
+    coord.request_turn_supersede("t2")
+    assert coord.gate.touched_paths() == (), "回合切换清空触及集合"
+    assert coord.gate.generation == 1, "代次不清（时序防护跨回合有效）"
+
+
+def test_audit_rows_never_carry_absolute_paths(env_dirs, broker):
+    """§2.5.3/§2.5.4：`argv_display` / `cwd` 里的路径一律相对化。"""
+    import pathlib
+
+    config_dir, workspace = env_dirs
+    script = os.path.join(workspace, "hello.py")
+    pathlib.Path(script).write_text("print(1)", encoding="utf-8")
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    coord.request_turn_supersede("t1")
+
+    thread, box = _submit_async(coord, {"argv": (PYTHON, script)})
+    _approve_when_asked(broker)
+    thread.join(WAIT)
+    assert box["result"].status == "completed", box["result"]
+
+    row = events_of(config_dir, "exec_request")[0]
+    assert row["argv_display"][1] == "<workspace>/hello.py", row["argv_display"]
+    assert row["cwd"].startswith(("<workspace>", "<config>", "<home>")), row["cwd"]
+    assert not os.path.isabs(row["cwd"])

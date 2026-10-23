@@ -274,3 +274,53 @@ def test_sweep_removes_only_orphan_sandboxes(tmp_path):
     swept = audit.sweep_orphan_sandboxes(str(tmp_path), live_request_ids={"live"})
     assert sorted(swept) == ["orphan", "probe-123"]
     assert sorted(os.listdir(root)) == ["live"]
+
+
+# --------------------------------------------------------------------------
+# §2.5.3 / §2.5.4：路径脱敏（绝对路径与用户名段不进审计）
+# --------------------------------------------------------------------------
+
+
+def test_paths_are_relativized_before_they_reach_the_audit(tmp_path):
+    home = os.path.expanduser("~")
+    roots = (("<workspace>", str(tmp_path)), ("<home>", home))
+
+    assert audit.relativize_path(str(tmp_path), roots) == "<workspace>"
+    inside = os.path.join(str(tmp_path), "sub", "a.py")
+    assert audit.relativize_path(inside, roots) == "<workspace>/sub/a.py"
+    home_file = os.path.join(home, "doc.txt")
+    assert audit.relativize_path(home_file, roots) == "<home>/doc.txt"
+    # 不在任何根之下：原样返回，但先过一次用户名段脱敏
+    assert audit.relativize_path(r"C:\Windows\System32\cmd.exe", roots) == r"C:\Windows\System32\cmd.exe"
+    assert audit.relativize_path(r"D:\Users\bob\notes\x.txt", roots) == "<user>/notes/x.txt"
+    # 相对路径本来就安全
+    assert audit.relativize_path("scripts/run.py", roots) == "scripts/run.py"
+
+    # 相对化之后仍然做凭据值扫描
+    assert audit.redact_path_for_audit("https://user:pass@host/x", roots).startswith("sha256:")
+    assert audit.redact_argv_for_audit((inside, "-c", "pass"), roots) == ["<workspace>/sub/a.py", "-c", "pass"]
+    pairs = audit.redact_pairs_for_audit((("path", home_file), ("sha256", "0" * 64)), roots)
+    assert pairs == [["path", "<home>/doc.txt"], ["sha256", "0" * 64]]
+
+
+def test_the_execution_audit_and_the_tool_audit_share_one_process_wide_lock(tmp_path, monkeypatch):
+    """同一份 `chat-agent-audit.jsonl` 的两个写者必须持**同一把**锁（§2.5.1）。"""
+    from pet.chat import agent_tools
+
+    assert agent_tools.AUDIT_FILE_LOCK is audit.audit_file_lock
+
+    entered: list[bool] = []
+
+    class Recording:
+        def __enter__(self):
+            entered.append(True)
+
+        def __exit__(self, *exc):
+            entered.append(False)
+            return False
+
+    monkeypatch.setattr(agent_tools, "AUDIT_FILE_LOCK", Recording())
+    log = agent_tools.AgentAuditLog(tmp_path / "chat-agent-audit.jsonl")
+    log.record("fs_read", {}, True, 10, 1.0)
+    assert entered == [True, False], "通用工具审计行必须在同一把锁内写（轮转与追加同一临界区）"
+    assert (tmp_path / "chat-agent-audit.jsonl").exists()

@@ -57,16 +57,29 @@ __all__ = [
     "PhaseRecordError",
     "PhaseStore",
     "TerminalCredential",
+    "audit_file_lock",
     "build_event",
     "is_terminal_triple",
     "merge_terminal_rows",
+    "redact_argv_for_audit",
+    "redact_pairs_for_audit",
+    "redact_path_for_audit",
     "redact_secret_like",
+    "relativize_path",
     "terminal_reason",
 ]
 
 #: 与 ``AgentAuditLog`` 共用同一份文件与同一份单文件轮转口径（§2.5.1）。
 AUDIT_MAX_BYTES = 2 * 1024 * 1024
 AUDIT_FILENAME = "chat-agent-audit.jsonl"
+
+#: **进程级唯一一把审计文件锁**（§2.5.1「写入串行化：进程级一把锁，轮转与追加在同一
+#: 临界区」）。同一份 ``chat-agent-audit.jsonl`` 有两个写者：本模块的
+#: :class:`ExecutionAudit`（执行事件）与 ``pet/chat/agent_tools.AgentAuditLog``
+#: （通用工具行）。两个写者各持一把锁等于没有锁——轮转（``os.replace``）与追加会交错，
+#: 一边刚把文件改名、另一边还在写旧句柄。所以锁放在这里（执行侧是审计口径的owner），
+#: 由 ``agent_tools`` 引用同一个对象；依赖方向只有 chat → agent_exec 这一条。
+audit_file_lock = threading.Lock()
 
 ENVELOPE_KEYS = (
     "v",
@@ -149,6 +162,10 @@ ANOMALY_LABELS = frozenset(
         "recovery_repeated",
         "write_failed_gen_bumped",
         "sandbox_cleanup_failed",
+        # 批准回执与当前请求不一致（错 request_id / 错 digest）：broker 违约或串框。
+        # §2.5.3 的标签表没列这一项（spec 没考虑「回执本身不可信」），本实现补一个
+        # 封闭集合内的新标签，理由写在 `_apply_decision` 的 docstring 里。
+        "decision_mismatch",
     }
 )
 
@@ -389,6 +406,17 @@ _SECRET_PATTERNS = (
     re.compile(r"://[^/\s]+:[^/\s]+@"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
 )
+#: 用户名段（§2.5.3 禁止的「绝对路径中的用户名段」）：`…\Users\<名字>\…` 与
+#: `…\Documents and Settings\<名字>\…`。它盖住「主目录被改到别的盘」这类根匹配不到的情况。
+_USER_SEGMENT_RE = re.compile(r"(?i)(?:^|[\\/])(?:users|documents and settings)[\\/][^\\/]+")
+
+
+def _redact_user_segment(path: str) -> str:
+    """把 `…\\Users\\<名字>` 前缀换成 `<user>`（其余原样保留，分隔符统一成 `/`）。"""
+    match = _USER_SEGMENT_RE.search(path)
+    if match is None:
+        return path
+    return "<user>" + path[match.end():].replace(os.sep, "/")
 
 
 def redact_secret_like(value: str) -> str:
@@ -398,6 +426,58 @@ def redact_secret_like(value: str) -> str:
         if pattern.search(text):
             return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:8]
     return text
+
+
+def relativize_path(value: str, roots: Iterable[tuple[str, str]]) -> str:
+    """路径相对化（§2.5.3「禁止字段：绝对路径中的用户名段」/ §2.5.4「relpath 原文」）。
+
+    `roots` 是 ``(占位符, 根路径)`` 序列，按顺序比较；命中就让路径以
+    ``<占位符>/相对路径`` 的形式进审计，绝不落整条绝对路径（`C:\\Users\\<用户>\\…`
+    这类盘结构与用户名段是最容易顺手写进日志的东西）。
+
+    不在任何根之下的路径**不原样返回**：还要过一次用户名段脱敏（`…\\Users\\<名字>`
+    → `<user>`，覆盖「主目录被改到别的盘」这种根匹配不到的情况），过完之后仍无变化才
+    原样返回。这是如实边界：本函数不做模糊匹配，靠调用方把「工作区 / 配置目录 / 用户
+    主目录」都传进来覆盖真实执行路径（§2.5.4 末句：这是补漏，不是保证）。
+    """
+    text = str(value)
+    if not text or not os.path.isabs(text):
+        return text
+    target = os.path.abspath(text)
+    target_norm = os.path.normcase(target)
+    for placeholder, root in roots:
+        if not root:
+            continue
+        base = os.path.abspath(str(root))
+        base_norm = os.path.normcase(base)
+        if target_norm == base_norm:
+            return placeholder
+        if target_norm.startswith(base_norm + os.sep) and len(target) > len(base) + 1:
+            tail = target[len(base) + 1 :].replace(os.sep, "/")
+            return f"{placeholder}/{tail}"
+    return _redact_user_segment(text)
+
+
+def redact_path_for_audit(value: str, roots: Iterable[tuple[str, str]]) -> str:
+    """路径的审计写法：先做相对化、再做凭据值扫描（§2.5.3 + §2.5.4）。"""
+    return redact_secret_like(relativize_path(value, roots))
+
+
+def redact_argv_for_audit(argv, roots: Iterable[tuple[str, str]]) -> list[str]:
+    """`argv_display` 的审计写法：路径类 token 相对化，其余只做凭据值扫描。"""
+    return [redact_path_for_audit(token, roots) for token in argv]
+
+
+def redact_pairs_for_audit(pairs, roots: Iterable[tuple[str, str]], *, path_keys=("path",)) -> list[list]:
+    """`exe_identity` 这类 ``(名, 值)`` 对的审计写法：命名的路径项相对化。"""
+    out: list[list] = []
+    for key, value in pairs:
+        if key in path_keys and isinstance(value, str):
+            out.append([key, redact_path_for_audit(value, roots)])
+        else:
+            out.append([key, value])
+    return out
+
 
 
 def _check_no_nested(value: object, where: str) -> None:
@@ -584,7 +664,8 @@ def validate_event(payload: Mapping) -> dict:
 class ExecutionAudit:
     """执行事件的唯一写入口（§2.5.1）：进程级一把锁，轮转与追加同一临界区。"""
 
-    _write_lock = threading.Lock()
+    #: 兼容旧引用；真正的锁是模块级 :data:`audit_file_lock`（与通用工具审计共用）。
+    _write_lock = audit_file_lock
 
     def __init__(self, config_dir: str, *, max_bytes: int = AUDIT_MAX_BYTES, filename: str = AUDIT_FILENAME) -> None:
         if not os.path.isabs(str(config_dir)):
@@ -599,7 +680,7 @@ class ExecutionAudit:
         """:raise AuditSchemaError: schema 不合。:raise AuditWriteError: 落盘失败（含轮转）。"""
         normalized = validate_event(event)
         payload = (json.dumps(normalized, ensure_ascii=False, sort_keys=False) + "\n").encode("utf-8")
-        with self._write_lock:
+        with audit_file_lock:
             try:
                 self._rotate_if_needed(len(payload))
             except OSError as exc:

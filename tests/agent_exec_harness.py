@@ -413,3 +413,76 @@ class FakeProcessApi:
     def CloseHandle(self, handle):
         self.closed += 1
         return 1
+
+
+class DecisionFailingAudit(FakeAudit):
+    """只在「某个事件的某个 `decision`」上失败（例：只让 `exec_approved{consumed}` 写不出去）。
+
+    `FakeAudit` 只能按事件名整体失败；「批准能写、消费写不出去」这种 fail-closed 用例
+    需要更细的注入面，而它必须仍然走**同一条**真实写路径（不允许绕开 schema 校验）。
+    """
+
+    def __init__(self, config_dir: str, *, fail_pairs=(), **kwargs) -> None:
+        super().__init__(config_dir, **kwargs)
+        self.fail_pairs = {(str(name), str(decision)) for name, decision in fail_pairs}
+
+    def append(self, event) -> None:
+        pair = (str(event.get("event")), str(event.get("decision")))
+        if pair in self.fail_pairs:
+            self.refused.append(f"{pair[0]}:{pair[1]}")
+            raise audit.AuditWriteError(f"注入写失败：{pair[0]}/{pair[1]}")
+        super().append(event)
+
+
+class GatedPort(FakePort):
+    """在 `build` 或**指定序号的 `verify`** 上停住（构造 T9b 的两个窗口）。
+
+    `verify_gate_calls` 用调用序号（0 基）选卡点：批准之后有两处重算（确认后一次、
+    原子段第 2 步一次），只有序号能把「重算之后、消费授权之前」这个窗口单独留出来。
+    """
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.build_gate: threading.Event | None = None
+        self.build_entered = threading.Event()
+        self.verify_gate_calls: set[int] | None = None
+        self.verify_entered = threading.Event()
+
+    def build(self, candidate, request_id):
+        self.build_entered.set()
+        gate = self.build_gate
+        if gate is not None:
+            gate.wait(30)
+        return super().build(candidate, request_id)
+
+    def verify(self, request):
+        index = len(self.verified)
+        gate = self.verify_gate
+        selected = self.verify_gate_calls is None or index in self.verify_gate_calls
+        if selected and gate is not None:
+            self.verify_entered.set()
+        self.verify_gate = gate if selected else None
+        try:
+            return super().verify(request)
+        finally:
+            self.verify_gate = gate
+
+
+def thread_is_inside(thread, func_name: str, timeout: float = 15.0) -> bool:
+    """确定性检查：目标线程此刻正卡在名为 `func_name` 的帧里。
+
+    「写入没完成」这种断言只有在能证明写者**已经到位**时才有意义——否则测试可能只是
+    抢在写线程启动之前检查了一次空。帧栈是线程当前状态的事实，不用猜时序。
+    """
+    import sys as _sys
+    import time as _time
+
+    deadline = _time.monotonic() + timeout
+    while _time.monotonic() < deadline:
+        frame = _sys._current_frames().get(thread.ident)
+        while frame is not None:
+            if frame.f_code.co_name == func_name:
+                return True
+            frame = frame.f_back
+        _time.sleep(0.005)
+    return False
