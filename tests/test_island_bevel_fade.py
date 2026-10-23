@@ -33,9 +33,9 @@ from PySide6.QtCore import QEvent, QCoreApplication, QTimer, Qt
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
-import pet.dynamic_island as island_mod
+import pet.island.dynamic_island as island_mod
 from pet.config import Config
-from pet.dynamic_island import DynamicIsland
+from pet.island.dynamic_island import DynamicIsland
 
 #: 墨阈值：滤掉抗锯齿外溢与阴影的弱覆盖（0-255 的 alpha）。
 _INK = 40
@@ -670,7 +670,8 @@ def test_old_structure_fades_out_while_shared_stays_intact(tmp_path, monkeypatch
 def test_sample_value_change_never_fades(tmp_path):
     """采样值换字零动画（硬规则）：余额换字不播淡化，帧就是新位图。"""
     _qapp()
-    island = _island(tmp_path, info_mode="balance")
+    # 图标提供不依赖字体的实心取样点，余额文字仍参与逐像素比对。
+    island = _island(tmp_path, info_mode="balance", show_icon=True)
     island.show()
     try:
         _qapp().processEvents()

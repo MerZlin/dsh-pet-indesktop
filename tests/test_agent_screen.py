@@ -528,11 +528,24 @@ def test_missing_budget_container_fails_closed():
 
 
 def test_agent_cannot_control_proactive_watcher():
+    """agent 侧不得触碰主动识屏的**监视器面**（工具、开关、生命周期）。
+
+    只放行 `pet/proactive/memory.py` 那颗存储锁助手：ChatMemory 的三层锁直接复用
+    它，是记忆功能落地时就写明的既有约定（见 memory.py docstring）。4.4.0 功能模块
+    目录化把「监视器 `pet/proactive.py`」与「短期记忆 `pet/proactive_memory.py`」合进
+    同一个 `pet/proactive/` 包，于是「按子模块导入存储助手」必然执行父包 `__init__`
+    ——这是 main 侧的既定形态，不代表 agent 拿到监视器控制权，故这里按**监视器符号
+    与包级导入**来判，而不是按路径前缀。下面同时断言 agent 工具表里没有任何
+    proactive/watch 工具，两条一起才是守卫的本体。
+    """
     chat_dir = Path(__file__).resolve().parent.parent / "pet" / "chat"
     forbidden = (
-        "import pet.proactive",
-        "from .proactive",
-        "from ..proactive",
+        "import pet.proactive\n",
+        "from .proactive import",
+        "from ..proactive import",
+        "ProactiveScreenWatcher",
+        "ProactiveLimiter",
+        "effective_proactive_config",
     )
     offenders = []
     for path in chat_dir.glob("*.py"):

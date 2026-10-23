@@ -29,9 +29,10 @@ from PySide6.QtWidgets import (
 )
 
 from .geometry import best_position_near_pet
+from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
-from .memory import ChatMemory, injection_text, parse_remember_command
+from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
@@ -168,7 +169,7 @@ class MessageBubble(QFrame):
             root.setDirection(QHBoxLayout.Direction.RightToLeft)
 
     def _set_body_text(self, text: str) -> None:
-        """助手气泡按 Markdown 渲染（与现代窗同一 markdown_to_html 口径）；
+        """助手气泡按 Markdown 渲染；所有 chat surface 统一渲染，落盘原文不变。
         用户气泡保持纯文本（用户输入里的 < 符号等不当 HTML 解析）。"""
         self._raw_text = str(text)
         if self.role == "assistant" and text:
@@ -277,7 +278,7 @@ class ChatComposer(QFrame):
     def _flash_hint(self, message: str) -> None:
         """短提示（钉为记忆反馈等）：与 modern 窗 composer._flash_notice 同一形态。"""
         self.hint.setText(message)
-        QTimer.singleShot(5000, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
+        QTimer.singleShot(5000, self.hint, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
 
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
@@ -309,7 +310,10 @@ class ChatWindow(QDialog):
         self.setMinimumSize(380, 620)
         self.setMaximumSize(560, 980)
         self.resize(430, 780)
+        # 关闭即销毁（与 modern 窗口同款，见 lifecycle.release_window_when_idle）。
+        # 刻意不挂 WA_DeleteOnClose：销毁时机由 lifecycle 等 worker 退出后决定。
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self._release_scheduled = False
         # 无边框圆角窗：窗口自身透明（QSS #chat-window 背景同步置 transparent），
         # 只显示圆角的 phone-shell，去掉窗外一圈方形背景（深色系统下是黑框）
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -1087,11 +1091,16 @@ class ChatWindow(QDialog):
             user_text=user_text, reply_text=reply_text,
             provider=provider, provider_config=provider_config)
 
-    def _memory_injection(self) -> str:
-        """system 末尾的「关于用户的记忆」段；chat_memory_enabled 关 / 无记忆 → 空串。"""
-        return injection_text(
+    def _memory_injection(self) -> MemoryPayload:
+        """本轮注入快照；chat_memory_enabled 关 / 无记忆 → 空 payload。
+
+        与 modern 聊天窗同口径（v2b：显式 payload 取代线程暂存），经典界面
+        同样拿到 fact/lesson/topic 的按需命中段。
+        """
+        return memory_payload(
+            self._chat_memory(),
             bool(self.config.get("chat_memory_enabled", True)),
-            self.config.dir, getattr(self.config, "instance_id", ""), self.character_id)
+        )
 
     def _handle_remember_command(self, display_text: str, command: str) -> None:
         """「记住：……」指令落记忆 + 确认气泡；存储/读回失败如实告知，不静默。"""
@@ -1183,7 +1192,15 @@ class ChatWindow(QDialog):
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)
-        messages = self.prompt_builder.build_messages(self.settings, self.character_id, pending_history, text, memory_text=self._memory_injection())
+        messages = self.prompt_builder.build_messages(
+            self.settings, self.character_id, pending_history, text,
+            memory_payload=self._memory_injection(),
+            # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
+            # 转发主配置，读不到这只宠的场景卡）。与 widgets.py / quick_chat.py 同口径。
+            roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
+            roleplay_scene=str(self.config.get("roleplay_scene", "") or ""),
+            roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
+        )
         # 与 widgets.py 同款：id 必须先落本窗在途状态再 send（`started` 在
         # send() 内同步发出，晚赋值会让 `_started` 的 id 过滤恒命中）。
         request_id = uuid.uuid4().hex
@@ -1357,9 +1374,17 @@ class ChatWindow(QDialog):
         super().resizeEvent(event)
         self._update_bubble_widths()
 
-    def closeEvent(self, event) -> None:
-        """关闭=隐藏并复用窗口：停止生成、解除桌宠位置监听，避免泄漏。"""
+    def done(self, result: int) -> None:
+        """所有收口路径（X / Esc / reject）统一「收尾 + 收起即销毁」（与 modern
+        同款）。Esc 走 ``reject() → done()`` 不经过 closeEvent——收尾（停止生成、
+        解除桌宠位置监听）必须挂在公共出口上（发版终审 A1）。
+        """
         self.service.stop()
         self.set_pet_window(None)
-        self.hide()
-        event.ignore()
+        super().done(result)
+        release_window_when_idle(self, self.service)
+
+    def closeEvent(self, event) -> None:
+        """收尾与销毁统一在 ``done()``，这里只转发（super 在可见时 reject →
+        done）。不先 hide：先隐藏会绕过整条收口语义（同 modern 窗口）。"""
+        super().closeEvent(event)

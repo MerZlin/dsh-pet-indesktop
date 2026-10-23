@@ -27,7 +27,7 @@ import pytest
 
 from pet import config as config_mod
 from pet.config import Config
-from pet.island_segments import CPU, NETWORK
+from pet.island.segments import CPU, NETWORK
 
 # reload() 白名单键集合现状快照（与 pet/config.py reload() 的
 # "for key in (...)" 元组一致；任何增删必须同步更新本快照）。
@@ -139,6 +139,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "quiet_also_on_fullscreen",
         "quiet_minutes_default",
         "bubble_text_scale",
+        # 2026-10-22 场景扮演 3 键（每宠键；默认关 / 场景与人物留空）
+        "roleplay_cast",
+        "roleplay_enabled",
+        "roleplay_scene",
         "rx",
         "ry",
         "scale",
@@ -252,6 +256,11 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 2026-10-21 加 Personal Agent v0.5 2 键（chat_agent_write_enabled 写能力默认 False /
 # chat_agent_write_root 唯一工作区根默认 桌面/肥鱼工作区；同样是非 NULL 接受键），
 # 白名单 164。
+# 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
+# 每宠键，默认关/空），白名单 162。
+# 2026-10-22 合并后白名单实测 174，键集合互不相交：base 166 + agent 分支 5（上两条）
+# + 4.4.0 场景扮演 3。上面各条历史注释里的数字是当时的说法（与探针实测有偏差），
+# 以本条实测为准。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -334,7 +343,7 @@ def _dirty_music_cost_config(tmp_path):
 
 def test_dirty_music_and_cost_keys_are_normalized(tmp_path):
     """脏 config.json 加载后：布尔判真、数值有类型且落在可用区间内。"""
-    from pet.music_lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
+    from pet.music.lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
 
     cfg = _dirty_music_cost_config(tmp_path)
 
@@ -681,7 +690,7 @@ def test_dirty_music_and_cost_config_does_not_break_settings_page(tmp_path):
     from PySide6.QtWidgets import QApplication
 
     from pet.modern_settings_dialog import ModernSettingsDialog
-    from pet.music_lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
+    from pet.music.lyric_controller import LEAD_MAX_SECONDS, LEAD_MIN_SECONDS
 
     QApplication.instance() or QApplication([])
     cfg = _dirty_music_cost_config(tmp_path)
@@ -791,7 +800,7 @@ def test_music_player_paths_accepts_all_registered_players(tmp_path):
 
 def test_music_player_paths_keys_track_registry(tmp_path):
     """清洗键集 = 注册表键集（不许在 config 里另抄一份固定键表）。"""
-    from pet import music_players
+    from pet.music import players as music_players
 
     assert set(music_players.player_keys()) == {"netease", "qqmusic", "kugou", "soda"}
     payload = {key: f"D:/{key}/player.exe" for key in music_players.player_keys()}

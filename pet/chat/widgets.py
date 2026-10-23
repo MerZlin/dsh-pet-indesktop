@@ -39,10 +39,11 @@ from PySide6.QtWidgets import (
 )
 
 from .geometry import best_position_near_pet
+from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
 from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
-from .memory import ChatMemory, injection_text, parse_remember_command
+from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
@@ -1141,7 +1142,9 @@ class ChatComposer(QFrame):
         self.notice.emit(message)
         if getattr(self, "hint", None) is not None:
             self.hint.setText(message)
-            QTimer.singleShot(5000, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
+            # 带上下文对象：hint 销毁（聊天窗关闭即销毁）时定时器自动取消，
+            # 不再回调到已删控件（关闭即销毁前窗口永不销毁，此隐患是潜伏态）
+            QTimer.singleShot(5000, self.hint, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
 
     def _refresh_attachments(self) -> None:
         while self.attachment_layout.count():
@@ -1280,7 +1283,12 @@ class ChatWindow(QDialog):
         self._resize_edges: set[str] = set()
         self._resize_global_start: QPoint | None = None
         self._resize_start_geometry: QRect | None = None
+        # 关闭即销毁（见 lifecycle.release_window_when_idle）。**不挂
+        # WA_DeleteOnClose**：Qt 那一条会在 close() 里无条件 deleteLater，可能
+        # 赶在在飞 worker 退出之前把窗口（连同 worker 的宿主对象）删掉；销毁
+        # 时机必须由 lifecycle 判定，所以这里只留生命周期标记。
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self._release_scheduled = False
         # 无边框圆角窗：窗口自身透明（QSS #chat-window 背景同步置 transparent），
         # 只显示圆角的 phone-shell，去掉窗外一圈方形背景（浅色系统白框/深色系统黑框）
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -2459,11 +2467,16 @@ class ChatWindow(QDialog):
             user_text=user_text, reply_text=reply_text,
             provider=provider, provider_config=provider_config)
 
-    def _memory_injection(self) -> str:
-        """system 末尾的「关于用户的记忆」段；chat_memory_enabled 关 / 无记忆 → 空串。"""
-        return injection_text(
+    def _memory_injection(self) -> MemoryPayload:
+        """本轮注入快照；chat_memory_enabled 关 / 无记忆 → 空 payload。
+
+        v2b：改用显式 payload（user 快照 + 全量条目 + note_hits），不再依赖
+        线程暂存；记忆文件的读仍在 GUI 线程（既有行为），命中回写只入队。
+        """
+        return memory_payload(
+            self._chat_memory(),
             bool(self.config.get("chat_memory_enabled", True)),
-            self.config.dir, getattr(self.config, "instance_id", ""), self.character_id)
+        )
 
     def _handle_remember_command(self, display_text: str, command: str) -> None:
         """「记住：……」指令落记忆 + 确认气泡；存储/读回失败如实告知，不静默。"""
@@ -2579,7 +2592,18 @@ class ChatWindow(QDialog):
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)
-        messages = self.prompt_builder.build_messages(self.settings, self.character_id, pending_history, text, memory_text=self._memory_injection())
+        messages = self.prompt_builder.build_messages(
+            self.settings,
+            self.character_id,
+            pending_history,
+            text,
+            memory_payload=self._memory_injection(),
+            # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
+            # 转发主配置，读不到这只宠的场景卡）。
+            roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
+            roleplay_scene=str(self.config.get("roleplay_scene", "") or ""),
+            roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
+        )
         if image_payloads:
             messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]
         self._last_user_payload = messages[-1].get("content") if image_payloads else None
@@ -2983,13 +3007,20 @@ class ChatWindow(QDialog):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        # 窗口是复用的（关闭=隐藏）：每次从菜单/灵动岛打开都回到最新一条回复，
-        # 而不是停在上次关闭时的位置。系统自发的 show（如从最小化还原）保留阅读位置。
+        # 每次打开都是新构造的窗口（关闭即销毁）；仍保留这一手兜底：show 之后
+        # 回到最新一条回复，而不是停在（可能的）旧滚动位置。系统自发的 show
+        # （如从最小化还原）保留阅读位置。
         if not event.spontaneous():
             self._bottom(always=True)
 
-    def closeEvent(self, event) -> None:
-        """关闭=隐藏并复用窗口：收尾本轮回复、停止生成、解除桌宠位置监听，避免泄漏。"""
+    def done(self, result: int) -> None:
+        """所有收口路径（X / Esc / reject）统一「收尾 + 收起即销毁」。
+
+        Esc 走 ``reject() → done()``，**不经过 closeEvent**——收尾（落库未排空的
+        回复、停止生成、解除桌宠位置监听）必须和销毁一样挂在这个公共出口上，
+        只写 closeEvent 会让 Esc 留下指向已销毁窗口的监听器（发版终审 A1）。
+        ``WA_DeleteOnClose`` 只覆盖 ``close()``，所以销毁也排在这里。
+        """
         # 模型已完成、打字机仍在排空时关窗：worker 已回收，service.stop() 既
         # 不取消任何东西也不会补发 stopped 信号，而定时器一停 _pending_finish_text
         # 就再没有落库机会——回复丢失、重开后按钮仍卡在「停止」。故先按完成路径
@@ -2999,5 +3030,14 @@ class ChatWindow(QDialog):
         self._typewriter_timer.stop()
         self.service.stop()
         self.set_pet_window(None)
-        self.hide()
-        event.ignore()
+        super().done(result)
+        release_window_when_idle(self, self.service)
+
+    def closeEvent(self, event) -> None:
+        """收尾与销毁统一在 ``done()``（X 与 Esc 的公共出口），这里只转发。
+
+        ``super().closeEvent`` 在窗口可见时走 ``reject()`` → ``done()``。
+        **不要先 hide 再调 super**——QDialog 的 closeEvent 只在 ``isVisible()``
+        时 reject，先隐藏就既不发明 finished 也不走销毁，槽位会留下死对象。
+        """
+        super().closeEvent(event)
