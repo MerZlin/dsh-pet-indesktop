@@ -803,12 +803,22 @@ class PetSprite(QObject):
         """与 _begin_throw_rotation 配对出栈（同一角度，paint 内不会中途变化）。"""
         end_rotation(painter, angle_deg)
 
-    def close(self) -> None:
-        """释放 clip 所有权（V-8）：断开信号 + 停解码 + 清帧缓存。
+    def release_clip(self) -> None:
+        """摘掉当前 clip 的绑定：断开信号 + 停解码 + 清绑定（不退役 sprite）。
 
-        overlay.remove_sprite（release_clip=True，默认）调用——sprite 移除
-        即停解码，不再靠库 shutdown() 兜底。屏迁移等需要保留 clip 的
-        场景走 remove_sprite(release_clip=False)。
+        换库（换角色）专用：clip 是素材库的 **C++ 子对象**
+        （``MovieLibrary.movie`` 里 ``FrameSeqClip/WebMClip(..., parent=self)``），
+        旧库 shutdown 后被丢弃、库对象随之销毁，子 clip 的 C++ 侧一并没了。
+        sprite 若还攥着它，下一拍 ``bind_clip`` 先 ``stop()`` 旧 clip
+        （``QTimer.stop()``）就会落到已销毁的 C++ 对象上——PySide 抛
+        ``RuntimeError: Internal C++ object already deleted``，同一条悬空指针
+        换到别的调用点/别的 PySide 状态即原生访问违例（issue #358 的
+        ``shiboken6.abi3.dll / 0xc0000005``，无 traceback）。
+        所以换库必须**先把这只宠从旧 clip 上摘下来**，再让旧库走收尾。
+
+        只摘 clip：``_pixmap``/``_hit_image``（最后一帧兜底）与三个回调
+        （dirty/kinetic/圈末）原地保留——摘下到下一次绑定之间照旧上屏、照旧
+        可拖拽可点击，画面不闪。整只 sprite 退役走 ``close()``。幂等。
         """
         clip = self._clip
         if clip is not None:
@@ -818,6 +828,15 @@ class PetSprite(QObject):
                 stop()
         self._clip = None
         self._clip_name = None
+
+    def close(self) -> None:
+        """释放 clip 所有权（V-8）：断开信号 + 停解码 + 清帧缓存。
+
+        overlay.remove_sprite（release_clip=True，默认）调用——sprite 移除
+        即停解码，不再靠库 shutdown() 兜底。屏迁移等需要保留 clip 的
+        场景走 remove_sprite(release_clip=False)。
+        """
+        self.release_clip()
         self._frame_sig = None
         self._pixmap = None
         self._hit_image = None
