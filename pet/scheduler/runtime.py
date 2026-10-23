@@ -228,18 +228,68 @@ def make_tool_runner(config):
         registry = _registry(character)
         if registry is None:
             return False, "tool_unavailable", ""
-        problem = _args_contract_problem(registry, name, args)
+        problem, reason = _args_contract_problem(registry, name, args)
         if problem:
-            log.warning("定时任务工具调用的参数与真实契约不符：%s", problem)
-            return False, "tool_args_mismatch", problem
+            log.warning("定时任务工具调用的参数与真实契约不符（%s）：%s", problem, reason)
+            return False, problem, reason
         outcome = registry.run(name, args)
         return bool(outcome.ok), str(outcome.code or ""), str(outcome.text)
 
     return runner
 
 
-def _args_contract_problem(registry, name: str, args) -> str:
-    """执行前的参数契约校验：返回**人话原因**（只含键名，不含值），契约成立则空串。
+#: schema `type` → 判定函数。**只认这几种**；schema 声明了别的（枚举数组、`anyOf`
+#: 等）就不按类型判，不猜。
+_SCHEMA_TYPE_CHECKS = {
+    "string": lambda value: isinstance(value, str),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+    "boolean": lambda value: isinstance(value, bool),
+    "array": lambda value: isinstance(value, list),
+    "object": lambda value: isinstance(value, dict),
+    "null": lambda value: value is None,
+}
+
+
+def _declared_types(prop) -> tuple[str, ...]:
+    """schema 里一个属性声明的类型（`type` 可以是单值或联合数组）。"""
+    if not isinstance(prop, dict):
+        return ()
+    declared = prop.get("type")
+    if isinstance(declared, str):
+        return (declared,)
+    if isinstance(declared, list):
+        return tuple(str(item) for item in declared if isinstance(item, str))
+    return ()
+
+
+def _type_problem(args, properties) -> list[str]:
+    """按 schema 逐键核**类型**：返回"类型错的键+应有类型"的人话片段（空表 = 都对）。
+
+    `required` 键必须**在且类型对**；非必填键给了就必须类型对（给布尔参数塞字符串同样
+    不是"用户确认过的那个值"）。认不出的 schema 类型（未在 :data:`_SCHEMA_TYPE_CHECKS`
+    里）不判——不猜。
+    """
+    if not isinstance(args, dict) or not isinstance(properties, dict):
+        return []
+    typed: list[str] = []
+    for key in sorted(args, key=str):
+        if not isinstance(key, str):
+            continue
+        declared = _declared_types(properties.get(key))
+        checks = [(kind, _SCHEMA_TYPE_CHECKS[kind]) for kind in declared
+                  if kind in _SCHEMA_TYPE_CHECKS]
+        if not checks:
+            continue
+        value = args[key]
+        if any(check(value) for _kind, check in checks):
+            continue
+        typed.append(f"{key} 应为 {'/'.join(kind for kind, _check in checks)}")
+    return typed
+
+
+def _args_contract_problem(registry, name: str, args) -> tuple[str, str]:
+    """执行前的参数契约校验：返回 `(原因码, 人话原因)`，契约成立则 `("", "")`。
 
     创建期的参数名守卫（`policy.TOOL_CAPABILITIES` ↔ 真实 `ToolSpec.required`）只管
     **新任务**。从磁盘加载的任务不重新过 `build_task`，直接执行：`fs_write` 的旧参数
@@ -251,6 +301,10 @@ def _args_contract_problem(registry, name: str, args) -> str:
     - 少一个 `required` 键：拒。缺省值不是用户确认过的那个值（`content` 缺省就是空串）。
     - 多一个 schema 不认识的键：拒。`text` 这种"写入内容挂在没人读的键上"的形态，
       静默忽略等于按缺省值跑，而用户以为它写的是那句话。
+    - 值的**类型**与 `properties[key]["type"]` 不符：拒（原因码 `tool_args_type`）。
+      只核键集合是不够的：`{"path": "notes.txt", "content": null}` 每个键都在，
+      而 `_text_arg` 把 `None` 折成空串——同一个"清空文件还报成功"。显式空串
+      `content: ""` 是合法的（那是用户确认过的意图），与 `null` 必须分开。
 
     未知工具名不在这里判（`registry.run` 自己有 `unknown_tool`），没有 schema 也没法判。
     """
@@ -261,23 +315,29 @@ def _args_contract_problem(registry, name: str, args) -> str:
             spec = tool
             break
     if spec is None:
-        return ""
+        return "", ""
     parameters = getattr(spec, "parameters", None)
     if not isinstance(parameters, dict):
-        return ""
+        return "", ""
     properties = parameters.get("properties")
     known = set(properties) if isinstance(properties, dict) else None
     present = {str(key) for key in args} if isinstance(args, dict) else set()
     missing = sorted(set(parameters.get("required") or ()) - present)
     extra = sorted(present - known) if known is not None else []
-    if not missing and not extra:
-        return ""
+    typed = _type_problem(args, properties)
+    if not missing and not extra and not typed:
+        return "", ""
     parts = []
     if missing:
         parts.append("缺少 " + "/".join(missing))
     if extra:
         parts.append("不认识 " + "/".join(extra))
-    return f"{wanted or '工具'} 的参数与工具契约不符：{'，'.join(parts)}"
+    if typed:
+        parts.append("类型不对 " + "、".join(typed))
+    reason = f"{wanted or '工具'} 的参数与工具契约不符：{'，'.join(parts)}"
+    # 类型错单独一个原因码：用户可见文案要说清"这个任务的参数定义过时了"，与
+    # "缺键/多键"分开呈现（`agent_progress.REASON_TEXT` / 调度器失败文案同一口径）。
+    return ("tool_args_type" if typed else "tool_args_mismatch"), reason
 
 
 def _build_registry(config, character: str) -> tuple[object | None, bool]:

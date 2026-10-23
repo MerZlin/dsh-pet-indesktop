@@ -619,6 +619,128 @@ def test_a_tool_call_with_a_key_the_real_schema_does_not_know_is_refused(tmp_pat
     assert not (workspace / "a.txt").exists(), "契约不成立时一个字都不许落盘"
 
 
+def test_a_null_content_is_a_type_error_not_an_empty_file(tmp_path):
+    """`content: null` 是**类型错误**，不是"写空文件"：不许清空已有文件还报成功。
+
+    真实 `ToolSpec` 的 `content` 是 `string`。创建期校验允许 `None`，而
+    `agent_write._text_arg` 把 `None` 折成 `""`——一个其它字段都合法、用户也确认过的
+    任务因此能把已有文件清空并记成功。显式空串（`content: ""`）才是合法的"写空文件"，
+    两种形态必须分开：一个是用户确认过的意图，一个是参数类型错。
+    """
+    config_dir = tmp_path / "null-content"
+    config = _full_config(config_dir)
+    target = config_dir / "workspace" / "notes.txt"
+    target.write_text("原有内容不能被清空\n", encoding="utf-8")
+    runner = runtime_module.make_tool_runner(config)
+
+    ok, code, text = runner("fs_write", {"path": "notes.txt", "content": None},
+                            character=DEFAULT_CHARACTER)
+    assert ok is False, (ok, code, text)
+    assert code == "tool_args_type", (ok, code, text)
+    assert "content" in text, f"原因要说清是哪个键：{text}"
+    assert target.read_text(encoding="utf-8") == "原有内容不能被清空\n", (
+        "null 被当成空串就是这条缺陷：文件没了还报成功")
+
+    # 显式空串是合法的：那是用户确认过的"把文件写成空的"这个意图
+    ok, code, text = runner("fs_write", {"path": "notes.txt", "content": ""},
+                            character=DEFAULT_CHARACTER)
+    assert ok is True, (ok, code, text)
+    assert target.read_text(encoding="utf-8") == ""
+
+
+def test_values_whose_type_contradicts_the_schema_are_refused_before_the_tool_runs(tmp_path):
+    """`string` 键收到数字/列表/布尔 → 拒；不许走成"工具自己想办法"或落盘。
+
+    参数契约校验原来只核**键集合**，类型一概不看：`path: 123` 会一路走到工具层，
+    由各个工具自己做隐式转换（或抛一个用户看不懂的异常）。
+    """
+    config_dir = tmp_path / "typed"
+    config = _full_config(config_dir)
+    workspace = config_dir / "workspace"
+    runner = runtime_module.make_tool_runner(config)
+
+    cases = (
+        ("fs_write", {"path": 123, "content": "正文"}),
+        ("fs_write", {"path": "a.txt", "content": ["a"]}),
+        ("fs_read", {"path": True}),
+        ("fs_write", {"path": "a.txt", "content": {"body": "正文"}}),
+        ("memory_remember", {"text": 42}),
+    )
+    for name, args in cases:
+        ok, code, text = runner(name, args, character=DEFAULT_CHARACTER)
+        assert (ok, code) == (False, "tool_args_type"), (name, args, ok, code, text)
+        assert text, f"{name} {args} 的拒绝必须带人话原因"
+    assert not (workspace / "a.txt").exists(), "类型不成立时一个字都不许落盘"
+
+
+def test_the_type_gate_does_not_eat_legitimate_string_values(tmp_path):
+    """反证：类型校验只拒**类型不符**，正常字符串（含显式空串）照常放行。"""
+    config_dir = tmp_path / "legit"
+    config = _full_config(config_dir)
+    runner = runtime_module.make_tool_runner(config)
+
+    ok, code, text = runner("fs_write", {"path": "b.txt", "content": ""},
+                            character=DEFAULT_CHARACTER)
+    assert ok is True, (ok, code, text)
+    ok, code, text = runner("fs_list", {"path": "."}, character=DEFAULT_CHARACTER)
+    assert ok is True, (ok, code, text)
+
+
+class _SchemaSpec:
+    """只有 schema、没有 handler 的工具规格（只为问"类型校验覆盖到哪些 schema 类型"）。"""
+
+    def __init__(self, name, parameters):
+        self.name = name
+        self.parameters = parameters
+
+
+class _SchemaRegistry:
+    def __init__(self, *specs):
+        self.tools = list(specs)
+
+
+def test_the_type_gate_covers_every_schema_type_it_declares():
+    """`string`/`integer`/`number`/`boolean`/`array`/`object` 都要按 schema 判类型。
+
+    调度器这一面现在的工具参数全是 `string`，所以集成路径证明不了这几类——这层
+    判据用带完整 schema 的替身直接钉住（将来挂上带整数/布尔参数的工具就靠它）。
+    """
+    parameters = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "count": {"type": "integer"},
+            "ratio": {"type": "number"},
+            "flag": {"type": "boolean"},
+            "items": {"type": "array"},
+            "options": {"type": "object"},
+            "maybe": {"type": ["string", "null"]},
+        },
+        "required": ["text", "count", "flag", "items"],
+    }
+    registry = _SchemaRegistry(_SchemaSpec("probe", parameters))
+
+    def _code(args):
+        return runtime_module._args_contract_problem(registry, "probe", args)  # noqa: SLF001
+
+    good = {"text": "x", "count": 3, "flag": True, "items": ["a"],
+            "ratio": 0.5, "options": {"k": 1}, "maybe": None}
+    assert _code(good) == ("", ""), _code(good)
+
+    bad = (
+        {"text": "x", "count": "3", "flag": True, "items": []},
+        {"text": "x", "count": True, "flag": True, "items": []},  # bool 不是 integer
+        {"text": "x", "count": 3, "flag": 1, "items": []},
+        {"text": "x", "count": 3, "flag": True, "items": "a"},
+        {"text": None, "count": 3, "flag": True, "items": []},
+        {"text": "x", "count": 3, "flag": True, "items": [], "ratio": "0.5"},
+        {"text": "x", "count": 3, "flag": True, "items": [], "options": [1]},
+        {"text": "x", "count": 3, "flag": True, "items": [], "maybe": 7},
+    )
+    for args in bad:
+        assert _code(args)[0] == "tool_args_type", (args, _code(args))
+
+
 def test_a_legacy_fs_write_task_loaded_from_disk_cannot_empty_the_file(qt_app, tmp_path):
     """从磁盘加载的**旧任务**不重新过 `build_task`：`{"path","text"}` 必须被拒。
 

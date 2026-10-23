@@ -199,7 +199,9 @@ REJECT_CODES = (
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 
 #: Windows 保留设备名：以这些名字建目录/写文件会失败或被重定向到设备。
-#: 判据按**主干**比对（`CON.txt`、`com1` 同样命中），大小写不敏感。
+#: 判据按**主干**比对（`CON.txt`、`com1` 同样命中），大小写不敏感，并且先做 NFKC
+#: 归一——Windows 同样保留上标写法（`COM¹` / `LPT²`）与全角写法（`ＣＯＮ`），上标
+#: `¹²³` 是 Unicode `No` 类别，落在下面那份禁字符类别表外面。
 _RESERVED_DEVICE_NAMES = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
     | {f"COM{i}" for i in range(1, 10)}
@@ -217,8 +219,13 @@ _FORBIDDEN_CHAR_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Cn")
 
 
 def _is_reserved_device_name(name: str) -> bool:
-    """`CON` / `CON.txt` / `com1` 这类 Windows 设备名（扩展名不算数）。"""
-    stem = str(name).split(".", 1)[0].strip().upper()
+    """`CON` / `CON.txt` / `com1` / `COM¹` 这类 Windows 设备名（扩展名不算数）。
+
+    NFKC 归一之后比对：上标数字（`¹²³`）与全角字母会归到 ASCII 形态，于是 Windows
+    真正会当设备名处理的那些写法一起被挡住——它们既不在 :data:`_FORBIDDEN_CHAR_CATEGORIES`
+    里，`_safe_component` 也放行（`No` / `Lu` 类别都"正常"）。
+    """
+    stem = unicodedata.normalize("NFKC", str(name).split(".", 1)[0]).strip().upper()
     return stem in _RESERVED_DEVICE_NAMES
 
 
@@ -262,7 +269,8 @@ def valid_character_id(value) -> bool:
     "角色目录"这件事失真：
 
     - **保留设备名** `CON` / `PRN` / `AUX` / `NUL` / `COM1-9` / `LPT1-9`（含
-      `CON.txt` 这种带扩展名的形态）：建目录直接失败，任务到点永远写不进记忆；
+      `CON.txt` 这种带扩展名的形态，以及 Windows 同样保留的上标写法 `COM¹` / `LPT²`
+      与全角写法 `ＣＯＮ`）：建目录直接失败，任务到点永远写不进记忆；
     - **尾点 / 尾空格**：Windows 会把 `shenshen.` 别名成 `shenshen`，两个不同的 id
       落进同一个目录，记忆互相串；
     - **DEL（0x7F）与 Unicode 格式/控制字符**（U+200B 零宽空格、U+202E 方向覆盖、

@@ -28,12 +28,15 @@
 3. **旁路不阻塞**：渲染只是把事件翻成字符串，经既有 ``StreamEvent('status')`` →
    Qt 队列信号进界面；渲染/校验抛异常只丢这一行，绝不影响工具执行。
 
-隐私口径：本地行里的路径只留最后一段名字、网页只留主机名、记忆正文一个字都不进
-播报；模型句子过 ``validate_public_status``（长度、**凭据形态**、绝对路径、场景卡
-**任一片段**、角色卡回声、括号心声配额）。这些行会随回复写进
+隐私口径：本地行里的路径只留最后一段名字、网页只留主机名（按
+`urllib.parse.urlsplit(...).hostname` 取，含 userinfo 的 URL 整段留空）、记忆正文一个
+字都不进播报；模型句子过
+``validate_public_status``（长度、**凭据形态**、绝对路径、场景卡**任一片段**（4 字阈值）、
+在场人物姓名**任一片段**（严格档）、角色卡回声、括号心声配额）。这些行会随回复写进
 ``ChatMessage.activity`` **落盘**，所以凭据检查与记忆闸（``memory.credential_kind``）
-用的是同一个检测器，旁白器渲染前还会再兜一道。完整私人 system prompt **不下传**：
-播报只认 :data:`FEIDA_YU_STYLE` 这张公开角色卡。
+用的是同一个检测器，旁白器渲染前还会再兜一道；服务端错误正文进 status 之前也过同一道闸
+(:func:`safe_error_text`)。完整私人 system prompt **不下传**：播报只认
+:data:`FEIDA_YU_STYLE` 这张公开角色卡。
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
@@ -179,6 +183,7 @@ REASON_TEXT = {
     'web_fetch_failed': '网页没打开',
     'unknown_tool': '没有这个工具',
     'tool_args_mismatch': '参数与工具契约对不上',
+    'tool_args_type': '参数类型与工具契约对不上',
     'tool_exception': '工具内部出错了',
     'screen_capture_failed': '截屏失败',
     'screen_ocr_unavailable': '本机没有可用的文字识别',
@@ -223,6 +228,34 @@ def _credential_kind(text: str) -> str | None:
 
 def spec_for(tool: str) -> _ToolSpec:
     return TOOL_SPECS.get(str(tool or ''), _OTHER_SPEC)
+
+
+#: 外部错误正文命中凭据形态时的替代语（不带原文，但要让用户知道"失败了、为什么不说"）。
+CREDENTIAL_ERROR_SUMMARY = '请求失败（服务端返回了疑似凭据，已隐去）'
+
+
+def safe_error_text(raw, *, summary: str = CREDENTIAL_ERROR_SUMMARY) -> str:
+    """外部错误正文的安全摘要：命中**凭据形态** → 整段替换，一个字都不留原文。
+
+    错误正文来自服务端（`error.message` / HTTP 错误体 / SSE 的 error 事件），它会把
+    服务端看到的请求内容原样回显——包括回显出去的 API key。这些字符串会被 provider
+    拼进 ``StreamEvent('status')``，而 status 行进气泡 activity **并随回答落盘**
+    （`ChatMessage.activity`），且**不经过** :class:`ProgressNarrator`。所以闸必须放在
+    这里、并被每一个"把外部错误正文写进 status/activity"的调用点复用。
+
+    方向是保守的整段丢弃，不做局部涂抹：错误正文里的凭据前缀/后缀本身也是指纹，而
+    "服务端返回了疑似凭据"这句话已经足够让用户判断下一步。失败**事实**照旧播报——
+    宁可说法笼统，也不许把失败吞成什么都没发生。
+    """
+    text = ' '.join(str(raw or '').split())
+    if not text:
+        return ''
+    kind = _credential_kind(text)
+    if kind:
+        # 只记模式名，值永远不进日志（与 `credential_kind` 的调用口径一致）。
+        log.warning('外部错误正文含凭据形态（%s），已替换为安全摘要', kind)
+        return summary
+    return text
 
 
 def line_bucket(line: str) -> str:
@@ -282,17 +315,43 @@ def _basename(value) -> str:
 
 
 def _host_only(value) -> str:
-    """网页只留主机名：路径与查询串里可能带 token / 隐私参数。
+    """网页只留**主机名**：路径、查询串、端口与 URL 里的用户名密码都不上播报。
 
-    原始 URL 同样先过凭据闸（`?token=…` / `/ghp_…` 这类）：保守方向是"这条播报
-    不带目标"，而不是"只留主机名所以随便放"。
+    原始 URL 先过凭据闸（`?token=…` / `/ghp_…` 这类）：保守方向是"这条播报不带目标"，
+    而不是"只留主机名所以随便放"。
+
+    主机名按 :func:`urllib.parse.urlsplit` 的 `.hostname` 取，**不用正则抠 `://` 之后
+    那一段**：那段是 authority（`user:pass@host:port`），`https://alice:rosebud99@
+    example.com/page` 会把 `alice:rosebud99@example.com` 整个播报出去。凭据形态表不认
+    URL userinfo 这种写法，`start` 事件又在网络执行**之前**发出（网络接受与否都不影响
+    泄露），这行还会随回答写进会话文件。所以含 userinfo 的候选**整段留空**——连主机名
+    都不显示：那种 URL 里主机名本身也没有播报价值，而少说一句永远比说漏安全。
     """
     text = _credential_free(value)
     if not text:
         return ''
-    match = re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)', text)
-    host = match.group(1) if match else text.split('/')[0]
-    return _clip(host, _TARGET_CHARS)
+    # 绝对 Windows 路径（`C:\Users\...`）不是 URL：它的"第一段"是盘符，抠出来会变成
+    # 一个假主机名（`C:` → `c`）。路径正文本来也不上播报。
+    if _PRIVATE_PATTERNS[0].match(text):
+        return ''
+    # 没有 scheme 的形态（`example.com/a?q=1`）按"网络位置"解析：补 `//` 才让
+    # `urlsplit` 把第一段当 netloc，也才能看见 userinfo。纯路径（`/home/x`）没有主机。
+    if '://' in text:
+        candidate = text
+    elif text.startswith(('/', '\\')):
+        return ''
+    else:
+        candidate = '//' + text
+    try:
+        parts = urllib.parse.urlsplit(candidate)
+        userinfo = parts.username is not None or parts.password is not None
+    except ValueError:  # 非法 IPv6 字面量等：解析不了就不播报
+        return ''
+    if userinfo:
+        log.warning('网页目标含 URL 凭据（userinfo），已整段留空')
+        return ''
+    host = str(parts.hostname or '')
+    return _clip(host, _TARGET_CHARS) if host else ''
 
 
 def target_of(tool: str, args) -> str:
@@ -419,7 +478,7 @@ def aside_count(text: str) -> int:
     return value.count('（') + value.count('(')
 
 
-def validate_public_status(raw, *, guard=(), style='') -> str:
+def validate_public_status(raw, *, guard=(), guard_strict=(), style='') -> str:
     """校验模型给的 ``public_status``；不合格返回空串（调用方转中性降级）。
 
     拒绝的条件（都是"宁可不说，也不能说错/说漏"的方向）：
@@ -429,9 +488,14 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
       播报行会随回复写进 ``ChatMessage.activity`` 并落盘，所以它和落库前闸必须同源。
       典型路径是模型一边调 ``memory_remember`` 一边把密钥写进播报——记忆闸拒写了，
       播报却先把正文存下来了；
-    * 含 ``guard`` 的**任一片段**（场景卡 / 在场人物）——扮演不许混进 agent。整张
-      卡片常常是「海底咖啡馆，窗边有一张红桌子」这种多段文本，只比整串的话，
-      播报里泄露一段就能过（见 :data:`GUARD_FRAGMENT_MIN`）；
+    * 含 ``guard`` 的**任一片段**（场景卡）——扮演不许混进 agent。整张卡片常常是
+      「海底咖啡馆，窗边有一张红桌子」这种多段文本，只比整串的话，播报里泄露一段就能
+      过（见 :data:`GUARD_FRAGMENT_MIN`）。场景卡里的通用名词（「桌子」）误杀代价高，
+      所以这一段走**长度阈值**；
+    * 含 ``guard_strict`` 的**任一片段**（在场人物卡）——**不看长度阈值**。人物姓名通常
+      只有 2-3 个字（「李明」），走 4 字阈值等于把真名直接放行；姓名误杀的代价只是这一
+      轮退回中性状态行，可接受。哪个字段走哪一档由调用方显式指定（见
+      :func:`pet.chat.widgets.ChatWindow._send`），这里不靠猜字段；
     * 含绝对路径形态（隐私正文不上播报）；
     * 与角色卡（``style``，默认 :data:`FEIDA_YU_STYLE`）有 ≥
       :data:`STATUS_PROMPT_WINDOW` 字的连续重合：角色卡是说话方式的约束，不是台词，
@@ -455,6 +519,8 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
         return ''
     if _leaks_guard(text, guard):
         return ''
+    if _leaks_guard(text, guard_strict, strict=True):
+        return ''
     card = _collapse(style or FEIDA_YU_STYLE)
     if _shares_window(text, card, STATUS_PROMPT_WINDOW):
         return ''
@@ -477,8 +543,14 @@ def _guard_fragments(fragment) -> tuple[str, ...]:
     return tuple(pieces)
 
 
-def _leaks_guard(text: str, guard=()) -> bool:
-    """``text`` 是否含 guard 的整串、或某个足够长的实体片段。"""
+def _leaks_guard(text: str, guard=(), *, strict: bool = False) -> bool:
+    """``text`` 是否含 guard 的整串、或某个实体片段。
+
+    ``strict=False``（场景卡）要求片段 ≥ :data:`GUARD_FRAGMENT_MIN` 字：场景卡里全是
+    「桌子」这种 2-3 字通用名词，不设阈值会把正常播报全杀掉。``strict=True``（人物卡）
+    任何非空片段都算命中：人物姓名本来就短，2-3 字的名字必须拦（`roleplay_cast` 走的
+    就是这一档，见 :func:`validate_public_status`）。
+    """
     low = text.casefold()
     for fragment in guard or ():
         whole = _collapse(fragment).casefold()
@@ -486,9 +558,8 @@ def _leaks_guard(text: str, guard=()) -> bool:
             piece_low = piece.casefold()
             if piece_low not in low:
                 continue
-            # 整串永远算命中（旧口径不动）；拆开的片段要够长才算，否则「桌子」
-            # 这种两三个字的通用词会把正常播报全杀掉。
-            if piece_low == whole or len(piece) >= GUARD_FRAGMENT_MIN:
+            # 整串永远算命中（旧口径不动）；拆开的片段在宽松档要够长才算。
+            if piece_low == whole or strict or len(piece) >= GUARD_FRAGMENT_MIN:
                 return True
     return False
 

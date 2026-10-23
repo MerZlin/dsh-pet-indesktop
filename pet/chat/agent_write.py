@@ -32,6 +32,19 @@
    是否仍然代表用户最后一步动作（目标身份是否还是日志记的那一份），不符就落到
    备份链上。**跨进程的残余窗口仍在**：别的进程不受本进程锁约束，那个窗口靠
    「发布后复核身份 + 删除前复核归属」兜住，不是进程内锁能关掉的。
+8. **事务面第四轮修复（2026-10-24 复审三）**：锁的**范围**而不是有无被补齐。
+   ``fs_move`` 的路径锁集合必须**同时包含源与目标**——只锁目标时，另一个 ``fs_write``
+   持的是**源**的锁，两者不互斥，它能在「源 lstat 之后、删源之前」把新内容写进源，
+   随后被 ``os.unlink`` 送走（新内容不在任何备份里）。锁内必须**重新**读一次源的
+   ``(dev, ino, size, mtime_ns)``，以锁内那次为判定依据。``fs_undo`` 的锁集合由移动
+   日志决定，而日志可能在「查日志」与「进锁」之间出现/换新，进锁后要**重新核对**集合：
+   多出路径就放锁按新集合重取（上限 ``UNDO_LOCK_ATTEMPTS``），否则恢复的源路径不在
+   锁里，等于没锁。发布凭据从 ``(dev, ino)`` 扩到 ``(dev, ino, size, mtime_ns)``：
+   **同 inode 原地覆写**（``file.write`` 不走 ``os.replace``）只改 size/mtime，只比 inode
+   会把别人的改动当成自己的；读完身份到删源之间再 ``lstat`` 一次目标。回滚把「新目标
+   是否真的删掉了」如实返回，调用方据此说「已撤销新文件」还是「在 {target} 留了一份
+   多余的文件」，备份只在目标真被删掉后才删。``fs_edit`` 的「读 → 唯一匹配校验 → 写」
+   在同一把可重入路径锁里。
 """
 
 from __future__ import annotations
@@ -62,6 +75,8 @@ FS_EDIT_TEXT_MAX_BYTES = EDIT_TEXT_MAX_BYTES
 FS_MOVE_MAX_BYTES = MOVE_MAX_BYTES
 
 BACKUP_DIR_NAME = ".feiyu-backup"
+#: 撤销的取锁重试上限：日志在「查日志」与「进锁」之间换了集合时按新集合重取，最多这么多次。
+UNDO_LOCK_ATTEMPTS = 3
 #: 移动的原样备份区与 journal 区（都在 ``.feiyu-backup`` 之下，同级互不干扰）。
 MOVED_BACKUP_DIR_NAME = "_moved"
 MOVE_JOURNAL_DIR_NAME = "_moves"
@@ -146,8 +161,22 @@ def _identity(info) -> tuple[int, int, int, int]:
 
 
 def _token_matches(info, token) -> bool:
-    """归属口径：``info`` 是不是 ``token`` 记的那一个文件（只比 ``(dev, ino)``）。"""
+    """归属口径：``info`` 是不是 ``token`` 记的那一个文件（只比 ``(dev, ino)``）。
+
+    「是不是同一个文件」只认 inode：同 inode 的内容被**原地改写**也还是同一个文件
+    （归属没变）。要不要接受「内容被改过」由调用方另外比 size/mtime——见
+    :func:`_identity_unchanged`。
+    """
     return (int(info.st_dev), int(info.st_ino)) == (int(token[0]), int(token[1]))
+
+
+def _identity_unchanged(info, identity) -> bool:
+    """``info`` 和 ``identity`` 是**同一份内容**吗（``(dev, ino, size, mtime_ns)`` 全一致）。
+
+    ``(dev, ino)`` 相同但 size/mtime 变了 = 同一个文件被原地覆写（``file.write()`` 打开
+    同一 inode 写，不走 ``os.replace``）：归属还是它，但内容已经不是发布时那份了。
+    """
+    return _identity(info) == tuple(int(item) for item in identity)
 
 
 # ---------------------------------------------------------------- 进程内路径锁
@@ -393,11 +422,14 @@ def _atomic_copy(source: Path, target: Path) -> int:
 def _unlink_owned(path, token) -> bool:
     """只删**本事务创建**的文件：先按 ``(dev, ino)`` 复核归属，不是自己的一个字都不碰。
 
+    ``token`` 可以是发布凭据 ``(dev, ino, size, mtime_ns)``，也可以只是 ``(dev, ino)``：
+    归属只认前两项（同 inode 被原地改写过，归属仍然是它）。
+
     没有凭据（``token`` 为空）时同样不删——宁可留一个多余文件，也不能删别人的。
     返回**是否真的删掉了**：删不掉就是 ``False``，调用方不许把它当成功上报。
 
     「校验 → 按路径删除」两步之间不加锁也不原子：调用方必须已持有该路径的进程内
-    写锁（``fs_move``/``_rollback_move`` 持目标锁，``fs_undo`` 持 源 + 目标），
+    写锁（``fs_move``/``_rollback_move`` 持 源 + 目标，``fs_undo`` 持 源 + 目标），
     否则同进程的写面能在两步之间把文件换掉；跨进程的窗口天然关不掉，只能靠这里
     的归属复核把「删错文件」变成「少删一个文件」。
     """
@@ -412,12 +444,15 @@ def _unlink_owned(path, token) -> bool:
     return _quiet_unlink(path)
 
 
-def _write_new_file_exclusive(staged: Path, target: Path) -> tuple[int, int]:
+def _write_new_file_exclusive(staged: Path, target: Path) -> tuple[int, int, int, int]:
     """兜底提交：``O_CREAT|O_EXCL`` 占位拿句柄，再把内容写进**这个句柄**。
 
     只有文件系统不支持硬链接（FAT/exFAT、部分网络盘）才会走到这里。占位在创建时
     就是排他的：同名目标已经存在 → ``FileExistsError``，别的调用抢不到同一个名字；
     写入失败按占位时的 ``(dev, ino)`` 归属清理，绝不误删别人后建的文件。
+
+    返回写完之后**这个句柄**的身份四元组：内容写进去了 size/mtime 才成立，占位那一刻
+    读到的是 0 字节，不能当发布凭据用。
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
@@ -443,33 +478,34 @@ def _write_new_file_exclusive(staged: Path, target: Path) -> tuple[int, int]:
                 shutil.copyfileobj(inp, out, 1024 * 1024)
             out.flush()
             os.fsync(out.fileno())
+            return _identity(os.fstat(out.fileno()))
     except BaseException:
         _unlink_owned(target, token)
         raise
-    return token
 
 
-def _publish_new_file(staged: Path, target: Path) -> tuple[int, int]:
+def _publish_new_file(staged: Path, target: Path) -> tuple[int, int, int, int]:
     """把写完的 ``staged`` 发布成 ``target``：目标已存在就抛 ``FileExistsError``。
 
     用 ``os.link`` 而不是 ``os.replace``：目标已存在时硬链接**必然**失败（不会像
     replace 那样静默覆盖别人刚提交的文件），而且目标名字一出现就是完整内容——
-    不会出现「目标是个半截文件」。返回 ``(dev, ino)`` 作为本事务的归属凭据。
+    不会出现「目标是个半截文件」。返回 ``(dev, ino, size, mtime_ns)`` 作为本事务的
+    发布凭据：前两项认归属，全四项才能证明「路径上还是我发布的那一份内容」。
     """
     # 硬链接前后是同一个 inode，凭据在链接之前就能取到：链接失败时不必再碰目标。
     info = os.stat(str(staged))
-    token = (int(info.st_dev), int(info.st_ino))
+    identity = _identity(info)
     try:
         os.link(str(staged), str(target))
     except FileExistsError:
         raise
     except OSError:  # 文件系统不支持硬链接：退回排他占位后写入
         return _write_new_file_exclusive(staged, target)
-    return token
+    return identity
 
 
-def _commit_new_file(staged: Path, target: Path) -> tuple[int, int]:
-    """不覆盖提交 + 统一清理临时文件；返回 ``(dev, ino)`` 归属凭据。"""
+def _commit_new_file(staged: Path, target: Path) -> tuple[int, int, int, int]:
+    """不覆盖提交 + 统一清理临时文件；返回 ``(dev, ino, size, mtime_ns)`` 发布凭据。"""
     try:
         return _publish_new_file(staged, target)
     finally:
@@ -814,23 +850,51 @@ def _mark_journal(path: Path, **fields) -> None:
 
 
 def _rollback_move(target: Path, backup: Path | None, journal: Path | None, reason: str,
-                   *, target_token=None) -> None:
-    """回滚一次没走完的移动：删**本事务创建**的新目标、删这次备份、把日志标成已回滚。
+                   *, target_token=None) -> bool:
+    """回滚一次没走完的移动：删**本事务创建**的新目标、按结果处理备份、把日志标成已回滚。
 
     目标只按 ``(dev, ino)`` 归属凭据删（见 :func:`_unlink_owned`）：事务中途目标被
     别人换掉时回滚一个字都不碰——删别人的文件比留一个多余文件糟得多。整段在目标
     路径的进程内锁里（锁可重入，``fs_move`` 已经持有时不会自锁）。
+
+    返回 ``target`` 这个位置**现在是不是空的**：``True`` 才算「新文件撤掉了」，调用方
+    只有拿到 ``True`` 才能对用户说「已撤销新文件」；``False`` 表示目标处还留着一份文件
+    （删不掉，或者那份已经不是本事务发布的），必须如实告诉用户。
+
+    备份只在目标真被撤掉之后才删：留着一份多余的目标时，这次移动的备份是事后唯一的
+    线索（内容从哪来、原本是什么），跟着删掉等于把线索也毁了。
     """
     with _write_lock_for(target):
-        _unlink_owned(target, target_token)
-        if backup is not None:
-            _quiet_unlink(backup)
+        removed = _unlink_owned(target, target_token)
+        still_there = os.path.lexists(str(target))
         if journal is not None:
             _mark_journal(
                 journal,
                 rolled_back_at=datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
                 rollback_reason=reason,
+                target_removed=bool(removed),
+                target_leftover=bool(still_there),
             )
+        if still_there:
+            return False
+        if backup is not None:
+            _quiet_unlink(backup)
+        return True
+
+
+def _move_failure(target: Path, freed: bool, headline: str, code: str,
+                  *, source_tail: str = "源文件没有动") -> ToolError:
+    """按回滚的**真实结果**写失败文案：删掉了才说「已撤销新文件」。
+
+    ``freed`` 是 :func:`_rollback_move` 的返回值（目标位置是否已经空了）。目标还在时
+    不许说「已撤销」，要指名路径让用户自己确认后删除。
+    """
+    if freed:
+        return ToolError(f"{headline}，已撤销新文件，{source_tail}", code=code)
+    return ToolError(
+        f"{headline}，{source_tail}，但在 {target} 留了一份多余的文件，请确认后删除",
+        code=code,
+    )
 
 
 def _ensure_move_parent(source: Path, allowed) -> None:
@@ -942,34 +1006,39 @@ def fs_edit(args: dict, root=None) -> ToolOutcome:
                 code="fs_write_too_large",
             )
 
-    text = _read_text_file(target)
-    occurrences = _count_occurrences(text, old_text)
-    if occurrences == 0:
-        hint = _nearest_line(text, old_text)
-        if hint is None:
-            message = "没有找到要替换的文本（文件是空的）"
-        else:
-            line_no, snippet = hint
-            message = f"没有找到要替换的文本。最接近的是第 {line_no} 行：{snippet[:80]}"
-        raise ToolError(message, code="fs_ambiguous_edit")
-    if occurrences > 1:
-        raise ToolError(
-            f"要替换的文本出现了 {occurrences} 次，请提供更长的上下文让它唯一",
-            code="fs_ambiguous_edit",
-        )
+    # 「读 → 唯一匹配校验 → 生成新全文 → 写」必须是**一段**：读在锁外时，另一个写者可以
+    # 在读到旧文本之后写入新文本，本次编辑再用旧快照把它整份盖掉并报成功（丢的是别人的
+    # 更新）；文件刚被 fs_move 移走时，编辑还能把旧路径凭空重建出来。整段放进该路径的
+    # 进程内写锁里，``_write_file`` 里面再取一次同一把锁是安全的（``RLock`` 可重入）。
+    with _write_lock_for(target):
+        text = _read_text_file(target)
+        occurrences = _count_occurrences(text, old_text)
+        if occurrences == 0:
+            hint = _nearest_line(text, old_text)
+            if hint is None:
+                message = "没有找到要替换的文本（文件是空的）"
+            else:
+                line_no, snippet = hint
+                message = f"没有找到要替换的文本。最接近的是第 {line_no} 行：{snippet[:80]}"
+            raise ToolError(message, code="fs_ambiguous_edit")
+        if occurrences > 1:
+            raise ToolError(
+                f"要替换的文本出现了 {occurrences} 次，请提供更长的上下文让它唯一",
+                code="fs_ambiguous_edit",
+            )
 
-    index = text.index(old_text)
-    line_no = text.count("\n", 0, index) + 1
-    new_content = text[:index] + new_text + text[index + len(old_text):]
-    data = _encode_text(new_content)
-    if len(data) > WRITE_MAX_BYTES:
-        raise ToolError(
-            f"编辑后文件超过 {WRITE_MAX_BYTES // 1024} 千字节上限，没有写入",
-            code="fs_write_too_large",
-        )
-    if b"\x00" in data:
-        raise ToolError("这不是文本内容（含二进制内容），没有写入", code="fs_binary")
-    backup = _write_file(target, data, workspace)
+        index = text.index(old_text)
+        line_no = text.count("\n", 0, index) + 1
+        new_content = text[:index] + new_text + text[index + len(old_text):]
+        data = _encode_text(new_content)
+        if len(data) > WRITE_MAX_BYTES:
+            raise ToolError(
+                f"编辑后文件超过 {WRITE_MAX_BYTES // 1024} 千字节上限，没有写入",
+                code="fs_write_too_large",
+            )
+        if b"\x00" in data:
+            raise ToolError("这不是文本内容（含二进制内容），没有写入", code="fs_binary")
+        backup = _write_file(target, data, workspace)
 
     lines = text.splitlines()
     before = lines[line_no - 2] if line_no >= 2 and line_no - 2 < len(lines) else ""
@@ -1012,13 +1081,11 @@ def fs_move(args: dict, root=None, roots=()) -> ToolOutcome:
         raise ToolError(f"读取源文件失败（{type(exc).__name__}）", code="fs_not_found") from exc
     if not stat.S_ISREG(info.st_mode):
         raise ToolError("这不是普通文件，不能移动", code="fs_move_not_file")
-    size = int(info.st_size)
-    if size > MOVE_MAX_BYTES:
+    if int(info.st_size) > MOVE_MAX_BYTES:
         raise ToolError(
             f"文件超过 {MOVE_MAX_BYTES // (1024 * 1024)} 兆字节上限，没有移动",
             code="fs_move_too_large",
         )
-    identity = _identity(info)
 
     target = resolve_workspace_path(args.get("target"), workspace)
     if _same_path(source, target):
@@ -1031,7 +1098,40 @@ def fs_move(args: dict, root=None, roots=()) -> ToolOutcome:
             or (raw_target is not None and os.path.lexists(str(raw_target)))):
         raise ToolError("目标位置已经有东西了（移动不覆盖）", code="fs_target_exists")
 
+    # 建目录在锁外（它只碰目标的父目录，与「谁先抢到目标名字」无关）。
     _ensure_parent(target, workspace)
+
+    # 源与目标**两把**锁一起持，按锁键排序取。只锁目标是不够的：``fs_write`` 持的是它
+    # 自己那条路径（也就是本次的**源**）的锁，两者完全不互斥——它能在「源 lstat 之后、
+    # 删源之前」把新内容写进源，随后被 unlink 送走，那内容不在任何备份里（移动备份的是
+    # 它覆盖之前的旧内容）。锁内以这一次 lstat 为判定依据（锁外那次只用来快速失败）。
+    with _write_locks(source, target):
+        return _move_under_lock(source, target, raw_target, workspace)
+
+
+def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
+                     workspace: Path) -> ToolOutcome:
+    """移动的事务主体：**调用方已持有 源 + 目标 的进程内写锁**。"""
+    try:
+        info = os.lstat(str(source))
+    except OSError as exc:
+        raise ToolError(f"读取源文件失败（{type(exc).__name__}），源文件没有动",
+                        code="fs_not_found") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ToolError("这不是普通文件，不能移动", code="fs_move_not_file")
+    size = int(info.st_size)
+    if size > MOVE_MAX_BYTES:
+        raise ToolError(
+            f"文件超过 {MOVE_MAX_BYTES // (1024 * 1024)} 兆字节上限，没有移动",
+            code="fs_move_too_large",
+        )
+    identity = _identity(info)
+
+    if (os.path.lexists(str(target))
+            or (raw_target is not None and os.path.lexists(str(raw_target)))):
+        raise ToolError("目标位置已经有东西了（移动不覆盖）", code="fs_target_exists")
+    # 复制也在锁内：staged 的内容必须与上面这份 identity 描述的是同一份文件，
+    # 否则「复核源没变」通过之后搬走的仍是别人的新内容。
     try:
         staged = _stage_copy(source, target.parent, target.name)
     except OSError as exc:
@@ -1045,110 +1145,126 @@ def fs_move(args: dict, root=None, roots=()) -> ToolOutcome:
             f"复制失败（{type(exc).__name__}），源文件没有动", code="fs_move_failed") from exc
     # 提交必须是「不存在才创建」：上面的 lexists 只是快速失败，真正防覆盖的是这一步。
     # 两个调用同时搬向同一个目标时，这里只有一个能拿到名字，另一个如实报 fs_target_exists。
-    #
-    # 从「锁内复查目标存在」到「删源」整段持有目标路径的进程内写锁：同进程的 fs_write /
-    # fs_edit / fs_undo 不许在「本事务已落盘」与「记下它的身份」之间把这个目标换掉。
-    with _write_lock_for(target):
-        if (os.path.lexists(str(target))
-                or (raw_target is not None and os.path.lexists(str(raw_target)))):
-            _quiet_unlink(staged)
-            raise ToolError("目标位置已经有东西了（移动不覆盖）", code="fs_target_exists")
-        try:
-            target_token = _commit_new_file(staged, target)
-        except FileExistsError:
-            raise ToolError("目标位置已经有东西了（移动不覆盖）",
-                            code="fs_target_exists") from None
-        except OSError as exc:
-            raise ToolError(
-                f"复制失败（{type(exc).__name__}），源文件没有动",
-                code="fs_move_failed") from exc
-        if copied != size:
-            _rollback_move(target, None, None, "copy_mismatch", target_token=target_token)
-            raise ToolError("复制出来的字节数和源不一致，已撤销新文件，源文件没有动",
-                            code="fs_move_copy_mismatch")
-        try:
-            target_info = os.lstat(str(target))
-        except OSError as exc:
-            _rollback_move(target, None, None, "target_meta_failed", target_token=target_token)
-            raise ToolError(
-                f"读取新文件失败（{type(exc).__name__}），已撤销新文件，源文件没有动",
-                code="fs_move_failed") from exc
-        # 发布之后、读身份之前目标被别人换掉了：按路径读到的身份**不是**本事务创建的
-        # 那一个，此时记下来的「目标身份」是别人的文件。绝不能报移动成功——回滚只会删
-        # 自己创建的那个 inode（路径上已是别人的，归属不符就不删），源一个字不动。
-        if not _token_matches(target_info, target_token):
-            _rollback_move(target, None, None, "target_replaced", target_token=target_token)
-            raise ToolError(
-                "目标在提交之后被别的写入换掉了（不是本事务创建的那一份），已撤销本事务，"
-                "没有删别人的文件，源文件没有动，请重试",
-                code="fs_move_target_replaced",
-            )
-        target_identity = _identity(target_info)
-
-        # 删源之前的**任何**一步失败（备份目录被占、备份不一致、日志写不进去）都要把本事务
-        # 已经落盘的目标撤掉：否则源还在、目标多出来一个、又没有日志可撤销，重试会永远卡在
-        # fs_target_exists。
-        backup: Path | None = None
-        journal: Path | None = None
-        reason = "setup_failed"
-        try:
-            backup = _move_backup_path(target, workspace)
-            reason = "backup_failed"
-            try:
-                backup_bytes = _atomic_copy(source, backup)
-            except OSError as exc:
-                raise ToolError(
-                    f"备份源文件失败（{type(exc).__name__}），已撤销新文件，源文件没有动",
-                    code="fs_move_failed") from exc
-            if backup_bytes != size:
-                reason = "backup_mismatch"
-                raise ToolError("备份的字节数和源不一致，已撤销新文件，源文件没有动",
-                                code="fs_move_copy_mismatch")
-            reason = "journal_failed"
-            journal = _write_journal(workspace, {
-                "kind": "move",
-                "version": 1,
-                "created_at": datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
-                "source": str(source),
-                "target": str(target),
-                "backup": str(backup),
-                "bytes": size,
-                "identity": list(identity),
-                "target_identity": list(target_identity),
-            })
-        except BaseException:
-            _rollback_move(target, backup, journal, reason, target_token=target_token)
-            raise
-
-        try:
-            after = os.lstat(str(source))
-        except OSError as exc:
-            _rollback_move(target, backup, journal, "source_vanished",
-                           target_token=target_token)
-            raise ToolError(
-                f"复制期间源文件消失了（{type(exc).__name__}），已撤销新文件",
-                code="fs_move_source_changed") from exc
-        if _identity(after) != identity:
-            _rollback_move(target, backup, journal, "source_changed", target_token=target_token)
-            raise ToolError(
-                "复制期间源文件被改动过（大小或修改时间变了），已撤销新文件，源文件没有动，请重试",
-                code="fs_move_source_changed",
-            )
-
-        try:
-            os.unlink(str(source))
-        except OSError as exc:
-            _rollback_move(target, backup, journal, "unlink_failed", target_token=target_token)
-            raise ToolError(
-                f"删除源文件失败（{type(exc).__name__}），已撤销新文件，源文件没有动",
-                code="fs_move_unlink_failed") from exc
-
-        body = (
-            f"已移动：{source}\n→ {target}\n字节数：{size}\n"
-            f"原样备份：{backup}\n"
-            f"要搬回原处就说一声（对目标路径撤销）：{target}"
+    try:
+        target_token = _commit_new_file(staged, target)
+    except FileExistsError:
+        raise ToolError("目标位置已经有东西了（移动不覆盖）",
+                        code="fs_target_exists") from None
+    except OSError as exc:
+        raise ToolError(
+            f"复制失败（{type(exc).__name__}），源文件没有动",
+            code="fs_move_failed") from exc
+    if copied != size:
+        freed = _rollback_move(target, None, None, "copy_mismatch", target_token=target_token)
+        raise _move_failure(target, freed, "复制出来的字节数和源不一致", "fs_move_copy_mismatch")
+    try:
+        target_info = os.lstat(str(target))
+    except OSError as exc:
+        freed = _rollback_move(target, None, None, "target_meta_failed",
+                               target_token=target_token)
+        raise _move_failure(target, freed, f"读取新文件失败（{type(exc).__name__}）",
+                            "fs_move_failed") from exc
+    # 发布之后、读身份之前目标被别人换掉了：按路径读到的身份**不是**本事务创建的
+    # 那一个，此时记下来的「目标身份」是别人的文件。绝不能报移动成功——回滚只会删
+    # 自己创建的那个 inode（路径上已是别人的，归属不符就不删），源一个字不动。
+    if not _token_matches(target_info, target_token):
+        _rollback_move(target, None, None, "target_replaced", target_token=target_token)
+        raise ToolError(
+            "目标在提交之后被别的写入换掉了（不是本事务创建的那一份），本事务没有删别人的"
+            f"文件，源文件没有动；{target} 现在放的是别人的文件，请确认后重试",
+            code="fs_move_target_replaced",
         )
-        return ToolOutcome(body, True, (f"📦 正在移动：{source.name} → {target}",))
+    # 同 inode **原地覆写**（``file.write()`` 不走 ``os.replace``）：归属凭据的 (dev, ino)
+    # 对得上，但 size/mtime 已经不是发布时那份了。旧实现只比 inode，会把它当成「还是我的」，
+    # 记下改写后的身份，随后删源——撤销时又认为「目标未改变」，用旧备份恢复并把这份改过的
+    # 目标删掉。发布凭据的四元组就是为这一步准备的。
+    if not _identity_unchanged(target_info, target_token):
+        freed = _rollback_move(target, None, None, "target_modified", target_token=None)
+        raise _move_failure(
+            target, freed,
+            "目标在提交之后被别的写入改过（大小或修改时间变了），没有删别人的改动",
+            "fs_move_target_modified")
+    target_identity = _identity(target_info)
+
+    # 删源之前的**任何**一步失败（备份目录被占、备份不一致、日志写不进去）都要把本事务
+    # 已经落盘的目标撤掉：否则源还在、目标多出来一个、又没有日志可撤销，重试会永远卡在
+    # fs_target_exists。回滚的结果决定文案：目标没真删掉就不能说「已撤销新文件」。
+    backup: Path | None = None
+    journal: Path | None = None
+    reason = "setup_failed"
+    try:
+        backup = _move_backup_path(target, workspace)
+        reason = "backup_failed"
+        try:
+            backup_bytes = _atomic_copy(source, backup)
+        except OSError as exc:
+            raise ToolError(f"备份源文件失败（{type(exc).__name__}）",
+                            code="fs_move_failed") from exc
+        if backup_bytes != size:
+            reason = "backup_mismatch"
+            raise ToolError("备份的字节数和源不一致", code="fs_move_copy_mismatch")
+        reason = "journal_failed"
+        journal = _write_journal(workspace, {
+            "kind": "move",
+            "version": 1,
+            "created_at": datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
+            "source": str(source),
+            "target": str(target),
+            "backup": str(backup),
+            "bytes": size,
+            "identity": list(identity),
+            "target_identity": list(target_identity),
+        })
+    except BaseException as exc:
+        freed = _rollback_move(target, backup, journal, reason, target_token=target_token)
+        if freed or not isinstance(exc, (ToolError, OSError)):
+            raise
+        raise _move_failure(
+            target, freed, str(exc) or type(exc).__name__,
+            str(getattr(exc, "code", "") or "fs_move_failed")) from exc
+
+    try:
+        after = os.lstat(str(source))
+    except OSError as exc:
+        freed = _rollback_move(target, backup, journal, "source_vanished",
+                               target_token=target_token)
+        raise _move_failure(target, freed, f"复制期间源文件消失了（{type(exc).__name__}）",
+                            "fs_move_source_changed",
+                            source_tail="源文件已经不在原处") from exc
+    if _identity(after) != identity:
+        freed = _rollback_move(target, backup, journal, "source_changed",
+                               target_token=target_token)
+        raise _move_failure(target, freed, "复制期间源文件被改动过（大小或修改时间变了），请重试",
+                            "fs_move_source_changed")
+
+    # 删源之前**再**复核一次目标（一次 lstat 很便宜）：从「读身份」到这一刻之间目标被同
+    # inode 原地覆写过的话，删源就把别人刚写进去的内容独占了。身份不符就不删源、也不删
+    # 那份被改过的文件（同一个 inode，删掉等于删别人的改动），如实说目标处留了一份。
+    try:
+        late_info = os.lstat(str(target))
+    except OSError:
+        late_info = None
+    if late_info is None or not _identity_unchanged(late_info, target_identity):
+        freed = _rollback_move(target, backup, journal, "target_modified", target_token=None)
+        raise _move_failure(
+            target, freed,
+            "目标在提交之后被别的写入改过（大小或修改时间变了），没有删别人的改动",
+            "fs_move_target_modified")
+
+    try:
+        os.unlink(str(source))
+    except OSError as exc:
+        freed = _rollback_move(target, backup, journal, "unlink_failed",
+                               target_token=target_token)
+        raise _move_failure(target, freed, f"删除源文件失败（{type(exc).__name__}）",
+                            "fs_move_unlink_failed") from exc
+
+    body = (
+        f"已移动：{source}\n→ {target}\n字节数：{size}\n"
+        f"原样备份：{backup}\n"
+        f"要搬回原处就说一声（对目标路径撤销）：{target}"
+    )
+    return ToolOutcome(body, True, (f"📦 正在移动：{source.name} → {target}",))
 
 
 def _recorded_target_identity(entry: dict) -> tuple[int, int, int, int] | None:
@@ -1192,8 +1308,9 @@ def _check_target_unchanged(entry: dict, target: Path) -> None:
 def _undo_move(entry: dict, journal: Path, workspace: Path, roots=()) -> ToolOutcome:
     """按 journal 把文件搬回原处：**先把源提交回来，再删目标**，任何时刻都有一份完整文件。
 
-    调用方（:func:`fs_undo`）已按规范顺序持有 **源 + 目标** 的进程内写锁，所以
-    ``_check_target_unchanged`` 与随后按路径删除之间不会插进同进程的写面。
+    调用方（:func:`fs_undo`）已按规范顺序持有 **源 + 目标** 的进程内写锁，并且用锁内
+    重读到的日志核对过「要动的路径都在锁集合里」，所以 ``_check_target_unchanged`` 与
+    随后按路径删除之间不会插进同进程的写面。
     """
     allowed = _move_allowed_roots(workspace, roots)
     try:
@@ -1279,6 +1396,10 @@ def _undo_lock_paths(workspace: Path, target: Path) -> tuple[Path, ...]:
     return tuple(paths)
 
 
+def _lock_keys(paths) -> set[str]:
+    return {_lock_key(path) for path in paths}
+
+
 def fs_undo(args: dict, root=None, roots=()) -> ToolOutcome:
     """撤销这个路径**最近一次还能撤的动作**。派发优先级（自上而下，先命中先走）：
 
@@ -1294,31 +1415,51 @@ def fs_undo(args: dict, root=None, roots=()) -> ToolOutcome:
     拿「目标被改过」把撤销卡死等于让那份 ``.bak`` 永远用不上。同理，「移动已撤销 →
     同名文件被重新创建并编辑过」也不该报 ``fs_move_already_undone``，那条只留给
     「路径上什么都没了」的情形。
+
+    锁：要动哪些路径由移动日志决定，而日志是磁盘上的东西——它可能在「查日志」与
+    「进锁」之间**出现或换新**（另一个 ``fs_move`` 刚写完日志）。所以进锁后必须拿
+    锁内重读到的日志**再核一遍**：集合里多出路径就放锁、按新集合重新按序取，最多
+    ``UNDO_LOCK_ATTEMPTS`` 次。不核对的话会出现「按旧日志取锁、按新日志执行」——
+    真正被恢复、被比较、被删的源路径根本不在锁集合里，等于没锁。
     """
     workspace = _workspace_root(root)
     target = resolve_workspace_path(args.get("path"), workspace)
-    with _write_locks(*_undo_lock_paths(workspace, target)):
-        found = _live_move_journal(workspace, target)
-        if found is not None and _target_unchanged(found[1], target) is not False:
-            journal, entry = found
-            return _undo_move(entry, journal, workspace, roots)
-        backup = _latest_backup(target, workspace)
-        if backup is None:
-            if found is not None:
-                raise ToolError(
-                    "目标文件在移动之后被改动过，又没有可恢复的备份，撤销已取消",
-                    code="fs_move_target_changed")
-            if _undone_move_journal(workspace, target) and not os.path.lexists(str(target)):
-                raise ToolError("这次移动已经撤销过了，不能重复撤销",
-                                code="fs_move_already_undone")
-            raise ToolError("这个路径没有可撤销的备份", code="fs_no_backup")
-        current_backup = _restore_backup(target, backup, workspace)
-        body = f"已撤销：{target}\n恢复自：{backup}"
-        if current_backup is not None:
-            body += f"\n当前状态备份：{current_backup}"
-        else:
-            body += "\n原文件此前不存在，没有当前状态备份"
-        return ToolOutcome(body, True, (f"↩️ 正在撤销：{target}",))
+    for _attempt in range(UNDO_LOCK_ATTEMPTS):
+        required = _undo_lock_paths(workspace, target)
+        with _write_locks(*required):
+            inside = _undo_lock_paths(workspace, target)
+            if _lock_keys(inside) - _lock_keys(required):
+                continue  # 日志在取锁期间变了：手上这把锁盖不住要动的路径，重取
+            return _undo_under_lock(workspace, target, roots)
+    raise ToolError(
+        "撤销要动的文件一直在被别的操作改动，锁没取齐，撤销没有执行，请稍后重试",
+        code="fs_undo_lock_conflict",
+    )
+
+
+def _undo_under_lock(workspace: Path, target: Path, roots=()) -> ToolOutcome:
+    """撤销的主体：**调用方已按日志持好 源 + 目标 的进程内写锁**。"""
+    found = _live_move_journal(workspace, target)
+    if found is not None and _target_unchanged(found[1], target) is not False:
+        journal, entry = found
+        return _undo_move(entry, journal, workspace, roots)
+    backup = _latest_backup(target, workspace)
+    if backup is None:
+        if found is not None:
+            raise ToolError(
+                "目标文件在移动之后被改动过，又没有可恢复的备份，撤销已取消",
+                code="fs_move_target_changed")
+        if _undone_move_journal(workspace, target) and not os.path.lexists(str(target)):
+            raise ToolError("这次移动已经撤销过了，不能重复撤销",
+                            code="fs_move_already_undone")
+        raise ToolError("这个路径没有可撤销的备份", code="fs_no_backup")
+    current_backup = _restore_backup(target, backup, workspace)
+    body = f"已撤销：{target}\n恢复自：{backup}"
+    if current_backup is not None:
+        body += f"\n当前状态备份：{current_backup}"
+    else:
+        body += "\n原文件此前不存在，没有当前状态备份"
+    return ToolOutcome(body, True, (f"↩️ 正在撤销：{target}",))
 
 
 def _clip(text: str, limit: int) -> str:
