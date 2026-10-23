@@ -2410,4 +2410,3 @@ def test_quick_launch_gate_only_blocks_the_shortcut_module(monkeypatch):
     assert len(calls) == 1
     assert ql.add_quick_launch_menu(menu, cfg) is not None
     menu.close()
-
