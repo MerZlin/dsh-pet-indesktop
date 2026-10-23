@@ -42,6 +42,8 @@ from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
+#: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
+EXEC_CARD_INTERVAL_MS = 100
 from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
 from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
@@ -737,6 +739,13 @@ class MessageBubble(QFrame):
     def add_activity(self, text: str) -> None:
         self._activity_lines.append(str(text))
         self._show_thinking_panel()
+
+    def add_exec_card(self, widget) -> None:
+        """把执行卡片插进气泡（思考面板之上）：卡片是独立控件，正文与折叠面板不受影响。"""
+        target = getattr(self, "surface_layout", None)
+        if target is None:
+            target = self.layout()
+        target.insertWidget(0, widget)
 
     def restore_thinking(self, reasoning: str, activity: list[str] | None = None) -> None:
         """从会话记录恢复思考 / 联网面板（收起状态）。"""
@@ -1747,6 +1756,59 @@ class ChatWindow(QDialog):
         self.service.finished.connect(self._finished)
         self.service.error.connect(self._error)
         self.service.stopped.connect(self._stopped)
+        self._exec_deck = None
+        self._exec_cards: dict = {}
+        self._exec_timer = QTimer(self)
+        self._exec_timer.setInterval(int(EXEC_CARD_INTERVAL_MS))
+        self._exec_timer.timeout.connect(self._drain_exec_cards)
+        try:
+            from .exec_card import card_bus
+
+            card_bus().signal.connect(self._exec_snapshot, Qt.ConnectionType.QueuedConnection)
+        except Exception:  # noqa: BLE001 - 卡片只是展示层，失败不影响对话
+            logging.getLogger(__name__).exception("执行卡片总线接线失败")
+
+    # ---- 执行卡片（受控执行 v2 §2.7.3） ---------------------------------
+
+    def _exec_snapshot(self, snapshot) -> None:
+        """收到一条执行快照：登记到本节对话的卡片，按 100ms 节流渲染。"""
+        from .exec_card import ExecCardDeck
+
+        owner = str(getattr(snapshot, "session_id", "") or "")
+        current = str(getattr(getattr(self, "session", None), "session_id", "") or "")
+        if owner and owner != current:
+            return  # 别的窗口的会话：卡片不串窗
+        if self._exec_deck is None:
+            self._exec_deck = ExecCardDeck()
+        ready = self._exec_deck.apply(snapshot)
+        if ready is not None:
+            self._render_exec_card(*ready)
+        if not self._exec_timer.isActive():
+            self._exec_timer.start()
+
+    def _drain_exec_cards(self) -> None:
+        if self._exec_deck is None:
+            self._exec_timer.stop()
+            return
+        ready = self._exec_deck.drain()
+        if ready is None:
+            self._exec_timer.stop()
+            return
+        self._render_exec_card(*ready)
+
+    def _render_exec_card(self, key: str, snapshot) -> None:
+        from .exec_card import ExecTaskCard
+
+        card = self._exec_cards.get(key)
+        if card is None:
+            bubble = self._bubble
+            if bubble is None:
+                return  # 没有在途气泡：这一格没有落点（结果仍会进工具结果）
+            card = ExecTaskCard()
+            self._exec_cards[key] = card
+            bubble.add_exec_card(card.widget)
+        card.apply(snapshot)
+        self._update_conversation_height()
 
     def toggle_sidebar(self) -> None:
         if self._compact_layout:

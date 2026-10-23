@@ -371,6 +371,15 @@ class WorkspaceGate:
         with self._lock:
             return tuple(self._touched)
 
+    def touched_paths_with_generation(self) -> tuple[tuple[str, int], ...]:
+        """`(规范化真实路径, 递增代次)` 快照——升档历史要用代次判「是不是本回合写的」。"""
+        with self._lock:
+            return tuple((path, generation) for path, generation in self._touched.items())
+
+    def set_anomaly_sink(self, sink: Callable[[str], None] | None) -> None:
+        """装配层注入诊断出口（协调器自己创建 gate 时走构造函数，外部创建的走这里）。"""
+        self._anomaly_sink = sink
+
     def is_protected(self, path: str) -> bool:
         target = _norm_path(path)
         return any(target == root or target.startswith(root + "\\") or target.startswith(root + "/")
@@ -598,6 +607,20 @@ class ExecCoordinator:
         """应用级单槽是否被占用（§1.6 的连续口径：从被接纳到收尾完成）。"""
         with self._lock:
             return self._slot is not None
+
+    def in_flight(self) -> tuple[tuple[str, str], ...]:
+        """在途请求的 `(request_id, state)` 快照（只读）。
+
+        装配层需要它做 T10c（应用退出）与会话关闭的编排：那些入口要遍历在途请求逐个
+        调 `request_cancel(...)`，而**终态仍只由协调器产生**——这里只是把「有谁在飞」
+        交出去，不改变任何状态。
+        """
+        with self._lock:
+            return tuple(
+                (request_id, live.state)
+                for request_id, live in self._live.items()
+                if live.state != TERMINAL
+            )
 
     # ==================================================================
     # latch（§2.5.6）

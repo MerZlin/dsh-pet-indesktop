@@ -35,10 +35,23 @@
 - ``coordinator.py``：§2.3 的统一状态机（T1–T20）、提交临界区、回合/预算/单槽、
   ``WorkspaceGate``、终态唯一出口，以及 §2.5.5 的崩溃恢复。
 
-**不在本包（阶段三b/四）**：确认框的 Qt 适配器、时间线执行卡片、``chat_agent_exec``
-总开关与设置页、请求来源的产品实现（``RequestPort`` 由装配层注入）。因此这里没有
-Qt、没有 socket/网络；``subprocess`` 只在 ``job.py`` 里用于纯函数 ``list2cmdline``
-（执行路径不用 ``Popen``）。
+**阶段三b**（GUI 接线，2026-10-24 补）：
+
+- ``identity.py``：§2.2.4 的三种身份——`content_digest`（完整 SHA-256）、`dir_identity`
+  （深度 8 / 2048 项的条目清单摘要，枚举顺序确定）、`workspace_fingerprint`
+  （根目录句柄的卷序列号 + file index）、`file_quad`（exe 四元组）。
+- ``exe.py``：§2.1 的可执行文件解析（固定候选顺序，绝不查 PATH）、启用期基线摘要与
+  **每次执行重查四元组**、Python/Node 的「支持布局」检查。
+- ``port.py``：产品侧 `RequestPort`（`evaluate` 无副作用候选 + 候选指纹 / `build` 建替身
+  与环境与身份 / `verify` 在 T9 与 9b 各重算一次）。
+- ``notify``：`coordinator.in_flight()` 与 `WorkspaceGate.touched_paths_with_generation()`
+  是装配层（T10c 应用退出、§1.3 升档历史）需要的两个只读出口。
+
+**不在本包**：确认框的 Qt 适配器（`pet/chat/exec_confirm.py`）、执行卡片
+（`pet/chat/exec_card.py`）、`exec_shell` 工具与装配（`pet/chat/agent_exec_tool.py` /
+`pet/chat/exec_runtime.py`）、`chat_agent_exec` 开关与设置页。因此这里没有 Qt、没有
+socket/网络；``subprocess`` 只在 ``job.py`` 里用于纯函数 ``list2cmdline``（执行路径不用
+``Popen``）。
 """
 
 from __future__ import annotations

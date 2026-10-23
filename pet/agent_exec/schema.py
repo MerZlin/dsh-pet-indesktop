@@ -57,9 +57,21 @@ CWD_ROLE_SANDBOX = "sandbox_cwd"
 CWD_ROLE_WORKSPACE = "workspace_root"
 CWD_ROLES = (CWD_ROLE_SANDBOX, CWD_ROLE_WORKSPACE)
 
-#: 请求可落到的硬拒绝码（§2.7.4 的 `denied_policy` 家族五个正式码）。
+#: 请求可落到的拒绝码：§2.7.4 的 `denied_policy` 家族五个正式码 + `recipe_unavailable`
+#: 家族三个码。后者也走同一条拒绝路径（闸门第 5 步的「配方不可用族」，§2.3.5），
+#: 同样不弹窗、不扣预算——把它们排除在外会让「exe 被换掉」「布局不支持」掉进
+#: `internal_error`，那是把明确原因糊成内部错误。
 REJECTION_CODES = frozenset(
-    {"schema_invalid", "path_invalid", "protected_path", "file_too_large_for_identity", "unknown_recipe"}
+    {
+        "schema_invalid",
+        "path_invalid",
+        "protected_path",
+        "file_too_large_for_identity",
+        "unknown_recipe",
+        "recipe_not_found",
+        "layout_unsupported",
+        "exe_changed",
+    }
 )
 
 PARAM_KINDS = ("int", "relpath", "enum", "version", "short_text")
@@ -71,7 +83,8 @@ class RecipeSchemaError(ValueError):
 
 
 class RequestRejected(Exception):
-    """请求硬拒绝（§2.7.4 的五个 `code` 之一），**不弹窗、不扣确认预算**。"""
+    """请求硬拒绝（§2.7.4 的 `denied_policy` 五个码或 `recipe_unavailable` 三个码之一），
+    **不弹窗、不扣确认预算**。"""
 
     def __init__(self, code: str, detail: str) -> None:
         if code not in REJECTION_CODES:

@@ -80,6 +80,8 @@ _FS_TOOL_NAMES = frozenset({'fs_read', 'fs_list'})
 _WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo'})
 _MEMORY_TOOL_NAMES = frozenset({'memory_remember', 'memory_forget'})
 _SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
+#: 受控执行的工具名（受控执行 v2 §1.15：总开关关时一个都不挂）。
+_EXEC_TOOL_NAME = 'exec_shell'
 #: 屏幕工具的审计参数**白名单**：只记抓取元信息（region + 工具自己补的
 #: screen_* 尺寸），其余字段连原值长度都不记——被拒绝的 window_title / url /
 #: api_key 一旦进审计，等于把模型提交的敏感原文写进 JSONL（v1-beta 三路盲审高 1）。
@@ -726,6 +728,14 @@ class AgentRuntime:
     #: v1-beta：本回合抓屏计数（ocr / look）。每回合 build_agent_runtime 新建 → 天然重置；
     #: 挂在 frozen runtime 上的可变容器是项目既有做法（pending_images 同款）。
     screen_budget: dict = field(default_factory=dict)
+    #: 受控执行 v2（§1.15/§3）：协调器实例（进程级单例，不是每回合新建）。None = 总开关关
+    #: 或启用前置失败 → 不注册 `exec_shell`，对话路径与没有该功能时逐调用一致。
+    exec_coordinator: Any = None
+    #: 执行卡片快照的发布点（工具在线程里发布、界面在 GUI 线程收）。
+    exec_progress: Any = None
+    #: 本回合的身份（§2.3.5）：`turn_uid` 由可信端在收到新用户输入时生成一次。
+    turn_uid: str = ''
+    session_id: str = ''
 
 
 def _clamp_rounds(value) -> int:
@@ -761,6 +771,17 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
     from .agent_screen import screen_tools
 
     tools.extend(screen_tools(runtime))
+    coordinator = getattr(runtime, 'exec_coordinator', None)
+    if coordinator is not None:
+        from .agent_exec_tool import exec_tool
+
+        tools.append(exec_tool(
+            coordinator,
+            turn_uid=getattr(runtime, 'turn_uid', ''),
+            session_id=getattr(runtime, 'session_id', ''),
+            character=getattr(runtime, 'character_id', ''),
+            progress=getattr(runtime, 'exec_progress', None),
+        ))
     return ToolRegistry(tools, audit=audit if audit is not None else getattr(runtime, 'audit', None))
 
 
@@ -791,6 +812,10 @@ def planner_prompt(registry: ToolRegistry) -> str:
     if names & _SCREEN_TOOL_NAMES:
         lines.append("- 用户问「我屏幕上现在是什么」「帮我识别屏幕上的字」「看看我在做什么」→ "
                      "screen_ocr（本地识别文字）/ screen_look（看画面，截图会发给用户配置的模型）；")
+    if _EXEC_TOOL_NAME in names:
+        lines.append("- 用户明确要你跑测试、运行工作区里的脚本、看 git 状态/改动/最近提交、"
+                     "查 python/node 版本 → exec_shell，只能用列出的配方 id；"
+                     "每次执行都会弹确认框，用户拒绝后本回合不再接受执行请求；")
     groups = "\n".join(lines)
     return (
         "你是桌宠的工具助手，当前时间：{today}。可用工具如下——**只有这些，别的工具不存在，"
@@ -861,6 +886,29 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
         from .agent_screen import vision_ready as screen_vision_ready
 
         vision_ready = screen_vision_ready(config)
+    exec_coordinator = None
+    exec_progress = None
+    try:
+        from .exec_runtime import exec_runtime_for
+
+        runtime_exec = exec_runtime_for(config)
+    except Exception:  # noqa: BLE001 - 执行器装配失败绝不拖垮对话路径
+        log.exception('执行器装配失败（本次不提供 exec_shell）')
+        runtime_exec = None
+    if runtime_exec is not None:
+        # 回合发布（T9b）：新用户输入的 `turn` 就是本回合的 turn_uid；发布在输入线程
+        # 上完成，只取协调器锁、无 I/O。
+        try:
+            runtime_exec.bind_turn(turn)
+        except Exception:  # noqa: BLE001
+            log.exception('回合发布失败（本次仍挂 exec_shell，请求会被硬拒）')
+        exec_coordinator = runtime_exec.coordinator
+        try:
+            from .exec_card import card_bus
+
+            exec_progress = card_bus().publish
+        except Exception:  # noqa: BLE001 - 没有 Qt/总线时卡片不显示，执行照常
+            exec_progress = None
     return AgentRuntime(
         max_rounds=_clamp_rounds(config.get('chat_agent_tool_rounds', DEFAULT_MAX_ROUNDS)),
         fs_roots=roots,
@@ -873,4 +921,8 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
         write_root=write_root,
         screen_access=screen_access,
         vision_ready=vision_ready,
+        exec_coordinator=exec_coordinator,
+        exec_progress=exec_progress,
+        turn_uid=str(turn or ''),
+        session_id=str(session or ''),
     )

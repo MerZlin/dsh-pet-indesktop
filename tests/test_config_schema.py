@@ -53,6 +53,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_agent_tools",
         "chat_agent_write_enabled",
         "chat_agent_write_root",
+        "chat_agent_exec",
         "chat_background",
         "chat_background_fill",
         "chat_background_opacity",
@@ -261,6 +262,8 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 2026-10-22 合并后白名单实测 174，键集合互不相交：base 166 + agent 分支 5（上两条）
 # + 4.4.0 场景扮演 3。上面各条历史注释里的数字是当时的说法（与探针实测有偏差），
 # 以本条实测为准。
+# 2026-10-24 加受控执行 1 键（chat_agent_exec 执行功能总开关，默认 False，依赖
+# chat_agent_tools；非 NULL 接受键），白名单 175。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

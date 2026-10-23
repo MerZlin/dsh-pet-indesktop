@@ -317,7 +317,10 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-22 合并校准到 2734：v1-beta（2688）与 4.4.0 场景扮演（2722）分属两条
 # 分支、各自合入时都绿，合并后叠加成 2734——时间线的 +1 落进场景扮演组那批行里，
 # 不是二者取大。红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2734  # 2026-10-22：时间线 + 场景扮演叠加后实测
+# 2026-10-24 上调到 2736：受控执行 v2 的两行 claim（chat_agent_exec / chat_agent_exec_status），
+# 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py，
+# 本文件净 +2（只增键，不新增页面/控件组）。只随实测校准。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2736  # 2026-10-24：受控执行两行 claim 叠加后实测
 
 
 def _read(name: str) -> str:
@@ -385,7 +388,17 @@ EXEC_PURE_LOGIC_MODULES = (
     "confirm.py",
     "testhooks.py",
 )
-EXEC_EXECUTOR_MODULES = ("job.py", "env.py", "executor.py", "observe.py", "coordinator.py")
+EXEC_EXECUTOR_MODULES = (
+    "job.py",
+    "env.py",
+    "executor.py",
+    "observe.py",
+    "coordinator.py",
+    "identity.py",
+    "exe.py",
+    "port.py",
+)
+
 EXEC_PURE_LOGIC_BANNED = ("PySide6", "PyQt", "subprocess", "socket", "urllib", "http.client", "requests")
 EXEC_EXECUTOR_BANNED = ("PySide6", "PyQt", "socket", "urllib", "http.client", "requests")
 

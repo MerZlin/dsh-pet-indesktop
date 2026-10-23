@@ -1350,6 +1350,10 @@ class Config:
             # 工作区根唯一且与只读白名单分离；默认 桌面/肥鱼工作区。
             "chat_agent_write_enabled": False,
             "chat_agent_write_root": default_agent_write_root(),
+            # 受控执行 v2（SPEC-v2-controlled-exec §1.15）：默认**关**，且依赖
+            # `chat_agent_tools` 开。预算/超时是代码常量，不做成配置键（避免用户调大
+            # 预算绕过产品约束）；禁用 latch 独立于本开关，拨开关清不掉（§2.5.6）。
+            "chat_agent_exec": False,
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1645,6 +1649,7 @@ class Config:
             "chat_agent_fs_roots",
             "chat_agent_write_enabled",
             "chat_agent_write_root",
+            "chat_agent_exec",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
@@ -2101,6 +2106,8 @@ class Config:
         # 在装配时由 agent_write.resolve_workspace_root 做（config 不 import chat）。
         self.data["chat_agent_write_enabled"] = _bool_or_default(
             self.data.get("chat_agent_write_enabled"), False)
+        # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开）。
+        self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), False)
         raw_write_root = self.data.get("chat_agent_write_root")
         if isinstance(raw_write_root, str) and raw_write_root.strip():
             self.data["chat_agent_write_root"] = raw_write_root.strip()[:500]
@@ -2360,6 +2367,7 @@ class Config:
             "network_info_menu_enabled",
             "chat_agent_write_enabled",
             "chat_agent_write_root",
+            "chat_agent_exec",
         }:
             self._normalize_pet_settings()
             # 本次显式赋的键是**整值替换**，不是"用户删了里面的子键"：把它的规范化

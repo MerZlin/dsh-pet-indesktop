@@ -2056,6 +2056,8 @@ class ModernSettingsDialog(QDialog):
                             "chat_agent_fs_roots",
                             "chat_agent_write_enabled",
                             "chat_agent_write_root",
+                            "chat_agent_exec",
+                            "chat_agent_exec_status",
                             "chat_agent_timeline",
                         ),
                     ),
