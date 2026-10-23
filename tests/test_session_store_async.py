@@ -478,3 +478,348 @@ def test_permanent_close_started_during_reset_keeps_barrier(store, monkeypatch):
     assert st.save(session) is True
     assert st.flush() is True
     assert (tmp / "sessions" / "shenshen" / "s1.json").is_file()
+
+
+def test_flush_waits_for_absorbed_item(tmp_path, monkeypatch):
+    """吸收（``_detach``）把路径搬进新 work item 时，旧 item 的完成责任必须转给
+    接管者——不能让**等待中的 flush 提前成功**（2026-10-22 复核缺陷）。
+
+    确定性交错（全部用 Event/Condition，无 sleep 猜时序）：
+    ① list_meta 自愈提交 sidecar item，worker 卡在它的写盘上；
+    ② 另一线程 flush() 捕获含该 item 的 target，进入 Condition.wait；
+    ③ 主线程 save()，新 item 把旧 sidecar item 的最后一条路径吸收过去。
+    修法前 ``_detach`` 立刻 ``_processed += 1``：flush 当场返回 True，而此刻
+    自愈 sidecar 与替代 item 一个字节都没落盘（真实写入失败也还没被记录）。
+    修法后：释放写盘前 flush 必须仍在等（完成水印未被推进），释放后返回 True
+    且对话文件与 sidecar 都真的落盘，内容是最新那一份。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    orig_write = ss._atomic_write
+    gate = {"armed": False}
+
+    def gated_write(path, payload):
+        if gate["armed"] and ss._is_sidecar(path):
+            entered.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        return orig_write(path, payload)
+
+    # 构造期注入写盘实现（同 test_close_total_blocking_time_bounded_by_timeout）：
+    # 不与其它测试共享 writer，也不靠「先 save 再换模块全局」的竞态。
+    monkeypatch.setattr(
+        ss,
+        "_registry",
+        ss._WriterRegistry(lambda root: ss._AsyncWriter(root, write=gated_write)),
+    )
+    st = ss.SessionStore(tmp_path)
+    session = _make_session(st, sid="s-absorb")
+    session.custom_title = "old"
+    assert st.save(session) is True
+    assert st.flush() is True
+
+    path = tmp_path / "sessions" / "shenshen" / "s-absorb.json"
+    sidecar = ss._meta_path(path)
+    sidecar.unlink()  # 缺 sidecar → list_meta 走自愈补写（这就是被吸收的 item）
+    w = ss._registry.get_writer(st.root)
+    assert w is not None
+
+    waiting = threading.Event()
+    waited_again = threading.Event()
+    returned = threading.Event()
+    wait_calls: list[float] = []
+    result = []
+    orig_wait = w._cond.wait
+
+    def observed_wait(timeout=None):
+        if threading.current_thread().name == "test-flush-absorbed":
+            wait_calls.append(time.monotonic())
+            waiting.set()
+            if len(wait_calls) >= 2:
+                waited_again.set()
+        return orig_wait(timeout)
+
+    def flush_worker():
+        result.append(st.flush(timeout=10.0))
+        returned.set()
+
+    gate["armed"] = True
+    monkeypatch.setattr(w._cond, "wait", observed_wait)
+    assert st.list_meta("shenshen")  # ① 自愈补写入队
+    assert entered.wait(timeout=5.0), "自愈 sidecar 的写盘未在时限内开始"
+    # ② 等待者看到的完成水印（flush 进入时的 _submitted 就是它）
+    target = w._submitted
+
+    t = threading.Thread(target=flush_worker, name="test-flush-absorbed")
+    try:
+        t.start()
+        assert waiting.wait(timeout=5.0), "flush 未进入等待"
+        assert len(wait_calls) == 1, "flush 在吸收之前就被唤醒过"
+        session.custom_title = "new"
+        assert st.save(session) is True  # ③ 吸收旧 sidecar item
+        # ④ 吸收不得让等待者被满足：旧 item 的序号义务转到了接管者身上，
+        #    水印还没有被任何落盘完成结算
+        with w._cond:
+            assert w._settled < target, "吸收被当成了完成（flush 会提前返回）"
+            assert not returned.is_set(), "flush 在落盘前就返回了"
+        # 等待者已消费这次通知并重新进入 wait：它没有被吸收放出
+        assert waited_again.wait(timeout=5.0), "吸收把等待中的 flush 提前返回了"
+        assert result == []
+    finally:
+        release.set()
+        t.join(timeout=15.0)
+    assert not t.is_alive(), "flush 在写盘释放后仍未返回"
+    assert result == [True]
+    # ⑤ 返回时内容真的在盘上，且是接管者那一份（自愈的旧 meta 被覆盖）
+    assert json.loads(path.read_text("utf-8"))["title"] == "new"
+    assert json.loads(sidecar.read_text("utf-8"))["custom_title"] == "new"
+    assert w.close(timeout=15.0) is True
+
+
+def _wait_until(predicate, timeout=5.0):
+    """轮询一个状态直到成立（宽预算，不猜固定时序）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_flush_waits_for_the_absorbing_item_after_an_unrelated_one_lands(
+    tmp_path, monkeypatch,
+):
+    """无关 item 的完成不得替被吸收 item 还债（2026-10-22 终核缺陷）。
+
+    旧实现用一个**总量计数**等待：``flush`` 捕获 ``target = _submitted``，只要
+    ``_processed`` 追平 target 就返回。被吸收 item 的完成责任虽然转给了接管者，
+    但另一条无关 item 落盘同样会把 ``_processed`` 推上去——两者数量上互相抵消，
+    于是等待者被一个和它毫无关系的写盘放行。
+
+    确定性交错（A/B/C，全部 Event + 状态轮询，无 sleep 猜时序）：
+    ① 提交 A（形如自愈 sidecar 的单路径 item），worker 卡在它的写盘上；
+    ② 另一线程 flush() 捕获水印（调用时已提交的最大序号 = 1，只有 A），进入等待；
+    ③ 提交无关的 B；
+    ④ 提交 C，C 把 A 的唯一路径吸收过去（C 从此背 A 与自己的两份序号义务）；
+    ⑤ 放行 A 的写盘、B 落盘——C 仍卡着。旧实现在 B 落盘这一刻返回 True，而
+       A 的新内容与 C 一个字节都还没写下去。
+    修法后：flush 只等「序号 ≤ 水印的 item 全部落盘」，被吸收的序号归接管者的
+    义务集合，因此必须等 C 落盘才返回。
+    """
+    root = tmp_path
+    absorbed, unrelated, successor = root / "a.meta", root / "b.json", root / "c.json"
+    first_blocked = threading.Event()
+    release_first = threading.Event()
+    successor_blocked = threading.Event()
+    release_successor = threading.Event()
+    waiting = threading.Event()
+    returned = threading.Event()
+
+    def gated_write(path, payload):
+        if path == absorbed and payload == b"old":
+            first_blocked.set()
+            assert release_first.wait(timeout=10.0), "测试释放信号未到达"
+        if path == successor:
+            successor_blocked.set()
+            assert release_successor.wait(timeout=10.0), "测试释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    w = ss._AsyncWriter(root, write=gated_write)
+    orig_wait = w._cond.wait
+    result = []
+
+    def observed_wait(timeout=None):
+        if threading.current_thread().name == "test-flush-watermark":
+            waiting.set()
+        return orig_wait(timeout)
+
+    def flush_worker():
+        result.append(w.flush(timeout=10.0))
+        returned.set()
+
+    t = threading.Thread(target=flush_worker, name="test-flush-watermark")
+    try:
+        monkeypatch.setattr(w._cond, "wait", observed_wait)
+        assert w.submit(absorbed, b"old") is True
+        assert first_blocked.wait(timeout=5.0), "A 的写盘未在时限内开始"
+        t.start()
+        assert waiting.wait(timeout=5.0), "flush 未进入等待"
+        assert w._submitted == 1, "水印应只含 A 这一条操作"
+        assert w.submit(unrelated, b"unrelated") is True
+        assert w.submit_batch(((successor, b"new"), (absorbed, b"new"))) is True
+        release_first.set()
+        # 无关的 B 真的落盘并被结算：等它从待写队列消失再断言
+        assert _wait_until(
+            lambda: not any(set(batch) == {unrelated} for batch in w.pending_batches())
+        ), "无关 item B 未在时限内落盘结算"
+        assert successor_blocked.wait(timeout=5.0), "C 的写盘未在时限内开始"
+        assert not returned.is_set(), "无关 item 落盘替被吸收的 item 还了债（flush 提前返回）"
+        assert result == []
+        with w._cond:
+            taking = next(
+                batch.ops[absorbed] for batch in w._pending.values() if absorbed in batch.ops
+            )
+            assert len(taking.seqs) == 2, "被吸收的操作没有把序号义务带到接管者身上"
+            assert 0 in taking.seqs, "被吸收操作的原始序号（A）丢了"
+        release_successor.set()
+        t.join(timeout=15.0)
+    finally:
+        release_first.set()
+        release_successor.set()
+        t.join(timeout=15.0)
+    assert not t.is_alive(), "flush 在接管者落盘后仍未返回"
+    assert result == [True]
+    # 返回时三条提交都真的在盘上，且被吸收的路径写的是接管者的新内容
+    assert absorbed.read_bytes() == b"new"
+    assert unrelated.read_bytes() == b"unrelated"
+    assert successor.read_bytes() == b"new"
+    with w._cond:
+        assert w._submitted == 4, "序号按操作发放：A/B/C 三条路径 + 被替换的 A 副本"
+        assert w._settled == 4, "完成水印没有追上全部已提交序号"
+        assert not w._pending
+    assert w.close(timeout=15.0) is True
+
+
+def test_flush_waits_for_a_partially_absorbed_batch(tmp_path, monkeypatch):
+    """旧 item 只被**部分**吸收时，留下来的那条路径落盘不得替被搬走的那条还债。
+
+    序号义务必须记在**操作**上（2026-10-22 第四轮复核缺陷）。记在 item 上时：
+    ``(D, A)`` 作为一个 item 提交、随后 A 被 C 吸走、D 留在旧 item——D 落盘就把整个
+    旧 item（含已经搬去 C 的 A）的义务算作结清，等待中的 flush 当场返回 True，而
+    A 一个字节都没写。
+
+    确定性交错（全部 Event，无 sleep 猜时序）：
+    ① 提交 Z（单路径），worker 卡在它的写盘上；
+    ② 提交 ``(D, A)`` 这一批；
+    ③ 另一线程 flush() 捕获水印（此刻已提交 1 + 2 条操作），进入等待；
+    ④ 提交 ``(C, A)``：A 被 C 吸走，D 留在旧 item；
+    ⑤ 放开 Z —— Z 与 D 都落盘结算，C 仍卡在自己的写盘上，此时 A 还不存在。
+    修法后 flush 必须继续等：A 的序号义务在 C 身上，C 不落盘就没人能还。
+    """
+    z, d, a, c = [tmp_path / name for name in ("z", "d", "a", "c")]
+    z_blocked = threading.Event()
+    release_z = threading.Event()
+    c_blocked = threading.Event()
+    release_c = threading.Event()
+    waiting = threading.Event()
+    returned = threading.Event()
+    result = []
+
+    def gated_write(path, payload):
+        if path == z:
+            z_blocked.set()
+            assert release_z.wait(timeout=10.0), "测试释放信号未到达"
+        if path == c:
+            c_blocked.set()
+            assert release_c.wait(timeout=10.0), "测试释放信号未到达"
+        ss._atomic_write(path, payload)
+
+    w = ss._AsyncWriter(tmp_path, write=gated_write)
+    orig_wait = w._cond.wait
+
+    def observed_wait(timeout=None):
+        if threading.current_thread().name == "test-flush-partial-absorb":
+            waiting.set()
+        return orig_wait(timeout)
+
+    monkeypatch.setattr(w._cond, "wait", observed_wait)
+
+    def flush_worker():
+        result.append(w.flush(timeout=10.0))
+        returned.set()
+
+    t = threading.Thread(target=flush_worker, name="test-flush-partial-absorb")
+    try:
+        assert w.submit(z, b"gate") is True
+        assert z_blocked.wait(timeout=5.0), "Z 的写盘未在时限内开始"
+        assert w.submit_batch(((d, b"old"), (a, b"old"))) is True
+        t.start()
+        assert waiting.wait(timeout=5.0), "flush 未进入等待"
+        assert w.submit_batch(((c, b"new"), (a, b"new"))) is True  # ④ 只吸走 A
+        release_z.set()
+        assert c_blocked.wait(timeout=5.0), "C 的写盘未在时限内开始"
+        assert not returned.is_set(), "D 的落盘替被搬走的 A 还了债（flush 提前返回）"
+        assert result == []
+        assert d.read_bytes() == b"old"  # 前提：D 真的已经落盘结算了
+        assert a.exists() is False  # 而 A 一个字节都还没写
+        release_c.set()
+        t.join(timeout=15.0)
+    finally:
+        release_z.set()
+        release_c.set()
+        t.join(timeout=15.0)
+    assert not t.is_alive(), "flush 在 C 落盘后仍未返回"
+    assert result == [True]
+    # 返回时被吸走的 A 写的是接管者的新内容，D 保留自己那份
+    assert a.read_bytes() == b"new"
+    assert c.read_bytes() == b"new"
+    assert d.read_bytes() == b"old"
+    with w._cond:
+        assert w._submitted == 5, "序号按操作发放：Z + (D, A) + (C, A)"
+        assert w._settled == 5, "完成水印没有追上全部已提交序号"
+        assert not w._pending
+    assert w.close(timeout=15.0) is True
+
+
+def test_guarded_delete_rechecks_inside_the_worker(tmp_path):
+    """条件删除的复核在 worker 执行点跑：判据不成立就跳过，且照样进序号体系。
+
+    破坏性清理（迁移/孤儿 sidecar）不能只在提交侧判一次：判断与 unlink 之间隔着整趟
+    列表逻辑，期间的保存会落在同一条路径上。复核搬进 worker 后与所有写盘串行，窗口
+    闭合；被跳过的操作也必须结算序号，否则 flush 会等满超时。
+    """
+    victim = tmp_path / "x.meta.json"
+    w = ss._AsyncWriter(tmp_path)
+    entered = threading.Event()
+    release = threading.Event()
+    try:
+        victim.write_bytes(b"sidecar")
+        assert w.submit_guarded([(victim, lambda: True, None)]) is True
+        assert w.flush(timeout=10.0) is True
+        assert victim.exists() is False, "条件删除没有执行"
+
+        victim.write_bytes(b"real session body")  # 路径上现在躺着正文
+        def refuses():
+            entered.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+            return False  # 复核判据：这不是派生物，不许删
+        assert w.submit_guarded([(victim, refuses, None)]) is True
+        assert entered.wait(timeout=5.0), "复核没有在 worker 里执行"
+        release.set()
+        assert w.flush(timeout=10.0) is True
+        assert victim.exists() is True, "复核不通过仍然删了文件（正文丢失）"
+        with w._cond:
+            assert w._settled == w._submitted == 2, "条件删除没有进序号体系"
+    finally:
+        release.set()
+        assert w.close(timeout=15.0) is True
+
+
+def test_guarded_delete_yields_to_a_save_in_flight(tmp_path):
+    """路径上已有保存在飞时，条件删除根本不登记（在飞的写盘比它新）。
+
+    否则会先抢走这条路径的归属、把刚提交的正文顶掉再删掉——同一个 TOCTOU 的
+    另一半：不抢，是让「更新的内容」赢；复核，是让「已经落盘的内容」赢。
+    """
+    path = tmp_path / "x.meta.json"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_write(target, payload):
+        if target == path:
+            entered.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        ss._atomic_write(target, payload)
+
+    w = ss._AsyncWriter(tmp_path, write=gated_write)
+    try:
+        assert w.submit_batch(((path, b"session body"),)) is True
+        assert entered.wait(timeout=5.0), "保存在飞的状态没有建立"
+        assert w.submit_guarded([(path, lambda: True, None)]) is True
+        assert w.pending_batches() == [{path: b"session body"}], \
+            "条件删除抢走了在飞保存的路径"
+        release.set()
+        assert w.flush(timeout=10.0) is True
+        assert path.read_bytes() == b"session body"
+    finally:
+        release.set()
+        assert w.close(timeout=15.0) is True

@@ -432,8 +432,9 @@ class ChatWindow(QDialog):
         self.move(best_position_near_pet(pet_rect, size, available, gap))
 
     def _get_session(self):
-        sessions = self.store.list(self.character_id)
-        return sessions[0] if sessions else self._new_session()
+        # 只整份加载最近一条（元信息排的序），不全量反序列化该角色所有会话。
+        session = self.store.latest(self.character_id)
+        return session if session is not None else self._new_session()
 
     def _new_session(self):
         session = self.store.create(
@@ -906,10 +907,23 @@ class ChatWindow(QDialog):
         self._set_empty_state(not self._bubbles)
 
     def _refresh_sessions(self) -> None:
-        sessions = self.store.list(self.character_id)
+        # 下拉框只读元信息（标题/顺序）：不反序列化任何会话的消息体。
+        sessions = self.store.list_meta(self.character_id)
+        # 空列表同样是「会话身份变了」（最后一条会话被外部删掉，兜底新建一条）：
+        # 必须走下面的取消+重载+重置，否则气泡留着已删会话的正文、在飞请求不取消、
+        # 旧回复写进新会话（与 modern 窗口同一条缝）。
+        reloaded = None
         if not sessions:
-            self.session = self._new_session()
-            sessions = [self.session]
+            reloaded = self._new_session()
+            sessions = [reloaded]
+        # 当前会话已不在列表里（被删/换角色）：先按列表顺序挑一条读得出来的完整
+        # 会话并走完整加载，高亮随后按 id 落到它那一项——两者同源。
+        if reloaded is None and not any(
+            meta.session_id == self.session.session_id for meta in sessions
+        ):
+            reloaded = self._fallback_session(sessions)
+        if reloaded is not None:
+            self.session = reloaded
         self.session_combo.blockSignals(True)
         self.session_combo.clear()
         selected = -1
@@ -921,10 +935,33 @@ class ChatWindow(QDialog):
                 selected = index
         if selected < 0:
             selected = 0
-            self.session = sessions[0]
         self.session_combo.setCurrentIndex(selected)
         self.session_combo.blockSignals(False)
         self.session_combo.setToolTip(f"当前会话：{self.session.session_id[:8]}")
+        if reloaded is not None:
+            # 切换（含空列表新建）必须是一次完整的会话加载：先取消在飞请求，再
+            # 重载气泡、重置打字机。只改高亮不重载时，高亮已经是新会话、气泡却
+            # 还是那条已被删掉的会话的内容；不取消则旧请求的回复还会写进新会话。
+            if self.service.busy:
+                self._active_request_id = None
+                self.service.stop()
+            self._load()
+            self._reset()
+
+    def _fallback_session(self, sessions):
+        """列表里没有当前会话时，按列表顺序挑第一条读得出来的**完整**会话。
+
+        下选项是轻量元信息（没有消息体），兜底也必须重取完整对象。列表与磁盘之间
+        的并发删除可能让一条都读不出来：那时新建一条并插到列表头部，保证高亮有项
+        可落、气泡有会话可加载——高亮与实际加载的会话永远同源。
+        """
+        for meta in sessions:
+            session = self.store.load(meta.session_id, self.character_id)
+            if session is not None:
+                return session
+        session = self._new_session()
+        sessions.insert(0, session)
+        return session
 
     def _on_session_changed(self, index: int) -> None:
         if index < 0:
@@ -974,8 +1011,8 @@ class ChatWindow(QDialog):
         self.store.delete(self.session)
         # 幻影消息防护（审查 DS-M6）：停打字机丢弃未排空输出，再加载新会话
         self._reset()
-        sessions = self.store.list(self.character_id)
-        self.session = sessions[0] if sessions else self._new_session()
+        session = self.store.latest(self.character_id)
+        self.session = session if session is not None else self._new_session()
         self._load()
         self._refresh_sessions()
 

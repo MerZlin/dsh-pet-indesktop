@@ -87,7 +87,6 @@ QFrame#message-surface[state="error"] {
     padding: 0; border: 1px solid #f0c8c3; border-radius: 12px; background: #fff3f1;
 }
 QFrame#message-surface[state="error"] QLabel#bubble-body { color: #7f2e29; font-weight: 600; }
-QLabel#bubble-avatar, QLabel#bubble-meta { background: transparent; border: none; }
 QLabel#bubble-body { color: #252a32; font-size: 13px; line-height: 1.55; }
 QLabel#bubble-status { color: #a56c1c; font-size: 10px; }
 QFrame#error-actions { background: transparent; border: none; }
