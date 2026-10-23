@@ -151,6 +151,11 @@ for variant in "${variant_list[@]}"; do
         --add-data "assets/big_blue_fat_fish:assets/big_blue_fat_fish"
         --add-data "pet/menu_templates:pet/menu_templates"
         --add-data "pet/persona_presets:pet/persona_presets"
+        # 功能模块自带声明：漏了不报错，只在产物里静默回退静态清单
+        # （守卫：tests/test_module_manifest.py 核对三端构建参数）
+        --add-data "pet/divination/module.toml:pet/divination"
+        --add-data "pet/file_interpret/module.toml:pet/file_interpret"
+        --add-data "pet/weather/module.toml:pet/weather"
         --add-data "integrations:integrations"
         --add-data "LICENSE:."
         --add-data "THIRD_PARTY_NOTICES.md:."
