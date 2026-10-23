@@ -1634,11 +1634,20 @@ class ChatMemoryDialog(QDialog):
         ② 展示期 digest **随动作进锁**（``hint_digests``），存储层两段各核一次
            ——从"用户看到"到"点下去"之间内容被改过，就不许拿旧候选删新内容；
         ③ winner 按 §7.6-3 的同一规则现算（表二异态取活跃方）。
+
+        与「执行」同一个手动门控（§6.5）：候选行是页签渲染时算的，点下去时对话
+        可能已经在飞（正在回复 / 正在提炼），那时不该去读改写记忆。
         """
         from .memory_dream import (
             MergeOp, apply_manual, build_plan, entry_ref, hint_current, hint_from_row,
         )
 
+        allowed, reason = self._dream_action_available()
+        if not allowed:
+            detail = (DREAM_TEXT_BUSINESS_BUSY if reason in (
+                "inflight_chat", "inflight_extract") else f"原因：{reason}")
+            QMessageBox.warning(self, "合并未执行", detail)
+            return
         raw = self.memory.load_raw() or []
         index = {str(entry.get("id", "")): entry for entry in raw}
         decisions = self.memory.load_decisions()

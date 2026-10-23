@@ -916,6 +916,38 @@ def verify_external(
     return None
 
 
+def verify_origin_relation(
+    op: "MergeOp",
+    members: Sequence[Mapping[str, Any]],
+) -> "str | None":
+    """``origin`` 声明的文本关系在**当前盘面**上还成不成立（§7.4 / §7.6-2）。
+
+    ``"exact"``（自动合并，只可能来自 ``build_plan`` 的精确重复桶）：全组必须同一
+    ``text_key``、同一归档态——桶按 ``(layer, text_key)`` 划分，且
+    ``has_both_archive_states`` 的组根本不进计划。声明与实际不符只可能是手构造
+    的动作或过期计划。
+
+    ``"user_confirmed"``（用户点「合并」，由 UI 构造）：必须仍是**一对**，且仍满足
+    ``should_hint_pair``。UI 的预检查在锁外（``hint_current``），从"页面上看到的
+    候选"到"动作进锁"之间 ``keywords`` / 归档态 / ``source`` 都可能被改——文本
+    digest 一个字节没变也会让 ``rel`` 掉出 ``similar``。不在这里重核资格，就是
+    "拿一条已经不该提示的候选去删内容"。
+    """
+    if op.origin == "exact":
+        if len({text_key(member.get("text", "")) for member in members}) != 1:
+            return "ineligible"      # 不是精确重复组
+        if has_both_archive_states(members):
+            return "ineligible"      # 自动合并只处理同归档态（M2/M6/M7）
+        return None
+    if op.origin != "user_confirmed":
+        return "ineligible"          # origin 只有这两个合法值
+    if len(members) != 2:
+        return "ineligible"          # 用户确认的合并只能来自一条候选（一对）
+    if not should_hint_pair(members[0], members[1]):
+        return "ineligible"          # §7.4 资格：相似 / exact 异态 / manual / 归档方向
+    return None
+
+
 def verify_semantic(
     op: "MergeOp | ArchiveOp",
     entries_by_id: Mapping[str, Mapping[str, Any]],
@@ -925,16 +957,24 @@ def verify_semantic(
     **永不比较字段指纹**——前序动作对 ``hits`` / ``updated_at`` / ``last_hit_at``
     / ``keywords`` / ``merged_from`` 的合法改写不是 skip 理由。
 
-    ``MergeOp`` 在这里验**完整合并资格**（不只 manual 红线）：成员是否还齐、
-    manual 数/方向、**成员同层**、**user 层永不合并**（表二 M23）、层组的自动
-    合并限制（M12/M16），以及 **winner 合法性**（``pick_winner`` 是唯一裁决
-    源，§7.6-3）。存储层不能假设计划来自 ``build_plan``：``user_confirmed`` 的
-    合并由 UI 构造（§9.2 明写这是唯一可能带过期前提进锁内的动作）。
+    ``MergeOp`` 在这里验**完整合并资格**（不只 manual 红线）：成员 ID 唯一（同一
+    id 既当 winner 又当 loser 等于自删）、成员是否还齐、manual 数/方向、**成员同
+    层**、**user 层永不合并**（表二 M23）、层组的自动合并限制（M12/M16）、
+    **origin 对应的文本关系**（``verify_origin_relation``：exact = 同文本同归档
+    态，user_confirmed = 仍是一条合格候选），以及 **winner 合法性**
+    （``pick_winner`` 是唯一裁决源，§7.6-3）。存储层不能假设计划来自
+    ``build_plan``：``user_confirmed`` 的合并由 UI 构造（§9.2 明写这是唯一可能带
+    过期前提进锁内的动作）。
     """
     if isinstance(op, MergeOp):
-        members = [entries_by_id[entry_id_] for entry_id_ in (op.winner, *op.losers)
+        member_ids = (op.winner, *op.losers)
+        if len(set(member_ids)) != len(member_ids):
+            # 成员 ID 重复（`winner` 也出现在 `losers` 里）：这不是"多条合成一条"，
+            # 落下去等于把 winner 自己删掉。`build_plan` 的桶是划分，天然互斥。
+            return "bad_winner"
+        members = [entries_by_id[entry_id_] for entry_id_ in member_ids
                    if entry_id_ in entries_by_id]
-        if len(members) != 1 + len(op.losers):
+        if len(members) != len(member_ids):
             return "overlap_merged"
         why = verify_hint_binding(op, entries_by_id)
         if why is not None:
@@ -959,6 +999,9 @@ def verify_semantic(
             return "lesson"          # Q7/M23：user 层永不合并
         if op.origin == "exact" and layer not in ("fact", "topic"):
             return "lesson"          # 自动合并只允许 fact/topic（M12/M16）
+        why = verify_origin_relation(op, members)
+        if why is not None:
+            return why
         if pick_winner(members) != op.winner:
             return "bad_winner"      # winner 不是表二给出的一方（M2/M4/M13/M15）
         return None
@@ -1629,6 +1672,6 @@ __all__ = [
     "parse_state", "preview",
     "pick_winner", "rel", "remaining_for", "rotation_payload", "run_in_progress",
     "should_hint_pair", "should_run", "topic_should_archive", "truncate_text",
-    "verify_external", "verify_hint_binding",
+    "verify_external", "verify_hint_binding", "verify_origin_relation",
     "verify_semantic",
 ]

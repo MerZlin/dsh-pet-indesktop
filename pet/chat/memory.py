@@ -1425,8 +1425,10 @@ class ChatMemory:
         **读 → 幂等判断 → GC → 写全部在锁内**（含跨进程锁）：旧实现把读旧裁决与
         GC 放在锁外，两个进程/实例各自"读到 A 写的旧集合"再各自覆盖写，后写者的
         文件里就没有对方那条（裁决是用户意图，丢了等于用户白点一下）。
-        ``entries`` 快照（GC 档 A 的输入）仍在锁外读：它不是裁决文件，且这只是
-        "能证明失效"的依据——快照旧了只会少删、不会误删（§7.5.3 的失败方向）。
+        ``entries`` 快照（GC 档 A 的输入）**也在锁内重读**：锁外那份看不见"别的
+        实例在这两步之间刚加的条目"，拿它单独判 ``id_gone`` 会把对方刚写的有效
+        裁决当成失效删掉。两份快照取并集（``_gc_entries_union``），锁内那份是
+        权威，锁外那份只让删除更保守。
         """
         kind = str(kind or "").strip()
         key = str(key or "").strip()
@@ -1435,7 +1437,8 @@ class ChatMemory:
         moment = now or self._clock()
         module = _dream()
         row = module.decision_row(kind, key, pair=pair or {}, now=moment)
-        trusted = self._trusted_entries_map()
+        # 锁外预读快照：**不作删除依据**，只在锁内那一份之上"多留一条"。
+        prefetched = self._trusted_entries_map()
         with self._lock:
             qlock = QLockFile(str(self._lock_file))
             if not self._try_file_lock(qlock):
@@ -1446,6 +1449,7 @@ class ChatMemory:
                 if any(item.key == key for item in existing):
                     return True             # 幂等：不动盘、不再记审计
                 # 两个集合各自有界（dismissed / ignored 各 500）：GC 只看同一个 kind 的行
+                trusted = _gc_entries_union(prefetched, self._trusted_entries_map())
                 kept, stats = module.gc_decisions([*existing, row], trusted)
                 payload = module.decisions_payload(
                     [item for item in rows if item.kind != kind] + kept)
@@ -2053,19 +2057,22 @@ class ChatMemory:
         就等于退避分支永远读不到非零计数。只 bump 计数 + 记 ``last_failure_at`` /
         原因，保留上一轮 state 的其余字段；**不碰 memory.json、不写轮换账本**。
         已清空的库（``memory.json`` 不存在）不写——那会重建一个带摘要的
-        ``.dream/``（§10.2-S0 的隐私边界）。拿不到锁/写失败只返回 False。
+        ``.dream/``（§10.2-S0 的隐私边界）。存在性探针必须在**拿到跨进程锁之后**
+        重查：锁外查完到真正写之间，另一个进程可能刚 ``clear()`` 过，照旧写下去
+        就是"清空之后又长出一个 .dream/"。拿不到锁/写失败只返回 False。
         """
         moment = now or self._clock()
-        try:
-            if not self.path.is_file():
-                return False
-        except OSError:
-            return False
         with self._lock:
             qlock = QLockFile(str(self._lock_file))
             if not self._try_file_lock(qlock):
                 return False
             try:
+                try:
+                    exists = self.path.is_file()
+                except OSError:
+                    exists = False
+                if not exists:
+                    return False
                 previous = self.read_state()
                 payload = (dict(previous.raw)
                            if isinstance(previous.raw, dict) else {})
@@ -2112,6 +2119,29 @@ def _merged_from_ids(entry: dict[str, Any]) -> set[str]:
     if not isinstance(raw, list):
         return set()
     return {str(item) for item in raw if str(item)}
+
+
+def _gc_entries_union(
+    stale: "dict[str, Any] | None",
+    current: "dict[str, Any] | None",
+) -> "dict[str, Any] | None":
+    """GC 档 A 的两份 entries 快照取并集（**锁内那份是权威**）。
+
+    锁外预读看不见"别的进程/实例在这两步之间刚加的条目"，单独拿它判 ``id_gone``
+    就会把对方刚写的有效裁决删掉。锁内快照覆盖了进入临界区那一刻的全部条目
+    （同一把跨进程锁下没有并发写者），并集因此只会让删除更保守——失败方向仍是
+    §7.5.3 的"宁可少删"。
+
+    锁内读不可信（``None``）⟹ 直接返回 ``None``（整档跳过）。这里**不许**退回
+    旧快照：旧快照缺的正是"刚加的条目"，拿它当依据就是把误删重新引进来。
+    """
+    if current is None:
+        return None
+    if stale is None:
+        return current
+    merged = dict(stale)
+    merged.update(current)
+    return merged
 
 
 def _op_label(op: Any, module: Any) -> str:

@@ -597,3 +597,72 @@ def test_clear_failure_reports_detail(tmp_path, monkeypatch):
         assert any("整理记录未能完全删除" in message for message in messages)
     finally:
         dialog.deleteLater()
+
+
+# ---------------------------------------------------------------- E13 合并在飞门控
+def test_merge_button_rechecks_inflight_gate(tmp_path, monkeypatch):
+    """候选「合并」与「执行」同一道门控：对话在飞时点下去零写（真实 click）。"""
+    from PySide6.QtWidgets import QPushButton
+
+    from pet.chat.memory_dream import run_once
+
+    mem, dialog = _dialog(tmp_path, {"chat_memory_enabled": True})
+    try:
+        _seed(mem, [_entry("a1", "我们下周三一起去看那个新上映的电影"),
+                    _entry("a2", "我们下周四一起去看那个新上映的电影")])
+        run_once(mem, config={}, now=NOW)
+        row = mem.read_state().suggestions[0]
+        dialog._reload_dream()
+        messages = _patch_boxes(monkeypatch)
+        monkeypatch.setattr("pet.chat.service.any_inflight", lambda: True)
+        before = mem.path.read_bytes()
+        button = dialog.findChild(QPushButton, f"chat-memory-dream-merge-{row['key']}")
+        assert button is not None
+        button.click()
+        assert mem.path.read_bytes() == before
+        assert messages                     # 必须说明"没做"，不是静默返回
+    finally:
+        dialog.deleteLater()
+
+
+def test_merge_rejected_when_eligibility_changes_after_precheck(tmp_path, monkeypatch):
+    """预检查之后 keywords 被改（文本一字未动）→ 存储层按 hint 资格复核拒绝。
+
+    UI 的 ``hint_current`` 发生在锁外：从"页签渲染"到"动作进锁"之间，``keywords``
+    可能被别的写入改掉，``rel`` 因此掉出 ``similar``。只核 text_digest 挡不住这条
+    路径——它要的是复算候选资格本身。
+    """
+    from PySide6.QtWidgets import QPushButton
+
+    from pet.chat import memory_dream
+    from pet.chat.memory_dream import run_once
+
+    mem, dialog = _dialog(tmp_path, {"chat_memory_enabled": True})
+    try:
+        _seed(mem, [_entry("a1", "我们下周三一起去看那个新上映的电影"),
+                    _entry("a2", "我们下周四一起去看那个新上映的电影")])
+        run_once(mem, config={}, now=NOW)
+        row = mem.read_state().suggestions[0]
+        dialog._reload_dream()
+        messages = _patch_boxes(monkeypatch)
+        original_apply = memory_dream.apply_manual
+        after_change = []
+
+        def change_keywords_then_apply(memory, plan, **kwargs):
+            current = mem.load_raw()
+            current[0]["keywords"] = ["完全不同的关键词alpha"]
+            current[1]["keywords"] = ["完全不同的关键词beta"]
+            _seed(mem, current)
+            assert not memory_dream.should_hint_pair(*current)
+            after_change.append(mem.path.read_bytes())
+            return original_apply(memory, plan, **kwargs)
+
+        monkeypatch.setattr(memory_dream, "apply_manual", change_keywords_then_apply)
+        button = dialog.findChild(QPushButton, f"chat-memory-dream-merge-{row['key']}")
+        assert button is not None
+        button.click()
+        assert after_change and mem.path.read_bytes() == after_change[0]
+        assert len(mem.load_raw()) == 2                      # 一条都没被合并掉
+        assert messages
+    finally:
+        dialog.deleteLater()

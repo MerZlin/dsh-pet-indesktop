@@ -1754,3 +1754,143 @@ def test_b41_ineligible_pair_is_neither_shown_nor_marked(tmp_path):
     ledger = _hints(mem)
     assert ledger["round"] == 1
     assert plan.hints[0].key not in ledger["shown"]
+
+
+# ---------------------------------------------------------------- B42 GC 的 entries 依据
+def test_b42_gc_never_deletes_a_peer_decision_written_meanwhile(tmp_path, monkeypatch):
+    """A 的 GC 不许把 B 刚写的有效裁决当失效删掉（entries 必须锁内重读）。
+
+    现场：A 在锁外读到只含 a1/a2 的旧快照 → B 新增一条记忆并写一条引用它的裁决
+    → A 进锁触发档 A。旧实现拿旧快照判 ``id_gone``，B 那条引用"快照里没有的
+    条目"的裁决会被删掉（用户白点一下）。
+    """
+    from pet.chat.memory_dream import MAX_DECISIONS, Decision, decisions_payload
+
+    mem_a = ChatMemory(tmp_path / "memory.json")
+    mem_b = ChatMemory(mem_a.path)
+    left, right = _entry("a1", EXACT_A), _entry("a2", EXACT_B)
+    _seed(mem_a, [left, right])
+    dead = [Decision("ignored", f"dead{index}", "gone", "gone", "x", "x", "2020-01-01")
+            for index in range(MAX_DECISIONS - 1)]
+    assert mem_a._write_sidecar("dream-decisions.json", decisions_payload(dead))
+    a_read = threading.Event()
+    b_done = threading.Event()
+    original = mem_a._trusted_entries_map
+    results = []
+
+    def pause_after_stale_read():
+        # 锁外旧快照拿到手就停住（此时盘上还没有 B 的那条新记忆）
+        stale = original()
+        a_read.set()
+        assert b_done.wait(10)
+        return stale
+
+    monkeypatch.setattr(mem_a, "_trusted_entries_map", pause_after_stale_read)
+    thread = threading.Thread(target=lambda: results.append(mem_a.record_decision(
+        "ignored", "A",
+        pair={"a": "a1", "b": "a2", "a_digest": text_digest(EXACT_A),
+              "b_digest": text_digest(EXACT_B)}, now=NOW)))
+    thread.start()
+    assert a_read.wait(10)
+    try:
+        added = mem_b.add("我们下下周一起去爬山看日出")
+        assert added is not None and added[1] is True          # 真的是新增
+        assert mem_b.record_decision(
+            "ignored", "B",
+            pair={"a": "a1", "b": added[0]["id"],
+                  "a_digest": text_digest(EXACT_A),
+                  "b_digest": text_digest(added[0]["text"])}, now=NOW) is True
+        assert len(mem_b.load_decision_rows()) == MAX_DECISIONS  # 刚好到上限，没触发 GC
+    finally:
+        b_done.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert results == [True]
+    kept = mem_a.load_decision_rows()
+    assert {row.key for row in kept} == {"A", "B"}             # 档 A 仍照常回收 499 条
+    assert len(kept) == 2
+
+
+# ---------------------------------------------------------------- B43 origin 对应的关系
+@pytest.mark.parametrize("mode,expected", [
+    ("unrelated_confirmed", "ineligible"),
+    ("nonexact_auto", "ineligible"),
+    ("mixed_archive_auto", "ineligible"),
+    ("winner_in_losers", "bad_winner"),
+])
+def test_b43_store_rejects_merge_whose_origin_no_longer_holds(
+        tmp_path, mode, expected):
+    """``origin`` ≠ 盘上真实关系 → 第二段拒绝（存储层不信任计划来源，§9.2）。"""
+    from pet.chat.memory_dream import MergeOp, entry_ref
+
+    mem = ChatMemory(tmp_path / "memory.json")
+    if mode == "unrelated_confirmed":
+        left = _entry("a1", SIMILAR_A, hits=3)
+        right = _entry("a2", "完全无关的另一件事：周五下午交项目报告")
+        origin = "user_confirmed"
+    elif mode == "nonexact_auto":
+        left = _entry("a1", SIMILAR_A, hits=3)
+        right = _entry("a2", SIMILAR_B, hits=1)
+        origin = "exact"
+    elif mode == "mixed_archive_auto":
+        left = _entry("a1", EXACT_A, hits=3)
+        right = _entry("a2", EXACT_B, hits=1, archived=True)
+        origin = "exact"
+    else:
+        left = _entry("a1", EXACT_A, hits=3)
+        right = _entry("a2", EXACT_B, hits=1)
+        origin = "user_confirmed"
+    _seed(mem, [left, right])
+    plan = _plan([left, right])
+    winner = "a1"
+    losers = ("a1",) if mode == "winner_in_losers" else ("a2",)
+    plan.merges = [MergeOp(winner=winner, losers=losers, origin=origin,
+                           score=1.0, pair_key="k",
+                           expect=(entry_ref(left), entry_ref(right)))]
+    plan.archives = []
+    plan.hints = []
+    before = mem.path.read_bytes()
+    result = mem.apply_dream(plan, run_id=f"r-{mode}", now=NOW)
+    assert result.reason == "noop"
+    assert result.skipped == {expected: 1}
+    assert mem.path.read_bytes() == before
+    assert len(_raw(mem)) == 2
+
+
+def test_b43_eligible_user_confirmed_pair_still_merges(tmp_path):
+    """对照组：真候选（similar 对）用同一构造合并照样成功——不是一刀切拒绝。"""
+    from pet.chat.memory_dream import MergeOp, entry_ref
+
+    mem = ChatMemory(tmp_path / "memory.json")
+    left = _entry("a1", SIMILAR_A, hits=3)
+    right = _entry("a2", SIMILAR_B, hits=1)
+    _seed(mem, [left, right])
+    plan = _plan([left, right])
+    plan.merges = [MergeOp(winner="a1", losers=("a2",), origin="user_confirmed",
+                           score=0.9, pair_key="k",
+                           expect=(entry_ref(left), entry_ref(right)))]
+    plan.archives = []
+    plan.hints = []
+    result = mem.apply_dream(plan, run_id="r-ok", now=NOW)
+    assert result.ok is True and result.committed["merge"] == 1
+    remaining = _raw(mem)
+    assert [entry["id"] for entry in remaining] == ["a1"]
+    assert remaining[0]["merged_from"] == ["a2"]
+
+
+# ---------------------------------------------------------------- B44 失败计数不重建 .dream/
+def test_b44_failure_counter_never_recreates_dream_dir_after_clear(tmp_path, monkeypatch):
+    """锁外查存在、锁内才写的旧实现会把 clear() 后的库重新长出 ``.dream/``。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    peer = ChatMemory(mem.path)
+    _seed(mem, [_entry("a1", EXACT_A)])
+    original = mem._try_file_lock
+
+    def clear_before_lock(qlock):
+        # 另一个进程在本进程"查完存在性、还没拿到锁"的窗口里清空了记忆
+        assert peer.clear() is True
+        return original(qlock)
+
+    monkeypatch.setattr(mem, "_try_file_lock", clear_before_lock)
+    assert mem.record_dream_failure("read_failed", now=NOW) is False
+    assert not mem.dream_dir.exists()
