@@ -214,6 +214,28 @@ def bubble_blocked(host, sprite=None) -> bool:
     return bool(getattr(host, "_bubble_suppressed", False))
 
 
+def quiet_suppressed(config) -> bool:
+    """免打扰（手动 **或** 全屏等效）判据：按 ``config`` 取 ``quiet_also_on_fullscreen``。
+
+    全应用唯一判据仍是 ``quiet_mode.QuietState.suppression_active()``；本函数只做
+    「配置键 → 判据参数」这一步转发。拿得到 host 的调用方走 :func:`quiet_blocked`，
+    只有 ``config`` 的调用方（聊天窗的系统通知出口）直接走这里——两处共用同一份
+    取配置逻辑，不各写一份。
+    """
+    also_on_fullscreen = quiet_mode.DEFAULT_QUIET_ALSO_ON_FULLSCREEN
+    getter = getattr(config, "get", None)
+    if callable(getter):
+        try:
+            also_on_fullscreen = bool(
+                getter("quiet_also_on_fullscreen", also_on_fullscreen)
+            )
+        except Exception:
+            pass
+    return quiet_mode.shared_quiet_state().suppression_active(
+        also_on_fullscreen=also_on_fullscreen
+    )
+
+
 def quiet_blocked(host) -> bool:
     """免打扰（手动 **或** 全屏等效）是否拦下**普通**提醒/气泡。
 
@@ -224,17 +246,7 @@ def quiet_blocked(host) -> bool:
     ``alert_survives_suppression``；自言自语/点击台词走 ``bubble_blocked``；
     联动状态气泡走 ``show_bubble`` 直发——三类都不经这道门，压了会出事故。
     """
-    state = quiet_mode.shared_quiet_state()
-    getter = getattr(getattr(host, "cfg", None), "get", None)
-    also_on_fullscreen = quiet_mode.DEFAULT_QUIET_ALSO_ON_FULLSCREEN
-    if callable(getter):
-        try:
-            also_on_fullscreen = bool(
-                getter("quiet_also_on_fullscreen", also_on_fullscreen)
-            )
-        except Exception:
-            pass
-    return state.suppression_active(also_on_fullscreen=also_on_fullscreen)
+    return quiet_suppressed(getattr(host, "cfg", None))
 
 
 def defer_quiet(text: str) -> None:

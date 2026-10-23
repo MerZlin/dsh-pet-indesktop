@@ -2555,6 +2555,113 @@ def test_system_notification_respects_disabled_setting(tmp_path):
         _app.processEvents()
 
 
+def _notice_window(tmp_path, *, legacy: bool, calls: list):
+    """按目标 UI 建聊天窗（modern / legacy），系统通知收进 ``calls``。"""
+    from PySide6.QtWidgets import QApplication
+
+    from pet.config import Config
+
+    if legacy:
+        from pet.chat.legacy_widgets import ChatWindow
+    else:
+        from pet.chat.widgets import ChatWindow
+    app = QApplication.instance() or QApplication([])
+    win = ChatWindow(
+        Config(tmp_path),
+        "shenshen",
+        notifier=lambda title, message, on_click=None: calls.append((title, message)),
+    )
+    return app, win
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "legacy"])
+def test_system_notice_skipped_during_quiet_and_not_queued(tmp_path, legacy):
+    """免打扰期间两套聊天窗的系统通知都不弹，且不补发（零入队）。"""
+    from pet import quiet_mode
+
+    state = quiet_mode.shared_quiet_state()
+    state.start(30)
+    calls: list = []
+    app, win = _notice_window(tmp_path, legacy=legacy, calls=calls)
+    try:
+        win._show_system_notice("对话完成", "免打扰期间不应弹出")
+        assert calls == []
+        assert state.pending_count() == 0, "系统通知是即时播报，不进暂存、不延后补发"
+        assert state.suppression_active() is True
+    finally:
+        win.close()
+        state.end_now()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "legacy"])
+def test_system_notice_sent_when_not_quiet(tmp_path, legacy):
+    """非免打扰时两套聊天窗照常弹（同一出口不被误压）。"""
+    calls: list = []
+    app, win = _notice_window(tmp_path, legacy=legacy, calls=calls)
+    try:
+        win._show_system_notice("对话完成", "AI 已回复完成，点击查看。")
+        assert [title for title, _msg in calls] == ["对话完成"]
+    finally:
+        win.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["modern", "legacy"])
+def test_system_notice_follows_fullscreen_equivalent_quiet(tmp_path, legacy):
+    """全屏等效免打扰同样压掉系统通知，且判据读配置键而非硬编码。
+
+    ``quiet_also_on_fullscreen`` 默认开 → 全屏期间压；用户关掉它之后同一状态
+    不再压——这条双向覆盖证明用的是 ``quiet_mode`` 既有判据（不是另起的状态）。
+    """
+    from pet import quiet_mode
+
+    quiet_mode.note_fullscreen(True)
+    calls: list = []
+    app, win = _notice_window(tmp_path, legacy=legacy, calls=calls)
+    try:
+        win._show_system_notice("对话完成", "全屏等效免打扰期间不应弹出")
+        assert calls == []
+        win.config.set("quiet_also_on_fullscreen", False)
+        win._show_system_notice("对话完成", "关了全屏等效就不再压")
+        assert [title for title, _msg in calls] == ["对话完成"]
+    finally:
+        win.close()
+        quiet_mode.note_fullscreen(False)
+        app.processEvents()
+
+
+def test_system_notify_copy_does_not_promise_authorization_notice(tmp_path, monkeypatch):
+    """两套设置页的「系统通知」文案不再承诺「需要授权时提醒」。
+
+    那一格承诺对应的是一个整仓零调用的死钩子（两个定义、零调用点），已按裁决删除，
+    而不是补一条新的打扰通道。死符号本身由提交前的整仓 grep 零命中守卫（命令见 PR
+    报告），故本用例**不写那个标识符**（写进测试就等于让那条 grep 守卫失效），只钉
+    用户可见的那一半：两套设置页说明都不再提「授权」，且仍然如实说明它确实会通知的
+    两类事件。
+    """
+    from pet.chat.settings_dialog import ChatSettingsDialog
+    from pet.config import Config
+    from pet.settings_widgets import SettingRow
+
+    app, _cfg, page = _make_ai_page(tmp_path, monkeypatch)
+    dlg = ChatSettingsDialog(Config(tmp_path))
+    try:
+        row = next(
+            item for item in page.findChildren(SettingRow)
+            if item.objectName() == "settingRow_system_notifications_enabled"
+        )
+        modern_copy = f"{row.label.text()}\n{row.hint_label.text()}"
+        assert "授权" not in modern_copy
+        assert "对话完成" in modern_copy and "生成失败" in modern_copy
+        assert "授权" not in dlg.system_notify_check.text()
+        assert "对话完成" in dlg.system_notify_check.text()
+    finally:
+        dlg.close()
+        page.close()
+        app.processEvents()
+
+
 def test_chat_settings_dialog_persists_system_notification_toggle(tmp_path):
     """AI 设置中的“系统通知”开关应能保存并重新读取。"""
     from PySide6.QtWidgets import QApplication
