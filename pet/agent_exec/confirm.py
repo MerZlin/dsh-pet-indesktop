@@ -64,7 +64,12 @@ DECISIONS = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ConfirmPresentation:
-    """确认框要展示的内容（§1.7：标题/风险说明/按钮由程序生成，模型只进数据区）。"""
+    """确认框要展示的内容（§1.7：标题/风险说明/按钮由程序生成，模型只进数据区）。
+
+    `source_lines` 是**可信端给的来源行**（v3 §2.11-B1：定时任务的标题与原定时刻）：
+    它不参与 `request_digest`（授权仍然只绑定被执行的那份快照），展示时与其他文本
+    同级消毒，因此只能是一段说明文字，不是授权通道。
+    """
 
     request_id: str
     recipe_id: str
@@ -75,6 +80,7 @@ class ConfirmPresentation:
     title: str
     risk_lines: tuple[str, ...] = ()
     tier_lines: tuple[str, ...] = ()
+    source_lines: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("request_id", "recipe_id", "cwd_role", "title"):
@@ -88,6 +94,7 @@ class ConfirmPresentation:
         object.__setattr__(self, "argv_display", tuple(str(token) for token in self.argv_display))
         object.__setattr__(self, "risk_lines", tuple(str(line) for line in self.risk_lines))
         object.__setattr__(self, "tier_lines", tuple(str(line) for line in self.tier_lines))
+        object.__setattr__(self, "source_lines", tuple(str(line) for line in self.source_lines))
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,9 @@
 
 - 标题 / 风险说明 / 按钮**全部由程序生成**；模型的 `argv` 只进数据区（只读文本框），
   不参与任何文案拼接。
+- **来源行只由可信端给出**：定时任务那一侧把「任务标题 + 原定时刻」放进
+  `Submission.source_note`，用户当场的请求没有这一行。它进的是程序生成的区块，
+  同级消毒、不参与授权摘要（v3 §2.11-B1）。
 - **纯文本**：所有文本 `setTextFormat(Qt.PlainText)`；控制字符（C0/C1）、双向控制符
   （U+202A–202E / U+2066–2069 / U+200E/200F）与富文本标记一律消毒后显示，链接不渲染。
 - **argv 逐项一行、完整可滚动**：每个参数单独一行（`[i] value`），不做省略——差异必须
@@ -220,6 +223,18 @@ class ExecConfirmDialog(QDialog):
         headline.setWordWrap(True)
         headline.setObjectName("execConfirmHeadline")
         layout.addWidget(headline)
+
+        # 来源行（v3 §2.11-B1）：谁发起的这次请求。只由可信端给出（定时任务），
+        # 用户当场的请求没有这一行；文本与其他区块同级消毒，不渲染任何富文本。
+        if presentation.source_lines:
+            source = QLabel(
+                "来源：" + "\n".join(sanitize_display(line) for line in presentation.source_lines),
+                self,
+            )
+            source.setTextFormat(Qt.TextFormat.PlainText)
+            source.setWordWrap(True)
+            source.setObjectName("execConfirmSource")
+            layout.addWidget(source)
 
         risk_text = "\n".join(sanitize_display(line) for line in presentation.risk_lines)
         risk = QLabel(risk_text, self)

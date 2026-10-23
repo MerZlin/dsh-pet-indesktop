@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
 
@@ -42,6 +42,11 @@ log = logging.getLogger(__name__)
 #: 落在窗口内的到期点算准时；超出窗口的按 `catchup` 决定补不补（见 engine 的说明）。
 _ON_TIME_SLACK_S = model.MAX_REARM_MS // 1000
 
+#: 在途确认期间的重排间隔（秒）。只用来兜底发现"人走了"（§2.6.3）：撤回本身有事件
+#: 驱动路径（`on_presence_change`），所以不必 100ms 一拍——那是被 `MIN_ARM_MS` 钳出来
+#: 的空转（每拍一次 replan + 在场快照）。spec 只要求 ≤60s。
+_PENDING_REARM_S = 5
+
 
 @dataclass
 class PendingOccurrence:
@@ -56,6 +61,9 @@ class PendingOccurrence:
     request_id: str = ""
     late_s: int = 0
     withdrawn: bool = False
+    #: 派发那一刻是否**有人在场**（§2.8.2：`executed/ok` 只在"执行时无人"时进错过清单）。
+    #: 存快照而不是收尾时再取一次：收尾可能比执行晚，那时用户已经回来了。
+    present: bool = True
 
 
 class ServiceDelivery:
@@ -405,7 +413,8 @@ class SchedulerService(QObject):
             self.replan_now(catchup=True)
             self.rearm()
             return
-        self.withdraw_pending(cause="absent")
+        # 用户关掉开关 = 明确的意图，不是"人走了"：撤回但不进错过清单。
+        self.withdraw_pending(cause="absent", missed=False)
         self._timer.stop()
         self._armed_delay_ms = 0
 
@@ -465,7 +474,7 @@ class SchedulerService(QObject):
             if task is None:
                 continue
             if decision.is_dispatch:
-                self._dispatch_occurrence(task, decision, now)
+                self._dispatch_occurrence(task, decision, now, presence)
             else:
                 self._close_occurrence(task, decision, now)
         for task_id in result.finished:
@@ -475,7 +484,7 @@ class SchedulerService(QObject):
     def _row_of(self, task) -> str:
         return policy.action_row(task.get("action") if isinstance(task, dict) else None)
 
-    def _dispatch_occurrence(self, task, decision, now: datetime) -> None:
+    def _dispatch_occurrence(self, task, decision, now: datetime, presence=None) -> None:
         task_id = str(task.get("task_id") or "")
         runtime = model.task_runtime(self._state, task_id)
         row = self._row_of(task)
@@ -521,6 +530,7 @@ class SchedulerService(QObject):
             fsync=fsync,
             started_mono=time.monotonic(),
             late_s=int(decision.late_s),
+            present=policy.presence_present(presence),
         )
         self._audit(
             audit.EVENT_OCCURRENCE_DISPATCHED,
@@ -710,21 +720,35 @@ class SchedulerService(QObject):
             condition_result=condition_result,
             hard=report.detail == "hard",
         )
+        if (
+            status == engine.END_EXECUTED
+            and code == "ok"
+            and pending.kind == engine.DECISION_DISPATCH_TOOL
+            and not pending.present
+        ):
+            # §2.8.2 表：A2 在无人时执行成功 → **进错过清单**（回来汇总汇报，含一行结果
+            # 摘要），当场不弹任何东西。有人在场时不进——否则每次安静的执行都变成打扰。
+            self._note_missed_code(task, "executed_absent", detail=_result_excerpt(report.view))
 
     # ==================================================================
     # 撤回（§2.6.3 / §2.11-V3）
     # ==================================================================
 
-    def withdraw_pending(self, *, cause: str, task_id: str = "") -> int:
+    def withdraw_pending(self, *, cause: str, task_id: str = "", missed: bool | None = None) -> int:
         """撤回在途确认。`cause` ∈ {`absent`, `task_cancelled`, `app_exit`}。
 
         只对 `exec` 类在途请求有意义（A1/A2 是瞬时动作，没有"在途确认"）。撤回用 v2 的
         `request_cancel`，终态码仍是 v2 的 `denied/cancelled_before_start`；occurrence 侧
         按撤回原因归并成 `denied/withdrawn_absent` 或 `denied/withdrawn_task_cancelled`。
+
+        `missed` 决定是否进错过清单（§2.8.2 表：`withdrawn_absent` 进、
+        `withdrawn_task_cancelled` 不进）。缺省按 `cause == "absent"` 推：只有"人走了/
+        挂起了"才是错过；用户自己取消任务或关掉调度器不是。
         """
         if cause not in ("absent", "task_cancelled", "app_exit"):
             raise ValueError(f"未知的撤回原因：{cause!r}")
         code = "withdrawn_task_cancelled" if cause == "task_cancelled" else "withdrawn_absent"
+        note_missed = (cause == "absent") if missed is None else bool(missed)
         action = self._ensure_exec()
         withdrawn = 0
         for key, pending in list(self._pending.items()):
@@ -756,6 +780,8 @@ class SchedulerService(QObject):
                 now=self._now(),
                 request_id=request_id,
             )
+            if note_missed:
+                self._note_missed_code(task, code)
             withdrawn += 1
         return withdrawn
 
@@ -880,6 +906,18 @@ class SchedulerService(QObject):
             for stale in list(self._turn_confirms)[:-16]:
                 self._turn_confirms.pop(stale, None)
 
+    def _refund_confirm(self, turn: str) -> None:
+        """`no_surface` 退还一次计数：没展示就不占预算（与 v2 T6 同口径）。
+
+        只退"确实没有展示"这一种；拒绝与超时都不退（拒绝/超时是用户看过了的决定）。
+        """
+        key = str(turn or "")
+        used = int(self._turn_confirms.get(key, 0))
+        if used <= 1:
+            self._turn_confirms.pop(key, None)
+            return
+        self._turn_confirms[key] = used - 1
+
     def create_task(self, draft, *, turn: str = "") -> tuple[dict | None, str]:
         """`schedule_create` 的可信端实现；返回 `(task, code)`（`code==""` 表示成功）。"""
         now = self._now()
@@ -900,13 +938,18 @@ class SchedulerService(QObject):
         if not presence.surface:
             return None, model.REJECT_NO_SURFACE
         card = self.build_card(task, now=now)
+        # **展示即计数**（与 v2 T5 同口径）：拒绝/超时都**不退还**。反过来的实现（允许
+        # 之后才 +1）会让工具循环把"连拒"变成"每次都没允许过"，于是第 4、第 5 次还能
+        # 一直弹卡。这里计数在调用确认面之前：真弹出来了就占一格。
+        self._note_confirm(turn)
         decision = self._ask_creation(card)
         if decision == "no_surface":
+            # 没展示（建不出窗口）→ 不占预算：显示故障不许变成"少授权"。
+            self._refund_confirm(turn)
             return None, model.REJECT_NO_SURFACE
         if decision != "allow":
             # 拒绝与超时都是零落盘（§2.7.2：超时视为拒绝，不自动创建）。
             return None, model.REJECT_DENIED_BY_USER
-        self._note_confirm(turn)
         self._tasks.append(task)
         if not self._save_tasks():
             self._tasks = [item for item in self._tasks if item.get("task_id") != task["task_id"]]
@@ -994,8 +1037,11 @@ class SchedulerService(QObject):
                 if nxt is not None:
                     candidates.append(nxt)
         if self._pending:
-            # 在途确认期间保持 ≤60s 一拍：撤回要靠它发现"人走了"（§2.6.3）。
-            candidates.append(now)
+            # 在途确认期间保持 ≤60s 一拍（撤回要靠它发现"人走了"，§2.6.3），但**不是**
+            # 100ms 一拍：旧实现把 `now` 塞进候选，被 `MIN_ARM_MS` 钳成 10Hz，每一拍都
+            # 要 replan 一次并取一遍在场快照。撤回本身有事件驱动路径（`on_presence_change`），
+            # 这里的定时只是兜底，5s 足够。
+            candidates.append(now + timedelta(seconds=_PENDING_REARM_S))
         if not candidates:
             self._timer.stop()
             self._armed_delay_ms = 0
@@ -1118,6 +1164,15 @@ class SchedulerService(QObject):
                 self._delivery.defer(text)
 
     def _note_missed(self, task, decision) -> None:
+        self._note_missed_code(task, str(getattr(decision, "code", "") or ""))
+
+    def _note_missed_code(self, task, code: str, *, detail: str = "") -> None:
+        """把一条"该发生却没发生在你眼前"的 occurrence 记进错过清单（§2.8.2 末列）。
+
+        走既有 `defer` 通道（免打扰暂存队列），不新增 toast：清单只在用户回来时汇总
+        汇报一次。`code` 一般是 occurrence 结局码；`executed_absent` 是**清单专用**的
+        描述键（结局仍是 `executed/ok`，只是当时无人）。
+        """
         label = {
             "beyond_grace": "错过了",
             "superseded_by_newer": "被更新的一次取代",
@@ -1125,8 +1180,13 @@ class SchedulerService(QObject):
             "no_surface": "没有可显示的窗口，跳过了",
             "egress_not_allowed": "无人时不允许联网，跳过了",
             "busy": "执行器正忙，跳过这一次",
-        }.get(decision.code, decision.code)
-        text = f"⏰ 定时任务「{task.get('title')}」（{label}）"
+            "withdrawn_absent": "你离开了，已撤回",
+            "executed_absent": "你不在，已按计划执行",
+        }.get(code, code)
+        text = f"⏰ 定时任务「{task.get('title')}」（{label}"
+        if detail:
+            text += f"：{detail}"
+        text += "）"
         self._last_missed.append(text)
         if self._delivery is not None:
             self._delivery.defer(text)
@@ -1210,6 +1270,13 @@ def _condition_text(condition) -> str:
     if kind == model.CONDITION_OUTPUT_CONTAINS:
         return f"结果包含：{params.get('text')!r}"
     return f"{params.get('field')} {params.get('op')} {params.get('value')}"
+
+
+def _result_excerpt(view) -> str:
+    """错过清单里的一行结果摘要（首段、压空白、限长）。"""
+    text = view.get("text") if isinstance(view, dict) else ""
+    body = " ".join(str(text or "").split())
+    return body if len(body) <= 80 else body[:80] + "…"
 
 
 def _notify_text(task, decision) -> str:

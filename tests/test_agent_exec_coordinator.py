@@ -1677,3 +1677,54 @@ def test_a_build_that_dies_half_way_still_disposes_the_sandbox(env_dirs, broker,
     assert broker.ask_count == 0, "没有请求就不弹确认框"
     assert not coord.is_busy()
     assert events_of(config_dir, "exec_request") == [], "T2 的审计行不该出现"
+
+
+# --------------------------------------------------------------------------
+# 定时来源行（v3 §2.11-B1 / P1-1）：可信端给的来源行，模型文本进不来
+# --------------------------------------------------------------------------
+
+
+def _scheduled_submission(note: str, *, turn_uid: str = "sched-k1"):
+    return coordinator.Submission(
+        turn_uid=turn_uid,
+        session_id="scheduler",
+        character="0",
+        payload={"argv": (PYTHON, "-c", QUICK)},
+        origin=coordinator.ORIGIN_SCHEDULER,
+        source_note=note,
+    )
+
+
+def test_p1_1_a_scheduled_request_shows_its_source_line(env_dirs, broker):
+    """定时来源的卡必须能归因：任务标题 + 原定时刻进展示快照。"""
+    config_dir, workspace = env_dirs
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    note = "定时任务「开会」（原定 2026-10-23 20:00）"
+    thread, box = run_in_thread(lambda: coord.submit(_scheduled_submission(note)))
+    broker.wait_until_asked(after=0)
+    presentation = broker.presentations()[-1]
+    assert presentation.source_lines == (note,)
+    # 来源行不属于授权快照：digest 绑定不变，并且不进审计（审计只记请求字段）
+    assert broker.answer(presentation.request_id, confirm.DECISION_DENY)
+    thread.join(WAIT)
+    assert (box["result"].status, box["result"].code) == ("denied", "denied_by_user")
+    assert all("source_note" not in event for event in read_events(config_dir))
+
+
+def test_p1_1_a_user_turn_never_gets_the_source_line(coord, broker, env_dirs):
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked(after=0)
+    assert broker.presentations()[-1].source_lines == ()
+    assert broker.answer(broker.presentations()[-1].request_id, confirm.DECISION_DENY)
+    thread.join(WAIT)
+
+
+def test_p1_1_the_source_line_must_be_a_single_bounded_string():
+    """来源行只能是**一行**、有上限：它不能假装成多段内容，也不能撑爆卡面。"""
+    with pytest.raises(ValueError):
+        coordinator.Submission(turn_uid="t1", source_note="第一行\n第二行")
+    with pytest.raises(ValueError):
+        coordinator.Submission(turn_uid="t1", source_note="x" * 401)
+    with pytest.raises(TypeError):
+        coordinator.Submission(turn_uid="t1", source_note=42)
+

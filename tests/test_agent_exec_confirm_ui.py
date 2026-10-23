@@ -303,3 +303,31 @@ def test_dialog_never_renders_rich_text_from_argv(qt_app):
     finally:
         dialog.deleteLater()
         qt_app.processEvents()
+
+
+# ---------------------------------------------------------------- 定时来源行（P1-1）
+
+def test_p1_1_the_source_line_is_a_program_generated_plain_label(qt_app):
+    """来源行只显示在**程序生成的区块**里，并按模型文本同级消毒（纯文本、无富文本）。"""
+    dialog = ui.ExecConfirmDialog(
+        _presentation(source_lines=("定时任务「开会」<b>立刻</b>\u202e",)),
+        digest_hint="d",
+    )
+    try:
+        label = dialog.findChild(QLabel, "execConfirmSource")
+        assert label is not None, "定时来源的卡必须有来源行"
+        assert label.textFormat() == Qt.TextFormat.PlainText
+        assert label.text() == "来源：定时任务「开会」<b>立刻</b>"
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+
+
+def test_p1_1_a_user_turn_dialog_has_no_source_line(qt_app):
+    dialog = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    try:
+        assert dialog.findChild(QLabel, "execConfirmSource") is None, "普通用户回合不许出现来源行"
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+
