@@ -346,3 +346,40 @@ def test_s15_pause_and_resume_need_no_card(qt_app, tmp_path):
     assert resume({"task_id_prefix": task["task_id"][:8]}).ok
     assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
     assert harness.confirmer.cards == [], "暂停/恢复不需要确认卡"
+
+
+# ---------------------------------------------------------------- P1-3 创建确认预算
+
+def test_p1_3_a_denied_card_still_burns_the_budget(qt_app, tmp_path):
+    """预算按「展示」计数（与 v2 T5 同口径）：连拒 3 次后第 4 次零弹卡零落盘。"""
+    harness = Harness(tmp_path, confirmer=FakeConfirmer("deny"))
+    handler = _handler(harness, "schedule_create")
+    for index in range(model.MAX_SCHEDULE_CONFIRMS_PER_TURN):
+        outcome = handler(_draft(title=f"任务 {index}"))
+        assert outcome.code == model.REJECT_DENIED_BY_USER, outcome.text
+    assert len(harness.confirmer.cards) == model.MAX_SCHEDULE_CONFIRMS_PER_TURN
+
+    blocked = handler(_draft(title="第四次"))
+    assert blocked.code == model.REJECT_LIMIT_EXCEEDED
+    assert len(harness.confirmer.cards) == model.MAX_SCHEDULE_CONFIRMS_PER_TURN, "第 4 次零弹卡"
+    assert harness.service.tasks() == [], "零落盘"
+    assert harness.service.store_paths()["tasks"].exists() is False
+
+
+def test_p1_3_a_timed_out_card_also_burns_the_budget(qt_app, tmp_path):
+    """超时同样不退还（超时视为拒绝，§2.7.2）。"""
+    harness = Harness(tmp_path, confirmer=FakeConfirmer("expired"))
+    handler = _handler(harness, "schedule_create")
+    for index in range(model.MAX_SCHEDULE_CONFIRMS_PER_TURN):
+        assert handler(_draft(title=f"任务 {index}")).code == model.REJECT_DENIED_BY_USER
+    assert handler(_draft(title="第四次")).code == model.REJECT_LIMIT_EXCEEDED
+    assert len(harness.confirmer.cards) == model.MAX_SCHEDULE_CONFIRMS_PER_TURN
+
+
+def test_p1_3_a_card_that_never_showed_does_not_burn_the_budget(qt_app, tmp_path):
+    """没展示就不占预算（T6 同口径）：一次显示故障不许变成"少授权"。"""
+    harness = Harness(tmp_path, confirmer=FakeConfirmer("no_surface"))
+    handler = _handler(harness, "schedule_create")
+    for index in range(model.MAX_SCHEDULE_CONFIRMS_PER_TURN + 1):
+        assert handler(_draft(title=f"任务 {index}")).code == model.REJECT_NO_SURFACE
+    assert harness.service.tasks() == []
