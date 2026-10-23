@@ -1312,9 +1312,20 @@ class ChatWindow(QDialog):
         pending_history = self.session.messages[:anchor_index]
         turn_id = (self.session.messages[anchor_index].message_id
                    if anchor_index is not None else "")
+        # v4 播报：与现代窗同款——场景卡/人物卡只作为「播报里不许出现」的片段下传，
+        # 完整私人 system prompt 不进 agent 运行环境。
+        roleplay_on = bool(self.config.get("roleplay_enabled", False))
+        roleplay_scene = str(self.config.get("roleplay_scene", "") or "") if roleplay_on else ""
+        roleplay_cast = str(self.config.get("roleplay_cast", "") or "") if roleplay_on else ""
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
-            turn=turn_id, session=self.session.session_id)
+            turn=turn_id, session=self.session.session_id,
+            status_guard=(roleplay_scene, roleplay_cast))
+        # 人物卡与场景卡的**敏感度不同**：人物姓名通常 2-3 个字，走场景卡那条 4 字阈值
+        # 等于把真名放行。场景卡走宽松一档（guard），人物卡另走严格一档
+        # （`agent_status_guard_strict`，任何非空片段都算命中）。经典窗漏了这一步时，
+        # 启用工具后模型播报复述人物姓名会一路放行（默认空 guard）。
+        config.agent_status_guard_strict = (roleplay_cast,)
         messages = self.prompt_builder.build_messages(
             self.settings, self.character_id, pending_history, text,
             memory_payload=self._memory_injection(),

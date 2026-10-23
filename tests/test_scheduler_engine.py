@@ -401,3 +401,37 @@ def test_disabled_scheduler_marks_occurrence_skipped():
     result = _run([task], model.empty_state(), BASE + timedelta(seconds=40), enabled=False)
     assert result.dispatches == []
     assert [item.code for item in result.decisions] == ["scheduler_disabled"]
+
+
+# ---------------------------------------------------------------- 终态原因持久化（第四轮复审）
+
+def test_apply_end_persists_the_reason_code_of_a_failure():
+    """`last_end` 要留住**具体原因码**：气泡错过之后，面板与重启后的界面只剩状态码。
+
+    旧实现只存 `status`/`code`，而参数契约那类失败的状态码统一是 `tool_error`，
+    具体原因（`tool_args_type` / `tool_args_mismatch`）只在 `ActionReport.detail`
+    里活到气泡为止 —— 用户关掉气泡或重启应用后，面板永远只说「工具报错」，
+    还劝他「点此恢复」（恢复没有用，参数定义没变）。
+    """
+    task = _period_task()
+    state = model.empty_state()
+    state, _paused = engine.apply_end(
+        state, task_id=task["task_id"], key="k",
+        status=engine.END_FAILED, code="tool_error", now=BASE,
+        detail="tool_args_type",
+    )
+    last_end = state["tasks"][task["task_id"]]["last_end"]
+    assert last_end["status"] == engine.END_FAILED
+    assert last_end["code"] == "tool_error"
+    assert last_end["detail"] == "tool_args_type"
+
+
+def test_apply_end_without_detail_still_records_an_empty_one():
+    """没给原因也照样写出这个字段（旧调用点不需要改），只是空串。"""
+    task = _period_task()
+    state = model.empty_state()
+    state, _ = engine.apply_end(
+        state, task_id=task["task_id"], key="k",
+        status=engine.END_EXECUTED, code="ok", now=BASE,
+    )
+    assert state["tasks"][task["task_id"]]["last_end"]["detail"] == ""

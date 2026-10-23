@@ -326,7 +326,8 @@ class SchedulerService(QObject):
                     "last_end": dict(runtime.get("last_end") or {}) or None,
                     "last_end_text": _human_end(runtime.get("last_end")),
                     "paused_reason": runtime.get("paused_reason") or "",
-                    "paused_text": _human_pause(runtime.get("paused_reason") or "", state),
+                    "paused_text": _human_pause(runtime.get("paused_reason") or "", state,
+                                                runtime.get("last_end")),
                     "row": policy.action_row(task.get("action")),
                     "row_label": policy.row_label(policy.action_row(task.get("action"))),
                     "action_text": policy.human_action(task.get("action")),
@@ -638,6 +639,9 @@ class SchedulerService(QObject):
             now=now,
             planned_utc=planned_utc,
             hard=hard,
+            # 终态原因码一起持久化：气泡错过或重启之后，面板才说得出「参数定义过时，
+            # 请取消后重新创建」（`tool_error` 这一个码压不住这类可自愈的失败）。
+            detail=detail,
         )
         if not self._store.save_state(self._state, fsync=fsync):
             # 结局写不出去：置 fail_streak 并在面板标"记录失败"（§2.8.2 写失败策略）。
@@ -1343,11 +1347,27 @@ def _notify_text(task, decision) -> str:
     return text
 
 
+def _contract_detail_text(detail) -> str:
+    """终态原因码 → 面板上的一句话（只在**可自愈**的契约错误上换文案）。
+
+    `tool_error` 把所有工具失败压成一个词：参数契约那两类（`tool_args_mismatch` /
+    `tool_args_type`）**恢复没有用**（参数定义没变），必须取消后重建任务。这条文案与
+    失败气泡（`TOOL_CONTRACT_TEXT`）同一口径，但面板读的是**持久化**的 `detail`，
+    所以用户漏看气泡、或者重启应用之后仍然看得见该做什么。
+    """
+    return TOOL_CONTRACT_TEXT.get(str(detail or ""), "")
+
+
 def _human_end(last_end) -> str:
     if not isinstance(last_end, dict) or not last_end.get("status"):
         return "还没有执行过"
     status = str(last_end.get("status") or "")
     code = str(last_end.get("code") or "")
+    # 契约错误（可自愈）按持久化的原因码换文案：不许退回泛化的「工具报错」。
+    if code == "tool_error":
+        contract = _contract_detail_text(last_end.get("detail"))
+        if contract:
+            return f"上次：失败（{contract}）"
     mapping = {
         ("delivered", "ok"): "上次：已提醒",
         ("executed", "ok"): "上次：执行成功",
@@ -1375,9 +1395,16 @@ def _human_end(last_end) -> str:
     return mapping.get((status, code), f"上次：{status}/{code}")
 
 
-def _human_pause(reason: str, state: str) -> str:
+def _human_pause(reason: str, state: str, last_end=None) -> str:
     if state != model.STATE_PAUSED:
         return ""
+    # 自动暂停的原因如果是**可自愈**的参数契约错误，劝「恢复」就是骗人：参数定义没变，
+    # 恢复之后下一次还是同一条失败。换成可执行的动作（取消后重建任务）。
+    if str(reason or "") == "fail_streak":
+        contract = _contract_detail_text(
+            (last_end or {}).get("detail") if isinstance(last_end, dict) else "")
+        if contract:
+            return f"连续 {model.FAIL_STREAK_PAUSE} 次失败的同一个原因：{contract}"
     return {
         "deny_streak": f"连续 {model.DENY_STREAK_PAUSE} 次被拒绝，已暂停（点此恢复）",
         "fail_streak": f"连续 {model.FAIL_STREAK_PAUSE} 次失败，已暂停（点此恢复）",

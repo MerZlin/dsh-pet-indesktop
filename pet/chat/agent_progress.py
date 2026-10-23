@@ -314,8 +314,46 @@ def _basename(value) -> str:
     return _clip(parts[-1] if parts else text, _TARGET_CHARS)
 
 
+#: 可播报主机名的**保守**字符集：字母数字、`-`、`.`（域名 / IPv4）、`:`（IPv6 文本
+#: 形态）、`[` `]`（IPv6 字面量的方括号形态）。反斜杠、空格、`@`、`/`、`%`、控制
+#: 字符一个都不在里面——`urlsplit` **不把反斜杠当路径分隔符**，`https://example.com\
+#: private-note` 的 hostname 里会带着 `\private-note`，那会原样上播报。
+_HOST_TEXT_RE = re.compile(r'^[A-Za-z0-9.\-:\[\]]+$')
+#: 显式 scheme 的形态（`javascript:` / `file:` / `mailto:`）：没有 `//` 的伪协议也要
+#: 认出来，否则 `javascript:alert(1)` 会被当成「host:port」并播报出 `javascript`。
+_SCHEME_RE = re.compile(r'^([A-Za-z][A-Za-z0-9+.\-]*):')
+_HTTP_SCHEMES = ('http', 'https')
+_IPV6_TEXT_CHARS = frozenset('0123456789abcdefABCDEF:.')
+
+
+def _host_of(netloc) -> str:
+    """authority（`host:port` / `[v6]:port`）→ **验证过**的主机名；不认识就留空。"""
+    text = str(netloc or '')
+    if not text or text != text.strip() or not _HOST_TEXT_RE.match(text):
+        return ''
+    if '[' in text or ']' in text:
+        if not text.startswith('['):
+            return ''
+        end = text.find(']')
+        if end < 0:
+            return ''
+        inner, rest = text[1:end], text[end + 1:]
+        if not inner or any(char not in _IPV6_TEXT_CHARS for char in inner):
+            return ''
+        if rest and not (rest.startswith(':') and rest[1:].isdigit()):
+            return ''
+        return inner.lower()
+    host, sep, port = text.partition(':')
+    if sep and not port.isdigit():
+        # `javascript:alert(1)` 这种「协议名被当成主机」的形态、以及非法端口
+        return ''
+    if not host or host.startswith('.') or host.endswith('.'):
+        return ''
+    return host.lower()
+
+
 def _host_only(value) -> str:
-    """网页只留**主机名**：路径、查询串、端口与 URL 里的用户名密码都不上播报。
+    """网页只留**验证过的 HTTP(S) 主机名**：路径、查询串、端口与 URL 里的用户名密码都不上播报。
 
     原始 URL 先过凭据闸（`?token=…` / `/ghp_…` 这类）：保守方向是"这条播报不带目标"，
     而不是"只留主机名所以随便放"。
@@ -326,6 +364,13 @@ def _host_only(value) -> str:
     URL userinfo 这种写法，`start` 事件又在网络执行**之前**发出（网络接受与否都不影响
     泄露），这行还会随回答写进会话文件。所以含 userinfo 的候选**整段留空**——连主机名
     都不显示：那种 URL 里主机名本身也没有播报价值，而少说一句永远比说漏安全。
+
+    **只解析不验证**是不够的（第四轮复审）：`urlsplit` 不把反斜杠当路径分隔符，于是
+    `https://example.com\\private-note` 的 hostname 里带着 `\\private-note` 被播报出去；
+    `javascript:` / `file:` / `ftp:` 也没有统一拒绝。所以这里核三件事，任何一条不成立
+    就整段留空（宁可少显示一句）：① 有显式 scheme 时必须是 http/https；② 主机名必须
+    匹配 :data:`_HOST_TEXT_RE` 的保守字符集，端口只能是数字；③ 解析不了（非法 IPv6
+    字面量等）同样留空。
     """
     text = _credential_free(value)
     if not text:
@@ -334,13 +379,19 @@ def _host_only(value) -> str:
     # 一个假主机名（`C:` → `c`）。路径正文本来也不上播报。
     if _PRIVATE_PATTERNS[0].match(text):
         return ''
-    # 没有 scheme 的形态（`example.com/a?q=1`）按"网络位置"解析：补 `//` 才让
-    # `urlsplit` 把第一段当 netloc，也才能看见 userinfo。纯路径（`/home/x`）没有主机。
     if '://' in text:
         candidate = text
     elif text.startswith(('/', '\\')):
         return ''
     else:
+        # 没有 `//` 的形态（`example.com/a?q=1`）按"网络位置"解析，但先认伪协议：
+        # `javascript:alert(1)` / `file:/etc/passwd` / `data:text/html,…` 的冒号后面
+        # **不是数字**，那就不是 host:port，一律留空。`example.com:8443` 的冒号后面
+        # 是端口数字，照旧当网络位置。
+        head = _SCHEME_RE.match(text)
+        if head is not None and head.group(1).lower() not in _HTTP_SCHEMES:
+            if not text[head.end():head.end() + 1].isdigit():
+                return ''
         candidate = '//' + text
     try:
         parts = urllib.parse.urlsplit(candidate)
@@ -350,7 +401,10 @@ def _host_only(value) -> str:
     if userinfo:
         log.warning('网页目标含 URL 凭据（userinfo），已整段留空')
         return ''
-    host = str(parts.hostname or '')
+    scheme = str(parts.scheme or '').lower()
+    if scheme and scheme not in _HTTP_SCHEMES:
+        return ''
+    host = _host_of(parts.netloc)
     return _clip(host, _TARGET_CHARS) if host else ''
 
 
