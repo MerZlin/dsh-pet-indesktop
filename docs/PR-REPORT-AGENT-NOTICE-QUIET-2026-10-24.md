@@ -271,12 +271,27 @@ $ grep -rn notify_authorization_required --include=*.py . | wc -l
 0
 ```
 
+上面是**加本报告之前**那一轮（435 = 报告自身那 2 条纪律断言还没产生）。写完报告 + 登记 INDEX
+之后，在 `77ec6e8c`（报告 + INDEX 落地那次提交）上重跑同一组：
+
+```
+$ QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider \
+    tests/test_chat_subsystem.py tests/test_settings_copy_lint.py \
+    tests/test_architecture.py tests/test_pr_report_discipline.py
+437 passed, 1 skipped in 27.02s
+
+$ ruff check pet/ tests/
+All checks passed!
+```
+
+两轮都是 `1 skipped`——跳过项是 `tests/test_chat_subsystem.py` 里既有的、与本次改动无关的那条。
+
 **3）判据等价性（自动化，非人工点击）**：`quiet_blocked` 旧实现（从 `2220d276` 逐行重建）与
 新委托实现，在**四种**状态下返回值全等——非免打扰 `False/False`、手动免打扰 `True/True`、
 全屏等效 `True/True`、全屏但用户关了 `quiet_also_on_fullscreen` `False/False`。这是「行为逐字
 不变」这句断言的机器证据，不是靠读代码判断。
 
-**4）用户可见行为的确认（离屏 Qt，**不是**人工点击）**：上面 435 条里，与本次改动一一对应的
+**4）用户可见行为的确认（离屏 Qt，**不是**人工点击）**：上面 437 条里，与本次改动一一对应的
 断言是：
 
 | 用例 | 钉住的语义 |
@@ -310,9 +325,10 @@ $ grep -rn notify_authorization_required --include=*.py . | wc -l
 | 静态检查 | `ruff check pet/ tests/` | **All checks passed!** |
 | 空白/冲突残留 | `git diff --check` | 干净（无输出） |
 | 死钩子守卫 | `grep -rn notify_authorization_required --include=*.py .` | **0 命中** |
-| 聚焦（四族） | `QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_chat_subsystem.py tests/test_settings_copy_lint.py tests/test_architecture.py tests/test_pr_report_discipline.py` | **435 passed, 1 skipped**（28.27 s） |
-| 交付证据纪律门（加本报告前） | 同上单跑 `tests/test_pr_report_discipline.py` | **253 passed** |
-| 交付证据纪律门（加本报告后） | 同上 | **255 passed**（+2：新报告的两条参数化断言） |
+| 聚焦（四族，**加本报告前**） | `QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_chat_subsystem.py tests/test_settings_copy_lint.py tests/test_architecture.py tests/test_pr_report_discipline.py` | **435 passed, 1 skipped**（28.27 s） |
+| 聚焦（四族，**报告与 INDEX 落地后的 `77ec6e8c`**） | 同上 | **437 passed, 1 skipped**（27.02 s）。+2 = 本报告新增的两条参数化纪律断言 |
+| 交付证据纪律门（加本报告前） | 单跑 `tests/test_pr_report_discipline.py` | **253 passed** |
+| 交付证据纪律门（加本报告后 = `77ec6e8c`） | 同上 | **255 passed**（2.93 s）；+2 同上 |
 | 判据等价性 | `python .scratch/probe_notice_quiet/probe_quiet_blocked_delegate.py` | 四态返回值全等（见 §五.3） |
 | 全量套件 | — | **本轮按主线要求未跑**（主线独占机器单独跑）。改动面 = 两个聊天窗 + 一个判据转发函数 + 三处文案，不碰生命周期/线程/持久化 schema，按 `AGENTS.md` 「Focused plus related tests are sufficient…」适用于聚焦 + 相关族；跳过全量的理由在此登记 |
 
