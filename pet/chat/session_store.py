@@ -24,11 +24,19 @@
 - sidecar **不在 `*.json` 命名空间里**（后缀是 `.meta`，不是 `.meta.json`）：旧名字
   会让只认 `*.json` 的旧 `list()`（4.4.0 回退）把 sidecar 当空会话列出幻影行。
   上一版留下的 `.meta.json` 由 `list_meta` 就地面名迁移（mtime 保留，陈旧判据照旧）。
+  改名由 worker 异步执行，读侧按**磁盘此刻的形状**选名字：旧名读不到就再读新名，
+  不为一次（可能已经生效的）改名退回整份解析（第五轮复核 `NEW_MOVE_READ_FULL_PARSE`）。
   但 `.meta.json` 与「id 以 `.meta` 结尾的会话」同形，**只按内容判定**（`_looks_like_sidecar`，
   破坏性改名/删除前再复核一次）：有了兄弟 `<id>.json` 也不能推定它是派生物，否则
   两个真实会话共存时会删掉后者的正文。内容像真实会话就留在旧名字上不迁移。
 - pending 路径的 id 归一同样只认当前命名（`<id>.json` 会话、`<id>.meta` sidecar）：
   `x.meta.json` 属于会话 `x.meta`，而不是 `x` 的 sidecar（旧后缀规则只属于迁移层）。
+- **读穿 pending 只投影内容型操作**：显式删除（payload None 且没有 guard）是墓碑，读侧
+  立即当它不存在；条件维护（旧名改名/丢弃、孤儿清理）的 payload 同样是 None，但 guard
+  要等 worker 执行点才跑，在此之前磁盘正文仍是唯一真相——读侧对它必须无意见，否则
+  「登记了清理、还没执行」这段时间里 `load()` 返回 None、列表少一行、`append` 拒写
+  （第五轮复核 `NEW_GUARDED_PENDING_MASKS_REAL`）。读侧因此一律取 `pending_ops()`
+  的有类型快照（`_PendingOp.guarded`），不要用只有 payload 的视图。
 - `flush` 等的是**序号水印**，不是完成数量：每条**路径级操作**带一个提交序号，被吸收
   （同路径重新提交）的旧操作把序号义务整个搬给新操作，flush 等到「序号 ≤ 调用时水印
   的全部操作落盘」才返回。计数版会被无关条目/无关路径的完成在数量上抵消，导致接管者
@@ -330,6 +338,11 @@ def _read_meta(
     调用方把那份已经按内容验明是 sidecar 的旧名文件传进来，快路径照旧走通——迁移
     不该额外付一次整份解析。
 
+    但交错的另一半是「改名已经执行」：扫描记下旧名之后、这里读之前，worker 可能
+    已经把它改名成 ``<id>.meta``。所以旧名读不到时再试一次新名字（``_meta_path``），
+    而不是直接判定「没有 sidecar」——快路径该由**磁盘此刻的形状**决定，不该由扫描
+    那一刻的形状决定。新名字也读不到才是真的没有 sidecar。
+
     会话文件读得出来却解析不出会话时，按 ``load()`` 的老规矩改名隔离
     （``.corrupt-*``）：列表路径不能因为不再反序列化就把隔离丢掉，否则损坏文件
     会在每次刷新里被反复重读、永远留在磁盘上。
@@ -343,6 +356,21 @@ def _read_meta(
         side_raw = side.read_bytes()
     except OSError:
         side_raw = None
+    if side_raw is None and sidecar_path is not None:
+        # 旧名 → 新名的改名由写盘 worker 执行，**扫描之后**它随时可能落地：调用方记下
+        # 的旧名此刻读不到，不等于「没有 sidecar」。回新名字再试一次——否则一个已经
+        # 生效的改名会让读侧白丢快路径、整份解析这条会话（2026-10-22 第五轮复核：
+        # ``NEW_MOVE_READ_FULL_PARSE``）。这段只在旧名这个来源上跑，正常路径（没有
+        # ``sidecar_path``）连 ``_meta_path`` 都不多算一次。
+        # 换了文件来源，调用方给的旧名 mtime 不再作数，重新取一次。
+        canonical = _meta_path(path)
+        if canonical != sidecar_path:
+            side = canonical
+            sidecar_mtime_ns = None
+            try:
+                side_raw = side.read_bytes()
+            except OSError:
+                side_raw = None
     if side_raw is not None:
         if sidecar_mtime_ns is None:
             sidecar_mtime_ns = _mtime_ns(side)
@@ -488,6 +516,25 @@ def _guarded_orphan_unlink(
             return False  # 枚举之后才落盘的新会话：这条不是孤儿
         return _looks_like_sidecar(path) if check_content else True
     return guard
+
+
+class _PendingOp:
+    """读侧看到的**一条待处理操作**：内容快照 + 它是不是条件维护。
+
+    ``payload`` 与写盘队列里的 ``_Op.payload`` 同值；``guarded`` 就是
+    ``_Op.guard is not None``——**必须在 payload 之外单独带出来**：条件维护操作
+    （旧名 sidecar 的改名/丢弃、孤儿清理）与显式删除的 payload 都是 None，只看
+    payload 分不开「已删除」与「还没执行的清理」。前者是墓碑，读侧立即当它不存在；
+    后者在这个时刻**一个字节都还没动**，磁盘上的正文仍是唯一真相，读侧必须无意见
+    （2026-10-22 第五轮复核：登记了清理、还没执行时 load 返回 None、列表少一行、
+    append 直接返回 ``(None, False)``）。
+    """
+
+    __slots__ = ("payload", "guarded")
+
+    def __init__(self, payload: bytes | None, guarded: bool) -> None:
+        self.payload = payload
+        self.guarded = guarded
 
 
 class _Op:
@@ -710,17 +757,28 @@ class _AsyncWriter:
         if not old_batch.ops:
             self._pending.pop(owner, None)
 
-    def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
+    def pending_ops(self, folder: Path | None = None) -> dict[Path, _PendingOp]:
+        """待写队列的**有类型**快照：payload + 是否条件维护（读侧按它分流）。
+
+        为什么读侧不能用「只有 payload」的视图：条件维护操作（旧名 sidecar 的改名/
+        丢弃、孤儿清理）的 payload 也是 None，与显式删除在字节上同形，但它的 guard
+        还没在 worker 执行点跑过——磁盘上的正文此刻仍然有效。``guarded`` 就是这条
+        区别的载体：True = 还没动手（读侧照读磁盘），False + payload None = 删除墓碑。
+        """
         with self._cond:
             return {
-                path: op.payload
+                path: _PendingOp(op.payload, op.guard is not None)
                 for batch in self._pending.values()
                 for path, op in batch.ops.items()
-                if path.parent == folder
+                if folder is None or path.parent == folder
             }
 
     def pending_batches(self) -> list[dict[Path, bytes | None]]:
-        """待写队列快照：每个 work item 一个 dict，键序即落盘顺序。"""
+        """待写队列快照：每个 work item 一个 dict，键序即落盘顺序。
+
+        payload 视图（**丢掉 guarded 标记**，读路径一律走 ``pending_ops``）：它给的是
+        「这一回合要写什么字节」，``None`` 在这里既可能是删除也可能是条件维护。
+        """
         with self._cond:
             return [
                 {path: op.payload for path, op in batch.ops.items()}
@@ -1309,10 +1367,12 @@ class SessionStore:
     def load(self, session_id, character_id=None):
         # pending 优先：未落盘快照/删除立即生效（read-your-writes）。
         # character_id 缺省时磁盘 glob 找不到未落盘的新会话，也必须查 pending。
-        for path, payload in _pending_paths(self.root, session_id, character_id).items():
+        for path, op in _pending_paths(self.root, session_id, character_id).items():
             if _is_sidecar(path):
                 continue  # sidecar 的 pending 只是元信息，会话正文仍以会话文件为准
-            return None if payload is None else self._parse(payload)
+            if op.guarded:
+                continue  # 条件维护还没执行：磁盘正文仍是唯一真相，往下读磁盘
+            return None if op.payload is None else self._parse(op.payload)
         paths = [self._path(character_id, session_id)] if character_id \
             else list(self.root.glob(f'*/{session_id}.json'))
         if not paths:
@@ -1389,17 +1449,30 @@ class SessionStore:
         时后台 ``unlink`` 在 Windows 上会撞 PermissionError（WinError 32/13，
         批量删会话时的间歇性失败）。因此 pending 层（未落盘快照/删除）优先，
         read-your-writes 与 ``load()`` 一致。
+
+        **pending 层只投影内容型操作**：显式删除是墓碑，立即生效；条件维护
+        （``_PendingOp.guarded``，旧名改名/丢弃与孤儿清理）的 guard 还没在 worker
+        执行点跑过，磁盘内容仍是真相，读侧对它无意见——不这么分，一条已经落盘的
+        会话会被「还没执行的清理」从列表里抹掉。
         """
         folder = self.root / character_id
-        pending = _pending_for_dir(self.root, folder)
+        # 条件维护（旧名改名/丢弃、孤儿清理）在 guard 执行前不改变磁盘内容，读侧对它
+        # 无意见：把它当「这个路径没有 pending」，照读磁盘。只有显式删除（payload None
+        # 且无 guard）才是墓碑——否则「登记了清理、还没执行」这段时间里，一条正常
+        # 会话会从列表里消失（第五轮复核 ``NEW_GUARDED_PENDING_MASKS_REAL``）。
+        pending = {
+            path: op
+            for path, op in _pending_for_dir(self.root, folder).items()
+            if not op.guarded
+        }
         pending_json: dict[str, bytes | None] = {}
         pending_meta: dict[str, bytes | None] = {}
-        for path, payload in pending.items():
+        for path, op in pending.items():
             session_id = _session_id_from_path(path)
             if _is_sidecar(path):
-                pending_meta[session_id] = payload
+                pending_meta[session_id] = op.payload
             else:
-                pending_json[session_id] = payload
+                pending_json[session_id] = op.payload
 
         found: dict[str, SessionMeta] = {}
         # pending 覆盖的会话：未落盘的保存/删除在这里立即生效（不读磁盘）
@@ -1627,28 +1700,31 @@ def _session_id_from_path(path: Path) -> str:
     return path.stem
 
 
-def _pending_paths(root: Path, session_id: str, character_id) -> dict[Path, bytes | None]:
-    """该会话在待写队列里的全部路径 → payload（含会话文件与它的 sidecar）。
+def _pending_paths(root: Path, session_id: str, character_id) -> dict[Path, _PendingOp]:
+    """该会话在待写队列里的全部路径 → 有类型快照（含会话文件与它的 sidecar）。
 
     work item 粒度：同一个 item 内的路径同时可见，所以「会话已提交、sidecar 还没
     提交」这种半截状态在 pending 层不存在。
+
+    返回的是 ``_PendingOp`` 而不是裸 payload：读侧要能分清「显式删除（墓碑）」与
+    「条件维护还没执行（磁盘照读）」——两者 payload 都是 None，这是第五轮复核缺陷
+    ``NEW_GUARDED_PENDING_MASKS_REAL`` 的根。
     """
     w = _registry.get_writer(root)
     if w is None:
         return {}
-    matched: dict[Path, bytes | None] = {}
-    for ops in w.pending_batches():
-        for path, payload in ops.items():
-            if _session_id_from_path(path) != session_id:
-                continue
-            if character_id and path.parent.name != str(character_id):
-                continue
-            matched[path] = payload
+    matched: dict[Path, _PendingOp] = {}
+    for path, op in w.pending_ops().items():
+        if _session_id_from_path(path) != session_id:
+            continue
+        if character_id and path.parent.name != str(character_id):
+            continue
+        matched[path] = op
     return matched
 
 
-def _pending_for_dir(root: Path, folder: Path) -> dict[Path, bytes | None]:
+def _pending_for_dir(root: Path, folder: Path) -> dict[Path, _PendingOp]:
     w = _registry.get_writer(root)
     if w is None:
         return {}
-    return w.pending_for_dir(folder)
+    return w.pending_ops(folder)

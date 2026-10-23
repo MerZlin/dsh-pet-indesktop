@@ -1467,3 +1467,136 @@ def test_orphan_cleanup_keeps_a_session_saved_after_the_content_recheck(store, m
     assert st.load("x.meta", CHARACTER).messages[0].content == "复核之后才保存的正文"
     assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["x.meta"]
 
+
+# ---------------- 读侧不被「还没执行的维护」骗（第五轮复核） ----------------
+
+
+@pytest.mark.parametrize(
+    "rename_lands_first", [True, False], ids=["rename-landed", "rename-queued"],
+)
+def test_list_meta_does_not_full_parse_around_the_legacy_rename(
+    store, monkeypatch, rename_lands_first,
+):
+    """旧名改名的两种交错都不许退回整份解析（复核 ``NEW_MOVE_READ_FULL_PARSE``）。
+
+    扫描记下旧名 ``<id>.meta.json``，改名交给写盘 worker 执行——「扫描时的名字」与
+    「``_read_meta`` 读时的名字」之间因此隔着一个任意的短窗口：
+
+    - ``rename-landed``：worker 在读之前就把改名做完了，旧名此刻读不到；
+    - ``rename-queued``：worker 被闸门挡住，改名还排在队列里，旧名文件仍在磁盘上。
+
+    旧实现在前一种时序上把「旧名读不到」当成「没有 sidecar」，退回整份解析：一个
+    已经生效的改名换来每会话一次全量反序列化（首开列表从此多付一遍 40 会话的账）。
+    两种时序都必须零次解析，且读出来的内容与改名无关。
+    """
+    st, _ = store
+    _seed(st, count=2, messages=2)
+    folder = st.root / CHARACTER
+    for session_id in ("s000", "s001"):
+        current = ss._meta_path(folder / f"{session_id}.json")
+        current.rename(current.with_name(
+            current.name[:-len(ss._META_SUFFIX)] + ss._LEGACY_META_SUFFIX
+        ))
+
+    writer = ss._writer_for(st.root)
+    started, release = threading.Event(), threading.Event()
+    gate = st.root / "gate"
+    real_write = writer._write
+
+    def gated(target, payload):
+        if target == gate:
+            started.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        real_write(target, payload)
+
+    migrate = st._migrate_legacy_sidecars
+
+    def landed(entries_folder, entries):
+        migrate(entries_folder, entries)
+        assert st.flush(timeout=10.0) is True  # worker 执行完改名：旧名已经读不到
+        for session_id in ("s000", "s001"):
+            assert ss._meta_path(folder / f"{session_id}.json").is_file()
+            assert not (folder / f"{session_id}.meta.json").exists()
+
+    def queued(entries_folder, entries):
+        migrate(entries_folder, entries)
+        assert started.wait(timeout=5.0) is True, "闸门写盘未在时限内开始"
+        for session_id in ("s000", "s001"):  # 闸门挡住 worker：旧名文件仍在磁盘上
+            assert (folder / f"{session_id}.meta.json").is_file()
+
+    try:
+        if not rename_lands_first:
+            monkeypatch.setattr(writer, "_write", gated)
+            assert writer.submit(gate, b"gate") is True
+            assert started.wait(timeout=10.0) is True, "闸门写盘未在时限内开始"
+        monkeypatch.setattr(
+            st, "_migrate_legacy_sidecars", landed if rename_lands_first else queued,
+        )
+        calls = _count_session_parses(monkeypatch)
+        metas = {meta.session_id: meta for meta in st.list_meta(CHARACTER)}
+        assert calls == [], "一次已经生效的改名换来了一次整份解析"
+        assert set(metas) == {"s000", "s001"}
+        assert [metas["s000"].preview, metas["s001"].preview] == [
+            "第0个会话的开场白", "第1个会话的开场白",
+        ]
+    finally:
+        release.set()
+    assert st.flush(timeout=10.0) is True
+    for session_id in ("s000", "s001"):  # 改名最终都落地：旧名一个不剩
+        assert not (folder / f"{session_id}.meta.json").exists()
+        assert ss._meta_path(folder / f"{session_id}.json").is_file()
+
+
+def test_a_queued_cleanup_does_not_hide_a_session_already_on_disk(store, monkeypatch):
+    """条件清理已登记、guard 还没执行时，load/list/append 一律照读磁盘正文。
+
+    现场（复核 ``NEW_GUARDED_PENDING_MASKS_REAL``）：``notes.meta.json`` 既是「id 为
+    ``notes.meta`` 的会话」的正文，也和旧 sidecar 同形。扫描按内容把它归成旧 sidecar，
+    于是登记了一条条件清理（改名/丢弃）——guard 要等 worker 执行点才跑，此刻磁盘上的
+    正文完全有效。旧读侧只投影 payload：``None`` 被当成「已删除」，于是 ``load()``
+    返回 None、列表少一行、``append_messages`` 直接返回 ``(None, False)``：正文还在，
+    用户却发不出消息。
+
+    修法：pending 快照带出「是不是条件维护」（``_PendingOp.guarded``）。显式删除仍是
+    墓碑（``test_pending_delete_hides_from_load_and_list``），条件维护则对读侧无意见。
+    """
+    st, _ = store
+    folder = st.root / CHARACTER
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "notes.meta"
+    session.messages.append(ChatMessage("user", "磁盘上的正文"))
+    assert st.save(session) and st.flush() is True
+    victim = folder / "notes.meta.json"
+
+    writer = ss._writer_for(st.root)
+    started, release = threading.Event(), threading.Event()
+    gate = st.root / "gate"
+    real_write = writer._write
+
+    def gated(target, payload):
+        if target == gate:
+            started.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        real_write(target, payload)
+
+    monkeypatch.setattr(writer, "_write", gated)
+    try:
+        # 闸门把 worker 钉在「登记了清理、一个字节都还没动」的状态
+        assert writer.submit(gate, b"gate") is True
+        assert started.wait(timeout=10.0) is True, "闸门写盘未在时限内开始"
+        assert writer.submit_guarded([(victim, lambda: False, None)]) is True
+
+        loaded = st.load("notes.meta", CHARACTER)
+        assert loaded is not None and loaded.messages[0].content == "磁盘上的正文"
+        assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["notes.meta"]
+        # 读侧分流的依据：这条待写操作是条件维护（还没动手），不是删除墓碑
+        pending = ss._pending_for_dir(st.root, folder)
+        assert pending[victim].guarded is True and pending[victim].payload is None
+        assert victim.is_file()  # 清理还没执行：正文仍在磁盘上
+        fresh, _absorbed = st.append_messages(loaded, [ChatMessage("user", "追加的一行")])
+        assert fresh is not None and fresh.messages[-1].content == "追加的一行"
+    finally:
+        release.set()
+    assert st.flush(timeout=10.0) is True
+    assert json.loads(victim.read_text("utf-8"))["messages"][-1]["content"] == "追加的一行"
+    assert st.load("notes.meta", CHARACTER).messages[-1].content == "追加的一行"
