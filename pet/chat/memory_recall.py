@@ -1122,12 +1122,17 @@ def render_user_snapshot(
     v2d B5：预算放不下的 user 条目在段尾明写「另有 N 条未展开」，一条都放不下时
     整段退化成水位 stub，不返回空串。本层**没有任何条目**时仍返回空串（与无记忆
     逐字节一致），因为那时"池子有多大"没有任何可写的东西作为参照。
+    v2d P2-4：已封存（``is_archived``，含 FORGET 的 ``user_forget`` 与 dream 的
+    stale 封存）的 user 条目**不进注入**——软封存如果只写标记而这里照旧渲染，
+    "忘掉"就只是换了个字段。条数与水位只数可见条目。
     """
     limit = max(0, int(char_limit))
     moment = _now(now)
     user_entries = [
         entry for entry in entries
-        if layer_of(entry) == "user" and str(entry.get("text", "")).strip()
+        if layer_of(entry) == "user"
+        and str(entry.get("text", "")).strip()
+        and not is_archived(entry, moment)
     ]
     if not user_entries:
         return ""

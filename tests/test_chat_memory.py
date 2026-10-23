@@ -352,14 +352,17 @@ def test_auto_apply_ops_exact_reassertion_revives_archived_fact(tmp_path):
 
 
 def test_auto_apply_ops_can_still_forget_archived_topic(tmp_path):
-    """M1：FORGET（删除）是允许的——用户/模型要求忘掉归档条目。"""
+    """M1 + v2d P2-4：FORGET 对已封存条目仍然生效（归档判定不许挡住"忘掉"），
+    并把理由改写成 ``user_forget``——明确要求强于后台归档。"""
     path = tmp_path / "memory.json"
     mem = ChatMemory(path, clock=_clock())
     topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
     assert mem.set_archived(topic["id"], True) is True
     assert mem.apply_ops(
         [{"op": "FORGET", "text": "那个鉴权 bug 用 token"}], source="auto") is True
-    assert mem.load() == []
+    stored = {entry["id"]: entry for entry in mem.load()}
+    assert stored[topic["id"]]["archived"] is True
+    assert stored[topic["id"]]["archived_reason"] == "user_forget"
 
 
 def test_auto_reaffirm_never_demotes_manual_user_layer(tmp_path):

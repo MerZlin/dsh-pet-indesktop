@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""记忆 v2d 质量批（`.scratch/memory-v2/SPEC-v2d-quality.md`）：五条行为验收。
+"""记忆 v2d 质量批（`.scratch/memory-v2/SPEC-v2d-quality.md`）：六条行为验收。
 
 覆盖的条目与它们**唯一的判定点**：
 
 - B7 凭据闸：``credential_kind`` 的形态表 + 两个收口（``add`` / ``apply_ops``）。
   验收口径是「盘上零字节改动 + 日志不含原文 + 旧数据不被误删 + FORGET 仍可用」，
   不是"看起来拒绝了"。
+- B7 旁路：模型工具 ``memory_remember``/``memory_forget`` 的进度行**不带正文**
+  （它会被 ``ChatMessage.activity`` 持久化），拒写原因走 ``memory_credential_rejected``
+  而不是误报成锁冲突。
 - B6 时间块：``build_messages`` 的 system 末段必须是 ``【时间信息】``；无记忆时
   输出与改动前逐字节一致（这一条由 test_chat_memory 的 byte-identical 用例守着，
   这里补"有记忆时它排在最后"）。
@@ -13,6 +16,7 @@
 - B16 user 层水位：段尾数字必须与真实段长/上限/条数一致（不是写死的占位）。
 - B1 诚实门：``honest_gate`` 是纯函数，``recall`` 里只观测——把裁决强制翻成
   "不注入"后，注入结果必须**逐字节相同**。
+- P2-4 FORGET 可逆：软封存（盘上仍在 + 默认不可见 + 可恢复 + 重复幂等）。
 
 这些用例全部是确定性纯本地断言：无网络、无 LLM、无 Qt 事件循环。
 """
@@ -23,14 +27,20 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
+from pet.chat import agent_tools as at
 from pet.chat import memory_recall as memory_recall_mod
 from pet.chat.memory import (
+    CREDENTIAL_REJECT_NOTICE,
+    FORGET_ARCHIVE_REASON,
     REJECT_CREDENTIAL,
     ChatMemory,
     credential_kind,
+    reject_notice,
+    render_injection,
 )
 from pet.chat.memory_recall import (
     GATE_COVERAGE_MIN,
@@ -40,6 +50,7 @@ from pet.chat.memory_recall import (
     GateVerdict,
     gate_observation,
     honest_gate,
+    is_archived,
     recall,
     render_user_snapshot,
     reset_gate_observation,
@@ -50,6 +61,8 @@ from pet.chat.prompt import PromptBuilder
 NOW = datetime(2026, 10, 24, 12, 0, tzinfo=timezone.utc)
 #: 断言日志"没有回显原文"时用的高置信样本（值是假的，形状是真的）。
 SECRET = "sk-proj-QAqwertyuiop1234567890"
+#: 仓库根（源码级守卫要用；与其它用例同款：不做子进程 grep）。
+REPO = Path(__file__).resolve().parent.parent
 
 
 def _entry(entry_id, text, *, layer="fact", hits=1, days=0, **extra):
@@ -160,7 +173,11 @@ def test_apply_ops_drops_credential_ops_but_keeps_the_clean_ones(tmp_path, caplo
 
 
 def test_apply_ops_still_forgets_a_legacy_credential_entry(tmp_path):
-    """B7 反证：闸不许拿"安全"当借口拒绝清理老数据（FORGET 不受限）。"""
+    """B7 反证：闸不许拿"安全"当借口拒绝清理老数据（FORGET 不受限）。
+
+    v2d P2-4 起 FORGET 是软封存：这条老数据留在盘上（可恢复），但默认注入/召回
+    不再包含它——凭据不会再被每轮送到模型面前。
+    """
     mem = ChatMemory(tmp_path / "memory.json")
     _seed(mem, [
         _entry("u1", "我住在杭州", layer="user"),
@@ -168,7 +185,11 @@ def test_apply_ops_still_forgets_a_legacy_credential_entry(tmp_path):
     ])
     assert mem.apply_ops([{"op": "FORGET", "text": f"旧的 key 是 {SECRET}"}],
                          source="manual") is True
-    assert [entry["text"] for entry in mem.load()] == ["我住在杭州"]
+    stored = {entry["text"]: entry for entry in mem.load()}
+    assert "我住在杭州" in stored                       # 别的条目一个字没动
+    assert stored[f"旧的 key 是 {SECRET}"]["archived"] is True
+    assert SECRET not in render_injection(mem.load())   # 默认注入不再包含
+    assert recall(mem.load(), f"旧的 key 是 {SECRET}", now=NOW).entries == ()
 
 
 def test_apply_ops_all_rejected_writes_nothing_and_reports_false(tmp_path):
@@ -362,3 +383,204 @@ def test_gate_observation_is_not_written_to_disk(tmp_path):
     recall(mem.load(), "城东上班怎么走", now=NOW)
     assert sorted(path.name for path in tmp_path.iterdir()) == before
     assert not mem.dream_dir.exists()
+
+
+# ---------------------------------------------------------------- B7 旁路（工具侧）
+def _registry(tmp_path, memory_path=None):
+    """最小 agent 注册表：只挂 fs/memory 工具需要的运行时（不联网、不执行）。"""
+    runtime = at.AgentRuntime(fs_roots=(), memory_path=memory_path or tmp_path / "memory.json")
+    return at.agent_registry(runtime)
+
+
+def test_memory_remember_status_never_carries_the_secret(tmp_path):
+    """B7 旁路：进度行不带正文——它会被 ``ChatMessage.activity`` 持久化。
+
+    凭据被闸拒写时，secret 不许以任何形式出现在 status / activity / memory.json 里
+    （拒写走 ``ToolError``，注册表不会为此产生进度行；成功/忘记路径的进度行见下两条）。
+    """
+    path = tmp_path / "memory.json"
+    registry = _registry(tmp_path, path)
+    outcome = registry.run("memory_remember", {"text": f"我的 API key 是 {SECRET}"})
+
+    assert outcome.ok is False
+    assert outcome.code == "memory_credential_rejected"
+    assert SECRET not in outcome.text
+    assert SECRET not in "".join(outcome.status)
+    assert "QAqwertyuiop" not in "".join(outcome.status)
+    assert not path.exists(), "被闸拒写时盘上不该有 memory.json"
+
+
+def test_memory_tool_status_lines_never_interpolate_the_body():
+    """B7 旁路：两条记忆工具的 ``status`` 行是常量文案（不许插值正文）。
+
+    这是"activity 落盘"的根因守卫：只要 status 行里出现 ``{text}``，凭据就会经
+    ``StreamEvent('status')`` → 气泡 activity → 会话文件走一遍。
+    """
+    source = (REPO / "pet/chat/agent_tools.py").read_text(encoding="utf-8")
+    block = source.split("def _memory_tools")[1].split("return [", 1)[0]
+    status_lines = [line for line in block.splitlines()
+                    if line.strip().startswith("status = (")]
+    assert len(status_lines) == 2, status_lines       # remember + forget
+    for line in status_lines:
+        assert "🧠" in line                            # 仍是"用过工具"的活动行
+        assert "{" not in line, line                   # 不许插值任何变量
+    assert "_clip(text" not in block
+
+
+def test_memory_remember_status_has_no_body_even_on_success(tmp_path):
+    """B7 旁路：正常写入也不把正文塞进进度行（模型契约仍在 ToolOutcome.text）。"""
+    registry = _registry(tmp_path)
+    outcome = registry.run("memory_remember", {"text": "我不吃辣"})
+    assert outcome.ok is True
+    assert "我不吃辣" in outcome.text              # 模型可见的结果没变
+    assert "我不吃辣" not in "".join(outcome.status)  # 但活动行只说在做什么
+
+
+def test_memory_forget_status_has_no_body(tmp_path):
+    """B7 旁路：忘记也不能在活动行里复述要忘掉的正文。"""
+    registry = _registry(tmp_path)
+    registry.run("memory_remember", {"text": "我不吃辣"})
+    outcome = registry.run("memory_forget", {"text": "我不吃辣"})
+    assert outcome.ok is True
+    assert "我不吃辣" not in "".join(outcome.status)
+
+
+def test_memory_remember_lock_conflict_keeps_the_original_wording(tmp_path, monkeypatch):
+    """B7：锁冲突仍走原文案——不许被"凭据"文案顶替（两种失败别混成一句）。"""
+    from pet.chat import memory as memory_module
+
+    def _locked(self, text, source="manual", *, layer=None):
+        self.last_reject = ""
+        return None
+
+    monkeypatch.setattr(memory_module.ChatMemory, "add", _locked)
+    registry = _registry(tmp_path)
+    outcome = registry.run("memory_remember", {"text": "我不吃辣"})
+    assert outcome.ok is False
+    assert outcome.code == "memory_lock_conflict"
+    assert "记忆文件正被占用" in outcome.text
+    assert CREDENTIAL_REJECT_NOTICE not in outcome.text
+
+
+def test_reject_notice_separates_credential_from_lock():
+    """B7：文案分派器——凭据拒写给"含凭据"，其余原样回退到各自原文案。"""
+    lock_text = "这条没钉上（记忆文件正被占用），稍后再试"
+    assert reject_notice(REJECT_CREDENTIAL, fallback=lock_text) == CREDENTIAL_REJECT_NOTICE
+    assert reject_notice("", fallback=lock_text) == lock_text
+    assert lock_text in reject_notice("", fallback=lock_text)
+    assert CREDENTIAL_REJECT_NOTICE != lock_text
+
+
+@pytest.mark.parametrize("relative", ["pet/chat/widgets.py", "pet/chat/legacy_widgets.py"])
+def test_remember_and_pin_call_sites_route_through_reject_notice(relative):
+    """B7：两个窗口的「记住命令 / 钉为记忆」都按拒绝码分派文案，且保留锁冲突原文案。
+
+    源码级守卫（同 ``test_memory_dream_inject`` 的 grep 口径）：这两处是 GUI 方法，
+    真起 Qt 只测得到信号连线，测不到"文案从哪来"——而这里要钉住的正是那句措辞。
+    """
+    source = (REPO / relative).read_text(encoding="utf-8")
+    assert "reject_notice" in source.split("def _handle_remember_command")[1][:900]
+    assert "reject_notice" in source.split("def _pin_bubble")[1][:900]
+    # 锁冲突的原文案还在（作为 fallback 参数），没有被删掉或改写
+    assert "记忆文件正被占用" in source
+    # 凭据文案只从公用常量来，不在 UI 里另写一版
+    assert "像密码或密钥" not in source
+
+
+# ---------------------------------------------------------------- P2-4 FORGET 可逆
+def test_forget_soft_archives_instead_of_deleting(tmp_path):
+    """P2-4：忘掉 = 软封存。盘上那条还在、正文一个字节没改，但默认全链路不可见。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    entry, _ = mem.add("我不吃辣", layer="user")
+    before = dict(entry)
+
+    assert mem.apply_ops([{"op": "FORGET", "text": "我不吃辣"}], source="manual") is True
+
+    stored = next(item for item in mem.load() if item["id"] == entry["id"])
+    assert stored["text"] == before["text"]
+    assert stored["hits"] == before["hits"]
+    assert stored["created_at"] == before["created_at"]
+    assert stored["archived"] is True
+    assert stored["archived_reason"] == FORGET_ARCHIVE_REASON
+    assert stored["archived_at"]                       # 有封存时间
+    assert "我不吃辣" not in render_user_snapshot(mem.load(), now=NOW)
+    assert "我不吃辣" not in render_injection(mem.load())
+    assert recall(mem.load(), "我不吃辣吗", now=NOW).entries == ()
+
+
+def test_forgotten_entry_can_be_restored_from_the_settings_channel(tmp_path):
+    """P2-4：设置页既有的「恢复」（set_archived(False)）能把忘掉的条目原样救回来。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    entry, _ = mem.add("我不吃辣", layer="user")
+    mem.apply_ops([{"op": "FORGET", "text": "我不吃辣"}], source="manual")
+    assert "我不吃辣" not in render_user_snapshot(mem.load(), now=NOW)
+
+    assert mem.set_archived(entry["id"], False) is True
+    restored = mem.load()
+    assert "我不吃辣" in render_user_snapshot(restored, now=NOW)
+    stored = next(item for item in restored if item["id"] == entry["id"])
+    assert not is_archived(stored, NOW)
+
+
+def test_repeat_forget_is_idempotent_and_does_not_rewrite(tmp_path):
+    """P2-4：重复忘掉同一条 = 幂等（返回 False，mtime 不变，理由不被反复覆盖）。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    mem.add("我不吃辣", layer="user")
+    assert mem.apply_ops([{"op": "FORGET", "text": "我不吃辣"}], source="auto") is True
+    stamp = mem.path.stat().st_mtime_ns
+    archived_at = next(item for item in mem.load() if item["text"] == "我不吃辣")["archived_at"]
+
+    assert mem.apply_ops([{"op": "FORGET", "text": "我不吃辣"}], source="auto") is False
+    assert mem.path.stat().st_mtime_ns == stamp
+    again = next(item for item in mem.load() if item["text"] == "我不吃辣")
+    assert again["archived_at"] == archived_at
+
+
+def test_add_then_forget_in_one_batch_leaves_no_tombstone(tmp_path):
+    """P2-4：同一批 ADD+FORGET 同一文本 = 撤回这次新增（不留盘上从没存在过的墓碑）。"""
+    path = tmp_path / "memory.json"
+    mem = ChatMemory(path)
+    mem.add("我住在杭州", layer="user")
+    before = path.read_text(encoding="utf-8")
+
+    assert mem.apply_ops([
+        {"op": "ADD", "text": "我下周三去杭州"},
+        {"op": "FORGET", "text": "我下周三去杭州"},
+    ], source="auto") is False                       # 净效果为零 → 不写盘
+    assert path.read_text(encoding="utf-8") == before
+    assert "我下周三去杭州" not in [item["text"] for item in mem.load()]
+
+
+def test_forget_upgrades_a_dream_archive_reason(tmp_path):
+    """P2-4：已被 dream 封存的条目被忘掉时，理由改写为 user_forget（明确要求更强）。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("f1", "我住在城东", archived=True,
+                       archived_at="2026-10-20T00:00:00+00:00",
+                       archived_reason="stale_fact")])
+    assert mem.apply_ops([{"op": "FORGET", "text": "我住在城东"}], source="auto") is True
+    stored = next(item for item in mem.load() if item["id"] == "f1")
+    assert stored["archived_reason"] == FORGET_ARCHIVE_REASON
+
+
+def test_auto_reaffirm_cannot_revive_a_forgotten_fact(tmp_path):
+    """P2-4：后台提炼逐字重申也不许把 user_forget 的条目静默复活。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    mem.add("我住在城东", layer="fact")
+    mem.apply_ops([{"op": "FORGET", "text": "我住在城东"}], source="manual")
+
+    mem.apply_ops([{"op": "ADD", "text": "我住在城东"}], source="auto")
+    stored = next(item for item in mem.load() if item["text"] == "我住在城东")
+    assert stored["archived"] is True
+    assert stored["archived_reason"] == FORGET_ARCHIVE_REASON
+    assert recall(mem.load(), "我住在城东的哪里", now=NOW).entries == ()
+
+
+@pytest.mark.parametrize("source", ["manual", "auto"])
+def test_forget_applies_to_manual_and_auto_entries_alike(tmp_path, source):
+    """P2-4：普通来源与手动来源一视同仁——FORGET 表达的是"别再用"，与来源无关。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("e1", "我住在城东", source=source, layer="fact")])
+    assert mem.apply_ops([{"op": "FORGET", "text": "我住在城东"}], source=source) is True
+    stored = next(item for item in mem.load() if item["id"] == "e1")
+    assert stored["archived"] is True and stored["archived_reason"] == FORGET_ARCHIVE_REASON
+    assert recall(mem.load(), "城东的事", now=NOW).entries == ()

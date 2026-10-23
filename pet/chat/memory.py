@@ -28,6 +28,18 @@
   「密码是…」等），命中即**拒写**：盘上零字节改动、日志只写模式名不写原文、
   拒绝代码留在 `last_reject`。`FORGET` 不受限（删掉含凭据的旧条目必须能执行），
   `apply_dream` 也不挡（合并不产生新文本，在那里丢条目等于替用户删数据）。
+- FORGET 可逆（v2d P2-4）：`apply_ops` 的 FORGET 不再物理删除，而是落成
+  `archived=True` + `archived_at` + `archived_reason="user_forget"`（与 dream 的
+  `stale_fact`/`stale_topic` 同为 `archived` 三字段，不新开存储通道）。注入与召回
+  默认看不到它，正文一个字没改，设置页既有的「恢复」能原样救回来；重复 forget
+  幂等、同一批 ADD+FORGET 视为撤回。旧的 `remove()`（设置页显式删除）保持物理删除。
+
+并发口径（v2d 复核，**不改线程模型**）：`last_reject` / `last_clear_detail` 都是
+实例属性，不是线程局部状态。同一个 `ChatMemory` 被多个线程同时写时，A 线程的拒绝码
+理论上可能被 B 线程读到——所以它只能当**提示**用（决定说哪句话），不能当**事实**用
+（不能据此改数据、不能据此判定"一定有凭据"）。真正的数据保护在锁与闸本身：闸在读盘
+之前返回，谁先谁后都写不进去。要精确归因应各自 `new ChatMemory(...)`（`agent_tools`、
+设置页、UI 各持一个实例，实际路径上并不共享）。
 
 存储纪律照抄 `pet/proactive/memory.py`（三层锁，直接复用它的进程内锁表与
 锁文件约定，不新造轮子）：
@@ -183,6 +195,47 @@ def credential_kind(text: Any) -> str | None:
         if pattern.search(body):
             return name
     return None
+
+
+#: 凭据闸拒写时给**用户**看的一句话（不含原文，也不含任何片段）。锁冲突等其它
+#: 失败仍走各自原文案——把"含凭据所以不写"说成"文件被占用"会让人一直重试。
+CREDENTIAL_REJECT_NOTICE = "这条里有像密码或密钥的内容，我没写进记忆（凭据不该长期保存）。"
+
+
+def reject_notice(last_reject: str, *, fallback: str) -> str:
+    """拒绝码 → 用户可见文案；不是凭据拒写就原样回 ``fallback``。
+
+    v2d B7 的**说人话**开关：``add``/``apply_ops`` 只负责把拒绝码放进
+    ``last_reject``，文案在各 UI 出口现拼（四个调用点共用这一句，避免各写一版）。
+    """
+    return CREDENTIAL_REJECT_NOTICE if str(last_reject or "") == REJECT_CREDENTIAL else fallback
+
+
+#: FORGET 的软封存原因。与 dream 的 ``stale_fact`` / ``stale_topic`` 共用
+#: ``archived``/``archived_at``/``archived_reason`` 三个字段，只是取值不同——
+#: 不新开存储通道，设置页既有的「恢复」就能把它救回来。
+FORGET_ARCHIVE_REASON = "user_forget"
+
+
+def _soft_archive_forgotten(entry: dict[str, Any], moment: datetime) -> bool:
+    """把一条 FORGET 目标改成**可逆软封存**；返回这条有没有真的被改动。
+
+    - 已封存且原因已是 ``user_forget`` → False（重复 forget 幂等，不重复写盘）；
+    - 已封存但是别的原因（dream 的 ``stale_fact``/``stale_topic``，或 UI 只写了
+      ``archived=True``）→ 改写成 ``user_forget``：用户/模型明确要求忘掉比后台
+      判定更强，理由字段不该继续说是后台归档的；
+    - 隐式超期（``is_archived`` 为真但没有 ``archived`` 字段）→ 落成显式封存。
+
+    **不动** ``text``/``hits``/``updated_at``/``last_hit_at``：正文一个字都不改，
+    恢复后仍是原来那条（软封存的全部意义就在这里）。
+    """
+    if bool(entry.get("archived")) and str(
+            entry.get("archived_reason", "") or "") == FORGET_ARCHIVE_REASON:
+        return False
+    entry["archived"] = True
+    entry["archived_at"] = moment.isoformat()
+    entry["archived_reason"] = FORGET_ARCHIVE_REASON
+    return True
 
 
 #: 手动钉四前缀（中英文冒号都认；长前缀在前，避免被「记住：」抢匹配）。
@@ -699,6 +752,8 @@ class ChatMemory:
         #: 上次写入的拒绝代码（v2d B7）：``""`` = 没被拒 / ``REJECT_CREDENTIAL`` = 命中
         #: 凭据闸。``add`` / ``apply_ops`` 每次进来先清空，调用方在拿到 ``None`` /
         #: ``False`` 之后读它，才能把「有凭据所以不写」与「文件被占用」分开说。
+        #: **只当提示用**：它是实例属性而非线程局部状态，多线程共享同一实例时可能
+        #: 读到别的写者的码（模块 docstring「并发口径」）。别据此改数据。
         self.last_reject = ""
 
     # ------------------------------------------------------------ 读
@@ -923,7 +978,7 @@ class ChatMemory:
         - ADD：按文本归一去重（与 add() 同源）——命中 hits+1 + updated_at 刷新
           （source 保持原值：手动钉过的条目被自动提炼再提到，仍是 manual）；
         - UPDATE：命中 = 同 ADD 命中（重申）；未命中按 ADD；
-        - FORGET：按文本命中删除；未命中忽略。
+        - FORGET：按文本命中**软封存**（v2d P2-4，见下）；未命中忽略。
 
         v2a：ops 可带 ``layer``（fact/lesson/topic，缺省 fact）与 ``keywords``
         （≤6，缺省现场 bigram 兜底）。老格式无这两个字段，按 fact + 现场提取兼容；
@@ -949,8 +1004,18 @@ class ChatMemory:
         含凭据的记忆是应该被执行的，闸不能拿"安全"当借口拒绝清理。整批都被闸挡掉时
         返回 False 且盘上零写。
 
-        返回本次有没有真的落盘（空操作 / 全部被闸挡 / 读失败 / 拿不到跨进程锁 =
-        False，后三种情况盘上一个字节都没动）。
+        v2d P2-4（FORGET 可逆）：命中不再 ``entries.remove``，而是落成
+        ``archived=True`` + ``archived_at`` + ``archived_reason="user_forget"``
+        （``_soft_archive_forgotten``）。效果：注入/召回默认看不到它，盘上的正文一个
+        字都没改，设置页既有的「恢复」能把原样的一条救回来。四个边界：
+        ① 同一批里先 ADD 后 FORGET 同一文本 = 回到原状（这条本来就不在盘上，不留
+        墓碑，净效果为零则不写盘）；② 重复 FORGET 幂等（第二次返回 False，零写）；
+        ③ 已被 dream 封存的条目被 FORGET 时把理由改写成 ``user_forget``（明确要求
+        强于后台判定）；④ 普通来源与手动来源一视同仁——FORGET 表达的是"这条别再用"，
+        与是谁提炼进来的无关。
+
+        返回本次有没有真的落盘（空操作 / 全部被闸挡 / 净效果为零 / 读失败 /
+        拿不到跨进程锁 = False，后三种情况盘上一个字节都没动）。
         """
         self.last_reject = ""
         normalized = []
@@ -991,16 +1056,24 @@ class ChatMemory:
                     return False
                 moment = self._clock()
                 now = moment.isoformat()
+                before_digest = entries_digest(entries)
                 added: list[dict[str, Any]] = []
                 manual = str(source or "").strip().lower() == "manual"
                 changed = False
                 for op, text, explicit_layer, keywords in normalized:
                     found = next((e for e in entries if str(e.get("text", "")) == text), None)
                     if op == "FORGET":
-                        if found is not None:
+                        if found is None:
+                            continue
+                        # v2d P2-4：删除改成**可逆软封存**（正文/hits/时间一个不动，
+                        # 只落 archived + archived_at + archived_reason）。
+                        if found in added:
+                            # 同一批里刚 ADD 进来的条目：盘上本来就没有它，撤回即可。
+                            # 留一条墓碑反而会让设置页多出一条"从没存在过"的归档行。
+                            added.remove(found)
                             entries.remove(found)
-                            if found in added:
-                                added.remove(found)
+                            changed = True
+                        elif _soft_archive_forgotten(found, moment):
                             changed = True
                         continue
                     # ADD / UPDATE 未命中按 ADD；UPDATE 命中 = 重申
@@ -1016,8 +1089,13 @@ class ChatMemory:
                             # 一条被误封的事实永远停在封存态（用户明明又说了同一句）。
                             # 只认逐字相等（不是 text_key、不是 0.6 相似）：那样会把
                             # 「全角/半角差异」「同义改写」也当成复活，边界模糊。
-                            if layer_of(found) == "fact" and str(
-                                    found.get("text", "")) == text:
+                            # v2d P2-4：``user_forget`` 的封存**不走**复活通道——
+                            # 用户/模型明确说"别再用这条"，后台提炼逐字重申不该把它
+                            # 偷偷救回来（同一类错误 v2c M1 已经修过一次）。
+                            if (layer_of(found) == "fact"
+                                    and str(found.get("text", "")) == text
+                                    and str(found.get("archived_reason", "") or "")
+                                    != FORGET_ARCHIVE_REASON):
                                 found.pop("archived", None)
                                 found.pop("archived_at", None)
                                 found.pop("archived_reason", None)
@@ -1076,6 +1154,10 @@ class ChatMemory:
                 if not changed:
                     return False
                 self._enforce_limits(entries, protected=tuple(added))
+                # v2d P2-4：净效果为零也不写盘——同一批 ADD 后又 FORGET 撤回，
+                # 或重复 FORGET 一条已 ``user_forget`` 的条目，都会走到这里。
+                if entries_digest(entries) == before_digest:
+                    return False
                 return self._write(entries)
             finally:
                 qlock.unlock()
@@ -1110,7 +1192,13 @@ class ChatMemory:
                 qlock.unlock()
 
     def set_archived(self, entry_id: str, archived: bool) -> bool:
-        """归档 / 恢复一条 topic；恢复时刷新 last_hit_at，避免立刻又被自动归档。"""
+        """封存 / 恢复一条记忆（对所有层生效；恢复时刷新活跃时间，避免立刻又被自动归档）。
+
+        恢复 = ``archived`` 置回 ``False`` 并清掉 ``archived_at``/``archived_reason``
+        （与 ``apply_ops`` 里手动重钉的清理口径同源）：理由与时间只在"当前是封存态"
+        时有意义，留着会让记忆管理继续显示一条已经失效的"用户要求忘掉 / 后台判定
+        过期"（v2d P2-4 起 FORGET 也写这三个字段，所以这条更重要了）。
+        """
         with self._lock:
             qlock = QLockFile(str(self._lock_file))
             if not self._try_file_lock(qlock):
@@ -1126,6 +1214,10 @@ class ChatMemory:
                     return True
                 found["archived"] = bool(archived)
                 if not archived:
+                    # 理由/时间只在封存态有意义：恢复时一并清掉，否则记忆管理会继续
+                    # 显示一条已经失效的"用户要求忘掉 / 后台判定过期"。
+                    found.pop("archived_at", None)
+                    found.pop("archived_reason", None)
                     now = self._clock().isoformat()
                     found["last_hit_at"] = now
                     found["updated_at"] = now

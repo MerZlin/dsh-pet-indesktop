@@ -353,7 +353,8 @@ def test_memory_remember_dedupes_same_text(tmp_path):
     assert len(entries) == 1 and entries[0]['hits'] == 2
 
 
-def test_memory_forget_removes_entry(tmp_path):
+def test_memory_forget_soft_archives_entry(tmp_path):
+    """v2d P2-4：忘掉 = 可逆软封存（盘上那条还在，默认注入/召回不再包含）。"""
     from pet.chat.memory import ChatMemory
 
     path = tmp_path / 'memory.json'
@@ -362,7 +363,13 @@ def test_memory_forget_removes_entry(tmp_path):
     outcome = registry.run('memory_forget', {'text': '我喜欢猫'})
     assert outcome.ok is True
     assert '已忘记' in outcome.text
-    assert ChatMemory(path).load() == []
+    loaded = ChatMemory(path).load()
+    assert [entry['text'] for entry in loaded] == ['我喜欢猫']
+    assert loaded[0]['archived'] is True
+    assert loaded[0]['archived_reason'] == 'user_forget'
+    # 重复忘掉同一条：幂等成功，不改盘
+    again = registry.run('memory_forget', {'text': '我喜欢猫'})
+    assert again.ok is True and '已经忘掉' in again.text
 
 
 def test_memory_forget_unknown_text_reports_no_match(tmp_path):
