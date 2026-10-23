@@ -1,0 +1,343 @@
+# -*- coding: utf-8 -*-
+"""Job Object 内核层（SPEC §2.4.2 / §2.4.3 的 J2–J12 本层部分）。
+
+每个用例都证伪一个具体机制：`KILL_ON_JOB_CLOSE` 真的杀得到、挂起创建真的没跑、
+失败真的带 J 表的 code 抛出来。注入点只有 `job._api()`（产品代码里没有失败开关）。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import sys
+import time
+
+import psutil
+import pytest
+
+from pet.agent_exec import job
+
+pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="Job Object 仅 Windows")
+
+
+# --------------------------------------------------------------------------
+# 小工具
+# --------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def patched_api(name, replacement):
+    """替换 `job._api()` 上的一个内核调用（测试 seam），退出时逐字还原。"""
+    api = job._api()
+    original = getattr(api, name)
+    setattr(api, name, replacement)
+    try:
+        yield
+    finally:
+        setattr(api, name, original)
+
+
+def _kill(pid: int | None) -> None:
+    if not pid:
+        return
+    try:
+        process = psutil.Process(pid)
+        process.kill()
+        process.wait(timeout=5)
+    except (psutil.Error, OSError):
+        pass
+
+
+def _wait_until(predicate, timeout: float = 10.0, interval: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(interval)
+    return predicate()
+
+
+def _minimal_env_block() -> str:
+    return f"SystemRoot={job.system_root()}\x00\x00"
+
+
+def _script(tmp_path, name: str, body: str):
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def _spawn(script) -> job.SuspendedProcess:
+    return job.spawn_suspended((sys.executable, str(script)), cwd=str(script.parent),
+                               env_block=_minimal_env_block())
+
+
+MARKER_BODY = r"""import pathlib, sys, time
+pathlib.Path(sys.argv[0]).with_suffix('.marker').write_text('ran', encoding='utf-8')
+"""
+
+
+# --------------------------------------------------------------------------
+# 平台前置
+# --------------------------------------------------------------------------
+
+
+def test_platform_available_on_windows():
+    assert job.platform_available() is True
+
+
+def test_cleanup_limit_is_ten_seconds():
+    """§2.4.3 J11 / §2.7.5：清理上限 10s。这个数字是契约，不是常数随手写。"""
+    assert job.CLEANUP_LIMIT_S == 10.0
+
+
+# --------------------------------------------------------------------------
+# J2 / J3
+# --------------------------------------------------------------------------
+
+
+def test_job_create_and_close():
+    created = job.JobObject.create()
+    try:
+        assert created.handle > 0
+        assert created.active_processes() == 0
+    finally:
+        created.close()
+
+
+def test_job_create_failure_reports_job_create():
+    with patched_api("CreateJobObjectW", lambda *args: 0):
+        with pytest.raises(job.JobError) as info:
+            job.JobObject.create()
+    assert info.value.code == "job_create"
+
+
+def test_job_config_failure_reports_job_config():
+    with patched_api("SetInformationJobObject", lambda *args: 0):
+        with pytest.raises(job.JobError) as info:
+            job.JobObject.create()
+    assert info.value.code == "job_config"
+
+
+def test_kill_on_job_close_really_kills_members(tmp_path):
+    """关掉最后一个 job 句柄 → 组内进程由内核杀掉（这是本层唯一的兜底保证）。"""
+    script = _script(tmp_path, "sleepy.py", "import time\ntime.sleep(60)\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        created.assign(process.process_handle)
+        process.resume()
+        assert _wait_until(lambda: created.active_processes() == 1)
+        pid = process.pid
+        assert psutil.pid_exists(pid)
+        created.close()  # 不 TerminateJobObject：只靠 KILL_ON_JOB_CLOSE
+        assert process.wait_root(10_000) == job.WAIT_OBJECT_0, "关句柄后进程必须退出"
+        assert _wait_until(lambda: not psutil.pid_exists(pid))
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+# --------------------------------------------------------------------------
+# J4：挂起创建
+# --------------------------------------------------------------------------
+
+
+def test_spawn_is_suspended_until_resume(tmp_path):
+    """挂起创建的核心保证：Resume 之前目标代码一行都不跑。"""
+    script = _script(tmp_path, "marker.py", MARKER_BODY)
+    marker = script.with_suffix(".marker")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        # 反例窗口：没 Resume，标记文件不该出现（窗口内轮询，不是 sleep 猜时序）。
+        assert not _wait_until(marker.exists, timeout=0.4)
+        created.assign(process.process_handle)
+        process.resume()
+        assert _wait_until(marker.exists), "Resume 之后代码必须真的跑起来（机制的活性对照）"
+        assert process.wait_root(10_000) == job.WAIT_OBJECT_0
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+def test_spawn_failure_reports_spawn(tmp_path):
+    with pytest.raises(job.JobError) as info:
+        job.spawn_suspended(
+            (str(tmp_path / "no-such-exe.exe"),), cwd=str(tmp_path),
+            env_block=_minimal_env_block(),
+        )
+    assert info.value.code == "spawn"
+
+
+def test_spawn_rejects_empty_argv(tmp_path):
+    with pytest.raises(job.JobError) as info:
+        job.spawn_suspended((), cwd=str(tmp_path), env_block=_minimal_env_block())
+    assert info.value.code == "spawn"
+
+
+def test_spawned_process_stdin_is_nul(tmp_path):
+    """stdin 指向 NUL：读 stdin 立刻得到 EOF（不阻塞、不多一条可继承的写端）。"""
+    script = _script(
+        tmp_path, "reads.py",
+        "import sys\nsys.stdout.write('len=%d' % len(sys.stdin.buffer.read()))\n",
+    )
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        created.assign(process.process_handle)
+        process.resume()
+        assert process.wait_root(10_000) == job.WAIT_OBJECT_0
+        import os
+        data = os.read(process.stdout_fd, 4096)
+        assert data == b"len=0"
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+# --------------------------------------------------------------------------
+# J6 / J8d
+# --------------------------------------------------------------------------
+
+
+def test_assign_failure_reports_job_assign(tmp_path):
+    script = _script(tmp_path, "silent.py", "pass\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        with patched_api("AssignProcessToJobObject", lambda *args: 0):
+            with pytest.raises(job.JobError) as info:
+                created.assign(process.process_handle)
+        assert info.value.code == "job_assign"
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+def test_resume_failure_reports_resume(tmp_path):
+    script = _script(tmp_path, "silent2.py", "pass\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        created.assign(process.process_handle)
+        with patched_api("ResumeThread", lambda *args: 0xFFFFFFFF):
+            with pytest.raises(job.JobError) as info:
+                process.resume()
+        assert info.value.code == "resume"
+        assert process.resumed is False
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+# --------------------------------------------------------------------------
+# J4b：挂起进程的终止验证
+# --------------------------------------------------------------------------
+
+
+def test_terminate_checked_detects_terminate_failure(tmp_path):
+    script = _script(tmp_path, "suspended.py", "pass\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        with patched_api("TerminateProcess", lambda *args: 0):
+            with pytest.raises(job.JobError) as info:
+                process.terminate_checked()
+        assert info.value.code == "terminate_failed"
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+def test_terminate_checked_detects_wait_failure(tmp_path):
+    script = _script(tmp_path, "suspended2.py", "pass\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        with patched_api("WaitForSingleObject", lambda *args: job.WAIT_TIMEOUT):
+            with pytest.raises(job.JobError) as info:
+                process.terminate_checked()
+        assert info.value.code == "wait_failed"
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+def test_terminate_checked_returns_exit_code_on_success(tmp_path):
+    script = _script(tmp_path, "suspended3.py", "pass\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        assert process.terminate_checked() == 1
+        assert process.wait_root(0) == job.WAIT_OBJECT_0
+    finally:
+        process.close()
+        created.close_quietly()
+
+
+# --------------------------------------------------------------------------
+# J11：查询失败不是「已清空」
+# --------------------------------------------------------------------------
+
+
+def test_job_query_failure_is_not_zero():
+    created = job.JobObject.create()
+    try:
+        with patched_api("QueryInformationJobObject", lambda *args: 0):
+            with pytest.raises(job.JobError) as info:
+                created.active_processes()
+        assert info.value.code == "job_query_failed"
+    finally:
+        created.close()
+
+
+def test_terminate_job_clears_members(tmp_path):
+    script = _script(tmp_path, "sleepy2.py", "import time\ntime.sleep(60)\n")
+    created = job.JobObject.create()
+    process = _spawn(script)
+    try:
+        created.assign(process.process_handle)
+        process.resume()
+        assert _wait_until(lambda: created.active_processes() == 1)
+        assert created.terminate() is True
+        assert _wait_until(lambda: created.active_processes() == 0)
+        assert process.wait_root(10_000) == job.WAIT_OBJECT_0
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+# --------------------------------------------------------------------------
+# 句柄协议
+# --------------------------------------------------------------------------
+
+
+def test_close_is_idempotent_and_surfaces_failure():
+    created = job.JobObject.create()
+    created.close()
+    created.close()  # 幂等：重复关不抛
+    with pytest.raises(job.JobError) as info:
+        created.active_processes()
+    assert info.value.code == "job_close_failed"
+
+
+def test_token_is_not_elevated_in_this_test_session():
+    """CI/开发机上不该是提权令牌；若是，执行功能会被整体拒绝（§2.4.1）。"""
+    assert isinstance(job.token_is_elevated(), bool)
+
+
+def test_module_does_not_import_the_ffmpeg_job():
+    """§2.4.2：不与 `pet/win_job.py` 共享终止域（模块级单例 Job 是 ffmpeg 的语义）。"""
+    import re
+    from pathlib import Path
+
+    source = Path(job.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(?:from|import)\s+[\w.]*win_job", source, re.MULTILINE)

@@ -1,0 +1,724 @@
+# -*- coding: utf-8 -*-
+"""受控执行 v2 的 Win32 内核层：挂起创建 → 入 Job → 恢复（SPEC §1.8 / §2.4）。
+
+**与 `pet/win_job.py` 的关系：一行不共享。** 那个模块是 ffmpeg 的尽力清理
+（模块级单例 job、「Popen 之后再 Assign」、「入组失败就静默忽略」），语义与本层
+相反——本层要求「目标代码运行前已在 Job 管辖之下」，任一步失败**零执行**，且每次
+执行一个独立 Job。同名 API 各写各的封装（spec §2.4.2 明写不许复用/修改/引用）。
+
+本模块只做内核调用与句柄所有权，不做超时/采集/结算（那些在 `executor.py`）：
+
+| 步骤 | 规范落点 | 本层入口 |
+|---|---|---|
+| J2 `CreateJobObjectW` | §2.4.3 | `JobObject.create()` |
+| J3 `SetInformationJobObject(KILL_ON_JOB_CLOSE \\| DIE_ON_UNHANDLED_EXCEPTION)` | §2.4.3 / §2.7.6 | 同上（只设这两个 flag） |
+| J4 `CreateProcessW(CREATE_SUSPENDED)` | §2.4.3 | `spawn_suspended()` |
+| J6 `AssignProcessToJobObject` | §2.4.3 | `JobObject.assign()` |
+| J8d `ResumeThread` | §2.4.3 | `SuspendedProcess.resume()` |
+| J4b 挂起进程终止验证 | §2.4.3 | `SuspendedProcess.terminate_checked()` |
+| J10 `TerminateJobObject` | §2.4.3 | `JobObject.terminate()` |
+| J11 `ActiveProcesses == 0` | §2.4.3 | `JobObject.active_processes()` |
+| J12 `CloseHandle` | §2.4.3 | `JobObject.close()` / `SuspendedProcess.close()` |
+
+四个「不许静默降级」的硬约束：
+
+1. **不用 `subprocess.Popen` 建进程**（§1.1）：`CreateProcessW` 必须带
+   `CREATE_SUSPENDED` 才有「运行前已入组」的窗口。`subprocess` 只用来调纯函数
+   `list2cmdline` 做命令行序列化（不派生进程）。
+2. **继承句柄最小化**（§2.4.2）：`STARTUPINFOEXW` +
+   `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 恰好放三个句柄——stdout 写端、stderr
+   写端、stdin 的 `NUL`。管道读端、进程/线程句柄、Job 句柄一律非可继承。
+3. **父进程立刻关写端**（§2.4.2）：`CreateProcessW` 返回后无论成功失败都关，
+   否则父进程自己持有的写端会让读线程永远等不到 EOF。
+4. **失败必须带 code 抛**（§2.4.3）：`JobError.code` 是 §2.7.4 的原因码
+   （`job_create` / `job_config` / `spawn` / `job_assign` / `resume` /
+   `terminate_failed` / `wait_failed` / `job_query_failed` / `job_close_failed`），
+   由 `executor.py` 映射成 `(status, reason)`。任何一处「拿不准就继续」都是缺陷。
+
+测试 seam：`_api()` 返回模块级 `WinDLL` 实例，测试直接给它的属性赋假实现即可注入
+失败（`ctypes` 的 `WinDLL` 查找走 `__getattr__`，实例属性优先）。产品代码里没有
+任何「失败开关」。
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import subprocess  # 只用纯函数 list2cmdline 序列化命令行，绝不派生进程（§1.1）
+import sys
+from ctypes import wintypes
+
+__all__ = [
+    "IS_WINDOWS",
+    "CLEANUP_LIMIT_S",
+    "JobError",
+    "JobObject",
+    "SuspendedProcess",
+    "WAIT_FAILED",
+    "WAIT_OBJECT_0",
+    "WAIT_TIMEOUT",
+    "platform_available",
+    "spawn_suspended",
+    "system_root",
+    "token_is_elevated",
+]
+
+IS_WINDOWS = sys.platform == "win32"
+
+#: 清理上限（§2.4.3 J11 / §2.7.5「清理 ≤10s 且占槽」）。
+CLEANUP_LIMIT_S = 10.0
+
+# ---- CreateProcessW / Job Object 常量（winnt.h） ---------------------------
+CREATE_SUSPENDED = 0x00000004
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
+EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+STARTF_USESTDHANDLES = 0x00000100
+
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
+#: 「最后一个 job 句柄关闭时杀掉组内所有进程」——强杀场景下唯一还工作的机制。
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+#: 未处理异常即终止（§2.4.3 J3；§2.7.6 明写只设这两个 flag）。
+JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x00000400
+
+PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
+HANDLE_FLAG_INHERIT = 0x00000001
+
+WAIT_OBJECT_0 = 0x00000000
+WAIT_TIMEOUT = 0x00000102
+WAIT_FAILED = 0xFFFFFFFF
+STILL_ACTIVE = 259
+
+GENERIC_READ = 0x80000000
+FILE_SHARE_READ = 0x00000001
+FILE_SHARE_WRITE = 0x00000002
+OPEN_EXISTING = 3
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION_CLASS = 20
+
+
+class JobError(RuntimeError):
+    """内核层失败。`code` 是 §2.7.4 的原因码，调用方不得把它吞成成功。"""
+
+    def __init__(self, code: str, detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.detail = detail
+
+
+# ---- ctypes 结构体 ---------------------------------------------------------
+
+
+class _STARTUPINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("lpReserved", wintypes.LPWSTR),
+        ("lpDesktop", wintypes.LPWSTR),
+        ("lpTitle", wintypes.LPWSTR),
+        ("dwX", wintypes.DWORD),
+        ("dwY", wintypes.DWORD),
+        ("dwXSize", wintypes.DWORD),
+        ("dwYSize", wintypes.DWORD),
+        ("dwXCountChars", wintypes.DWORD),
+        ("dwYCountChars", wintypes.DWORD),
+        ("dwFillAttribute", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("wShowWindow", wintypes.WORD),
+        ("cbReserved2", wintypes.WORD),
+        ("lpReserved2", ctypes.POINTER(ctypes.c_byte)),
+        ("hStdInput", wintypes.HANDLE),
+        ("hStdOutput", wintypes.HANDLE),
+        ("hStdError", wintypes.HANDLE),
+    ]
+
+
+class _STARTUPINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("StartupInfo", _STARTUPINFOW),
+        ("lpAttributeList", ctypes.c_void_p),
+    ]
+
+
+class _PROCESS_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("hProcess", wintypes.HANDLE),
+        ("hThread", wintypes.HANDLE),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwThreadId", wintypes.DWORD),
+    ]
+
+
+class _SECURITY_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [
+        ("nLength", wintypes.DWORD),
+        ("lpSecurityDescriptor", ctypes.c_void_p),
+        ("bInheritHandle", wintypes.BOOL),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("ReadOperationCount", ctypes.c_ulonglong),
+        ("WriteOperationCount", ctypes.c_ulonglong),
+        ("OtherOperationCount", ctypes.c_ulonglong),
+        ("ReadTransferCount", ctypes.c_ulonglong),
+        ("WriteTransferCount", ctypes.c_ulonglong),
+        ("OtherTransferCount", ctypes.c_ulonglong),
+    ]
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong),
+        ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", ctypes.c_uint32),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", ctypes.c_uint32),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", ctypes.c_uint32),
+        ("SchedulingClass", ctypes.c_uint32),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+class _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("TotalUserTime", ctypes.c_longlong),
+        ("TotalKernelTime", ctypes.c_longlong),
+        ("ThisPeriodTotalUserTime", ctypes.c_longlong),
+        ("ThisPeriodTotalKernelTime", ctypes.c_longlong),
+        ("TotalPageFaultCount", wintypes.DWORD),
+        ("TotalProcesses", wintypes.DWORD),
+        ("ActiveProcesses", wintypes.DWORD),
+        ("TotalTerminatedProcesses", wintypes.DWORD),
+    ]
+
+
+_kernel32 = None
+_advapi32 = None
+
+
+def _token_api():
+    """advapi32 的令牌接口（`OpenProcessToken` / `GetTokenInformation` 不在 kernel32）。"""
+    global _advapi32
+    if _advapi32 is not None:
+        return _advapi32
+    if not IS_WINDOWS:
+        raise JobError("platform_unsupported", "本平台没有 Win32 令牌接口")
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32 = advapi32
+    return advapi32
+
+
+def _api():
+    """惰性取 kernel32 并声明签名（不声明 argtypes 时 64 位句柄会被截断）。
+
+    返回的是 `WinDLL` 实例本身：测试用「给属性赋假实现」注入失败（见模块头）。
+    """
+    global _kernel32
+    if _kernel32 is not None:
+        return _kernel32
+    if not IS_WINDOWS:
+        raise JobError("platform_unsupported", "本平台没有 Job Object（只有 Windows 有）")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+    ]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.CreateProcessW.restype = wintypes.BOOL
+    kernel32.CreateProcessW.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR,
+        ctypes.c_void_p, ctypes.POINTER(_PROCESS_INFORMATION),
+    ]
+    kernel32.CreatePipe.restype = wintypes.BOOL
+    kernel32.CreatePipe.argtypes = [
+        ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE),
+        ctypes.POINTER(_SECURITY_ATTRIBUTES), wintypes.DWORD,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.POINTER(_SECURITY_ATTRIBUTES), wintypes.DWORD, wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.SetHandleInformation.restype = wintypes.BOOL
+    kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    kernel32.InitializeProcThreadAttributeList.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    kernel32.UpdateProcThreadAttribute.argtypes = [
+        ctypes.c_void_p, wintypes.DWORD, ctypes.c_size_t, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel32.DeleteProcThreadAttributeList.restype = None
+    kernel32.DeleteProcThreadAttributeList.argtypes = [ctypes.c_void_p]
+    kernel32.ResumeThread.restype = wintypes.DWORD
+    kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetWindowsDirectoryW.restype = wintypes.UINT
+    kernel32.GetWindowsDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    _kernel32 = kernel32
+    return kernel32
+
+
+def platform_available() -> bool:
+    """平台前置（§2.4.1）：非 Windows 或 kernel32 不可用 → 整个执行功能不可用。
+
+    这里只回答「这个平台有没有 Job Object 这套保证」，不看单次创建成功与否；
+    单次创建失败的结论是 J2 的 `job_create`，由启用探针落成 latch。
+    """
+    if not IS_WINDOWS:
+        return False
+    try:
+        _api()
+    except (JobError, OSError):
+        return False
+    return True
+
+
+def _syscall(name: str, *args):
+    return getattr(_api(), name)(*args)
+
+
+def _windows_wstring(reader_name: str) -> str:
+    api = _api()
+    buffer = ctypes.create_unicode_buffer(260)
+    length = getattr(api, reader_name)(buffer, len(buffer))
+    if not length:
+        raise JobError("platform_unsupported", f"{reader_name} 返回空（GetLastError={ctypes.get_last_error()}）")
+    return buffer.value
+
+
+def system_root() -> str:
+    """`SystemRoot` 的可信取值：`GetWindowsDirectoryW`，**不继承**进程环境（§2.6.2）。"""
+    return _windows_wstring("GetWindowsDirectoryW")
+
+
+def token_is_elevated() -> bool:
+    """当前进程是否以提权令牌运行（§2.4.1：提权 → 执行功能整体拒绝启用）。
+
+    读不出令牌信息时**抛错**而不是返回 False——证明不了「未提权」就不能启用执行。
+    """
+    api = _token_api()
+    token = wintypes.HANDLE()
+    if not api.OpenProcessToken(
+        _syscall("GetCurrentProcess"), TOKEN_QUERY, ctypes.byref(token)
+    ):
+        raise JobError(
+            "platform_unsupported",
+            f"OpenProcessToken 失败（GetLastError={ctypes.get_last_error()}）",
+        )
+    try:
+        value = wintypes.DWORD(0)
+        returned = wintypes.DWORD(0)
+        if not api.GetTokenInformation(
+            token, TOKEN_ELEVATION_CLASS,
+            ctypes.byref(value), ctypes.sizeof(value), ctypes.byref(returned),
+        ):
+            raise JobError(
+                "platform_unsupported",
+                f"GetTokenInformation 失败（GetLastError={ctypes.get_last_error()}）",
+            )
+        return bool(value.value)
+    finally:
+        _syscall("CloseHandle", token)
+
+
+def _handle_value(handle) -> int | None:
+    """`ctypes` 句柄（`c_void_p`）→ int；0/None → None。
+
+    注意 Python 3.13 的 `int(c_void_p)` 会去 parse 内部缓冲（不是取地址），
+    这里一律用 `.value`。
+    """
+    if handle is None:
+        return None
+    value = handle if isinstance(handle, int) else getattr(handle, "value", None)
+    return int(value) if value else None
+
+
+class JobObject:
+    """一次执行的独立 Job（§2.4.2：每个执行一个，句柄不可继承，绝不共享）。"""
+
+    def __init__(self, handle: int) -> None:
+        self._handle: int | None = int(handle)
+
+    # ---- 构造与配置（J2 / J3） -------------------------------------------
+
+    @classmethod
+    def create(cls) -> "JobObject":
+        """J2 + J3：建 job 并设 KILL_ON_JOB_CLOSE | DIE_ON_UNHANDLED_EXCEPTION。"""
+        api = _api()
+        try:
+            handle = _handle_value(api.CreateJobObjectW(None, None))
+        except JobError:
+            raise
+        except OSError as exc:  # pragma: no cover - 平台层异常
+            raise JobError("job_create", str(exc)) from exc
+        if not handle:
+            raise JobError("job_create", f"CreateJobObjectW 失败（GetLastError={ctypes.get_last_error()}）")
+        job = cls(handle)
+        try:
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = (
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+            )
+            if not api.SetInformationJobObject(
+                ctypes.c_void_p(handle),
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            ):
+                raise JobError(
+                    "job_config",
+                    f"SetInformationJobObject 失败（GetLastError={ctypes.get_last_error()}）",
+                )
+        except JobError:
+            job.close_quietly()  # J3 失败路径：关 job 后进收尾
+            raise
+        return job
+
+    @property
+    def handle(self) -> int:
+        if self._handle is None:
+            raise JobError("job_close_failed", "job 句柄已关闭")
+        return self._handle
+
+    # ---- 入组（J6） ------------------------------------------------------
+
+    def assign(self, process_handle: int) -> None:
+        """J6：把挂起进程放进本 job。失败抛 `job_assign`，调用方必须走 J4b。"""
+        if not _syscall("AssignProcessToJobObject", ctypes.c_void_p(self.handle), ctypes.c_void_p(process_handle)):
+            raise JobError(
+                "job_assign",
+                f"AssignProcessToJobObject 失败（GetLastError={ctypes.get_last_error()}）",
+            )
+
+    # ---- 观测（J11） -----------------------------------------------------
+
+    def active_processes(self) -> int:
+        """`ActiveProcesses`。查询失败抛 `job_query_failed`——**绝不**当成 0（§2.4.2）。"""
+        info = _JOBOBJECT_BASIC_ACCOUNTING_INFORMATION()
+        if not _syscall(
+            "QueryInformationJobObject",
+            ctypes.c_void_p(self.handle),
+            JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+            None,
+        ):
+            raise JobError(
+                "job_query_failed",
+                f"QueryInformationJobObject 失败（GetLastError={ctypes.get_last_error()}）",
+            )
+        return int(info.ActiveProcesses)
+
+    # ---- 终止（J10） -----------------------------------------------------
+
+    def terminate(self) -> bool:
+        """J10：杀组内全部进程。返回 False 时调用方**仍然要**等清空（不是结束）。"""
+        if not _syscall("TerminateJobObject", ctypes.c_void_p(self.handle), 1):
+            return False
+        return True
+
+    # ---- 释放（J12） -----------------------------------------------------
+
+    def close(self) -> None:
+        """J12：关 job 句柄。失败抛 `job_close_failed`（`KILL_ON_JOB_CLOSE` 仍是兜底）。"""
+        if self._handle is None:
+            return
+        handle, self._handle = self._handle, None
+        if not _syscall("CloseHandle", ctypes.c_void_p(handle)):
+            raise JobError(
+                "job_close_failed",
+                f"CloseHandle(job) 失败（GetLastError={ctypes.get_last_error()}）",
+            )
+
+    def close_quietly(self) -> None:
+        """释放路径用：不抛异常（失败只意味着内核兜底没被主动触发）。"""
+        try:
+            self.close()
+        except JobError:
+            pass
+
+
+class SuspendedProcess:
+    """`CreateProcessW` 出来的挂起进程 + 两条输出管道（§2.4.2 的句柄所有权）。"""
+
+    def __init__(
+        self,
+        *,
+        pid: int,
+        process_handle: int,
+        thread_handle: int,
+        stdout_fd: int,
+        stderr_fd: int,
+    ) -> None:
+        self.pid = int(pid)
+        self.process_handle = int(process_handle)
+        self.thread_handle = int(thread_handle) if thread_handle else None
+        self.stdout_fd = stdout_fd
+        self.stderr_fd = stderr_fd
+        self.resumed = False
+        self._closed = False
+
+    # ---- 恢复（J8d） -----------------------------------------------------
+
+    def resume(self) -> None:
+        """J8d：`ResumeThread`。返回 -1（`0xFFFFFFFF`）抛 `resume`，调用方走 J4b。"""
+        if self.thread_handle is None:
+            raise JobError("resume", "线程句柄已关闭")
+        result = _syscall("ResumeThread", ctypes.c_void_p(self.thread_handle))
+        if result == 0xFFFFFFFF:
+            raise JobError("resume", f"ResumeThread 失败（GetLastError={ctypes.get_last_error()}）")
+        self.resumed = True
+
+    # ---- 观测 ------------------------------------------------------------
+
+    def wait_root(self, timeout_ms: int) -> int:
+        """等根进程退出。返回 `WAIT_OBJECT_0` / `WAIT_TIMEOUT` / `WAIT_FAILED`。"""
+        return int(_syscall("WaitForSingleObject", ctypes.c_void_p(self.process_handle), int(timeout_ms)))
+
+    def exit_code(self) -> int | None:
+        code = wintypes.DWORD()
+        if not _syscall("GetExitCodeProcess", ctypes.c_void_p(self.process_handle), ctypes.byref(code)):
+            return None
+        return int(code.value)
+
+    # ---- J4b：终止验证子协议 --------------------------------------------
+
+    def terminate_checked(self, wait_ms: int = 5000) -> int:
+        """J4b：`TerminateProcess` + 检查返回值 + 有界 `WaitForSingleObject`。
+
+        通过 → 返回「终止后读到的退出码」（`terminate_exit_code`）；任一步失败 →
+        抛 `terminate_failed` / `wait_failed`。**不关句柄就假装结束是不允许的。**
+        """
+        if not _syscall("TerminateProcess", ctypes.c_void_p(self.process_handle), 1):
+            raise JobError(
+                "terminate_failed",
+                f"TerminateProcess 返回 0（GetLastError={ctypes.get_last_error()}）",
+            )
+        result = self.wait_root(wait_ms)
+        if result != WAIT_OBJECT_0:
+            raise JobError("wait_failed", f"WaitForSingleObject 返回 {result:#x}（不是 WAIT_OBJECT_0）")
+        code = self.exit_code()
+        if code is None:
+            raise JobError("wait_failed", "进程已退出但 GetExitCodeProcess 读不出退出码")
+        return code
+
+    # ---- 释放 ------------------------------------------------------------
+
+    def close(self) -> None:
+        """关进程句柄、线程句柄与两个读端（幂等；失败不抛——已无补偿动作）。"""
+        if self._closed:
+            return
+        self._closed = True
+        if self.thread_handle is not None:
+            _syscall("CloseHandle", ctypes.c_void_p(self.thread_handle))
+            self.thread_handle = None
+        _syscall("CloseHandle", ctypes.c_void_p(self.process_handle))
+        for attribute in ("stdout_fd", "stderr_fd"):
+            fd = getattr(self, attribute)
+            setattr(self, attribute, -1)
+            if fd is not None and fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+
+def _create_pipe() -> tuple[int, int]:
+    """一条管道：(读端句柄, 写端句柄)。读端随后被设为**非**可继承。"""
+    api = _api()
+    attributes = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), None, True)
+    read_end = wintypes.HANDLE()
+    write_end = wintypes.HANDLE()
+    if not api.CreatePipe(ctypes.byref(read_end), ctypes.byref(write_end), ctypes.byref(attributes), 0):
+        raise JobError("spawn", f"CreatePipe 失败（GetLastError={ctypes.get_last_error()}）")
+    read_handle = _handle_value(read_end)
+    write_handle = _handle_value(write_end)
+    if not read_handle or not write_handle:
+        raise JobError("spawn", "CreatePipe 返回空句柄")
+    if not api.SetHandleInformation(ctypes.c_void_p(read_handle), HANDLE_FLAG_INHERIT, 0):
+        _syscall("CloseHandle", ctypes.c_void_p(read_handle))
+        _syscall("CloseHandle", ctypes.c_void_p(write_handle))
+        raise JobError("spawn", f"SetHandleInformation(读端) 失败（GetLastError={ctypes.get_last_error()}）")
+    return read_handle, write_handle
+
+
+def _open_null_input() -> int:
+    """`stdin` 用的 `NUL`（可继承）：执行是批处理语义，不提供交互输入（§2.4.2）。"""
+    api = _api()
+    attributes = _SECURITY_ATTRIBUTES(ctypes.sizeof(_SECURITY_ATTRIBUTES), None, True)
+    handle = _handle_value(
+        api.CreateFileW(
+            "NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ctypes.byref(attributes), OPEN_EXISTING, 0, None,
+        )
+    )
+    if not handle:
+        raise JobError("spawn", f"CreateFileW(NUL) 失败（GetLastError={ctypes.get_last_error()}）")
+    return handle
+
+
+def _read_fd(handle: int) -> int:
+    import msvcrt  # 仅 Windows：模块顶层 import 会让 POSIX 上连导入本模块都失败
+
+    try:
+        return msvcrt.open_osfhandle(int(handle), os.O_RDONLY | os.O_BINARY)
+    except OSError as exc:
+        raise JobError("spawn", f"open_osfhandle 失败：{exc}") from exc
+
+
+def spawn_suspended(
+    argv: tuple[str, ...],
+    *,
+    cwd: str,
+    env_block: str,
+) -> SuspendedProcess:
+    """J4：`CREATE_SUSPENDED|CREATE_UNICODE_ENVIRONMENT|EXTENDED_STARTUPINFO_PRESENT`。
+
+    `argv[0]` 必须是可信绝对路径（由配方解析给出，绝不查 PATH）。返回的进程**尚未
+    运行**，调用方必须先 `assign` 进 Job 再 `resume`（§2.3.3 提交临界区）。
+
+    继承面只有三个句柄（stdout 写端、stderr 写端、`NUL`），由
+    `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` 精确列出；读端与进程/线程句柄非可继承。
+    """
+    if not argv:
+        raise JobError("spawn", "argv 为空")
+    if not cwd:
+        raise JobError("spawn", "cwd 为空")
+    if any("\x00" in token for token in argv):
+        raise JobError("spawn", "argv 含 NUL")
+
+    api = _api()
+    stdout_read = stdout_write = None
+    stderr_read = stderr_write = None
+    null_input = None
+    attribute_buffer = None
+    process_info = _PROCESS_INFORMATION()
+    try:
+        stdout_read, stdout_write = _create_pipe()
+        stderr_read, stderr_write = _create_pipe()
+        null_input = _open_null_input()
+
+        # 第一次调用按设计失败并回填所需字节数（ERROR_INSUFFICIENT_BUFFER），不是错误。
+        size = ctypes.c_size_t(0)
+        api.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+        if not size.value:
+            raise JobError("spawn", "InitializeProcThreadAttributeList 没有回填缓冲区大小")
+        attribute_buffer = ctypes.create_string_buffer(size.value)
+        if not api.InitializeProcThreadAttributeList(attribute_buffer, 1, 0, ctypes.byref(size)):
+            raise JobError("spawn", f"InitializeProcThreadAttributeList 失败（GetLastError={ctypes.get_last_error()}）")
+        # 恰好三个可继承句柄：stdout 写端、stderr 写端、stdin 的 NUL（§2.4.2）。
+        inherited = (wintypes.HANDLE * 3)(stdout_write, stderr_write, null_input)
+        if not api.UpdateProcThreadAttribute(
+            attribute_buffer, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            ctypes.cast(inherited, ctypes.c_void_p), ctypes.sizeof(inherited), None, None,
+        ):
+            raise JobError("spawn", f"UpdateProcThreadAttribute 失败（GetLastError={ctypes.get_last_error()}）")
+
+        startup = _STARTUPINFOEXW()
+        startup.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        startup.StartupInfo.hStdInput = null_input
+        startup.StartupInfo.hStdOutput = stdout_write
+        startup.StartupInfo.hStdError = stderr_write
+        startup.lpAttributeList = ctypes.cast(attribute_buffer, ctypes.c_void_p)
+
+        command_line = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(argv)))
+        environment = ctypes.create_unicode_buffer(env_block)
+        flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
+        created = api.CreateProcessW(
+            argv[0],
+            command_line,
+            None,
+            None,
+            True,  # bInheritHandles：只有 HANDLE_LIST 里的三个句柄真的被继承
+            flags,
+            ctypes.cast(environment, ctypes.c_void_p),
+            cwd,
+            ctypes.byref(startup),
+            ctypes.byref(process_info),
+        )
+        if not created:
+            raise JobError("spawn", f"CreateProcessW 失败（GetLastError={ctypes.get_last_error()}）")
+
+        process_handle = _handle_value(process_info.hProcess)
+        thread_handle = _handle_value(process_info.hThread)
+        if not process_handle or not thread_handle:
+            raise JobError("spawn", "CreateProcessW 成功但没有返回句柄")
+        # 进程/线程句柄不继承到后续子进程（§2.4.2）。真正的执行机制是上面那个
+        # `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`（本进程的每次 spawn 都显式限制继承面），
+        # 这两行是纵深防御：即便这里失败，本 spawner 也不会把它们漏给任何子进程。
+        api.SetHandleInformation(ctypes.c_void_p(process_handle), HANDLE_FLAG_INHERIT, 0)
+        api.SetHandleInformation(ctypes.c_void_p(thread_handle), HANDLE_FLAG_INHERIT, 0)
+        process = SuspendedProcess(
+            pid=int(process_info.dwProcessId),
+            process_handle=process_handle,
+            thread_handle=thread_handle,
+            stdout_fd=_read_fd(stdout_read),
+            stderr_fd=_read_fd(stderr_read),
+        )
+        return process
+    except BaseException:
+        # 只关这里独有的句柄（读端、进程/线程句柄）；写端与 NUL 统一由 finally 关，
+        # 两处都关就是重复 CloseHandle（关了别人复用的句柄值）。
+        for handle in (process_info.hProcess, process_info.hThread):
+            value = _handle_value(handle)
+            if value:
+                _syscall("CloseHandle", ctypes.c_void_p(value))
+        for handle in (stdout_read, stderr_read):
+            if handle:
+                _syscall("CloseHandle", ctypes.c_void_p(handle))
+        raise
+    finally:
+        # 父进程手里的写端与 NUL：CreateProcessW 返回后立刻关（成功失败都关，
+        # §2.4.2），否则父进程自己持着的写端会让读线程等不到 EOF。
+        for handle in (stdout_write, stderr_write, null_input):
+            if handle:
+                _syscall("CloseHandle", ctypes.c_void_p(handle))
+        if attribute_buffer is not None:
+            _syscall("DeleteProcThreadAttributeList", attribute_buffer)
