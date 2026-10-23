@@ -366,15 +366,26 @@ def test_decode_fanout_does_not_depend_on_window_or_player():
         assert banned not in src, f"decode_fanout 反向依赖 {banned}，破坏单向依赖"
 
 
-# 受控执行 v2（pet/agent_exec/，2026-10-23 阶段一、2026-10-24 阶段二）：包内分两层。
-# 纯逻辑层（schema/recipes/policy/request）零 Qt / 零子进程 / 零网络——它们跑在闸门与
-# 协调器线程里，对抗用例（路径逃逸、注入形态）也要能在没有窗口、没有网的替身上直接跑。
-# 执行层（job/env/executor）必须用 ctypes 调 Win32，并复用 `subprocess.list2cmdline`
-# 做命令行序列化（§1.1，纯函数、不派生进程），因此这一层只禁 Qt / 网络，同时对
-# 「subprocess 只用于 list2cmdline」「env.py 不读进程环境」「不引用 ffmpeg 的 win_job」
-# 三条各自加机器守卫。
-EXEC_PURE_LOGIC_MODULES = ("schema.py", "recipes.py", "policy.py", "request.py")
-EXEC_EXECUTOR_MODULES = ("job.py", "env.py", "executor.py")
+# 受控执行 v2（pet/agent_exec/，2026-10-23 阶段一、2026-10-23 阶段二、2026-10-24 阶段三a）：
+# 包内分两层。
+# 纯逻辑层（schema/recipes/policy/request + 阶段三的 audit/confirm/testhooks）零 Qt /
+# 零子进程 / 零网络——它们跑在闸门与协调器线程里，对抗用例（路径逃逸、注入形态、
+# 审计 schema）也要能在没有窗口、没有网的替身上直接跑。`audit.py` 只做 JSONL + fsync，
+# `confirm.py` 只是确认框抽象 + 测试 fake，都不需要 GUI 就能被完整验证。
+# 执行层（job/env/executor + 阶段三的 observe/coordinator）必须用 ctypes 调 Win32，
+# 并复用 `subprocess.list2cmdline` 做命令行序列化（§1.1，纯函数、不派生进程），因此
+# 这一层只禁 Qt / 网络，同时对「subprocess 只用于 list2cmdline」「env.py 不读进程环境」
+# 「不引用 ffmpeg 的 win_job」三条各自加机器守卫。
+EXEC_PURE_LOGIC_MODULES = (
+    "schema.py",
+    "recipes.py",
+    "policy.py",
+    "request.py",
+    "audit.py",
+    "confirm.py",
+    "testhooks.py",
+)
+EXEC_EXECUTOR_MODULES = ("job.py", "env.py", "executor.py", "observe.py", "coordinator.py")
 EXEC_PURE_LOGIC_BANNED = ("PySide6", "PyQt", "subprocess", "socket", "urllib", "http.client", "requests")
 EXEC_EXECUTOR_BANNED = ("PySide6", "PyQt", "socket", "urllib", "http.client", "requests")
 

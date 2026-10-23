@@ -23,9 +23,22 @@
   完成判定是**三条件**（根退出 + Job 空 + 管道 EOF）；启用自检探针
   （``cmd.exe /d /c exit 0``）。
 
-**不在本包（阶段三/四）**：审计写盘、阶段记录与崩溃恢复、确认 UI、状态机协调器、
-GUI 执行卡片。因此这里没有 Qt、没有 socket/网络；``subprocess`` 只在 ``job.py``
-里用于纯函数 ``list2cmdline``（执行路径不用 ``Popen``）。
+**阶段三a**（协调器状态机 + 审计收口 + 恢复，非 GUI）：
+
+- ``audit.py``：执行事件的**唯一**写入口（单一 schema + §2.7.4 唯一合法组合表 +
+  fsync + 单份轮转），以及 per-request 阶段记录（含最小终态凭据、phase 单调、
+  原子替换）。
+- ``confirm.py``：确认框抽象 ``ConfirmBroker`` + 测试用 ``ManualConfirmBroker``
+  （GUI 适配器在阶段三b）。
+- ``testhooks.py``：``PET_EXEC_TEST_HOOKS=1`` 才生效的故障卡点（产品运行时 inert）。
+- ``observe.py``：§2.4.4 的残留进程观察（五类结论 1 / 2 / 3 / 4a / 4b）。
+- ``coordinator.py``：§2.3 的统一状态机（T1–T20）、提交临界区、回合/预算/单槽、
+  ``WorkspaceGate``、终态唯一出口，以及 §2.5.5 的崩溃恢复。
+
+**不在本包（阶段三b/四）**：确认框的 Qt 适配器、时间线执行卡片、``chat_agent_exec``
+总开关与设置页、请求来源的产品实现（``RequestPort`` 由装配层注入）。因此这里没有
+Qt、没有 socket/网络；``subprocess`` 只在 ``job.py`` 里用于纯函数 ``list2cmdline``
+（执行路径不用 ``Popen``）。
 """
 
 from __future__ import annotations

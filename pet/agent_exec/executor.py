@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Callable, Mapping
 
+from . import audit as audit_module
 from . import env as env_module
 from . import job as job_module
 from .job import JobError
@@ -90,37 +91,28 @@ ENABLE_PLATFORM_UNSUPPORTED = "platform_unsupported"
 ENABLE_ELEVATED_TOKEN = "elevated_token"
 ENABLE_PROBE_FAILED = "probe_failed"
 
-#: 本阶段能产出的 `(status, reason, code)` 三元组——取自 §2.7.4 的表。
-#: 表外组合一律是缺陷（阶段三的 `AuditSchemaError` 会用完整表再校验一次）。
-_OUTCOME_TRIPLES = frozenset(
-    {
-        ("completed", "exited", "ok"),
-        ("non_zero_exit", "exited", "non_zero_exit"),
-        ("timeout", "timeout", "timeout"),
-        ("output_limit", "output_limit", "output_limit"),
-        ("cancelled", "cancelled", "cancelled_running"),
-        ("failed_to_start", "launch_failed", "job_create"),
-        ("failed_to_start", "launch_failed", "job_config"),
-        ("failed_to_start", "launch_failed", "spawn"),
-        ("failed_to_start", "launch_failed", "job_assign"),
-        ("failed_to_start", "launch_failed", "internal_error"),
-        ("failed_to_start", "resume_failed", "resume"),
-        ("result_unknown", "internal_error", "internal_error"),
-        ("cleanup_failed", "cleanup_failed", "job_not_empty"),
-        ("cleanup_failed", "cleanup_failed", "terminate_failed"),
-        ("cleanup_failed", "cleanup_failed", "wait_failed"),
-        ("cleanup_failed", "cleanup_failed", "job_close_failed"),
-        ("cleanup_failed", "cleanup_failed", "job_query_failed"),
-    }
-)
+#: 终态的 `(status, reason, code)` 三元组——**唯一来源是 §2.7.4 的完整表**（阶段三
+#: 把它搬到 `audit.TERMINAL_ROWS`，这里只做投影，不再另存一份手抄表）。表外组合一律
+#: 是缺陷：`ExecutionOutcome.__post_init__` 与 `audit.AuditSchemaError` 各校验一次。
+_OUTCOME_TRIPLES = frozenset((row.status, row.reason, row.code) for row in audit_module.TERMINAL_ROWS)
 
 #: 内核层 code → 启动期的 `(status, reason)`（清理类另走 `_CLEANUP_CODES`）。
+#: 阶段三接上协调器后新增的码：提交临界区/取消先赢/审计阻塞都在原子段内，因此都写
+#: `exec_end`（§2.3.1：事件类型由「是否已进入原子段」决定）。映射逐条对 §2.5.3 的
+#: 「J1–J7 失败 → 审计输出」表。
 _LAUNCH_REASON_BY_CODE = {
     "job_create": "launch_failed",
     "job_config": "launch_failed",
     "spawn": "launch_failed",
     "job_assign": "launch_failed",
     "resume": "resume_failed",
+    "phase_record_failed": "launch_failed",
+    "audit_blocked": "launch_failed",
+    "cancelled_before_launch": "cancelled_before_launch",
+    "turn_superseded": "final_check_failed",
+    "stale_at_commit": "final_check_failed",
+    "identity_changed": "final_check_failed",
+    "cwd_missing": "final_check_failed",
 }
 _CLEANUP_CODES = frozenset(
     {"terminate_failed", "wait_failed", "job_not_empty", "job_query_failed", "job_close_failed"}
@@ -183,6 +175,45 @@ class LaunchSpec:
             stderr_limit_bytes=request.output_budget.stderr_limit_bytes,
             model_body_limit_bytes=request.output_budget.model_body_limit_bytes,
         )
+
+
+class LaunchAbort(RuntimeError):
+    """原子段接缝要求「不 Resume、走 J4b 收尾」时抛它（§2.3.3 第 9 步的 a/b/c 三条失败路）。
+
+    `status` 让「取消先赢」（`cancelled`）与「启动期失败」（`failed_to_start`）分开落表，
+    其余字段与 `JobError` 一样只带原因码——终态映射仍走 `_LAUNCH_REASON_BY_CODE`。
+    """
+
+    def __init__(self, code: str, *, status: str = "failed_to_start", detail: str = "") -> None:
+        super().__init__(f"{code}: {detail}" if detail else code)
+        self.code = code
+        self.status = status
+        self.detail = detail
+
+
+@dataclass(frozen=True, slots=True)
+class LaunchHooks:
+    """协调器插进原子段的三个接缝（§2.3.3 第 5 / 9 步与第 ⑦ 步）。
+
+    这三个接缝是**线性化协议的全部落点**，缺一个就会退回「先 Resume 再检查」的老问题：
+
+    - `on_spawned(pid)`（J5）：把 pid + 创建时间 + 映像路径写进阶段记录并 fsync。写失败
+      必须抛 `LaunchAbort("phase_record_failed")`——「无法记录执行阶段时不允许执行」。
+    - `commit(pid, resume)`（第 9 步提交临界区）：协调器在这里持 `WorkspaceGate._lock`
+      → `ExecCoordinator._lock`，按 **a 取消检查 → b 最终检查 → c `phase=launched`
+      fsync → d `resume()`** 的顺序做完；要求不 Resume 时抛 `LaunchAbort`。因为 `resume`
+      是由接缝在锁内调用的，所以**写入既插不到最终检查之前、也插不到检查与 Resume
+      之间**（U11d 的两个卡点各验一次）。
+    - `on_stopping(stop)`（第 ⑦ 步）：进入 `cleaning` 的时刻，把停止原因写进阶段记录。
+      **不得抛异常**（协调器自己兜；收尾链不允许被一个观测者打断）。
+
+    `hooks=None` 时 `start()` 的行为与阶段二**逐字节相同**（建 Job → 挂起创建 → 入组 →
+    Resume），所以阶段二的全部用例不受影响。
+    """
+
+    on_spawned: Callable[[int], None] | None = None
+    commit: Callable[[int, Callable[[], None]], None] | None = None
+    on_stopping: Callable[[str], None] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -420,10 +451,12 @@ class ExecutionHandle:
         outcome: ExecutionOutcome | None = None,
         started: float | None = None,
         pid: int | None = None,
+        hooks: "LaunchHooks | None" = None,
     ) -> None:
         self._spec = spec
         self._process = process
         self._job = job
+        self._hooks = hooks
         self._pid = pid if pid is not None else (process.pid if process is not None else None)
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -719,6 +752,13 @@ class ExecutionHandle:
         # 进入 cleaning：执行计时在这里冻结（§2.7.5：预算到进 cleaning 停止计）。
         execution_ms = int((time.monotonic() - self._started) * 1000)
         cleaning_started = time.monotonic()
+        # 第 ⑦ 步：把停止原因交给协调器（阶段记录 `cleaning` + stop_reason）。
+        # **观测者不许打断收尾链**——收尾里任何一步抛出去都会留下孤儿进程。
+        if self._hooks is not None and self._hooks.on_stopping is not None:
+            try:
+                self._hooks.on_stopping(stop)
+            except BaseException:  # noqa: BLE001 - 观测者失败不改收尾路径
+                pass
         report = self._cleanup(stop, root_exited=root_exited)
         cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
         base_status, base_code = self._classify(stop, report.exit_code, report.reader_error)
@@ -1043,11 +1083,14 @@ class ExecutionHandle:
 # --------------------------------------------------------------------------
 
 
-def start(spec: LaunchSpec) -> ExecutionHandle:
+def start(spec: LaunchSpec, *, hooks: "LaunchHooks | None" = None) -> ExecutionHandle:
     """J2–J8d：建 Job → 挂起创建 → 入组 → Resume，返回可观测句柄。
 
     任一步失败都**不会有目标代码运行**，返回的句柄直接携带失败终态；清理失败会覆盖
     成 `cleanup_failed`（原终态进 `original_*`）。本函数不抛异常（内核失败也是终态）。
+
+    `hooks` 是阶段三协调器的三个接缝（J5 落盘、第 9 步提交临界区、进入 cleaning）。
+    不传时行为与阶段二完全一致：建 → 挂起 → 入组 → Resume 一气呵成。
     """
     started = time.monotonic()
     try:
@@ -1079,6 +1122,16 @@ def start(spec: LaunchSpec) -> ExecutionHandle:
         return _terminal_handle(spec, status="failed_to_start", code=code,
                                 detail=str(exc), started=started)
 
+    # J5：pid + 创建时间 + 映像路径落盘（fsync）。写不出来 = 崩溃后无法定位这个进程，
+    # 所以「记录不了阶段」就不许执行（§2.4.3 J5）。
+    if hooks is not None and hooks.on_spawned is not None:
+        try:
+            hooks.on_spawned(process.pid)
+        except BaseException as exc:  # noqa: BLE001 - 接缝里的任何失败都必须收尾
+            status, code, detail = _abort_of(exc, default_code="phase_record_failed")
+            return _abort_suspended(spec, job, process, base_status=status, base_code=code,
+                                    detail=detail, started=started, pid=process.pid)
+
     try:
         job.assign(process.process_handle)  # J6
     except JobError as exc:
@@ -1087,13 +1140,29 @@ def start(spec: LaunchSpec) -> ExecutionHandle:
                                 pid=process.pid)
 
     try:
-        process.resume()  # J8d
-    except JobError as exc:
-        return _abort_suspended(spec, job, process, base_status="failed_to_start",
-                                base_code=exc.code, detail=exc.detail, started=started,
-                                pid=process.pid)
+        if hooks is not None and hooks.commit is not None:
+            # 第 9 步：提交临界区。`resume` 由接缝在锁内调用，所以「最终检查」与
+            # `ResumeThread` 之间不存在可被写入或取消插入的窗口。
+            hooks.commit(process.pid, process.resume)
+            if not process.resumed:
+                raise LaunchAbort("internal_error", detail="提交临界区没有调用 resume（接缝违约）")
+        else:
+            process.resume()  # J8d
+    except BaseException as exc:  # noqa: BLE001 - 同上：取消先赢/检查失败/Resume 失败都要收尾
+        status, code, detail = _abort_of(exc, default_code="internal_error")
+        return _abort_suspended(spec, job, process, base_status=status, base_code=code,
+                                detail=detail, started=started, pid=process.pid)
 
-    return ExecutionHandle(spec, process, job)
+    return ExecutionHandle(spec, process, job, hooks=hooks)
+
+
+def _abort_of(exc: BaseException, *, default_code: str) -> tuple[str, str, str]:
+    """接缝抛出的异常 → `(status, code, detail)`（未预期异常落 `internal_error`）。"""
+    if isinstance(exc, LaunchAbort):
+        return exc.status, exc.code, exc.detail or str(exc)
+    if isinstance(exc, JobError):
+        return "failed_to_start", exc.code, exc.detail or str(exc)
+    return "failed_to_start", default_code, f"{type(exc).__name__}: {exc}"
 
 
 def execute(spec: LaunchSpec) -> ExecutionOutcome:
