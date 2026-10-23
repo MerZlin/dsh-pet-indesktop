@@ -782,7 +782,7 @@ def _memory_tools(memory_path) -> list:
                            detail='' if created else '这条本来就记得')
 
     def forget(args: dict) -> ToolOutcome:
-        from .memory import MAX_ENTRY_CHARS
+        from .memory import FORGET_ARCHIVE_REASON, MAX_ENTRY_CHARS
         from .memory_recall import is_archived
 
         text = str(args.get('text', '') or '').strip()[:MAX_ENTRY_CHARS]
@@ -796,8 +796,13 @@ def _memory_tools(memory_path) -> list:
         if found is None:
             return ToolOutcome(f'记忆里没有这条：{text}', True, status,
                                detail='记忆里没有这条')
-        if is_archived(found):
-            # v2d：FORGET 是软封存，重复忘掉同一条已是幂等成功，不再落盘
+        if (is_archived(found)
+                and str(found.get('archived_reason', '') or '') == FORGET_ARCHIVE_REASON):
+            # v2d：FORGET 是软封存，重复忘掉同一条已是幂等成功，不再落盘。
+            # 只有**已经是 user_forget** 才算幂等：别的归档原因（后台 dream 的
+            # stale_fact/stale_topic，或 UI 只写了 archived=True）必须走下面的
+            # apply_ops 升级理由——否则后台提炼逐字重申就会把用户明确忘掉的东西
+            # 救回来（``memory.apply_ops`` 的复活通道只跳过 user_forget）。
             return ToolOutcome(f'这条已经忘掉了：{text}', True, status)
         if not store.apply_ops([{'op': 'FORGET', 'text': text}], source='agent'):
             raise ToolError('没忘掉成功（记忆文件正被占用），稍后再试', code='memory_lock_conflict')

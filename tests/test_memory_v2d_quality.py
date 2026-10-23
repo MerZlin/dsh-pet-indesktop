@@ -113,6 +113,33 @@ def test_credential_kind_recognises_high_confidence_shapes(text, kind):
     assert credential_kind(text) == kind
 
 
+@pytest.mark.parametrize("text,kind", [
+    # 中文紧贴：中文用户最自然的写法是**不加空格**直接粘上去。Python 的 re 里汉字
+    # 也是 \w，`\b` 在中英文之间不存在词边界——改用 ASCII 排除式断言后才认得出。
+    (f"备用令牌{SECRET}", "openai_key"),
+    ("我的密钥sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv别外传", "openai_key"),
+    ("密钥AKIAIOSFODNN7EXAMPLE就在这", "aws_access_key_id"),
+    ("令牌ghp_abcdefghijklmnopqrstuvwxyz0123456789别外传", "github_token"),
+    ("令牌github_pat_abcdefghijklmnopqrstuvwxyz0123", "github_fine_pat"),
+    ("令牌xoxb-1234567890-abcdefghij", "slack_token"),
+    ("密钥AIzaSyA1234567890abcdefghijklmnopqrstuv", "google_api_key"),
+    ("密钥sk_live_abcdefghijklmnop1234", "stripe_secret_key"),
+    ("私钥-----BEGIN RSA PRIVATE KEY-----", "private_key_block"),
+    ("令牌eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop", "jwt"),
+    ("头里带了bearer abcdefghijklmnopqrstuvwxyz12", "bearer_token"),
+    ("数据库password=hunter2hunter2记一下", "password_assignment"),
+    ("他的api_key=abcdefgh12345678", "api_key_assignment"),
+    ("我的密码是abc12345", "password_cn"),
+])
+def test_credential_kind_recognises_shapes_touching_chinese(text, kind):
+    """B7 缺口回归：汉字与密钥之间**没有空格**时也必须命中（每个模式一条）。
+
+    这是两道闸（创建期 + ``ChatMemory.add``）共用的同一个检测器，漏一次就是
+    永久落盘 + 每轮注入。
+    """
+    assert credential_kind(text) == kind
+
+
 @pytest.mark.parametrize("text", [
     "我不吃辣",
     "那个鉴权 bug 用 token 才能复现",
@@ -120,6 +147,14 @@ def test_credential_kind_recognises_high_confidence_shapes(text, kind):
     "password 不要写在代码里",
     "sk- 开头的是 OpenAI 的密钥前缀",
     "我住在杭州",
+    # 紧贴中文但不构成长串形态：前导断言放宽后不许倒向另一个极端
+    "我用 sk- 开头的密钥都放在保险箱里",
+    "task-manager 里有个 sk- 前缀的说明",
+    "AKIA 开头的是 AWS 访问密钥 ID",
+    "我在海底咖啡馆连 wifi，密码是问店员",
+    "别把 token 打到日志里",
+    "把 password 字段改成必填",
+    "我的令牌过期了，得重新申请一个",
 ])
 def test_credential_kind_does_not_reject_ordinary_memory(text):
     """B7 反证：正常记忆与"提到密码/密钥这件事本身"不许被误拒。"""

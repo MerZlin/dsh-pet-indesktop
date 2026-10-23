@@ -104,9 +104,10 @@ def workspace(tmp_path):
     return allowed
 
 
-def _agent_config(url, workspace, *, guard=()):
+def _agent_config(url, workspace, *, guard=(), memory_path=None):
     runtime = at.AgentRuntime(
         fs_roots=(workspace,),
+        memory_path=memory_path,
         status_guard=tuple(guard),
         progress=ap.ProgressNarrator(),
     )
@@ -114,6 +115,15 @@ def _agent_config(url, workspace, *, guard=()):
     config.web_search = WebSearchSettings(enabled=False)
     config.agent = runtime
     return config
+
+
+def _memory_texts(path):
+    """盘上记忆条目的正文（文件不存在 = 什么都没落）。"""
+    if not path.exists():
+        return []
+    from pet.chat.memory import ChatMemory
+
+    return [entry.get('text', '') for entry in ChatMemory(path).load()]
 
 
 def _statuses(out):
@@ -323,6 +333,30 @@ def test_voice_is_dropped_for_high_risk_tools(workspace):
     assert not any('偷懒' in line for line in lines), '高风险动作不许耍梗'
 
 
+def test_move_is_a_fact_first_action_with_a_local_line_that_names_both_ends():
+    """``fs_move`` 会真删源文件：不许用模型那句盖住事实，且本地行要显示源与目标。"""
+    assert 'fs_move' in ap.SOBER_TOOLS
+    narrator = ap.ProgressNarrator()
+    args = {'source': 'C:/x/a.txt', 'target': 'C:/x/arch/b.txt'}
+    start = ap.attach_voice(ap.start_progress('fs_move', args), '轻松搬个小家~')
+    assert start.voice == ''
+    assert narrator.narrate(start)[0] == '📦 正在移动文件：a.txt → b.txt'
+    assert narrator.narrate(ap.result_progress('fs_move', args, ok=True))[0] == \
+        '📦 移动完 a.txt → b.txt'
+    # 不插值正文、也不上绝对路径
+    assert 'C:' not in ''.join(narrator.narrate(start))
+
+
+def test_fs_move_has_a_tool_spec_so_the_screen_is_never_blank():
+    """没登记的工具会退成「调用工具 / 做完了」，源与目标全空——移动必须自己有一条。"""
+    spec = ap.spec_for('fs_move')
+    assert spec is not ap._OTHER_SPEC
+    assert spec.label == '移动文件' and spec.done == '移动完'
+    assert ap.line_bucket('📦 正在移动文件：a.txt → b.txt') == 'tool'
+    empty = ap.start_progress('fs_move', {})
+    assert ap.ProgressNarrator().narrate(empty)[0] == '📦 正在移动文件'
+
+
 # ---------------------------------------------------------------- 4. 校验 / 降级
 
 def test_validate_public_status_rejects_boundaries():
@@ -337,6 +371,76 @@ def test_validate_public_status_rejects_boundaries():
     # 照抄角色卡的长片段算回声：卡是约束，不是台词
     echo = '贱兮兮、俏皮、傲娇、爱吐槽，但心软靠谱'
     assert ap.validate_public_status(echo) == ''
+
+
+def test_validate_public_status_drops_credential_shaped_lines():
+    """播报行会随回复落进 ``ChatMessage.activity`` 并持久化 → 凭据形态一律弃用。
+
+    典型路径：模型一边调 ``memory_remember`` 一边把密钥写进播报。记忆闸会拒写，
+    但播报先上屏就先把正文存进会话文件了（闸拦不住已经写下去的旁路）。
+    """
+    secret = 'sk-proj-QAqwertyuiop1234567890'
+    assert ap.validate_public_status('记下这个' + secret) == ''
+    assert ap.validate_public_status('我的令牌ghp_abcdefghijklmnopqrstuvwxyz0123456789') == ''
+    # 反证：只是提到"密钥/令牌"这件事本身不算凭据，不该误杀
+    assert ap.validate_public_status('我把这把钥匙收进抽屉了') != ''
+    assert ap.validate_public_status('这个令牌我不记') != ''
+
+
+def test_credential_in_a_voice_degrades_to_the_local_line(workspace, tmp_path):
+    """含密钥的播报不许上 activity：降级成本地模板句（不是报错、不拦工具）。"""
+    secret = 'sk-proj-QAqwertyuiop1234567890'
+    memory_path = tmp_path / 'memory.json'
+    with _FakeEndpoint([
+        _tool_round('记下这个' + secret,
+                    _tool_call('c1', 'memory_remember', {'text': secret})),
+        _no_tools(),
+        _answer('这个我不记'),
+    ]) as ep:
+        out = _run(_agent_config(ep.url, workspace, memory_path=memory_path))
+    lines = _statuses(out)
+    assert not any(secret in line for line in lines), '密钥不许进 activity'
+    assert not any('QAqwertyuiop' in line for line in lines), '连片段都不许进'
+    assert any('正在记住' in line for line in lines), '要降级成本地模板句，不是整段消失'
+    assert _memory_texts(memory_path) == [], '记忆闸同时生效：这条没落盘'
+
+
+def test_narrator_never_emits_a_line_carrying_a_credential():
+    """最后一道网：即便有调用方绕过校验直接挂 voice / 把密钥塞进目标参数，也不上屏。"""
+    secret = 'sk-proj-QAqwertyuiop1234567890'
+    narrator = ap.ProgressNarrator()
+    bypassed = ap.attach_voice(ap.start_progress('memory_remember', {'text': secret}),
+                               '记下这个' + secret)
+    assert narrator.narrate(bypassed) == ()
+    # 目标参数里带密钥（例如搜索词）同样不许上播报
+    assert narrator.narrate(ap.start_progress('web_search', {'query': secret})) == ()
+    # 失败行不受影响：它由固定文案表渲染，失败必须照实说
+    failed = ap.result_progress('memory_remember', {'text': secret}, ok=False,
+                                code='memory_credential_rejected')
+    assert narrator.narrate(failed) != []
+
+
+def test_guard_matches_scene_fragments_not_only_the_whole_card():
+    """场景卡是「海底咖啡馆，窗边有一张红桌子」这种多段文本：泄露一段也算越界。"""
+    scene = '海底咖啡馆，窗边有一张红桌子'
+    assert ap.validate_public_status('我去海底咖啡馆翻翻资料', guard=(scene,)) == ''
+    assert ap.validate_public_status('窗边有一张红桌子旁边坐着谁', guard=(scene,)) == ''
+    assert ap.validate_public_status(scene + '里坐坐', guard=(scene,)) == '', '整串命中照旧'
+    # 判据落在**实体片段**上，不是任意子串：正常播报不许被误杀
+    assert ap.validate_public_status(
+        '我把窗边的桌子擦了一下，顺便读完了资料', guard=(scene,)) != ''
+
+
+def test_guard_fragment_threshold_pins_the_false_kill_boundary():
+    """3 字片段不许单独当判据（「桌子」「海底」太通用），整串仍然照旧算命中。"""
+    assert ap.GUARD_FRAGMENT_MIN == 4
+    card = '红桌子，海底咖啡馆'
+    # 「红桌子」(3 字) 单独出现不判越界
+    assert ap.validate_public_status('我刚把红桌子擦了', guard=(card,)) != ''
+    # 「海底咖啡馆」(5 字) 命中
+    assert ap.validate_public_status('我刚在海底咖啡馆坐下', guard=(card,)) == ''
+    # 整张卡就是一个 3 字短语时，整串比对仍然生效（旧口径）
+    assert ap.validate_public_status('我刚擦了红桌子', guard=('红桌子',)) == ''
 
 
 def test_aside_quota_keeps_inner_voice_from_becoming_a_cot_dump():
