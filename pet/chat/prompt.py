@@ -100,11 +100,15 @@ class PromptBuilder:
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
                        roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None,
                        summary_text=None):
-        """时间感知：历史用户消息前加发送时间标记，system 末尾附当前时间与距上条消息的间隔。
-        时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，不改动会话文件。
-        memory_text（user 层快照，pet/chat/memory.injection_text 渲染）追加在
-        system 最末、与 time_context 同级；fact/lesson/topic 的按需命中由
-        augment_for_turn 用本次真实用户消息补第二段（首轮不命中）。
+        """时间感知：历史用户消息前加发送时间标记，system **末尾**附当前时间与距上条
+        消息的间隔。时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，
+        不改动会话文件。
+        system 的拼装顺序（v2d B6 起）：有效人设 → 扮演引导/场景卡 → user 层记忆
+        快照 → 滚动摘要 → 按需命中 → **时间信息（最后一段）**。时间块每分钟在变，
+        它后面不再跟任何内容，所以它之前的公共前缀可以跨分钟命中前缀缓存。
+        memory_text（user 层快照，pet/chat/memory.injection_text 渲染）跟在人设/
+        引导之后；fact/lesson/topic 的按需命中由 augment_for_turn 用本次真实用户
+        消息补一段（首轮不命中）。
         v2b：优先使用显式 memory_payload（pet/chat/memory.memory_payload）——
         它的 text 作 user 快照、entries 作命中候选、session_key 作已见命名空间，
         并负责调用 note_hits；与 memory_text 同时给时以 payload 为准（不重复注入）。
@@ -127,7 +131,6 @@ class PromptBuilder:
         system=self.effective_system_prompt(settings,character_id,role_prompt)
         if roleplay_enabled and system.strip():
             system=(system+'\n\n'+roleplay_context(roleplay_scene,roleplay_cast)).strip()
-        system=(system+'\n\n'+time_context(history,now)).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text
         memory_text=str(memory_text or '').strip()
@@ -145,6 +148,10 @@ class PromptBuilder:
             else frozenset(),
         )
         if recall_text: system=(system+'\n\n'+recall_text).strip()
+        # 时间块**必须是 system 最后一段**（v2d B6）：它含当前时间，每分钟都变，
+        # 放在记忆/摘要之前等于让它们之后的所有内容每分钟重新编码一次（前缀缓存
+        # 命中率归零）。位置由 tests/test_memory_v2d_quality.py 的断言钉住。
+        system=(system+'\n\n'+time_context(history,now)).strip()
         trimmed=self.trim_history(history,settings.history_message_limit,settings.history_char_limit)
         return [{'role':'system','content':system},*({'role':m.role,'content':stamp_message(m)} for m in trimmed),{'role':'user','content':user_text.strip()}]
     @staticmethod

@@ -46,7 +46,9 @@ from .agent_tools import build_agent_runtime
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
 EXEC_CARD_INTERVAL_MS = 100
 from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
-from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
+from .memory import (
+    ChatMemory, MemoryPayload, memory_payload, parse_remember_command, reject_notice,
+)
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
@@ -2586,11 +2588,18 @@ class ChatWindow(QDialog):
         )
 
     def _handle_remember_command(self, display_text: str, command: str) -> None:
-        """「记住：……」指令落记忆 + 确认气泡；存储/读回失败如实告知，不静默。"""
+        """「记住：……」指令落记忆 + 确认气泡；存储/读回失败如实告知，不静默。
+
+        v2d B7：凭据拒写与锁冲突分开说——前者重试也没用，后者才值得再试；
+        两种文案都不回显被拒正文。
+        """
         if command:
-            result = self._chat_memory().add(command)
+            store = self._chat_memory()
+            result = store.add(command)
             if result is None:
-                reply = "这条我没存下来（记忆文件正被占用），稍后再试一次？"
+                reply = reject_notice(
+                    store.last_reject,
+                    fallback="这条我没存下来（记忆文件正被占用），稍后再试一次？")
             else:
                 _entry, created = result
                 reply = f"好，我记住了：{command}" if created else f"这条我本来就记得：{command}"
@@ -2613,13 +2622,19 @@ class ChatWindow(QDialog):
 
     def _pin_bubble(self, bubble: MessageBubble) -> None:
         """气泡工具条「钉为记忆」：原文写入当前角色的全局记忆（source=manual），
-        反馈走输入区提示条（与附件超限提示同一通道），不弹窗打断。"""
+        反馈走输入区提示条（与附件超限提示同一通道），不弹窗打断。
+
+        v2d B7：含凭据的气泡钉不进去，提示要说"含凭据"而不是"文件被占用"。
+        """
         text = (bubble.content or "").strip()
         if not text:
             return
-        result = self._chat_memory().add(text, source="manual")
+        store = self._chat_memory()
+        result = store.add(text, source="manual")
         if result is None:
-            self.composer._flash_notice("这条没钉上（记忆文件正被占用），稍后再试")
+            self.composer._flash_notice(reject_notice(
+                store.last_reject,
+                fallback="这条没钉上（记忆文件正被占用），稍后再试"))
         else:
             _entry, created = result
             self.composer._flash_notice("已钉为记忆" if created else "这条已在记忆里")
