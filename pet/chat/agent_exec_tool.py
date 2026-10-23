@@ -139,6 +139,20 @@ def _body_for_card(result) -> str:
     return "\n".join(parts)
 
 
+def _exec_detail(result) -> str:
+    """播报用的一句事实补充（v4）：状态码 + 退出码，**不含**命令原文与输出正文。
+
+    失败时返回空串：失败信息由播报的失败行按原因码给，别用一句「跑完了」盖过去。
+    """
+    if not getattr(result, "ok", False):
+        return ""
+    parts = [str(getattr(result, "status", "") or "")]
+    exit_code = getattr(result, "exit_code", None)
+    if exit_code is not None:
+        parts.append(f"退出码 {exit_code}")
+    return "／".join(part for part in parts if part)
+
+
 def exec_tool(
     coordinator,
     *,
@@ -194,7 +208,8 @@ def exec_tool(
             f"🖥️ 准备执行：{recipe_id or '<未知配方>'}",
             f"　{result.status}/{result.code}" + ("（已截断）" if result.truncated else ""),
         )
-        return ToolOutcome(text, bool(result.ok), status_lines, code=str(result.code))
+        return ToolOutcome(text, bool(result.ok), status_lines, code=str(result.code),
+                           detail=_exec_detail(result))
 
     return ToolSpec(
         name=EXEC_TOOL_NAME,

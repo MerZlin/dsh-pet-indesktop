@@ -43,6 +43,7 @@ from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
+from . import agent_progress
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
 EXEC_CARD_INTERVAL_MS = 100
 from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
@@ -771,8 +772,9 @@ class MessageBubble(QFrame):
             self._thinking_refresh.start()
 
     def _thinking_summary(self) -> str:
-        searched = any(line.startswith(("🔍", "📄")) for line in self._activity_lines)
-        used_tools = any(line.startswith(("📁", "🧠")) for line in self._activity_lines)
+        buckets = [agent_progress.line_bucket(line) for line in self._activity_lines]
+        searched = "search" in buckets
+        used_tools = "tool" in buckets
         # agent 模式（挂着 fs/memory 工具）本轮没调工具时，activity 行不以任何
         # 前缀命中——不能回落成「联网」文案（k3 审查建议 2）
         agent_hint = any("工具" in line for line in self._activity_lines)
@@ -2718,9 +2720,16 @@ class ChatWindow(QDialog):
         pending_history = self.session.messages[:anchor_index]
         turn_id = (self.session.messages[anchor_index].message_id
                    if anchor_index is not None else "")
+        # v4 播报：角色固定在社区共识的大肥鱼（agent_progress.FEIDA_YU_STYLE），
+        # 所以这里**不下传**完整私人 system prompt；场景卡/在场人物只作为「播报里
+        # 不许出现」的片段下传，agent 侧既不用它们、也不把它们带进工具指令或结果。
+        roleplay_on = bool(self.config.get("roleplay_enabled", False))
+        roleplay_scene = str(self.config.get("roleplay_scene", "") or "") if roleplay_on else ""
+        roleplay_cast = str(self.config.get("roleplay_cast", "") or "") if roleplay_on else ""
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
-            turn=turn_id, session=self.session.session_id)
+            turn=turn_id, session=self.session.session_id,
+            status_guard=(roleplay_scene, roleplay_cast))
         # 两条口径叠加而不是互相取代：锚点决定「本轮待答历史切到哪」（跨重试稳定），
         # 滚动摘要决定「其中哪几条已被摘要覆盖、不再重复发给模型」。
         history = uncovered_messages(pending_history, covered)

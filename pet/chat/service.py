@@ -4,6 +4,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
 from .models import ProviderConfig
+from . import agent_progress
 from .providers import OpenAICompatibleProvider, StreamEvent
 
 log = logging.getLogger(__name__)
@@ -47,12 +48,12 @@ class _Worker(QThread):
             if 'response_holder' in sig.parameters:
                 stream_kwargs['response_holder'] = self._responses
             for text in self.provider.stream(self.messages,self.config,self.cancel,**stream_kwargs):
-                if self.cancel.is_set(): self.stopped_by_user.emit(); return
+                if self.cancel.is_set(): self._emit_stopped(); return
                 if isinstance(text,StreamEvent):
                     if text.text: self.activity_received.emit(text.kind,text.text)
                     continue
                 self.parts.append(text); self.delta_received.emit(text)
-            if self.cancel.is_set(): self.stopped_by_user.emit()
+            if self.cancel.is_set(): self._emit_stopped()
             else:
                 result = ''.join(self.parts)
                 if result.strip():
@@ -60,7 +61,18 @@ class _Worker(QThread):
                 else:
                     self.failed.emit('模型未返回任何内容，请稍后重试或检查模型配置。')
         except Exception as exc:
-            self.stopped_by_user.emit() if self.cancel.is_set() else self.failed.emit(str(exc))
+            self._emit_stopped() if self.cancel.is_set() else self.failed.emit(str(exc))
+    def _emit_stopped(self):
+        """用户停下：真报过活儿才补一句「已停下」（v4 播报要如实，且不许装完成）。
+
+        播报是旁路：这一步失败只丢那句话，`stopped_by_user` 照常发。
+        """
+        try:
+            for line in agent_progress.narrator_for_config(self.config).cancelled():
+                self.activity_received.emit('status', line)
+        except Exception:  # noqa: BLE001 - 播报坏了不许影响停止本身
+            log.warning('停下播报渲染失败（已跳过）', exc_info=True)
+        self.stopped_by_user.emit()
 class ChatService(QObject):
     started=Signal(str); delta=Signal(str,str); finished=Signal(str,str); error=Signal(str,str); stopped=Signal(str)
     # (request_id, kind, text)：kind='reasoning' 思考过程增量 / 'status' 联网检索进度

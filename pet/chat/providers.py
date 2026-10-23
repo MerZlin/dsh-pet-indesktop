@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from .models import ProviderConfig
-from . import agent_tools
+from . import agent_progress, agent_tools
+from .agent_progress import ToolProgress
 
 import re as _re
 
@@ -372,15 +373,27 @@ class OpenAICompatibleProvider:
 
         返回 (资料文本, 资料段标题)：不需要任何工具时资料为空串。
         单独走一轮非思考请求，而不是在正式回答里挂 tools：DeepSeek 思考模式带 tools 时
-        要求回传历史所有轮次的 reasoning_content（缺失即 400），而会话历史并不保存思维链。"""
+        要求回传历史所有轮次的 reasoning_content（缺失即 400），而会话历史并不保存思维链。
+
+        v4 播报（`.scratch/personal-agent/SPEC-v4-progress-persona.md`）：模型在这
+        同一轮里顺手写一句面向用户的 ``public_status``（``content`` 字段），角色固定在
+        社区共识的大肥鱼（``agent_progress.FEIDA_YU_STYLE``）——**不新增任何 LLM 请求**，
+        每句话仍按真实事件现写。它只被挂到**真实的**工具开始事件上（``attach_voice``），
+        成功/失败/拒绝行永远由本地结构化事件落定；上一轮有失败/拒绝、或工具属于高风险
+        一档时不采用模型句子（不许把失败说成成功，也不在要确认的动作上耍梗）。模型没给/
+        给畸形/越界（场景卡、角色卡回声、绝对路径、心声超标）→ 用中性真实状态兜底，
+        工具照常执行。"""
         agent_mode=not agent_tools.web_only(registry)
         title=_TITLE_TOOLS if agent_mode else _TITLE_WEB
         dialogue=_recent_dialogue(messages)
         if not dialogue: return '',title
+        runtime=getattr(config,'agent',None)
+        status_guard=tuple(getattr(runtime,'status_guard',()) or ())
+        narrator=agent_progress.narrator_for_config(config)
         prompt=(agent_tools.planner_prompt(registry) if agent_mode else _PLANNER_PROMPT).format(today=_today_text())
         planner=[{'role':'system','content':prompt},*dialogue]
         tools=registry.schemas(); rounds=agent_tools.max_rounds(config)
-        notes=[]; used=0; searched=False
+        notes=[]; used=0; searched=False; previous_failed=False
         yield StreamEvent('status','正在判断是否需要使用工具…' if agent_mode else '正在判断是否需要联网…')
         for round_no in range(rounds):
             if cancel_event.is_set(): return '',title
@@ -397,23 +410,39 @@ class OpenAICompatibleProvider:
             calls=[c for c in (msg.get('tool_calls') or []) if isinstance(c,dict) and isinstance(c.get('function'),dict)][:_MAX_CALLS_PER_ROUND]
             if not calls: break
             searched=True
+            # 模型这一轮的人设播报：只在上一轮全部成功时才采用（失败必须失败）。
+            voice='' if previous_failed else agent_progress.validate_public_status(
+                msg.get('content'),guard=status_guard)
+            previous_failed=False
             assistant={'role':'assistant','content':msg.get('content') or '','tool_calls':calls}
             if msg.get('reasoning_content'): assistant['reasoning_content']=msg['reasoning_content']
             planner.append(assistant)
-            for call in calls:
+            for index,call in enumerate(calls):
                 if cancel_event.is_set(): return '',title
                 fn=call['function']
                 try: args=json.loads(fn.get('arguments') or '{}')
                 except ValueError: args={}
-                # 工具执行 + 不可信标记 + 审计收口都在注册表里，这里只管编排
-                outcome=registry.run(str(fn.get('name','')),args if isinstance(args,dict) else {})
-                for line in outcome.status: yield StreamEvent('status',line)
+                if not isinstance(args,dict): args={}
+                # 执行 + 不可信标记 + 审计 + 结构化进度都在注册表里，这里只管编排
+                outcome=None
+                for item in registry.run_stream(str(fn.get('name','')),args):
+                    if isinstance(item,ToolProgress):
+                        if index==0: item=agent_progress.attach_voice(item,voice)
+                        for line in narrator.narrate(item):
+                            yield StreamEvent('status',line)
+                    else:
+                        outcome=item
+                if outcome is None:  # 注册表必然以 ToolOutcome 收口；防御未来改动
+                    continue
+                if not outcome.ok: previous_failed=True
                 if outcome.ok and used<_MAX_NOTES_CHARS:
                     notes.append(outcome.text[:_MAX_NOTES_CHARS-used]); used+=len(notes[-1])
                 planner.append({'role':'tool','tool_call_id':str(call.get('id','')),'content':outcome.text})
         else:
             # 轮数用尽但模型还在调工具：如实说一句再收口，不无声截断
             yield StreamEvent('status',f'　已达工具调用轮数上限（{rounds} 轮），先按现有资料回答')
+        for line in narrator.flush():  # 收口：把合并掉的次数补成一句如实计数
+            yield StreamEvent('status',line)
         if not searched:
             yield StreamEvent('status','无需工具，直接回答' if agent_mode else '无需联网，直接回答')
         return '\n\n---\n\n'.join(notes),title
