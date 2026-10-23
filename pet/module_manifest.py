@@ -15,8 +15,9 @@
   yaml-style 三方库拖进来，「未激活零活动」就不再是清单的承诺。本模块也因此
   **不 import 任何包内模块**（``FeatureSpec`` 在函数内延迟 import，避免环）。
 - **入口只验存在，绝不 import**。``entry`` 指向的模块名今天还没人执行（执行层
-  仍走手写 import），这里只做文件存在性检查：既能抓住「包搬走了、声明忘了改」，
-  又不会在启动早期把 Qt 模块拉进进程。
+  仍走手写 import），这里只做存在性检查：既能抓住「包搬走了、声明忘了改」，又不会
+  在启动早期把 Qt 模块拉进进程。冻结产物（PyInstaller onedir）里 ``.py`` 进了 PYZ
+  归档、磁盘上没有对应文件，存在性改查**冻结模块表**（``find_spec``，同样不执行）。
 
 schema（``schema_version = 1``，顶层只许这两个键）::
 
@@ -46,11 +47,15 @@ schema（``schema_version = 1``，顶层只许这两个键）::
 
 **打包面**：onedir 把 ``pet/`` 的 ``.py`` 打进 PYZ 归档，磁盘上没有这些目录——
 ``module.toml`` 必须由构建脚本 ``--add-data`` 一起带上，否则产物里扫不到声明、
-自动回退到静态清单（行为一致，但声明层等于没跑）。三端构建脚本的数据行由
-``tests/test_module_manifest.py`` 守着。
+自动回退到静态清单（行为一致，但声明层等于没跑）。带上之后入口校验走冻结产物
+自己的模块表（``sys.frozen`` + ``find_spec``），**不**再要求磁盘上存在 ``.py``：
+否则每份声明都会在 import 期被判成「入口不存在」，应用直接起不来。三端构建脚本
+的数据行由 ``tests/test_module_manifest.py`` 守着。
 """
 from __future__ import annotations
 
+import importlib.util
+import sys
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -61,6 +66,11 @@ MANIFEST_NAME = "module.toml"
 
 #: 本解析器认识的 schema 版本；不认识的高版本按损坏处理（不猜）。
 SCHEMA_VERSION = 1
+
+#: 单份声明的字节上限。声明只放 id/文案/依赖/键名，几十行 TOML；上限定在这里是
+#: 为了「一份几 MB 的文件在启动早期被整个读进内存并递归解析」不再可能——装载跑在
+#: 任何可选服务构造之前，它慢一秒都是可见的白屏。
+MAX_MANIFEST_BYTES = 64 * 1024
 
 #: 顶层只允许的键：版本号 + 唯一的 ``[module]`` 表。
 _TOP_KEYS = frozenset({"schema_version", "module"})
@@ -89,6 +99,10 @@ ALLOWED_KEYS = frozenset(_REQUIRED_KEYS + _BOOL_KEYS + _SEQ_KEYS)
 #: id 的形状：小写字母开头，只含小写字母/数字/下划线（与 ``config.json`` 里的
 #: ``feature_activation.enabled`` 元素、目录名共用同一套字符，避免大小写歧义）。
 _ID_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+#: 首字符只许小写字母：``1demo``/``_demo`` 这类 id 能过 TOML、能当目录名，但
+#: 不是一个合法的 Python 标识符前缀，下游（诊断、日志、配置键拼接）会踩到。
+_ID_START = frozenset("abcdefghijklmnopqrstuvwxyz")
 
 
 class ModuleManifestError(ValueError):
@@ -133,6 +147,19 @@ class ModuleManifest:
 
 
 # ---------------------------------------------------------------- 形状校验
+def _entry_shape_problems(entry: str) -> list[str]:
+    """``entry`` 必须是点号模块路径，每段是合法标识符。
+
+    拒掉的形态里最要紧的是绝对路径（``pet.D:/x/y``）：它会被
+    ``root.joinpath(*parts[1:])`` 当成绝对路径直接吞掉包根，于是「入口在 pet/ 下」
+    这条边界形同虚设。``..``/``~``/路径分隔符同样不是标识符，一起挡在形状层。
+    """
+    parts = entry.split(".")
+    if len(parts) < 2 or any(not part.isidentifier() for part in parts):
+        return [f"entry {entry!r} 必须是点号模块路径（每段是合法标识符，如 pet.weather）"]
+    return []
+
+
 def _manifest_from_document(
     document: Any, path: Path, expected_id: str | None
 ) -> ModuleManifest:
@@ -209,8 +236,10 @@ def _manifest_from_document(
 
     feature_id = values.get("id")
     if isinstance(feature_id, str):
-        if feature_id[0] not in _ID_CHARS or set(feature_id) - _ID_CHARS:
-            problems.append(f"id {feature_id!r} 只允许小写字母/数字/下划线，且以字母开头")
+        if feature_id[0] not in _ID_START or set(feature_id) - _ID_CHARS:
+            problems.append(
+                f"id {feature_id!r} 只允许小写字母/数字/下划线，且必须以字母开头"
+            )
         elif expected_id is not None and feature_id != expected_id:
             problems.append(
                 f"id {feature_id!r} 与所在目录名 {expected_id!r} 不一致"
@@ -219,9 +248,7 @@ def _manifest_from_document(
 
     entry = values.get("entry")
     if isinstance(entry, str):
-        parts = entry.split(".")
-        if len(parts) < 2 or any(not part for part in parts):
-            problems.append(f"entry {entry!r} 必须是点号模块路径（如 pet.weather）")
+        problems.extend(_entry_shape_problems(entry))
 
     if problems:
         raise ModuleManifestError(path, problems)
@@ -233,32 +260,96 @@ def parse_manifest(path: str | Path, *, expected_id: str | None = None) -> Modul
 
     ``expected_id`` 是所在目录名：给了就要求声明里的 ``id`` 与它相同——目录名与
     id 漂移会让「目录放进来就能跑」变成一个猜谜游戏。
+
+    读盘有字节上限（:data:`MAX_MANIFEST_BYTES`），解析里的递归超限（恶意或手滑的
+    深度嵌套）也在这里收成 :class:`ModuleManifestError`：装载期只抛这一种错误，
+    :func:`discover` 才能把它和其他包的问题一起聚合报出来，而不是让一个
+    ``RecursionError`` 从 ``import pet.features`` 冒出去（那会绕过全部其它诊断）。
     """
     path = Path(path)
     try:
-        text = path.read_text(encoding="utf-8")
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_MANIFEST_BYTES + 1)
     except OSError as exc:
         raise ModuleManifestError(path, [f"读不到声明文件：{exc}"]) from exc
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ModuleManifestError(
+            path,
+            [f"声明文件超过 {MAX_MANIFEST_BYTES // 1024}KB 上限"
+             "（声明只放 id/文案/依赖/键名）"],
+        )
+    try:
+        text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ModuleManifestError(path, [f"声明文件不是 UTF-8：{exc}"]) from exc
     try:
         document = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise ModuleManifestError(path, [f"不是合法 TOML：{exc}"]) from exc
+    except RecursionError as exc:
+        raise ModuleManifestError(
+            path, ["不是合法 TOML：结构嵌套过深（超过解析器的递归上限）"]
+        ) from exc
+    except ValueError as exc:
+        raise ModuleManifestError(path, [f"不是合法 TOML：{exc}"]) from exc
     return _manifest_from_document(document, path, expected_id)
 
 
 # ---------------------------------------------------------------- 入口与发现
+#: ``importlib.util.find_spec`` 的间接引用：冻结环境里它是查 PYZ 归档模块表的唯一
+#: 稳定入口，测试用它换掉「冻结导入器」这一层（真正冻结的那次由 PyInstaller 冒烟
+#: 构建验证，见 ``tests/test_module_manifest.py``）。
+_FIND_SPEC = importlib.util.find_spec
+
+
+def _is_frozen_bundle() -> bool:
+    """是否跑在冻结产物里（PyInstaller 等把 ``.py`` 打进归档，磁盘上没有）。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def _frozen_entry_exists(entry: str) -> bool:
+    """冻结产物里的入口存在性：查模块表，**不执行**入口模块。
+
+    父包此刻已经在 ``sys.modules`` 里（装载器自己就住在 ``pet`` 包里），
+    ``find_spec`` 不会为了查这个点号路径而执行任何功能代码——这一点与冻结前的
+    文件级检查是同一个承诺，只是换了查表的地方。
+
+    ``spec.origin`` 必须非空：``--add-data`` 会把 ``pet/<包>/`` 目录建出来，于是
+    PEP 420 命名空间包也会返回一个 spec（``origin is None``、``loader is None``），
+    那里面根本没有模块代码——按「spec 不是 None 就算存在」判，冻结检查对每一份带
+    声明的包都恒真，等于没查。
+    """
+    try:
+        spec = _FIND_SPEC(entry)
+    except (ImportError, ValueError, AttributeError):
+        return False
+    return spec is not None and spec.origin is not None
+
+
 def entry_problems(manifest: ModuleManifest, root: str | Path) -> tuple[str, ...]:
-    """校验 ``entry`` 指向的模块真实存在（文件级检查，**绝不 import**）。
+    """校验 ``entry`` 指向的模块真实存在（**绝不 import**）。
 
     ``root`` 是包根（``pet/``），``entry`` 必须是它下面的点号路径：``pet.weather``
     对应 ``<root>/weather/__init__.py`` 或 ``<root>/weather.py``。
+
+    冻结产物里 ``pet/weather/__init__.py`` 只存在于 PYZ 归档，磁盘上最多有
+    ``--add-data`` 带进来的 ``module.toml``——这时候查磁盘会把每一份声明都判成坏
+    声明，``import pet.features`` 直接抛错、应用起不来。所以冻结环境改查冻结模块表。
     """
     root = Path(root)
+    shape = _entry_shape_problems(manifest.entry)
+    if shape:  # 手工构造的 manifest 也走这条：``pet.D:/x/y`` 不能绕到包根之外
+        return tuple(shape)
     parts = manifest.entry.split(".")
     if parts[0] != root.name:
         return [f"entry {manifest.entry!r} 不在 {root.name} 包下（必须以 {root.name}. 开头）"]
+    if _is_frozen_bundle():
+        if _frozen_entry_exists(manifest.entry):
+            return []
+        return [
+            f"entry {manifest.entry!r} 不在冻结产物的模块表里"
+            f"（构建脚本漏了 {manifest.entry.rsplit('.', 1)[-1]} 这个模块，或没有任何代码引用它）"
+        ]
     package = root.joinpath(*parts[1:])
     if (package / "__init__.py").is_file() or package.with_suffix(".py").is_file():
         return []
@@ -272,6 +363,10 @@ def discover(root: str | Path) -> tuple[ModuleManifest, ...]:
     （:func:`entry_problems`）。任何问题聚合进一个 :class:`ModuleManifestError`
     抛出——装载期宁可启动失败，也不要让一份写坏的声明变成运行期的「点了没反应」。
 
+    **扫描根不可逃逸**：每个候选文件的真实路径（``resolve()``）必须还在 ``root``
+    里面。``glob`` 会穿过 junction/符号链接，``pet/<包>`` 指向外面时读到的就是
+    ``pet/`` 之外的声明——「没有外部插件搜索路径」这条边界靠它守住。
+
     **id 唯一性不需要单独检测**：``parse_manifest`` 要求 ``id`` 等于所在目录名，
     同一根目录下不可能有两个同名目录，所以 id 撞车只能来自「id 与目录名不一致」，
     那条已经被挡住了。
@@ -282,10 +377,22 @@ def discover(root: str | Path) -> tuple[ModuleManifest, ...]:
     root = Path(root)
     if not root.is_dir():
         return ()
+    resolved_root = root.resolve()
     problems: list[str] = []
     by_id: dict[str, ModuleManifest] = {}
     for path in sorted(root.glob(f"*/{MANIFEST_NAME}")):
         expected_id = path.parent.name
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if not resolved.is_relative_to(resolved_root):
+            problems.append(
+                f"{expected_id}/{MANIFEST_NAME}: 真实位置 {resolved} 在扫描根 "
+                f"{resolved_root} 之外（junction/符号链接把 pet/ 外的声明带了进来，"
+                "装载面不认外部声明）"
+            )
+            continue
         try:
             manifest = parse_manifest(path, expected_id=expected_id)
         except ModuleManifestError as exc:

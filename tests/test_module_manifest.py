@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -184,6 +185,30 @@ class TestSchema:
         problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "Demo-1", body))
         assert "小写字母" in problems
 
+    @pytest.mark.parametrize("feature_id", ["1demo", "_demo"])
+    def test_id_must_start_with_a_letter(self, tmp_path, feature_id):
+        # schema 写的是「以字母开头」：数字/下划线开头能过 TOML、能当目录名，
+        # 但不是合法标识符前缀，下游拼配置键/日志键会出事
+        problems = _problems(
+            module_manifest.parse_manifest,
+            _write_package(tmp_path, feature_id, _MINIMAL.format(feature_id=feature_id)),
+            expected_id=feature_id,
+        )
+        assert "必须以字母开头" in problems
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            'pet.D:/dsh-pet-wt-b2/pet/weather',  # 绝对路径形态
+            "pet.weather/x",  # 带路径分隔符
+            "pet.weather.",  # 末尾空段
+        ],
+    )
+    def test_entry_must_be_dotted_module_path(self, tmp_path, entry):
+        body = _with(_MINIMAL.format(feature_id="demo"), f'entry = "{entry}"')
+        problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "demo", body))
+        assert "entry" in problems and "点号模块路径" in problems
+
     def test_desc_must_be_single_line(self, tmp_path):
         body = _MINIMAL.format(feature_id="demo").replace('desc = "一句话说明。"', 'desc = "两行\\n文案"')
         problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "demo", body))
@@ -193,6 +218,21 @@ class TestSchema:
         body = _MINIMAL.format(feature_id="demo").replace('entry = "pet.demo"', 'entry = "demo"')
         problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "demo", body))
         assert "entry" in problems
+
+    def test_manifest_size_is_capped(self, tmp_path):
+        # 声明只放 id/文案/依赖/键名；几 MB 的文件不该在启动早期被整个读进来解析
+        body = _MINIMAL.format(feature_id="demo") + "\n#" + "x" * module_manifest.MAX_MANIFEST_BYTES
+        path = _write_package(tmp_path, "demo", body)
+        assert path.stat().st_size > module_manifest.MAX_MANIFEST_BYTES
+        problems = _problems(module_manifest.parse_manifest, path)
+        assert "上限" in problems
+
+    def test_deeply_nested_toml_is_a_manifest_error(self, tmp_path):
+        # 深度嵌套触发的是 RecursionError 而不是 TOMLDecodeError：不收拾它，
+        # import pet.features 会抛出一个没有路径、也没进聚合的诊断
+        path = _write_package(tmp_path, "demo", "x = " + "[" * 2000 + "0" + "]" * 2000 + "\n")
+        problems = _problems(module_manifest.parse_manifest, path)
+        assert "不是合法 TOML" in problems and "嵌套过深" in problems
 
 
 # ==================================================== 二、装载（发现与入口）
@@ -234,6 +274,121 @@ class TestDiscover:
         _write_package(tmp_path, "broken_two", entry=False)
         problems = _problems(module_manifest.discover, _root(tmp_path))
         assert "broken_one" in problems and "broken_two" in problems
+
+    def test_absolute_entry_is_rejected_by_the_entry_check_too(self, tmp_path):
+        # 纵深防御：形状层已经挡掉绝对路径，但 entry_problems 是公开 seam，
+        # 手工拼一份 manifest 也不能把路径拼出包根
+        manifest = module_manifest.ModuleManifest(
+            id="demo",
+            name="示例",
+            desc="一句话说明。",
+            category="生活",
+            batch=1,
+            entry="pet." + (tmp_path / "outside" / "weather").as_posix(),
+        )
+        problems = module_manifest.entry_problems(manifest, _root(tmp_path))
+        assert problems and "点号模块路径" in problems[0]
+
+    def test_unparsable_toml_joins_the_aggregate(self, tmp_path):
+        # 解析层的异常（这里是嵌套过深）必须进同一个聚合错误，带路径、带包名
+        _write_package(tmp_path, "deep", "x = " + "[" * 2000 + "0" + "]" * 2000 + "\n")
+        _write_package(tmp_path, "missing_entry", entry=False)
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "deep" in problems and "嵌套过深" in problems
+        assert "missing_entry" in problems
+
+    def test_oversized_manifest_joins_the_aggregate(self, tmp_path):
+        body = _MINIMAL.format(feature_id="huge") + "\n#" + "x" * module_manifest.MAX_MANIFEST_BYTES
+        _write_package(tmp_path, "huge", body)
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "huge" in problems and "上限" in problems
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junction 是 Windows 目录链接")
+    def test_junction_out_of_the_scan_root_is_rejected(self, tmp_path):
+        """pet/<包> 指向 pet/ 外面时不能读到那份声明（装载面不认外部声明）。
+
+        glob 会穿过 junction，所以「没有插件搜索路径」这条边界必须靠 resolve() 守，
+        而不是靠 glob 本身。
+        """
+        root = _root(tmp_path)
+        outside = tmp_path / "outside" / "weather"
+        outside.mkdir(parents=True)
+        (outside / "__init__.py").write_text("", encoding="utf-8")
+        (outside / module_manifest.MANIFEST_NAME).write_text(
+            _MINIMAL.format(feature_id="weather"), encoding="utf-8"
+        )
+        junction = root / "weather"
+        created = subprocess.run(
+            ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(outside)],
+            capture_output=True,
+        )
+        if created.returncode != 0:  # 某些环境不给建目录链接，别把它当成产品失败
+            pytest.skip(f"junction 建不出来：{created.stderr.decode('utf-8', 'replace')}")
+        try:
+            problems = _problems(module_manifest.discover, root)
+        finally:
+            junction.rmdir()  # 只删链接，不动指向的真实目录
+        assert "扫描根" in problems and "weather" in problems
+        assert (outside / module_manifest.MANIFEST_NAME).is_file()
+
+
+class TestFrozenBundle:
+    """冻结产物（PyInstaller onedir）里的入口校验。
+
+    onedir 把 ``pet/*.py`` 打进 PYZ，磁盘上只剩 ``--add-data`` 带进来的
+    ``module.toml``。按磁盘查入口会把每一份声明判成坏声明——``import pet.features``
+    抛错、应用起不来（真实构建里已复现）。冻结环境改查模块表。
+    """
+
+    def _freeze(self, monkeypatch, table):
+        """把「冻结环境 + 打包模块表」这一层换掉（真实冻结构建由 PyInstaller 探针验证）。
+
+        ``table`` 里的模块模拟 PYZ 里的真实模块：``origin`` 非空（真实产物里是
+        ``PyiFrozenLoader``）。``--add-data`` 目录造成的命名空间包另有专门用例。
+        """
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(
+            module_manifest,
+            "_FIND_SPEC",
+            lambda name: types.SimpleNamespace(origin=f"{name}/__init__.py")
+            if name in table
+            else None,
+        )
+
+    def test_frozen_entry_check_reads_the_module_table_not_the_disk(self, monkeypatch, tmp_path):
+        self._freeze(monkeypatch, {"pet.frozen_demo": object()})
+        _write_package(tmp_path, "frozen_demo", entry=False)  # 磁盘上故意没有 __init__.py
+        manifests = module_manifest.discover(_root(tmp_path))
+        assert [m.id for m in manifests] == ["frozen_demo"]
+        assert "pet.frozen_demo" not in sys.modules  # 查表不等于 import
+
+    def test_frozen_entry_missing_from_the_module_table(self, monkeypatch, tmp_path):
+        self._freeze(monkeypatch, {"pet.other": object()})
+        _write_package(tmp_path, "frozen_demo")  # 磁盘上反而有 __init__.py
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "不在冻结产物的模块表里" in problems and "frozen_demo" in problems
+
+    def test_add_data_directory_is_not_an_entry(self, monkeypatch, tmp_path):
+        """``--add-data`` 建出来的 ``pet/<包>/`` 目录会返回命名空间包 spec。
+
+        那个 spec 的 ``origin`` 是 None、没有模块代码；按「spec 不是 None 就算存在」
+        判，冻结检查对每一份带声明的包都恒真——真实 PyInstaller 产物里就是这样
+        （``--add-data`` 建目录 ⇒ PEP 420 命名空间 spec）。
+        """
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(
+            module_manifest, "_FIND_SPEC", lambda name: types.SimpleNamespace(origin=None)
+        )
+        _write_package(tmp_path, "frozen_demo", entry=False)
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "不在冻结产物的模块表里" in problems
+
+    def test_unfrozen_environments_still_check_the_disk(self, monkeypatch, tmp_path):
+        # 对照组：非冻结下查模块表没有意义，磁盘检查必须照旧生效
+        monkeypatch.setattr(module_manifest, "_FIND_SPEC", lambda name: object())
+        _write_package(tmp_path, "frozen_demo", entry=False)
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "找不到对应模块" in problems
 
 
 # ==================================================== 三、与静态清单过渡期共存
@@ -313,6 +468,46 @@ class TestLoadDeclaredSemantics:
         )
         problems = _problems(features.load_declared, STATIC_FEATURES, _root(tmp_path))
         assert "依赖了自己" in problems
+
+    def test_self_requirement_cycle(self, tmp_path):
+        _write_package(
+            tmp_path, "demo", _MINIMAL.format(feature_id="demo") + 'requires = ["demo"]\n'
+        )
+        problems = _problems(features.load_declared, STATIC_FEATURES, _root(tmp_path))
+        assert "依赖了自己" in problems
+
+    @pytest.mark.parametrize(
+        "edges, expected",
+        [
+            # 两节点环：alpha 等 beta 启用、beta 等 alpha 启用
+            ({"alpha": ["beta"], "beta": ["alpha"]}, "硬依赖成环：alpha → beta → alpha"),
+            # 三节点环
+            (
+                {"alpha": ["beta"], "beta": ["gamma"], "gamma": ["alpha"]},
+                "硬依赖成环：alpha → beta → gamma → alpha",
+            ),
+            # 环挂在一个正常依赖链后面，同样要抓：delta 不是环成员，但引用得通
+            (
+                {
+                    "alpha": ["beta"],
+                    "beta": ["gamma"],
+                    "gamma": ["alpha"],
+                    "delta": ["alpha"],
+                },
+                "硬依赖成环：alpha → beta → gamma → alpha",
+            ),
+        ],
+    )
+    def test_requirement_cycles_are_rejected(self, tmp_path, edges, expected):
+        for feature_id, deps in edges.items():
+            _write_package(
+                tmp_path,
+                feature_id,
+                _MINIMAL.format(feature_id=feature_id)
+                + f'requires = [{", ".join(repr(dep) for dep in deps)}]\n',
+            )
+        problems = _problems(features.load_declared, STATIC_FEATURES, _root(tmp_path))
+        assert expected in problems
 
     @pytest.mark.parametrize(
         "extra, expected",

@@ -644,17 +644,59 @@ STATIC_FEATURES: dict[str, FeatureSpec] = {
 PACKAGE_ROOT = Path(__file__).resolve().parent
 
 
+def _requirement_cycles(specs: dict[str, FeatureSpec]) -> list[tuple[str, ...]]:
+    """按 ``requires`` 找硬依赖环（DFS 三色），返回每条环的路径（首尾同 id）。
+
+    环在装载期就报错，理由和「依赖不存在的模块」一样：alpha 等 beta 启用、beta 等
+    alpha 启用，两者永远都不可用，而 ``resolve_dependencies`` 只会把它们都丢进
+    ``blocked``——用户在设置页看到两个互相满足不了的模块，却没有任何一处说为什么。
+
+    自环不在这里报：那份声明已经被判成「依赖了自己」，同一件事不换个措辞再说一遍。
+    环按最小 id 旋转做规范化，多条路径上的同一个环只报一次。
+    """
+    white, grey, black = 0, 1, 2
+    color = {feature_id: white for feature_id in specs}
+    stack: list[str] = []
+    cycles: list[tuple[str, ...]] = []
+    reported: set[tuple[str, ...]] = set()
+
+    def visit(feature_id: str) -> None:
+        color[feature_id] = grey
+        stack.append(feature_id)
+        for dep in specs[feature_id].requires:
+            if dep not in specs or dep == feature_id:
+                continue
+            if color[dep] == grey:
+                cycle = stack[stack.index(dep):]
+                pivot = cycle.index(min(cycle))
+                cycle = cycle[pivot:] + cycle[:pivot]
+                canonical = tuple(cycle + [cycle[0]])
+                if canonical not in reported:
+                    reported.add(canonical)
+                    cycles.append(canonical)
+            elif color[dep] == white:
+                visit(dep)
+        stack.pop()
+        color[feature_id] = black
+
+    for feature_id in specs:
+        if color[feature_id] == white:
+            visit(feature_id)
+    return cycles
+
+
 def load_declared(
     static: dict[str, FeatureSpec], root: str | Path = PACKAGE_ROOT
 ) -> tuple[tuple[module_manifest.ModuleManifest, ...], dict[str, FeatureSpec]]:
     """扫包目录读声明，返回 ``(声明表, id → FeatureSpec)``；任何问题抛错。
 
-    装载期做四道检查（都在启动早期，任何可选服务构造之前）：
+    装载期做五道检查（都在启动早期，任何可选服务构造之前）：
 
     1. 形状（缺字段/未知键/类型不对）——`module_manifest.parse_manifest`；
     2. 入口真实存在（文件级检查，绝不 import）；
     3. 分组与批次在册（`CATEGORY_ORDER` / `BATCH_*`）；
-    4. 依赖指向真实模块（静态清单 ∪ 声明层，声明之间可以互相依赖）。
+    4. 依赖指向真实模块（静态清单 ∪ 声明层，声明之间可以互相依赖）；
+    5. 硬依赖不成环（合成表上跑 DFS，见 :func:`_requirement_cycles`）。
 
     与静态清单的**逐字段一致性**不在这里判，交给 :func:`merge_declared`——那是
     合成时才知道的事（同 id 才需要一致）。
@@ -676,6 +718,11 @@ def load_declared(
             elif dep not in known:
                 problems.append(f"{origin}: 依赖不存在的模块 {dep!r}")
         specs[manifest.id] = module_manifest.spec_from_manifest(manifest)
+    for cycle in _requirement_cycles({**static, **specs}):
+        problems.append(
+            f"硬依赖成环：{' → '.join(cycle)}"
+            "（互相等对方启用的模块永远不可用，装载期就报错）"
+        )
     if problems:
         raise module_manifest.ModuleManifestError(Path(root), problems)
     return manifests, specs

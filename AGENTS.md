@@ -148,12 +148,23 @@ not-yet-migrated modules; a declared spec for an existing id **replaces it in pl
 and must match the static entry field-for-field (mismatch raises at import, never a
 warning); declared-only ids append at the end. `entry` is existence-checked, never
 imported — the loader runs before any optional service exists and must stay Qt-free
-(guarded in `tests/test_architecture.py`). `FEATURES` is still the single runtime
+(guarded in `tests/test_architecture.py`). Existence is asked of the right place: on
+disk in a dev tree, and from the **frozen module table** (`sys.frozen` →
+`find_spec`, which must carry an `origin` so the `--add-data` directory is not
+mistaken for a module) in a PyInstaller build, where `.py` lives in the PYZ and a
+disk check would fail every manifest at import. Load-time checks also reject
+`entry`/scan paths that leave `pet/` (dotted-name shape per segment, `resolve()`
+containment per candidate so a junction cannot smuggle a manifest in from outside),
+hard-dependency cycles in the composed table (`alpha → beta → alpha` can never be
+activated), and manifests over 64 KB; parse failures — including `RecursionError`
+from deep nesting — are aggregated as `ModuleManifestError` with the file path.
+`FEATURES` is still the single runtime
 truth, so `all_features`/`get`/`feature_for_action`/`resolve_dependencies` keep their
 signatures and semantics: this is not a new gate. Bundles need one `--add-data` line
 per manifest (onedir packs `.py` into PYZ, so manifests are absent otherwise and the
 static layer silently takes over); `tests/test_module_manifest.py` guards the schema,
-the static reconciliation and all three build scripts. Deliberately **not** a plugin
+the static reconciliation, the frozen entry check and all three build scripts.
+Deliberately **not** a plugin
 surface: no external/plugin search path, permissions wait for agent v2.
 
 ## Change discipline
