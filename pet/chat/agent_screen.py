@@ -271,7 +271,7 @@ def _screen_ocr(access, args: dict, *, budget=None) -> ToolOutcome:
     if note:
         body += f"\n（{note}）"
     return ToolOutcome(body, True, status + (f"　已识别 {len(text)} 字",),
-                       audit_args=_audit_args(frame))
+                       audit_args=_audit_args(frame), detail=f"已识别 {len(text)} 字")
 
 
 def _screen_look(access, pending, args: dict, *, budget=None) -> ToolOutcome:
@@ -305,7 +305,8 @@ def _screen_look(access, pending, args: dict, *, budget=None) -> ToolOutcome:
         return ToolOutcome("没有可以挂载截图的回答上下文", False, status,
                            code=ScreenCaptureError.code, audit_args=_audit_args(frame))
     text = f"已截图（{width}×{height}）"
-    return ToolOutcome(text, True, status + (f"　{text}",), audit_args=_audit_args(frame))
+    return ToolOutcome(text, True, status + (f"　{text}",), audit_args=_audit_args(frame),
+                       detail=text)
 
 
 def _ocr_parameters() -> dict:

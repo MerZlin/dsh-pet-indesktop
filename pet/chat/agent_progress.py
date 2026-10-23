@@ -1,0 +1,533 @@
+# -*- coding: utf-8 -*-
+"""Personal Agent v4：干活过程的结构化状态 + 模型侧动态人设播报。
+
+设计稿：`.scratch/personal-agent/SPEC-v4-progress-persona.md`
+
+**固定的是角色，不是台词。**
+
+- 角色锚定「网上社区共识版大肥鱼」（DeepSeek 二创蓝色鲸鱼娘：贱兮兮/俏皮/傲娇/
+  爱吐槽但心软靠谱，爱吃白饭和 token、爱摸鱼、被叫胖会嘴硬，短脆有梗）——
+  见 :data:`FEIDA_YU_STYLE`，它只是**说话方式的卡**，一句话台词都不写死。
+- 每一条播报的**文案**仍由模型按真实工具事件现写：planner 那一轮模型本来就要回话，
+  让它顺手在 ``content`` 里给一句 ≤30 字的 ``public_status``，同一请求、同一回合，
+  不新增任何 LLM 调用。不同事件、不同结果说的是不同的话，不是每步塞同一句模板。
+
+**本地模板只是降级，不是主路径。** 模型没给、给畸形、越界（场景卡片段/角色卡回声/
+绝对路径/括号心声超标）时，才用这里的中性真实状态兜底；兜底不带角色口吻，也不编造。
+
+三条硬规：
+
+1. **流式渐进**：``start`` 事件在工具动手**之前**产出，「正在做」永远早于「做完了」。
+2. **绝不伪造**：播报只陈述已发生的真实动作/状态/下一步工具意图。真实思维链一个字都
+   不进播报（planner 请求本身关思考）；括号心声是**给人看的人格化吐槽**，不是思考
+   过程，且小概率出现。失败由本地结构化事件落成失败行——模型写的句子永远不能把失败
+   说成成功（失败/拒绝之后那一轮不采用模型句子）；高风险动作（执行/写文件/删记忆）
+   不采用模型句子，先说事实。
+3. **旁路不阻塞**：渲染只是把事件翻成字符串，经既有 ``StreamEvent('status')`` →
+   Qt 队列信号进界面；渲染/校验抛异常只丢这一行，绝不影响工具执行。
+
+隐私口径：本地行里的路径只留最后一段名字、网页只留主机名、记忆正文一个字都不进
+播报；模型句子过 ``validate_public_status``（长度、绝对路径、场景卡、角色卡回声、
+括号心声配额）。完整私人 system prompt **不下传**：播报只认 :data:`FEIDA_YU_STYLE`
+这张公开角色卡。
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------- 固定角色卡
+
+#: 播报角色锚点（固定角色、动态文案）。
+#:
+#: 出处（社区二创共识，不是官方吉祥物）：DeepSeek 二创蓝色鲸鱼娘——原型上善无形
+#: 「溟月」，ZipZipPipe 女仆化，后续 Q 版二创；社区 repo
+#: https://github.com/ERUIHNIYHBKBNF/dafeiyu-persona 与机核文章
+#: https://www.gcores.com/articles/220351 是这套共识的公开记录。
+#:
+#: 只取**说话方式**这几个公共特征；不照搬对方的文件，不引入任何场景/性癖内容，
+#: 也不覆盖用户自己的整体人设：这张卡只作用于「干活播报」这一条通路。
+FEIDA_YU_STYLE = (
+    "【干活播报的角色：大肥鱼（社区共识版蓝色鲸鱼娘）】\n"
+    "- 贱兮兮、俏皮、傲娇、爱吐槽，但心软靠谱：嘴上嫌弃，手上有活。\n"
+    "- 爱吃白饭和 token，爱摸鱼；被叫胖会嘴硬两句，正事不含糊。\n"
+    "- 一句话、不超过 20 字，说人话，有梗，敢吐槽敢反问。\n"
+    "- 很少量地用一对小括号补句心声（如「（才不是想干活呢）」）：那是给用户看的"
+    "人格化反应，不是你真正的思考过程，不许写分析、不许每步都来一句。\n"
+    "- 正式结果、失败、高风险动作（执行/写文件/删记忆）先说事实：不耍梗、不硬凹可爱、"
+    "不许拿可爱盖住失败。\n"
+    "- 只说你真做过/正在做/下一步要做的事；没发生的结果不许说成完成。"
+)
+
+# ---------------------------------------------------------------- 阶段 / 种类
+
+PHASE_START = 'start'
+PHASE_OK = 'ok'
+PHASE_FAIL = 'fail'
+PHASE_DENIED = 'denied'
+PHASE_CANCELLED = 'cancelled'
+
+KIND_READ = 'read'
+KIND_SEARCH = 'search'
+KIND_EDIT = 'edit'
+KIND_RUN = 'run'
+KIND_OTHER = 'other'
+
+#: 一轮对话里播报行的硬上限（长任务不刷屏）。超限后只放行失败/拒绝。
+MAX_LINES_PER_TURN = 30
+#: 同一句话在这个窗口内不重复播报（秒）。失败/拒绝不受此限。
+DEDUPE_SECONDS = 4.0
+#: 连续 N 次同类成功之后开始合并，避免「读完 a / 读完 b / 读完 c …」刷满面板。
+REPEAT_MERGE_AFTER = 3
+
+#: 模型那句 public_status 的长度上限（字）。超了就当没给：宁可中性，不要长篇。
+STATUS_MAX_CHARS = 60
+#: 与角色卡/提示词连续重合这么长的片段即判定为「回声」：角色卡不该被当台词念。
+STATUS_PROMPT_WINDOW = 16
+#: 括号心声配额：一条播报最多一对括号，括号内最多这么多字（防「心声」变成思考过程）。
+STATUS_ASIDE_MAX_CHARS = 16
+
+#: 这些工具**不采用**模型句子：高风险 / 不可逆 / 要用户确认，先说事实不耍梗。
+SOBER_TOOLS = frozenset({'exec_shell', 'fs_write', 'fs_edit', 'fs_undo', 'memory_forget'})
+
+_TARGET_CHARS = 32
+_QUERY_CHARS = 24
+
+
+@dataclass(frozen=True)
+class _ToolSpec:
+    """单个工具在播报里的静态口径（种类 / 图标 / 动作名 / 完成说法）。"""
+
+    kind: str
+    glyph: str
+    label: str
+    done: str
+
+
+#: 工具名 → 播报口径。未登记的工具走 ``_OTHER_SPEC``（图标不同、动作名不带猜测）。
+TOOL_SPECS: dict[str, _ToolSpec] = {
+    'fs_read': _ToolSpec(KIND_READ, '📁', '读取文件', '读完'),
+    'fs_list': _ToolSpec(KIND_READ, '📁', '查看目录', '看完目录'),
+    'web_search': _ToolSpec(KIND_SEARCH, '🔍', '搜索', '搜完'),
+    'web_fetch': _ToolSpec(KIND_SEARCH, '📄', '阅读网页', '读完网页'),
+    'memory_remember': _ToolSpec(KIND_EDIT, '🧠', '记住一件事', '记下了'),
+    'memory_forget': _ToolSpec(KIND_EDIT, '🧠', '忘掉一条记忆', '忘掉了'),
+    'fs_write': _ToolSpec(KIND_EDIT, '✍️', '写文件', '写完'),
+    'fs_edit': _ToolSpec(KIND_EDIT, '✂️', '改文件', '改完'),
+    'fs_undo': _ToolSpec(KIND_EDIT, '↩️', '撤销改动', '撤回完'),
+    'screen_ocr': _ToolSpec(KIND_READ, '👀', '识别屏幕', '识别完'),
+    'screen_look': _ToolSpec(KIND_READ, '👀', '看屏幕', '看完了'),
+    'exec_shell': _ToolSpec(KIND_RUN, '🖥️', '跑一条命令', '跑完'),
+    'schedule_list': _ToolSpec(KIND_READ, '⏰', '查看定时任务', '看完了'),
+    'schedule_create': _ToolSpec(KIND_EDIT, '⏰', '建一条定时任务', '建好了'),
+    'schedule_cancel': _ToolSpec(KIND_EDIT, '⏰', '取消定时任务', '取消好了'),
+    'schedule_pause': _ToolSpec(KIND_EDIT, '⏰', '暂停定时任务', '暂停好了'),
+    'schedule_resume': _ToolSpec(KIND_EDIT, '⏰', '恢复定时任务', '恢复好了'),
+}
+_OTHER_SPEC = _ToolSpec(KIND_OTHER, '🛠', '调用工具', '做完了')
+
+#: 拒绝口径的原因码（这些不是"执行失败"，是"没被执行"）。
+DENIED_CODES = frozenset({
+    'fs_outside_whitelist',
+    'denied_by_user',
+    'denied_scheduler_disabled',
+    'origin_forbidden',
+    'no_surface',
+    'screen_rate_limited',
+    'screen_unsupported_argument',
+})
+
+#: 原因码 → 人话（错在工具一侧）。未登记但形态安全的码原样附上，绝不回显原文。
+REASON_TEXT = {
+    'fs_not_found': '文件不在这里',
+    'fs_no_path': '没给路径',
+    'fs_is_directory': '那是个目录',
+    'fs_not_directory': '那不是目录',
+    'fs_too_large': '文件太大',
+    'fs_binary': '不是文本文件',
+    'fs_decode': '编码不支持',
+    'fs_no_backup': '没有可撤销的备份',
+    'fs_ambiguous_edit': '要替换的文本对不上',
+    'memory_empty_text': '没给内容',
+    'memory_lock_conflict': '记忆文件正被占用',
+    'web_empty_query': '搜索词是空的',
+    'web_no_url': '没给网页地址',
+    'web_no_results': '搜索引擎没有返回结果',
+    'web_search_failed': '搜索服务没成功响应',
+    'web_fetch_failed': '网页没打开',
+    'unknown_tool': '没有这个工具',
+    'tool_exception': '工具内部出错了',
+    'screen_capture_failed': '截屏失败',
+    'screen_ocr_unavailable': '本机没有可用的文字识别',
+}
+
+#: 拒绝原因码 → 人话。
+DENIED_TEXT = {
+    'fs_outside_whitelist': '不在允许访问的目录里',
+    'denied_by_user': '你拒绝了',
+    'denied_scheduler_disabled': '定时任务没开启',
+    'origin_forbidden': '这个来源不能建定时任务',
+    'no_surface': '没有可用的确认窗口',
+    'screen_rate_limited': '这一轮看屏幕的次数用完了',
+    'screen_unsupported_argument': '这个参数不被支持',
+}
+
+_SAFE_CODE_RE = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,47}$')
+#: 模型句子里出现这些形态就判越界：绝对路径属于隐私正文，不该上播报。
+_PRIVATE_PATTERNS = (re.compile(r'[A-Za-z]:[\\/]'), re.compile(r'/(?:Users|home|root)/'))
+#: 系统提示/扮演卡的标记词：出现在播报里说明它在回显内部上下文。
+_ECHO_MARKERS = ('【场景卡】', '【时间信息】', '【红线', '系统提示', 'system prompt',
+                 '<|', '```')
+_SEARCH_GLYPHS = ('🔍', '📄')
+_TOOL_GLYPHS = ('📁', '🧠', '✍️', '✂️', '↩️', '👀', '🖥️', '🛠', '⏰', '❗', '🚫', '⏹')
+
+
+def spec_for(tool: str) -> _ToolSpec:
+    return TOOL_SPECS.get(str(tool or ''), _OTHER_SPEC)
+
+
+def line_bucket(line: str) -> str:
+    """播报行归类：``search`` / ``tool`` / ``''``（旧会话里的老行照样能归类）。"""
+    text = str(line or '')
+    if text.startswith(_SEARCH_GLYPHS):
+        return 'search'
+    if text.startswith(_TOOL_GLYPHS):
+        return 'tool'
+    return ''
+
+
+# ---------------------------------------------------------------- 结果字面
+
+def _clip(text, limit: int) -> str:
+    value = str(text or '').strip()
+    return value if len(value) <= limit else value[:limit] + '…'
+
+
+def _basename(value) -> str:
+    """路径只留最后一段（Windows / POSIX 分隔符都认），绝对路径不上播报。"""
+    text = str(value or '').strip().replace('\\', '/')
+    if not text:
+        return ''
+    parts = [part for part in text.split('/') if part and part not in ('.', '..')]
+    return _clip(parts[-1] if parts else text, _TARGET_CHARS)
+
+
+def _host_only(value) -> str:
+    """网页只留主机名：路径与查询串里可能带 token / 隐私参数。"""
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    match = re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)', text)
+    host = match.group(1) if match else text.split('/')[0]
+    return _clip(host, _TARGET_CHARS)
+
+
+def target_of(tool: str, args) -> str:
+    """从参数派生**可播报**的目标；正文类参数一律不取。"""
+    payload = args if isinstance(args, dict) else {}
+    name = str(tool or '')
+    if name in ('fs_read', 'fs_list'):
+        return _basename(payload.get('path') or payload.get('target'))
+    if name in ('fs_write', 'fs_edit', 'fs_undo'):
+        return _basename(payload.get('path'))
+    if name == 'web_search':
+        return _clip(payload.get('query'), _QUERY_CHARS)
+    if name == 'web_fetch':
+        return _host_only(payload.get('url'))
+    if name == 'exec_shell':
+        return _clip(payload.get('recipe_id'), _TARGET_CHARS)
+    # 记忆正文（text）/ 屏幕提问（question）/ 定时任务标题（title）都不上播报。
+    return ''
+
+
+def reason_text(code: str, *, denied: bool = False) -> str:
+    """原因码 → 人话；形态安全的未知码原样附上，其余一律「工具返回失败」。"""
+    raw = str(code or '')
+    table = DENIED_TEXT if denied else REASON_TEXT
+    if raw in table:
+        return table[raw]
+    if _SAFE_CODE_RE.match(raw):
+        return raw
+    return '被拦下了' if denied else '工具返回失败'
+
+
+def phase_of(ok: bool, code: str = '') -> str:
+    """终态归类：拒绝码 ≠ 失败码（前者是"没被执行"，后者是"执行了但没成"）。"""
+    if ok:
+        return PHASE_OK
+    return PHASE_DENIED if str(code or '') in DENIED_CODES else PHASE_FAIL
+
+
+# ---------------------------------------------------------------- 结构化事件
+
+@dataclass(frozen=True)
+class ToolProgress:
+    """一次工具调用的一条播报事件（结构化；文案由 :class:`ProgressNarrator` 渲）。
+
+    ``target`` 已最小化（文件名 / 主机名 / 截断后的查询词），**不含**绝对路径与
+    正文；``detail`` 只放结果计数这类安全补充（「找到 3 条结果」）。``voice`` 是
+    模型写在 planner 回合里的那句人设播报（已过校验，空 = 用中性降级）。
+    """
+
+    tool: str
+    phase: str
+    kind: str = KIND_OTHER
+    glyph: str = ''
+    label: str = ''
+    done: str = ''
+    target: str = ''
+    detail: str = ''
+    code: str = ''
+    voice: str = ''
+
+
+def start_progress(tool: str, args) -> ToolProgress:
+    spec = spec_for(tool)
+    return ToolProgress(str(tool or ''), PHASE_START, spec.kind, spec.glyph, spec.label,
+                        spec.done, target_of(tool, args))
+
+
+def result_progress(tool: str, args, *, ok: bool, code: str = '', detail: str = '') -> ToolProgress:
+    spec = spec_for(tool)
+    phase = phase_of(ok, code)
+    glyph = {PHASE_OK: spec.glyph, PHASE_FAIL: '❗', PHASE_DENIED: '🚫'}[phase]
+    return ToolProgress(str(tool or ''), phase, spec.kind, glyph, spec.label, spec.done,
+                        target_of(tool, args), str(detail or ''), str(code or ''))
+
+
+def attach_voice(progress: ToolProgress, voice: str) -> ToolProgress:
+    """把模型那句已校验的播报挂到这条事件上（只对 ``start`` 阶段有意义）。
+
+    ``SOBER_TOOLS``（执行命令 / 写文件 / 删记忆）一律**不挂**：高风险与不可逆动作
+    要用户先看清事实，这时候卖萌是坏体验，也让确认框更难读。
+    """
+    text = str(voice or '')
+    if not text or progress.phase != PHASE_START or progress.tool in SOBER_TOOLS:
+        return progress
+    return ToolProgress(progress.tool, progress.phase, progress.kind, progress.glyph,
+                        progress.label, progress.done, progress.target, progress.detail,
+                        progress.code, text)
+
+
+# ---------------------------------------------------------------- 模型句子校验
+
+def _collapse(text) -> str:
+    return ' '.join(str(text or '').split())
+
+
+def _shares_window(text: str, prompt: str, size: int) -> bool:
+    """``text`` 与 ``prompt`` 是否有长度为 ``size`` 的连续重合（判提示词回声）。"""
+    if not prompt or len(prompt) < size or len(text) < size:
+        return False
+    hay = prompt.casefold()
+    needle = text.casefold()
+    for start in range(0, len(needle) - size + 1):
+        if needle[start:start + size] in hay:
+            return True
+    return False
+
+
+def aside_count(text: str) -> int:
+    """括号心声的配额（按左括号计，半角全角都算）：一对算一次，不配对也算一次。"""
+    value = str(text or '')
+    return value.count('（') + value.count('(')
+
+
+def validate_public_status(raw, *, guard=(), style='') -> str:
+    """校验模型给的 ``public_status``；不合格返回空串（调用方转中性降级）。
+
+    拒绝的条件（都是"宁可不说，也不能说错/说漏"的方向）：
+
+    * 空、超过 :data:`STATUS_MAX_CHARS`、或带代码块/ECHO 标记；
+    * 含 ``guard`` 片段（场景卡 / 在场人物）——扮演不许混进 agent；
+    * 含绝对路径形态（隐私正文不上播报）；
+    * 与角色卡（``style``，默认 :data:`FEIDA_YU_STYLE`）有 ≥
+      :data:`STATUS_PROMPT_WINDOW` 字的连续重合：角色卡是说话方式的约束，不是台词，
+      被念出来说明模型在复读设定；
+    * 括号心声超过配额（>1 对，或括号内 >:data:`STATUS_ASIDE_MAX_CHARS` 字）：
+      心声是给人看的一句吐槽，不许膨胀成「思考过程」。
+    """
+    text = _collapse(raw).strip('「」“”"\'')
+    if not text or len(text) > STATUS_MAX_CHARS:
+        return ''
+    if any(marker in text for marker in _ECHO_MARKERS):
+        return ''
+    if any(pattern.search(text) for pattern in _PRIVATE_PATTERNS):
+        return ''
+    if aside_count(text) > 1:
+        return ''
+    inner = _longest_aside(text)
+    if inner and len(inner) > STATUS_ASIDE_MAX_CHARS:
+        return ''
+    low = text.casefold()
+    for fragment in guard or ():
+        piece = _collapse(fragment)
+        if piece and piece.casefold() in low:
+            return ''
+    card = _collapse(style or FEIDA_YU_STYLE)
+    if _shares_window(text, card, STATUS_PROMPT_WINDOW):
+        return ''
+    return text
+
+
+def _longest_aside(text: str) -> str:
+    """取出括号里最长的一段内容（用于配额判断）；没有括号返回空串。"""
+    best = ''
+    for match in re.finditer(r'[（(]([^）)]*)[）)]', str(text or '')):
+        piece = match.group(1).strip()
+        if len(piece) > len(best):
+            best = piece
+    return best
+
+
+# ---------------------------------------------------------------- 渲染 / 节流
+
+_NEUTRAL_CANCEL = '⏹ 已停下，这一轮没做完'
+_LINE_CAP_MARK = '…后面还有步骤，先不逐条报了'
+
+
+class ProgressNarrator:
+    """把 :class:`ToolProgress` 渲染成界面行，并做合并/节流。
+
+    渲染本身**不加角色口吻**：有模型的 ``voice`` 就用模型现写的那句（已校验），
+    没有就用中性真实状态。角色卡（:data:`FEIDA_YU_STYLE`）只进提示词约束说话方式，
+    本地不保存任何台词样本——同一句模板绝不反复出现在每一步。
+    """
+
+    def __init__(self, *, clock=None) -> None:
+        self._clock = clock or time.monotonic
+        self._lines = 0
+        self._capped = False
+        self._started = 0
+        self._streak_kind = ''
+        self._streak = 0
+        self._streak_spec: _ToolSpec | None = _OTHER_SPEC
+        self._merged = 0
+        self._last_text = ''
+        self._last_ts = 0.0
+
+    def narrate(self, progress: ToolProgress) -> tuple[str, ...]:
+        """渲染一条事件；任何异常都只丢这一行，绝不上抛到工具路径。"""
+        try:
+            return tuple(self._narrate(progress))
+        except Exception:  # noqa: BLE001 - 播报是旁路：坏了不许影响干活
+            log.warning('工具播报渲染失败（已跳过这一行）', exc_info=True)
+            return ()
+
+    def cancelled(self) -> tuple[str, ...]:
+        """用户中途停下：只有真报过活儿才说话（否则保持静默，不动界面）。"""
+        if not self._started:
+            return ()
+        lines = self.flush()
+        return tuple(lines) + tuple(self._accept(_NEUTRAL_CANCEL, critical=True))
+
+    def flush(self) -> tuple[str, ...]:
+        """收口：把还在合并里的成功次数补成一句如实计数（轮末/换类/停下时调）。"""
+        try:
+            text = self._flush_merge()
+            return tuple(self._accept(text, critical=True)) if text else ()
+        except Exception:  # noqa: BLE001 - 播报是旁路
+            log.warning('播报收口失败（已跳过）', exc_info=True)
+            return ()
+
+    # ---- 渲染 ----
+    def _narrate(self, progress: ToolProgress) -> list[str]:
+        phase = progress.phase
+        if phase == PHASE_START:
+            self._started += 1
+            return self._accept(self._start_line(progress), critical=False)
+        if phase in (PHASE_FAIL, PHASE_DENIED):
+            # 失败/拒绝优先于一切节流：这一条不许被合并或上限吃掉；先把欠的计数补上。
+            lines = list(self.flush())
+            lines.extend(self._accept(self._result_line(progress), critical=True))
+            return lines
+        if phase == PHASE_CANCELLED:
+            lines = list(self.flush())
+            lines.extend(self._accept(_NEUTRAL_CANCEL, critical=True))
+            return lines
+        return self._accept_ok(progress)
+
+    def _accept_ok(self, progress: ToolProgress) -> list[str]:
+        """连续同类成功合并：前 3 条照发，之后静默计数；换类时补一句「又完成 N 次」。"""
+        lines: list[str] = []
+        if progress.kind == self._streak_kind:
+            self._streak += 1
+        else:
+            flushed = self._flush_merge()
+            if flushed:
+                lines.extend(self._accept(flushed, critical=False))
+            self._streak_kind, self._streak = progress.kind, 1
+            self._streak_spec = spec_for(progress.tool)
+        if self._streak <= REPEAT_MERGE_AFTER:
+            lines.extend(self._accept(self._result_line(progress), critical=False))
+        else:
+            self._merged += 1
+        return lines
+
+    def _flush_merge(self) -> str:
+        """把「被合并掉的那几次」补成一句如实计数，不让它们凭空消失。"""
+        if not self._merged or self._streak_spec is None:
+            return ''
+        count = self._merged
+        self._merged = 0
+        return self._with_glyph(self._streak_spec.glyph,
+                                f'又完成 {count} 次{self._streak_spec.label}')
+
+    def _accept(self, text: str, *, critical: bool) -> list[str]:
+        text = str(text or '').strip()
+        if not text:
+            return []
+        if not critical:
+            if self._lines >= MAX_LINES_PER_TURN:
+                if self._capped:
+                    return []
+                self._capped = True
+                self._lines += 1
+                return [self._with_glyph('…', _LINE_CAP_MARK)]
+            now = self._clock()
+            if text == self._last_text and (now - self._last_ts) < DEDUPE_SECONDS:
+                return []
+            self._last_text, self._last_ts = text, now
+        self._lines += 1
+        return [text]
+
+    def _with_glyph(self, glyph: str, text: str) -> str:
+        return f'{glyph} {text}'.strip()
+
+    def _start_line(self, progress: ToolProgress) -> str:
+        if progress.voice:
+            return self._with_glyph(progress.glyph, progress.voice)
+        target = progress.target
+        body = f'正在{progress.label}' + (f'：{target}' if target else '')
+        return self._with_glyph(progress.glyph, body)
+
+    def _result_line(self, progress: ToolProgress) -> str:
+        detail = str(progress.detail or '').strip()
+        if progress.phase == PHASE_OK:
+            body = detail or (f'{progress.done}'
+                              + (f' {progress.target}' if progress.target else ''))
+            return self._with_glyph(progress.glyph, body)
+        denied = progress.phase == PHASE_DENIED
+        reason = reason_text(progress.code, denied=denied)
+        verb = '被拦下' if denied else '没成功'
+        return self._with_glyph(progress.glyph, f'{progress.label}{verb}：{reason}')
+
+
+# ---------------------------------------------------------------- 装配
+
+def narrator_for_config(config: object = None) -> ProgressNarrator:
+    """给 provider 用：运行环境里带着旁白器就复用它，否则新建一个中性旁白器。
+
+    v4 主路径的人设来自模型的 ``public_status``，所以旁白器**不保存**角色口吻——
+    它只负责渲染（有模型句子用句子，没有用中性真实状态）与合并/节流。
+    """
+    runtime = getattr(config, 'agent', None)
+    narrator = getattr(runtime, 'progress', None)
+    if isinstance(narrator, ProgressNarrator):
+        return narrator
+    return ProgressNarrator()
