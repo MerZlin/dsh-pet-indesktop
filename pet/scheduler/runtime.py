@@ -17,7 +17,7 @@ import functools
 import logging
 import threading
 
-from . import engine
+from . import engine, policy
 from .service import SchedulerService, ServiceDelivery
 
 __all__ = [
@@ -33,10 +33,12 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 #: 能力表（`policy.TOOL_CAPABILITIES`）里有、但定时任务**装配不到**的工具。
-#: 屏幕工具需要 GUI 抓屏通道注入，调度器没有这条通道——于是这类任务"创建能过、
-#: 到点必失败"。这份清单是**声明**不是默许：`tests/test_scheduler_runtime.py` 的漂移
-#: 守卫要求能力表里的每个工具要么真的挂在注册表上，要么明确登记在这里。
-UNMOUNTED_TOOLS = frozenset({"screen_ocr", "screen_look"})
+#: 唯一来源是 `policy.UNMOUNTED_TOOLS`（纯逻辑层要在创建期读它，不能反过来 import
+#: 本模块）：屏幕工具需要 GUI 抓屏通道注入，调度器没有这条通道。这份清单是**声明**
+#: 不是默许——创建期已经拒（`model.REJECT_TOOL_NOT_MOUNTED`），到点的 `tool_error`
+#: 只是兜底；`tests/test_scheduler_runtime.py` 的漂移守卫要求能力表里的每个工具要么
+#: 真的挂在注册表上，要么明确登记在这里。
+UNMOUNTED_TOOLS = policy.UNMOUNTED_TOOLS
 
 _LOCK = threading.Lock()
 _SERVICE: SchedulerService | None = None
@@ -102,6 +104,35 @@ def presence_provider(app):
     return _snapshot
 
 
+def _config_fingerprint(config) -> tuple:
+    """注册表装配结果依赖的配置指纹（缓存键的另一半）。
+
+    **这份清单必须与 `_build_registry` 实际读到的配置一一对应**：多一项只是多重建
+    一次，漏一项就是"改了设置、旧授权还在生效"。逐条对应关系：
+
+    - `chat_agent_fs_roots` → 只读白名单根（`_fs_tools(roots)`）；
+    - `chat_agent_write_enabled` → 写工具到底挂不挂；
+    - `chat_agent_write_root` → `write_tools(root)` 把工作区根**固定在闭包**里；
+    - `web_search.enabled` / `.fetch_pages` / `timeout` / `verify_ssl` → 联网那一族；
+    - `dir` / `instance_id` → 记忆文件与工具审计文件的落点。
+
+    值取**原始配置值**而不是解析后的路径：解析（`resolve_workspace_root` /
+    `fs_roots_from_config`）要 stat 磁盘，而这里每次工具调用都会跑一次。
+    """
+    settings = getattr(config, "web_search", None)
+    return (
+        str(getattr(config, "dir", "") or ""),
+        str(getattr(config, "instance_id", "") or ""),
+        str(config.get("chat_agent_fs_roots", "") or ""),
+        _write_enabled(config),
+        str(config.get("chat_agent_write_root", "") or ""),
+        bool(settings is not None and getattr(settings, "enabled", False)),
+        bool(getattr(settings, "fetch_pages", True)),
+        getattr(config, "timeout", None),
+        bool(getattr(config, "verify_ssl", True)),
+    )
+
+
 def make_tool_runner(config):
     """定时任务能用到的工具面（按角色装配：只读 + 工作区写 + 联网检索 + 写记忆）。
 
@@ -110,25 +141,30 @@ def make_tool_runner(config):
     `fs_*` / `web_*` / `fs_write` / `memory_remember` 这几族，与对话侧同一批 `ToolSpec`
     工厂，因此参数语义、凭据闸、三层锁全部继承，不会分叉。
 
-    **注册表按 character 缓存**：记忆文件、红线记忆与审计归属都按角色分开，同一角色的
-    任务共用一份（红线记忆每个注册表只读一次盘）。`character` 缺失 → **不挂记忆工具**
-    （fail-closed：一句长期事实记进哪个角色的记忆里，必须由任务定义决定，装配层不猜）。
+    **注册表按「角色 + 配置指纹」缓存**（:func:`_config_fingerprint`）：记忆文件、红线
+    记忆与审计归属按角色分开，同一角色同一配置共用一份（红线记忆每个注册表只读一次
+    盘）。指纹不是优化而是**安全边界**——只按角色缓存时，用户在设置里关掉「允许写文件」
+    或改掉工作区根之后，旧注册表里的写入工具仍然可用，`fs_move` 还会从**旧根**搬源
+    文件（真删除）。`character` 缺失 → **不挂记忆工具**（fail-closed：一句长期事实记进
+    哪个角色的记忆里，必须由任务定义决定，装配层不猜）。
 
-    `runner(name, args, *, character="")`：`character` 由动作层从任务定义里带过来。
+    `runner(name, args, *, character="")`：`character` 是角色 id，由动作层从任务定义里
+    带过来（与聊天侧 `character_id` 同一命名空间）。
 
-    诚实边界：屏幕工具（`screen_ocr` / `screen_look`）仍不在这一面里——它们需要 GUI
-    抓屏通道注入，见 :data:`UNMOUNTED_TOOLS`；声明了这类动作的任务到点会记
-    `failed/tool_error`。
+    诚实边界：屏幕工具（`screen_ocr` / `screen_look`）仍不在这一面里，见
+    :data:`UNMOUNTED_TOOLS`；这类动作**创建期**就被拒（`tool_not_mounted`），到点的
+    `failed/tool_error` 只是历史任务的兜底。
     """
-    cache: dict[str, object] = {}
+    cache: dict[tuple, object] = {}
     lock = threading.Lock()
 
     def _registry(character: str):
-        key = str(character or "").strip()
+        key_character = str(character or "").strip()
+        key = (key_character, _config_fingerprint(config))
         with lock:
             if key in cache:
                 return cache[key]
-            registry = _build_registry(config, key)
+            registry = _build_registry(config, key_character)
             cache[key] = registry
             return registry
 

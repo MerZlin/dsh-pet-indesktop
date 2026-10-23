@@ -286,6 +286,10 @@ def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
     这条场景此前记 `unsupported`（能力缺口：能力表收了 `memory_remember`，工具面没装）。
     现在它是 `deliver`：跑不出 `executed/ok` 或盘上没有那句话，就是 `fail`——**不许**
     再退回 `unsupported` 把这个缺口藏起来。
+
+    2026-10-25 起角色是真 id（`shenshen`），"盘上真有"用**聊天侧读取路径**判定：
+    任务报成功、聊天窗口读不到，就是"记忆写到了错误角色"的缺陷（旧版用 `"0"` 且用
+    写入侧同一个函数自证，因此那条缺陷在绿的状态下通过了）。
     """
     import os
 
@@ -299,11 +303,14 @@ def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
 
     assert outcome.status == engine.STATUS_PASS, outcome.reason
     names = [check.name for check in outcome.checks]
-    assert "memory.json 里真有这句话" in names
+    assert "聊天侧读得到那句话（<sessions>/<角色 id>/memory.json）" in names
+    assert "没有写到别的角色的记忆文件里" in names
     assert "确认卡上有要落盘的那句话" in names
     payload = json.loads(
         (Path(tmp_path) / "evidence" / "events.json").read_text(encoding="utf-8"))
+    assert payload["character"] == scenarios_module.SCHED_CHARACTER
     assert payload["memory_texts"], "证据文件里必须能看到落盘的记忆正文"
+    assert payload["stray_memory_files"] == [], "不许有第二个角色的记忆文件"
     assert [row.get("tool") for row in payload["tool_audit"]] == ["memory_remember"]
 
 

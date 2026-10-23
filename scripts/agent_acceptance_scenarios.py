@@ -52,6 +52,10 @@ except ImportError:  # 脚本模式（`python scripts/agent_acceptance.py`）
 UTC = timezone.utc
 #: 所有调度场景共用的注入墙钟（到期判定一律注入 now，禁止赌墙钟）。
 BASE = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
+#: 调度场景用的**真实角色 id**（不是数字 slot）：记忆文件落在
+#: `<sessions>/<character_id>/memory.json`，与聊天侧读取的那条路径逐字相同。
+#: 数字自证曾经让"定时记忆写错角色"这条缺陷自洽地通过。
+SCHED_CHARACTER = "shenshen"
 
 
 # ---------------------------------------------------------------------------
@@ -1042,7 +1046,7 @@ def _notify_draft(minutes: float = 1.0, *, title: str = "喝水提醒") -> dict:
         "kind": "at",
         "schedule": {"at_utc": _iso(BASE + timedelta(minutes=minutes))},
         "action": {"class": "notify", "text": "该喝水了"},
-        "character": "0",
+        "character": SCHED_CHARACTER,
         "allow_absent_egress": False,
     }
 
@@ -1129,7 +1133,7 @@ def _schedule_missed_only_latest(ctx: ScenarioContext) -> Observation:
                 "kind": "every",
                 "schedule": {"period_s": 300},
                 "action": {"class": "notify", "text": "看队列"},
-                "character": "0",
+                "character": SCHED_CHARACTER,
                 "allow_absent_egress": False,
             }, turn="turn-2")
             clock.set(BASE + timedelta(seconds=300 * 5 + 5))
@@ -1177,7 +1181,7 @@ def _schedule_absent_does_not_submit(ctx: ScenarioContext) -> Observation:
                 "kind": "every",
                 "schedule": {"period_s": 300},
                 "action": {"class": "exec", "recipe_id": "py_version", "params": {}},
-                "character": "0",
+                "character": SCHED_CHARACTER,
                 "allow_absent_egress": False,
             }, turn="turn-3")
             clock.set(BASE + timedelta(seconds=305))
@@ -1206,18 +1210,26 @@ def _schedule_absent_does_not_submit(ctx: ScenarioContext) -> Observation:
 
 
 def _schedule_remember_a_fact(ctx: ScenarioContext) -> Observation:
-    """「到点把这句话记进记忆」：创建卡 1 次 → 到点 `executed/ok` → **盘上真有那句话**。
+    """「到点把这句话记进记忆」：创建卡 1 次 → 到点 `executed/ok` → **聊天侧读得到那句话**。
 
     这条场景 2026-10-24 之前是 `unsupported`（能力探测）：那时 `policy.TOOL_CAPABILITIES`
     已经收了 `memory_remember`，但 `runtime.make_tool_runner` 只装配 fs_/web_/写文件三族，
     于是"创建能过、到点必失败"。那不是安全边界而是漏接，现在必须 PASS——回归时记 `fail`，
     不再允许它退回 `unsupported`。
+
+    2026-10-25 起这条场景用**真实角色 id**（`SCHED_CHARACTER`）并通过**聊天侧读取路径**
+    （`SessionStore.root / character_id / memory.json`，即 `ChatMemory` 读的那一条）验收：
+    旧版用 `"0"` 且用写入侧同一个 `memory_path()` 自证，于是"记忆写到了错误角色"这条
+    缺陷照样绿——任务报成功，聊天窗口一条也看不到。
     """
+    from pet.catalog import DEFAULT_CHARACTER
     from pet.chat import agent_tools as at
-    from pet.chat.memory import memory_path
+    from pet.chat.memory import ChatMemory
+    from pet.chat.session_store import SessionStore
     from pet.scheduler import runtime as scheduler_runtime
 
     fact = "验收探针记忆：周会改到周四下午三点"
+    assert SCHED_CHARACTER == DEFAULT_CHARACTER, "验收必须走默认角色，不能用数字占位"
     with Sandbox("sched04") as box:
         original_defaults = at.default_fs_roots
         try:
@@ -1240,20 +1252,30 @@ def _schedule_remember_a_fact(ctx: ScenarioContext) -> Observation:
                     "schedule": {"at_utc": _iso(BASE + timedelta(minutes=1))},
                     "action": {"class": "tool", "tool": "memory_remember",
                                "args": {"text": fact}},
-                    "character": "0",
+                    "character": SCHED_CHARACTER,
                     "allow_absent_egress": False,
                 }, turn="turn-4")
                 cards = list(holder.confirmer.cards)
                 clock.set(BASE + timedelta(seconds=65))
                 holder.service.replan_now()
                 ends = holder.ends()
-                memory_file = memory_path(box.config_dir, "acceptance", "0")
-                on_disk = _memory_texts(memory_file)
+                # 聊天侧读取路径（与 `pet/chat/widgets.py` 的 ChatMemory 逐字同一处）
+                memory_file = (
+                    SessionStore(box.config_dir, config.instance_id).root
+                    / SCHED_CHARACTER / "memory.json"
+                )
+                on_disk = [str(entry.get("text") or "")
+                           for entry in ChatMemory(memory_file).load()]
+                stray = sorted(
+                    str(path) for path in box.config_dir.rglob("memory.json")
+                    if path != memory_file
+                )
                 audit = _tool_audit_rows(box.config_dir)
                 ctx.write_json("events.json", {
                     "task": task, "code": code, "events": holder.events(),
+                    "character": SCHED_CHARACTER,
                     "memory_file": str(memory_file), "memory_texts": on_disk,
-                    "tool_audit": audit,
+                    "stray_memory_files": stray, "tool_audit": audit,
                 })
             finally:
                 holder.stop()
@@ -1269,12 +1291,16 @@ def _schedule_remember_a_fact(ctx: ScenarioContext) -> Observation:
             Check("确认卡上有要落盘的那句话",
                   bool(cards) and str((cards[0].get("params") or {}).get("text") or "") == fact,
                   f"卡上参数={(cards[0].get('params') if cards else None)}"),
+            Check("任务归属真实角色 id（不是数字 slot）",
+                  bool(task) and str(task.get("character") or "") == SCHED_CHARACTER,
+                  f"task.character={(task or {}).get('character')!r}"),
             Check("到点真的执行了（executed/ok）",
                   [row.get("status") for row in executed] == ["executed"]
                   and executed[0].get("code") == "ok",
                   f"结局={statuses}"),
-            Check("memory.json 里真有这句话", fact in on_disk,
-                  f"{memory_file.name} 条目={on_disk}"),
+            Check("聊天侧读得到那句话（<sessions>/<角色 id>/memory.json）", fact in on_disk,
+                  f"{memory_file} 条目={on_disk}"),
+            Check("没有写到别的角色的记忆文件里", not stray, f"多余记忆文件={stray}"),
             Check("工具审计只留长度、不留正文",
                   bool(audit) and all("text" not in (row.get("args") or {}) for row in audit),
                   f"审计行={audit}"),
@@ -1292,16 +1318,6 @@ def _schedule_remember_a_fact(ctx: ScenarioContext) -> Observation:
             ],
             artifacts={"executed": bool(executed), "memory_texts": on_disk},
         )
-
-
-def _memory_texts(memory_file) -> list[str]:
-    """`memory.json` 里的记忆正文（读不到 → 空列表，由断言报出来）。"""
-    try:
-        payload = json.loads(Path(memory_file).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    return [str(entry.get("text") or "") for entry in (payload.get("entries") or [])
-            if isinstance(entry, dict)]
 
 
 def _tool_audit_rows(config_dir) -> list[dict]:

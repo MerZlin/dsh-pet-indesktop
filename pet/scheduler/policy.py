@@ -34,6 +34,7 @@ __all__ = [
     "ROW_TOOL_WRITE",
     "TOOL_CAPABILITIES",
     "ToolCapability",
+    "UNMOUNTED_TOOLS",
     "absent_policy_label",
     "action_row",
     "catchup_default",
@@ -49,6 +50,7 @@ __all__ = [
     "requires_presence",
     "row_label",
     "tool_capability",
+    "tool_mounted",
 ]
 
 ACTION_NOTIFY = "notify"
@@ -72,7 +74,14 @@ class ToolCapability:
 
     tier: int
     egress: bool
-    #: 该工具要求的参数键（创建期用来拒绝"缺参数"的任务；空 = 不校验键集合）。
+    #: 该工具**必填**的参数键（创建期用来拒绝"缺参数"的任务；空 = 不校验键集合）。
+    #:
+    #: 键名只有一处真源：真实 `ToolSpec.parameters["required"]`
+    #: （`pet/chat/agent_write.py` 的 `fs_*`、`agent_tools.py` 的 `fs_read`/`web_*`/
+    #: `memory_remember`）。这里写错一个键，创建期能过、到点却拿到空参数——
+    #: `fs_write` 曾经写的是 `text` 而真实工具读 `content`，于是定时写入变成
+    #: 「创建空文件 / 清空已有文件」，还报成功。`tests/test_scheduler_runtime.py` 的
+    #: 漂移守卫逐条断言两者相等。
     keys: tuple[str, ...] = ()
 
     @property
@@ -91,10 +100,11 @@ TOOL_CAPABILITIES: dict[str, ToolCapability] = {
     "web_search": ToolCapability(int(L0), True, ("query",)),
     "web_fetch": ToolCapability(int(L0), True, ("url",)),
     # 本地 OCR 不外发；screen_look 把截图发给用户配置的模型，算外发。
+    # 两者都在 :data:`UNMOUNTED_TOOLS`：调度器没有抓屏通道，创建期就拒。
     "screen_ocr": ToolCapability(int(L0), False),
     "screen_look": ToolCapability(int(L0), True),
-    "fs_write": ToolCapability(int(L1), False, ("path", "text")),
-    "fs_edit": ToolCapability(int(L1), False, ("path",)),
+    "fs_write": ToolCapability(int(L1), False, ("path", "content")),
+    "fs_edit": ToolCapability(int(L1), False, ("path", "old_text", "new_text")),
     "fs_undo": ToolCapability(int(L1), False, ("path",)),
     # 移动也是 L1：源侧会被真删掉，所以它跟写一样需要在场（不可静默）。
     # 调度器的工具面不传只读根（`runtime.make_tool_runner`），因此定时任务里
@@ -111,9 +121,26 @@ TOOL_CAPABILITIES: dict[str, ToolCapability] = {
 #: 而"能不能用在周期任务上"是创建期的形状规则，不是分级事实。
 MEMORY_WRITE_TOOLS = frozenset({"memory_remember"})
 
+#: 能力表里有、但定时任务**装配不到**的工具（`runtime.make_tool_runner` 的面）。
+#:
+#: 屏幕工具需要 GUI 抓屏通道注入，调度器没有这条通道，所以只可能"创建能过、到点必失败"。
+#: 这份清单是**声明**不是默许：创建期直接拒（`model.REJECT_TOOL_NOT_MOUNTED`），
+#: 不再让用户白等一天；`tests/test_scheduler_runtime.py` 的漂移守卫同时要求
+#: "能力表 − 真实可达 = 这份清单"，新增工具时强制做一次选择。
+#:
+#: 放在 policy 而不是 runtime：`model`（纯逻辑层）在创建期就要读它，而 runtime 会
+#: import Qt 服务层，纯逻辑层不能反过来依赖它。
+UNMOUNTED_TOOLS = frozenset({"screen_ocr", "screen_look"})
+
 
 def tool_capability(name: str) -> ToolCapability | None:
     return TOOL_CAPABILITIES.get(str(name or ""))
+
+
+def tool_mounted(name: str) -> bool:
+    """这个工具在定时任务的工具面上真的挂得上吗（创建期校验用）。"""
+    wanted = str(name or "")
+    return wanted in TOOL_CAPABILITIES and wanted not in UNMOUNTED_TOOLS
 
 
 def is_memory_write(action) -> bool:

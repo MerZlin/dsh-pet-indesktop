@@ -3,13 +3,21 @@
 
 **这份用例守的是"创建能过、到点必失败"**：`policy.TOOL_CAPABILITIES` 收了某个工具，
 而工具面装不上它时，创建期一切正常、到点一律 `failed/tool_error`——最差的一种形态，
-因为它只在用户等了一整天之后才暴露。所以这里钉住四件事：
+因为它只在用户等了一整天之后才暴露。所以这里钉住这些事：
 
-1. 记忆工具按 **character** 装上了，写进的是那个角色的 `memory.json`（S-MEM-1..2）；
+1. 记忆工具按 **character（角色 id）** 装上了，写进的是那个角色的 `memory.json`，
+   而且用**聊天侧的读取路径**能读到同一条（S-MEM-1..2）；
 2. `character` 缺失 → 不挂记忆工具（fail-closed），不是"记到默认角色上"（S-MEM-3）；
 3. 工具面不再裸奔：逐工具审计只记长度、动作红线写 `lesson_gate` 行（S-MEM-4..5）；
 4. 无人 / 无呈现面时记忆**零写入**（S-MEM-6），且能力表与真实可达工具之间有漂移守卫
-   （S-MEM-7）。
+   （S-MEM-7）；
+5. 创建期要求的参数名必须等于**真实 ToolSpec 的 required**（S-MEM-9）——`fs_write`
+   曾经写的是 `text` 而真实工具读 `content`，定时写入变成"创建空文件/清空已有文件"；
+6. 注册表缓存键含**配置指纹**（S-MEM-10..11）：关掉写入开关、改掉工作区根之后，
+   旧的授权不许继续生效。
+
+角色 id 一律用真实值（`catalog.DEFAULT_CHARACTER` / 另一个真实存在的形象 id），
+不再用数字自证——数字曾经让"写错角色"这条缺陷自洽地通过。
 
 时序全部走注入时钟 + 同步 `spawn`：没有 sleep，也没有线程调度可赌。
 """
@@ -25,12 +33,16 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from pet.catalog import DEFAULT_CHARACTER
 from pet.chat import agent_tools
 from pet.chat.memory import ChatMemory, memory_path
+from pet.chat.session_store import SessionStore
 from pet.scheduler import policy, runtime as runtime_module, store, timeline
 from tests.scheduler_harness import Harness, tool_action
 
 UTC_ISO = "%Y-%m-%dT%H:%M:%SZ"
+#: 第二个真实形象 id（多角色隔离用；两个都是单段目录名）。
+OTHER_CHARACTER = "big_blue_fat_fish"
 
 
 @pytest.fixture(autouse=True)
@@ -59,6 +71,10 @@ class _Config:
     def get(self, key, default=None):
         return self._values.get(key, default)
 
+    def set(self, key, value) -> None:
+        """用例里"用户在设置页改了配置"（缓存指纹必须因此失效）。"""
+        self._values[str(key)] = value
+
 
 def _full_config(config_dir):
     """**全开**的配置：白名单根、工作区写、联网检索都开，用来问"到底挂得上哪些工具"。"""
@@ -75,7 +91,18 @@ def _full_config(config_dir):
 
 
 def _memory_file(config_dir, character: str, instance_id: str = ""):
+    """调度器侧写入的记忆路径（`runtime._memory_face` 用的那个函数）。"""
     return memory_path(config_dir, instance_id, character)
+
+
+def _chat_memory_file(config_dir, character: str, instance_id: str = ""):
+    """**聊天侧**的读取路径，逐字照抄 `pet/chat/widgets.py` 的
+    `ChatMemory(self.store.root / self.character_id / "memory.json")`。
+
+    刻意不调 `memory_path`：这条路径是"用户真的能否看到那条记忆"的判据，
+    必须由读侧自己算出来，否则写入与读取用同一个函数自证，写错角色也照样绿。
+    """
+    return SessionStore(config_dir, instance_id).root / character / "memory.json"
 
 
 def _entries(path) -> list[dict]:
@@ -99,13 +126,18 @@ def _tool_audit_rows(config_dir, instance_id: str = "") -> list[dict]:
 # ---------------------------------------------------------------- S-MEM-1 装配
 
 def test_s_mem_1_a_scheduled_remember_writes_the_task_character_memory(qt_app, tmp_path):
-    """到点真的把创建时固定的那句话写进该角色的 `memory.json`（零 LLM 参与）。"""
+    """到点真的把创建时固定的那句话写进该角色的 `memory.json`（零 LLM 参与）。
+
+    `character` 是**角色 id**（默认角色 `shenshen`）。断言用的是聊天侧读取路径：
+    任务报"执行成功"而聊天窗口永远看不到那条记忆，就是这条用例要拦的形态。
+    """
     config = _Config(tmp_path)
     runner = runtime_module.make_tool_runner(config)
     harness = Harness(tmp_path, tool_runner=runner)
-    harness.add_task(kind="at", title="记住周会改期",
+    harness.add_task(kind="at", title="记住周会改期", character=DEFAULT_CHARACTER,
                      action=tool_action("memory_remember", text="周会改到周四下午三点"))
     task = harness.service.tasks()[0]
+    assert task["character"] == DEFAULT_CHARACTER
     planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
     harness.clock.moment = planned + timedelta(seconds=2)
 
@@ -114,12 +146,18 @@ def test_s_mem_1_a_scheduled_remember_writes_the_task_character_memory(qt_app, t
     ends = [record for record in _occurrence_ends(harness)
             if record.get("task_id") == task["task_id"]]
     assert [(record["status"], record["code"]) for record in ends] == [("executed", "ok")]
-    entries = _entries(_memory_file(tmp_path, "0"))
-    assert [entry.get("text") for entry in entries] == ["周会改到周四下午三点"]
+    written = _memory_file(tmp_path, DEFAULT_CHARACTER)
+    chat_side = _chat_memory_file(tmp_path, DEFAULT_CHARACTER)
+    assert chat_side == written, "写入路径必须与聊天侧读取路径同源"
+    texts = [entry.get("text") for entry in ChatMemory(chat_side).load()]
+    assert texts == ["周会改到周四下午三点"], (
+        f"聊天侧 {chat_side} 读不到那条记忆：{texts}；"
+        f"目录下现有：{sorted(str(p) for p in tmp_path.rglob('memory.json'))}"
+    )
 
 
 def test_s_mem_2_each_character_gets_its_own_memory_and_registry(tmp_path, monkeypatch):
-    """注册表按 character 缓存：同角色复用一份，不同角色各写各的记忆文件。"""
+    """注册表按「角色 + 配置指纹」缓存：同角色复用一份，不同角色各写各的记忆文件。"""
     built: list[str] = []
     original = runtime_module._build_registry  # noqa: SLF001 - 观测装配次数
 
@@ -130,14 +168,18 @@ def test_s_mem_2_each_character_gets_its_own_memory_and_registry(tmp_path, monke
     monkeypatch.setattr(runtime_module, "_build_registry", _spy)
     runner = runtime_module.make_tool_runner(_Config(tmp_path))
 
-    for character in ("0", "0", "1"):
+    for character in (DEFAULT_CHARACTER, DEFAULT_CHARACTER, OTHER_CHARACTER):
         ok, _code, _text = runner(
             "memory_remember", {"text": f"角色 {character} 的一条记忆"}, character=character)
         assert ok, "记忆工具必须挂得上（能力表收了 memory_remember）"
 
-    assert built == ["0", "1"], f"装配次数/顺序不对：{built}"
-    assert [entry["text"] for entry in _entries(_memory_file(tmp_path, "0"))] == ["角色 0 的一条记忆"]
-    assert [entry["text"] for entry in _entries(_memory_file(tmp_path, "1"))] == ["角色 1 的一条记忆"]
+    assert built == [DEFAULT_CHARACTER, OTHER_CHARACTER], f"装配次数/顺序不对：{built}"
+    mine = [entry["text"] for entry in
+            ChatMemory(_chat_memory_file(tmp_path, DEFAULT_CHARACTER)).load()]
+    other = [entry["text"] for entry in
+             ChatMemory(_chat_memory_file(tmp_path, OTHER_CHARACTER)).load()]
+    assert mine == [f"角色 {DEFAULT_CHARACTER} 的一条记忆"]
+    assert other == [f"角色 {OTHER_CHARACTER} 的一条记忆"]
 
 
 # ---------------------------------------------------------------- S-MEM-3 fail-closed
@@ -163,7 +205,8 @@ def test_s_mem_3_a_broken_memory_path_still_keeps_the_other_tools(tmp_path, monk
         raise OSError("路径不可用")
 
     monkeypatch.setattr(memory_module, "memory_path", _boom)
-    registry = runtime_module._build_registry(_Config(tmp_path), "0")  # noqa: SLF001
+    registry = runtime_module._build_registry(  # noqa: SLF001
+        _Config(tmp_path), DEFAULT_CHARACTER)
 
     assert registry is not None
     assert "memory_remember" not in registry.names
@@ -179,7 +222,7 @@ def test_s_mem_4_tool_audit_records_lengths_never_the_text(tmp_path):
     text = "周五之前把合同发给法务"
     runner = runtime_module.make_tool_runner(_Config(tmp_path))
 
-    ok, _code, _text = runner("memory_remember", {"text": text}, character="0")
+    ok, _code, _text = runner("memory_remember", {"text": text}, character=DEFAULT_CHARACTER)
     assert ok
 
     rows = _tool_audit_rows(tmp_path)
@@ -188,18 +231,18 @@ def test_s_mem_4_tool_audit_records_lengths_never_the_text(tmp_path):
     assert rows[0]["args"] == {"text_chars": len(text)}, "正文只许留长度"
     raw = store.tool_audit_path(tmp_path).read_text(encoding="utf-8")
     assert text not in raw, "审计文件里不许出现记忆正文"
-    assert rows[0]["character"] == "0"
+    assert rows[0]["character"] == DEFAULT_CHARACTER
     assert rows[0]["session"] == "scheduler"
 
 
 def test_s_mem_5_a_red_line_on_memory_write_is_gated_and_audited(tmp_path):
     """动作红线在定时路径同样生效：约束先进结果文本，再单独留一行 `lesson_gate`。"""
-    memory_file = _memory_file(tmp_path, "0")
+    memory_file = _memory_file(tmp_path, DEFAULT_CHARACTER)
     added = ChatMemory(memory_file).add("不要把密码或密钥写进记忆", source="manual", layer="lesson")
     assert added is not None
 
     runner = runtime_module.make_tool_runner(_Config(tmp_path))
-    ok, _code, text = runner("memory_remember", {"text": "记住我不吃香菜"}, character="0")
+    ok, _code, text = runner("memory_remember", {"text": "记住我不吃香菜"}, character=DEFAULT_CHARACTER)
 
     assert ok, "红线是约束不是拒绝：本次写入仍然成功"
     assert "红线" in text, f"命中的 lesson 必须贴在结果最前面：{text[:80]}"
@@ -223,7 +266,7 @@ def test_s_mem_6_absent_means_zero_writes(qt_app, tmp_path):
 
     ends = [record for record in _occurrence_ends(harness) if record.get("task_id") == task["task_id"]]
     assert [(record["status"], record["code"]) for record in ends] == [("skipped", "absent")]
-    assert not _memory_file(config_dir, "0").exists(), "无人不许写记忆"
+    assert not _memory_file(config_dir, DEFAULT_CHARACTER).exists(), "无人不许写记忆"
 
 
 def test_s_mem_6_no_surface_means_zero_writes(qt_app, tmp_path):
@@ -240,7 +283,7 @@ def test_s_mem_6_no_surface_means_zero_writes(qt_app, tmp_path):
 
     ends = [record for record in _occurrence_ends(harness) if record.get("task_id") == task["task_id"]]
     assert [(record["status"], record["code"]) for record in ends] == [("skipped", "no_surface")]
-    assert not _memory_file(config_dir, "0").exists(), "无呈现面也不许写记忆"
+    assert not _memory_file(config_dir, DEFAULT_CHARACTER).exists(), "无呈现面也不许写记忆"
 
 
 # ---------------------------------------------------------------- S-MEM-7 漂移守卫
@@ -251,7 +294,8 @@ def test_s_mem_7_every_declared_capability_is_reachable_or_explicitly_unmounted(
     这条守卫的存在理由就是本节的开头：能力表收了工具而工具面装不上，用户看到的是
     "创建成功、到点必失败"。新增工具时它会强制你做一次选择，而不是悄悄留在原地。
     """
-    registry = runtime_module._build_registry(_full_config(tmp_path), "0")  # noqa: SLF001
+    registry = runtime_module._build_registry(  # noqa: SLF001
+        _full_config(tmp_path), DEFAULT_CHARACTER)
     assert registry is not None
     mounted = set(registry.names)
     declared = set(policy.TOOL_CAPABILITIES)
@@ -277,7 +321,7 @@ def test_s_mem_8_a_memory_lock_conflict_is_visible_not_silent(qt_app, tmp_path):
 
     from pet.chat.memory import lock_path_for
 
-    memory_file = _memory_file(tmp_path, "0")
+    memory_file = _memory_file(tmp_path, DEFAULT_CHARACTER)
     memory_file.parent.mkdir(parents=True, exist_ok=True)
     holder = QLockFile(str(lock_path_for(memory_file)))
     assert holder.tryLock(500), "用例自己要先拿住那把跨进程锁"
@@ -302,6 +346,123 @@ def test_s_mem_8_a_memory_lock_conflict_is_visible_not_silent(qt_app, tmp_path):
         assert not memory_file.exists() or not _entries(memory_file), "锁冲突时一条都不许落盘"
     finally:
         holder.unlock()
+
+
+# ---------------------------------------------------------------- S-MEM-9 参数名漂移守卫
+
+def test_s_mem_9_creation_param_names_equal_the_real_tool_specs(tmp_path):
+    """创建期要求的参数名 == 真实 `ToolSpec` 的 `required`（两向都不许漂）。
+
+    这条守卫的来历是真实的破坏：`policy.TOOL_CAPABILITIES["fs_write"]` 写的是
+    `("path", "text")`，而真实工具只读 `content`——模型按 policy 的 schema 传
+    `{"path":..., "text":...}`，到点 `fs_write` 拿到空 `content`，于是**创建空文件
+    或清空已有文件，还报成功**。反过来 `fs_edit` 只要求 `path`，缺
+    `old_text/new_text` 也能创建，到点必失败。
+
+    所以断言取等号，不是子集：多一个键（`text`）就是"创建期教的参数名没人读"，
+    少一个键（`old_text`）就是"创建期放过了注定失败的任务"。
+    """
+    registry = runtime_module._build_registry(  # noqa: SLF001
+        _full_config(tmp_path), DEFAULT_CHARACTER)
+    assert registry is not None
+    specs = {tool.name: tool for tool in registry.tools}
+    checked = []
+    for name, capability in policy.TOOL_CAPABILITIES.items():
+        if name in runtime_module.UNMOUNTED_TOOLS:
+            assert name not in specs, f"{name} 登记成装配不到，却又真的挂上了"
+            continue
+        spec = specs.get(name)
+        assert spec is not None, f"能力表里的 {name} 没挂上（漂移守卫见 S-MEM-7）"
+        required = set((spec.parameters or {}).get("required") or ())
+        assert set(capability.keys) == required, (
+            f"{name} 的创建期参数名与真实 ToolSpec 不一致："
+            f"policy={sorted(capability.keys)}，ToolSpec.required={sorted(required)}"
+        )
+        checked.append(name)
+    assert {"fs_write", "fs_edit", "fs_move", "memory_remember"} <= set(checked)
+
+
+def test_s_mem_9_a_scheduled_fs_write_writes_the_content_it_was_created_with(qt_app, tmp_path):
+    """到点 `fs_write` 落盘的必须是创建时那句话（不是空文件、不是清空已有文件）。"""
+    config_dir = tmp_path / "write"
+    config = _full_config(config_dir)
+    workspace = config_dir / "workspace"
+    target = workspace / "notes.txt"
+    target.write_text("原有内容不能被清空\n", encoding="utf-8")
+
+    harness = Harness(config_dir, tool_runner=runtime_module.make_tool_runner(config))
+    harness.add_task(kind="at", title="把结论写进笔记",
+                     action=tool_action("fs_write", path="notes.txt", content="结论：周四下午三点"),
+                     now=None)
+    task = harness.service.tasks()[0]
+    assert task["action"]["args"] == {"path": "notes.txt", "content": "结论：周四下午三点"}
+    harness.clock.moment = (
+        timeline.parse_iso_utc(task["schedule"]["at_utc"]) + timedelta(seconds=2))
+
+    harness.service.replan_now()
+
+    ends = [record for record in _occurrence_ends(harness)
+            if record.get("task_id") == task["task_id"]]
+    assert [(record["status"], record["code"]) for record in ends] == [("executed", "ok")]
+    assert target.read_text(encoding="utf-8") == "结论：周四下午三点", (
+        "定时 fs_write 的参数名必须与真实工具一致：写空/清空就是这条缺陷回来")
+
+
+# ---------------------------------------------------------------- S-MEM-10 缓存不许吃掉设置
+
+def test_s_mem_10_disabling_write_takes_effect_on_a_warm_registry(tmp_path):
+    """先跑一次形成缓存 → 关掉「允许写文件」→ 同一角色再跑写工具必须失败。"""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    config = _Config(tmp_path, chat_agent_write_enabled=True,
+                     chat_agent_write_root=str(workspace))
+    runner = runtime_module.make_tool_runner(config)
+
+    ok, _code, text = runner("fs_write", {"path": "a.txt", "content": "第一版"},
+                             character=DEFAULT_CHARACTER)
+    assert ok, text
+    assert (workspace / "a.txt").read_text(encoding="utf-8") == "第一版"
+
+    config.set("chat_agent_write_enabled", False)
+    ok, code, text = runner("fs_write", {"path": "b.txt", "content": "不该写进去"},
+                            character=DEFAULT_CHARACTER)
+    assert ok is False, "关掉写入开关后旧注册表的写工具还在生效（缓存键缺配置指纹）"
+    assert code in ("unknown_tool", "tool_unavailable"), (code, text)
+    assert not (workspace / "b.txt").exists(), "关掉写入开关后不许再落盘"
+
+
+def test_s_mem_11_changing_the_workspace_root_moves_within_the_new_root(tmp_path):
+    """改工作区根 → 搬移必须落在新根；旧根里的源文件不许被真删。"""
+    workspace_a = tmp_path / "ws_a"
+    workspace_b = tmp_path / "ws_b"
+    workspace_a.mkdir()
+    workspace_b.mkdir()
+    (workspace_a / "old.txt").write_text("旧根里的文件\n", encoding="utf-8")
+    (workspace_b / "new.txt").write_text("新根里的文件\n", encoding="utf-8")
+
+    config = _Config(tmp_path, chat_agent_write_enabled=True,
+                     chat_agent_write_root=str(workspace_a))
+    runner = runtime_module.make_tool_runner(config)
+    # 先形成缓存（旧根）
+    ok, _code, text = runner("fs_write", {"path": "warm.txt", "content": "预热"},
+                             character=DEFAULT_CHARACTER)
+    assert ok, text
+
+    config.set("chat_agent_write_root", str(workspace_b))
+    ok, _code, text = runner(
+        "fs_move", {"source": "new.txt", "target": "archive/new.txt"},
+        character=DEFAULT_CHARACTER)
+    assert ok, text
+    assert (workspace_b / "archive" / "new.txt").exists(), "搬移必须落在新根"
+    assert not (workspace_b / "new.txt").exists()
+
+    # 旧根的文件不能借旧注册表被搬走/真删
+    ok, code, text = runner(
+        "fs_move", {"source": str(workspace_a / "old.txt"), "target": "stolen.txt"},
+        character=DEFAULT_CHARACTER)
+    assert ok is False, "改根之后旧根不再是工作区，源必须被拒"
+    assert code == "fs_outside_workspace", (code, text)
+    assert (workspace_a / "old.txt").exists(), "旧根的源文件不许被真删"
 
 
 def _occurrence_ends(harness) -> list[dict]:

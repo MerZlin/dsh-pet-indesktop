@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from pet.agent_exec.coordinator import ExecResult
+from pet.catalog import DEFAULT_CHARACTER
 from pet.scheduler import engine, model, service as service_module, store, timeline
 
 
@@ -252,7 +253,7 @@ class Harness:
 
     def add_task(self, *, title="测试任务", kind="at", schedule=None, action=None,
                  condition=None, catchup=None, allow_absent_egress=False,
-                 character="0", now=None, tz=None) -> dict:
+                 character=DEFAULT_CHARACTER, now=None, tz=None) -> dict:
         moment = now or self.clock()
         draft = {
             "title": title,

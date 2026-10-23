@@ -996,7 +996,7 @@ class SchedulerService(QObject):
             "next": [f"{_weekday(item)} {item.strftime('%Y-%m-%d %H:%M')}" for item in local],
             "timezone": str((self._tz or timeline.local_zone()) or ""),
             "action": policy.human_action(action),
-            # 正文参数（`memory_remember` 的 `text`、`fs_write` 的 `text`）**必须上卡**：
+            # 正文参数（`memory_remember` 的 `text`、`fs_write` 的 `content`）**必须上卡**：
             # 用户批准的是"到点把这句话写进记忆/写进文件"，把它藏起来等于让人看不见
             # 授权内容就批准一次持久写入。控制字符清掉、超长截断显示（落盘内容不截）。
             "params": {str(key): _param_text(value) for key, value in dict(params).items()},
