@@ -27,6 +27,7 @@ __all__ = [
     "ACTION_TOOL",
     "CATCHUP_NONE",
     "CATCHUP_ONCE_WITHIN_GRACE",
+    "MEMORY_WRITE_TOOLS",
     "ROW_EXEC",
     "ROW_NOTIFY",
     "ROW_TOOL_READ",
@@ -39,6 +40,7 @@ __all__ = [
     "effective_tier",
     "egress_blocked",
     "human_action",
+    "is_memory_write",
     "is_silent_eligible",
     "presence_present",
     "recipe_ids",
@@ -98,13 +100,32 @@ TOOL_CAPABILITIES: dict[str, ToolCapability] = {
     # 调度器的工具面不传只读根（`runtime.make_tool_runner`），因此定时任务里
     # fs_move 只能搬工作区内部的文件。
     "fs_move": ToolCapability(int(L1), False, ("source", "target")),
+    # 写记忆在表内（`runtime.make_tool_runner` 真的挂得上）；`memory_forget` **不在**表内：
+    # 忘记是删除，删错一条长期记忆没有确认面能补救，创建期就拒（`schema_invalid`）。
+    # 到点执行时记忆工具的凭据闸、三层锁、去重合并全继承对话侧实现。
     "memory_remember": ToolCapability(int(L1), False, ("text",)),
-    "memory_forget": ToolCapability(int(L1), False, ("text",)),
 }
+
+#: 写记忆的工具（唯一来源）：创建期凭据闸与"只允许一次性计划"两条规则都看它。
+#: 单独一张表而不是新加 `ToolCapability` 字段——分级表回答"这是 L 几、会不会外发"，
+#: 而"能不能用在周期任务上"是创建期的形状规则，不是分级事实。
+MEMORY_WRITE_TOOLS = frozenset({"memory_remember"})
 
 
 def tool_capability(name: str) -> ToolCapability | None:
     return TOOL_CAPABILITIES.get(str(name or ""))
+
+
+def is_memory_write(action) -> bool:
+    """该动作是不是**写记忆**（`memory_remember`）。
+
+    两处依赖它：`model.build_task` 拒 `every`（周期重申会把记忆条目的 `source`
+    翻成 manual，可能把模型条目升级成"用户手钉"的静态红线）；`service.create_task`
+    的创建期凭据闸（任务定义本身明文落盘，不能等到点才拦）。
+    """
+    if not isinstance(action, dict) or action.get("class") != ACTION_TOOL:
+        return False
+    return str(action.get("tool") or "") in MEMORY_WRITE_TOOLS
 
 
 def recipe_ids() -> tuple[str, ...]:

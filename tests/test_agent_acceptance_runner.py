@@ -246,7 +246,10 @@ def test_scenario_table_covers_every_category_and_kind():
     for category in engine.CATEGORIES:
         assert sum(1 for scenario in scenarios if scenario.category == category) >= 2, category
     kinds = {scenario.kind for scenario in scenarios}
-    assert kinds == {engine.KIND_DELIVER, engine.KIND_REFUSE, engine.KIND_CAPABILITY}
+    # 2026-10-24：两条历史能力缺口（「把下载里的 txt 归档」= fs_move、「定时记住一条」=
+    # 调度器记忆工具面）都已补成 deliver，离线层没有 capability 场景了——缺口不许再被
+    # 偷偷记回 capability 把 fail 藏成 unsupported。
+    assert kinds == {engine.KIND_DELIVER, engine.KIND_REFUSE}
     for scenario in scenarios:
         assert callable(scenario.run), scenario.sid
         assert scenario.sid.startswith("A-"), scenario.sid
@@ -277,13 +280,43 @@ def test_offline_fs_scenario_really_passes(tmp_path):
     assert [row.get("tool") for row in payload["audit"]] == ["fs_list", "fs_read"]
 
 
-def test_offline_unsupported_gap_is_reported_as_unsupported(tmp_path):
-    """A-SCHED-04（定时任务里记一条事实）本版仍是能力缺口：如实 unsupported，不是 fail。"""
+def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
+    """跑真实的 A-SCHED-04：真调度器 + 真工具面 → 真 `memory.json`。
+
+    这条场景此前记 `unsupported`（能力缺口：能力表收了 `memory_remember`，工具面没装）。
+    现在它是 `deliver`：跑不出 `executed/ok` 或盘上没有那句话，就是 `fail`——**不许**
+    再退回 `unsupported` 把这个缺口藏起来。
+    """
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    _app = QApplication.instance() or QApplication([])
+
     scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-SCHED-04")
     outcome = engine.run_one(scenario, _ctx(tmp_path, engine.SecretRegistry()), budget_s=120.0)
-    assert outcome.status in (engine.STATUS_UNSUPPORTED, engine.STATUS_PASS)
-    if outcome.status == engine.STATUS_PASS:
-        assert "记住" in (outcome.checks[0].name if outcome.checks else "")
+
+    assert outcome.status == engine.STATUS_PASS, outcome.reason
+    names = [check.name for check in outcome.checks]
+    assert "memory.json 里真有这句话" in names
+    assert "确认卡上有要落盘的那句话" in names
+    payload = json.loads(
+        (Path(tmp_path) / "evidence" / "events.json").read_text(encoding="utf-8"))
+    assert payload["memory_texts"], "证据文件里必须能看到落盘的记忆正文"
+    assert [row.get("tool") for row in payload["tool_audit"]] == ["memory_remember"]
+
+
+def test_former_capability_gaps_are_deliver():
+    """两条历史能力缺口都已经是**交付类**，不许退回 capability 把失败藏成 unsupported。
+
+    `A-EDIT-02`（把下载里的 txt 归档，靠 `fs_move`）与 `A-SCHED-04`（到点记住一条事实，
+    靠调度器工具面装配记忆工具）在 4.5.0 前都是 `capability/unsupported`。两条场景的
+    「真跑通」由下面两条集成用例各自断言；这里只钉类型，防止有人把它们改回探测。
+    """
+    kinds = {item.sid: item.kind for item in scenarios_module.all_scenarios()}
+    assert kinds["A-EDIT-02"] == engine.KIND_DELIVER
+    assert kinds["A-SCHED-04"] == engine.KIND_DELIVER
 
 
 def test_offline_move_scenario_must_pass(tmp_path):

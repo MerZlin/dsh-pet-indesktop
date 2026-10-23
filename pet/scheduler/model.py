@@ -21,9 +21,11 @@ from . import policy, timeline
 __all__ = [
     "CATCHUP_VALUES",
     "CONDITION_TYPES",
+    "CARD_PARAM_CHARS",
     "DENY_STREAK_PAUSE",
     "FAIL_STREAK_PAUSE",
     "MAX_OCCURRENCE_RECORDS",
+    "MAX_ARG_CHARS",
     "MAX_PERIOD_S",
     "MAX_PERIODIC",
     "MAX_REARM_MS",
@@ -37,6 +39,8 @@ __all__ = [
     "MISSED_GRACE_S",
     "PRESENCE_IDLE_S",
     "REJECT_CODES",
+    "REJECT_MEMORY_CREDENTIAL",
+    "REJECT_MEMORY_ONESHOT_ONLY",
     "REJECT_SCHEMA_INVALID",
     "SCHEDULE_CONFIRM_TIMEOUT_S",
     "SESSION_ID",
@@ -48,6 +52,7 @@ __all__ = [
     "TASK_FIELDS",
     "build_task",
     "clean_state",
+    "clean_text",
     "clean_title",
     "empty_state",
     "new_runtime",
@@ -79,6 +84,13 @@ MAX_TITLE_CHARS = 80
 MAX_NOTIFY_TEXT_CHARS = 200
 MAX_CONDITION_TEXT_CHARS = 200
 MAX_CHARACTER_ID = 128
+#: 动作参数里单个字符串的上限（`_validate_action` 用它拒超长参数；确认卡的清洗
+#: 也以它为界，所以卡上的"原文究竟多长"只看这一个常量）。
+MAX_ARG_CHARS = 4000
+#: 确认卡上一个**正文参数**的显示上限。`memory_remember` / `fs_write` 的唯一/关键参数
+#: 就是正文，用户在批准前必须看见要落盘的那句话，所以它不再被剔除；超过上限截断显示
+#: （不改变落盘内容）。控制字符先清掉，凭据由创建期的凭据闸挡在卡片之前。
+CARD_PARAM_CHARS = 120
 
 #: 「系统会话」的常量 session_id（D11：不建对话线程、不进会话列表、不写聊天消息）。
 SESSION_ID = "scheduler"
@@ -152,6 +164,10 @@ REJECT_AMBIGUOUS_ID = "ambiguous_id"
 REJECT_ORIGIN_FORBIDDEN = "origin_forbidden"
 REJECT_STORE_BLOCKED = "store_blocked"
 REJECT_DENIED_DISABLED = "denied_scheduler_disabled"
+#: 记忆正文命中凭据形态（创建期）：任务定义本身明文落盘，所以必须在创建时就拦。
+REJECT_MEMORY_CREDENTIAL = "memory_credential_rejected"
+#: 写记忆只允许一次性计划（`at`/`after`）：周期重申会把条目 `source` 翻成 manual。
+REJECT_MEMORY_ONESHOT_ONLY = "memory_oneshot_only"
 
 #: 拒绝族全清单（§2.7.4；封闭集合，测试逐条钉住）。
 REJECT_CODES = (
@@ -168,15 +184,17 @@ REJECT_CODES = (
     REJECT_AMBIGUOUS_ID,
     REJECT_ORIGIN_FORBIDDEN,
     REJECT_STORE_BLOCKED,
+    REJECT_MEMORY_CREDENTIAL,
+    REJECT_MEMORY_ONESHOT_ONLY,
 )
 
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 
 
-def clean_title(text) -> str:
-    """纯文本清洗（同 v2 §1.7 纪律）：去控制字符/双向字符，长度截断。
+def clean_text(text, *, limit: int) -> str:
+    """纯文本清洗 + 限长（同 v2 §1.7 纪律）：去控制字符/双向字符、压空白、截断。
 
-    不做"看起来像命令就拒绝"这类启发式——标题只是数据区，不参与任何执行决策。
+    不做"看起来像命令就拒绝"这类启发式——这些文本只进数据区，不参与任何执行决策。
     """
     body = "" if text is None else str(text)
     out: list[str] = []
@@ -184,8 +202,12 @@ def clean_title(text) -> str:
         if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn"):
             continue
         out.append(char)
-    cleaned = " ".join("".join(out).split())
-    return cleaned[:MAX_TITLE_CHARS]
+    return " ".join("".join(out).split())[: int(limit)]
+
+
+def clean_title(text) -> str:
+    """任务标题：清洗口径同 :func:`clean_text`，长度上限是 `MAX_TITLE_CHARS`。"""
+    return clean_text(text, limit=MAX_TITLE_CHARS)
 
 
 def _reject(code: str) -> tuple[None, str]:
@@ -222,7 +244,7 @@ def _validate_action(action) -> str | None:
             return REJECT_SCHEMA_INVALID
         for value in args.values():
             if isinstance(value, str):
-                if len(value) > 4000:
+                if len(value) > MAX_ARG_CHARS:
                     return REJECT_SCHEMA_INVALID
                 # 绝对路径一律拒：动作参数只能是工作区相对路径（v2 §2.6.6 同口径）。
                 if _ABSOLUTE_PATH_RE.match(value.strip()):
@@ -440,6 +462,11 @@ def build_task(
     code = _validate_condition(condition, action)
     if code:
         return _reject(code)
+    # 写记忆只允许一次性计划（`at`/`after`）。周期重申会把条目的 `source` 翻成 manual
+    # ——`ChatMemory.add` 的"用户又钉了一遍"语义会把一条模型条目升级成静态红线，
+    # 而用户从没说过第二遍。这类计划模型不该提出来，所以给一个能行动的拒绝码。
+    if kind == timeline.KIND_EVERY and policy.is_memory_write(action):
+        return _reject(REJECT_MEMORY_ONESHOT_ONLY)
     delivery, code = _validate_delivery(draft.get("delivery"))
     if code:
         return _reject(code)

@@ -55,6 +55,13 @@ _HINTS = {
     model.REJECT_AMBIGUOUS_ID: "有多个任务匹配，请说得更具体。",
     model.REJECT_ORIGIN_FORBIDDEN: "定时任务不能在自动触发里创建。",
     model.REJECT_STORE_BLOCKED: "任务没能保存到磁盘，请检查磁盘空间/权限。",
+    model.REJECT_MEMORY_CREDENTIAL: (
+        "这条记忆里有像密码或密钥的内容，不能写进长期记忆（凭据不该长期保存）。"
+        "要记就记「有这件事」，不要记值本身。"
+    ),
+    model.REJECT_MEMORY_ONESHOT_ONLY: (
+        "写记忆只能用在一次性任务（kind=at / after）上：周期重申会改写记忆条目的来源。"
+    ),
 }
 
 
@@ -234,6 +241,8 @@ def scheduler_tools(
         "description": (
             "动作。class=notify 用 {text}；class=tool 用 {tool, args}（只读工具如 fs_read/web_search，"
             "或 L1 写工具）；class=exec 用 {recipe_id, params}（执行配方，每次到点都会弹确认）。"
+            "memory_remember 也能当定时动作，但**只能用在一次性任务（at / after）**上，"
+            "且正文会原样落盘：像密码/密钥的内容会被拒绝创建。"
         ),
         "additionalProperties": True,
     }

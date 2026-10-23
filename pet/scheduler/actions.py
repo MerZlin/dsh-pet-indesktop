@@ -77,8 +77,10 @@ class NotifyAction:
 class ToolAction:
     """A2/A3：调用既有工具层（handler 签名 `dict -> ToolOutcome`）。
 
-    `runner(name, args) -> (ok: bool, code: str, text: str)` 由装配层注入；缺少工具 /
-    工具报错一律 `failed/tool_error`（D17：失败必须能进面板与审计，不是只写日志）。
+    `runner(name, args, *, character="") -> (ok: bool, code: str, text: str)` 由装配层
+    注入；缺少工具 / 工具报错一律 `failed/tool_error`（D17：失败必须能进面板与审计，
+    不是只写日志）。`character` 是**任务定义**里的角色：工具面（记忆文件、红线记忆、
+    审计归属）按它装配，所以它必须从任务里取，不能由装配层猜一个默认值。
     """
 
     def __init__(self, runner, *, spawn=None) -> None:
@@ -89,12 +91,13 @@ class ToolAction:
         action = dict(task.get("action") or {})
         name = str(action.get("tool") or "")
         args = dict(action.get("args") or {})
+        character = str(task.get("character") or "")
 
         def _run() -> None:
             started = threading.Event()
             del started
             try:
-                ok, code, text = self._runner(name, args)
+                ok, code, text = self._runner(name, args, character=character)
             except Exception as exc:  # noqa: BLE001 - 工具边界
                 log.warning("定时任务调用工具失败：%s（%s）", name, type(exc).__name__)
                 on_done(

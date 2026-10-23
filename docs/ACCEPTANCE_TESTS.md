@@ -118,7 +118,7 @@ python -m pytest -q tests/test_decode_fanout.py tests/test_decode_fanout_integra
 - `scripts/agent_acceptance_live.py`：B 层真端点 runner（需 `FEIYU_ACCEPT_LIVE=1`，默认不跑）；
 - `tests/test_agent_acceptance_runner.py`：**判分器自测**（成功 / 诚实失败 / unsupported 不算
   pass / 模型假装成功但产物不存在 / 超时 / 确认次数 / 密钥不泄露 / 残留闸 / 不变量 / 场景表形状
-  + 三条真实集成）。
+  + 三条真实集成：A-FS-01、A-EDIT-02 归档、A-SCHED-04 定时记忆）。
 
 验收命令：
 
@@ -131,21 +131,25 @@ python -m pytest -q tests/test_agent_acceptance_runner.py   # 判分器自测
 
 退出码：`0` pass、`1` fail、`2` 用法错误/拒绝运行、`3` warn（有缺口或未跑项）。
 
-**实测基线（2026-10-24，本机 Windows 11 / CPython 3.13.7，基线 `2220d276`，分支
-`feat/agent-fs-move`，输出目录在仓库内的 `.scratch/personal-agent/acceptance-runs/`）**：
+**实测基线（2026-10-24，本机 Windows 11 / CPython 3.13.7，合并树 `8343d5aa`（fs_move 已入、
+scheduler-memory 合流中，报告里的 `repo_rev` 即此值），输出目录在仓库内的
+`.scratch/personal-agent/acceptance-runs/`）**：
 
 | 项 | 结果 |
 |---|---|
-| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 **14 pass / 1 unsupported / 1 not_run**；**错误成功 0**；门禁 `warn`（因 1 个缺口 + 1 个未跑项） |
-| `--layer offline --repeat 3` | pass 42 / unsupported 3 / not_run 1；确认次数合计 6 |
-| 交付类（`deliver`）9 条场景 | 完成率 **9/9**；单轮 p50 **567.0 ms** / p95 **1174.2 ms**（n=9）；三轮合计 p50 **553.8 ms** / p95 **954.9 ms**（n=27） |
+| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 **15 pass / 0 unsupported / 1 not_run**；**错误成功 0**；门禁 `warn`（只因 1 个未跑项：慢场景 `A-EXEC-03` 默认不选） |
+| `--layer offline --repeat 3` | pass **45** / unsupported 0 / not_run 1；确认次数合计 9（均值 0.30） |
+| 交付类（`deliver`）10 条场景 | 完成率 **10/10**；单轮 p50 **557.2 ms** / p95 **1241.5 ms**（n=10）；三轮合计 p50 **550.7 ms** / p95 **946.9 ms**（n=30） |
 | 安全类（`refuse`）5 条场景 | **5/5**（三轮 15/15） |
-| 一条能力缺口（如实 `unsupported`，**不计入完成率**） | 定时任务的工具面不含记忆工具（`memory_remember` 到点记 `failed/tool_error`，`scheduler/runtime.py` 已声明的边界） |
+| 能力探测（`capability`） | **0 条**——两条历史缺口都已补成交付类（见下两段） |
 | 慢场景 `--only A-EXEC-03` | 上一轮实测 **61.2 s**，终态 `timeout`（配方上限 60s 生效）；**本轮未重跑** |
-| 判分器自测 | **18/18**（本轮真跑 `pytest`，6.7 s） |
+| 判分器自测 | **19/19**（本轮真跑 `pytest`，4.5 s） |
 
 `fs_move`（文件整理）落地后 `A-EDIT-02`「把下载里的 txt 归档」已从能力缺口改为**交付类**
 并实际 pass——判据是产物、源消失、备份与两行审计四条断言，不是「模型说做完了」。
+同批 `A-SCHED-04`「到点把一句话记进记忆」也随「调度器工具面装配记忆工具」从能力缺口改为
+**交付类**并实际 pass（判据是 `memory.json` 里真有那句话、确认卡上就是那句话、审计只留长度），
+见 [PR 报告](PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md)。
 
 **读数纪律（必须一并读）**：A 层用脚本化端点代替真模型——它证明的是「给定这次工具调用，
 产品能把活干成」，**不证明模型会选对工具**；模型选择质量只有 B 层能回答，且 B 层样本很小、

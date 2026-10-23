@@ -11,6 +11,9 @@
 写盘强度按结局分级（§2.9.2）：`tasks` 与"派发前盖戳（A3/A4）"**fsync**，A1/A2 的
 盖戳与结局只 `flush` + 原子替换，审计只需 `flush`。**tick 的空转路径零 I/O**——否则
 一分钟一次写盘，一天 1440 次。
+
+第四个文件名 `scheduler-tool-audit*.jsonl` 由 `pet/chat/agent_tools.AgentAuditLog` 持有
+（工具调用审计），本模块只提供路径：它是工具层的一次收口写入，不是调度器的结局记录。
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ __all__ = [
     "audit_path",
     "state_path",
     "tasks_path",
+    "tool_audit_path",
 ]
 
 log = logging.getLogger(__name__)
@@ -54,6 +58,23 @@ def state_path(config_dir, instance_id: str = "") -> Path:
 
 def audit_path(config_dir, instance_id: str = "") -> Path:
     return Path(config_dir) / f"scheduler-audit{_suffix(instance_id)}.jsonl"
+
+
+def tool_audit_path(config_dir, instance_id: str = "") -> Path:
+    """定时任务**工具调用**审计的落点（`AgentAuditLog` 的 JSONL，与对话侧同一形态）。
+
+    为什么单开一个文件而不是并进上面两处：
+
+    - `scheduler-audit*.jsonl` 的 schema 是「固定信封 + 事件专属字段白名单」，多一个键
+      就拒写——工具调用行（tool/args/ok/result_chars/duration_ms）塞不进去；
+    - 也不写进 `chat-agent-audit.jsonl`：那边的读侧（`agent_timeline.load_day`）按
+      `(session, turn)` 聚合成"回合任务"，`session=scheduler` 的行会变成一串
+      「会话记录没找到」的时间线噪音。
+
+    正文口径沿用 `AgentAuditLog`：`text`/`content` 这类键只记 `*_chars` 长度，
+    定时任务的审计里**不新增存正文**。
+    """
+    return Path(config_dir) / f"scheduler-tool-audit{_suffix(instance_id)}.jsonl"
 
 
 class LoadResult:
