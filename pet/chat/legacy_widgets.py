@@ -32,6 +32,8 @@ from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
+#: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次）。
+EXEC_CARD_INTERVAL_MS = 100
 from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
@@ -167,6 +169,20 @@ class MessageBubble(QFrame):
 
         if role == "user":
             root.setDirection(QHBoxLayout.Direction.RightToLeft)
+
+    def add_exec_card(self, widget) -> None:
+        """把执行卡片插进气泡（正文上方）。legacy 气泡的竖排面板是局部变量，按类型找。"""
+        root = self.layout()
+        target = None
+        for index in range(root.count() if root is not None else 0):
+            item = root.itemAt(index)
+            if item is not None and isinstance(item.layout(), QVBoxLayout):
+                target = item.layout()
+                break
+        if target is None:
+            target = root
+        if target is not None:
+            target.insertWidget(0, widget)
 
     def _set_body_text(self, text: str) -> None:
         """助手气泡按 Markdown 渲染；所有 chat surface 统一渲染，落盘原文不变。
@@ -632,6 +648,60 @@ class ChatWindow(QDialog):
         self.service.finished.connect(self._finished)
         self.service.error.connect(self._error)
         self.service.stopped.connect(self._stopped)
+        # 受控执行 v2 §2.7.3：执行卡片（与 widgets.py 同款：100ms 节流 + 有界队列）。
+        self._exec_deck = None
+        self._exec_cards: dict = {}
+        self._exec_timer = QTimer(self)
+        self._exec_timer.setInterval(EXEC_CARD_INTERVAL_MS)
+        self._exec_timer.timeout.connect(self._drain_exec_cards)
+        try:
+            from .exec_card import card_bus
+
+            card_bus().signal.connect(self._exec_snapshot, Qt.ConnectionType.QueuedConnection)
+        except Exception:  # noqa: BLE001 - 卡片只是展示层，失败不影响对话
+            logging.getLogger(__name__).exception("执行卡片总线接线失败")
+
+    # ---- 执行卡片（受控执行 v2 §2.7.3） ---------------------------------
+
+    def _exec_snapshot(self, snapshot) -> None:
+        from .exec_card import ExecCardDeck
+
+        owner = str(getattr(snapshot, "session_id", "") or "")
+        current = str(getattr(getattr(self, "session", None), "session_id", "") or "")
+        if owner and owner != current:
+            return  # 别的窗口的会话：卡片不串窗
+        if self._exec_deck is None:
+            self._exec_deck = ExecCardDeck()
+        ready = self._exec_deck.apply(snapshot)
+        if ready is not None:
+            self._render_exec_card(*ready)
+        if not self._exec_timer.isActive():
+            self._exec_timer.start()
+
+    def _drain_exec_cards(self) -> None:
+        if self._exec_deck is None:
+            self._exec_timer.stop()
+            return
+        ready = self._exec_deck.drain()
+        if ready is None:
+            self._exec_timer.stop()
+            return
+        self._render_exec_card(*ready)
+
+    def _render_exec_card(self, key: str, snapshot) -> None:
+        from .exec_card import ExecTaskCard
+
+        card = self._exec_cards.get(key)
+        if card is None:
+            bubble = self._bubble
+            if bubble is None:
+                return
+            card = ExecTaskCard()
+            self._exec_cards[key] = card
+            bubble.add_exec_card(card.widget)
+        card.apply(snapshot)
+        # legacy 面没有 modern 的会话高度调解器：直接跟随视口（与工具状态行同款）。
+        self._bottom()
 
     def _style(self) -> None:
         try:

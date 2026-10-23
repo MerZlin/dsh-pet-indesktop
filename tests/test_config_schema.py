@@ -54,6 +54,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_agent_write_enabled",
         "chat_agent_write_root",
         "chat_auto_compact",
+        "chat_agent_exec",
         "chat_background",
         "chat_background_fill",
         "chat_background_opacity",
@@ -275,6 +276,8 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 2026-10-23 两条分支（feat/agent-v1-screen × main 4.5.0 总装）合并后**探针实测 182**。
 # 上面各条是各分支在自己基线上的说法，基线不同、数字不可相加（agent 侧 174 的基线
 # 含 4.4.0 场景扮演 3，main 侧 170 的基线不含 agent 的 5 键），一律以本条实测为准。
+# 2026-10-24 加受控执行 1 键（chat_agent_exec 执行功能总开关，默认 False，依赖
+# chat_agent_tools；非 NULL 接受键），白名单 183（182 + 1，合并后实测）。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -300,6 +303,30 @@ def _actual_defaults_keys(tmp_path) -> frozenset:
 def test_defaults_snapshot_matches_current(tmp_path):
     """默认值 dict 键集合 == 显式快照（现状文档化；新增键不改快照立即红）。"""
     assert _actual_defaults_keys(tmp_path) == DEFAULTS_SNAPSHOT
+
+
+#: **安全开关**的有效默认值必须一直是「关」。加进这份名单是为了让「默认值被改成开」
+#: 在 CI 上直接红，而不是靠评审员记得：
+#: - `chat_agent_exec`（受控执行 v2 §1.15）：一次确认 = 一次「当前用户权限」的执行，
+#:   默认开等于新装用户一装上就具备执行能力；
+#: - `chat_agent_write_enabled`（v0.5 受控写）：同一族，参照项。
+MUST_DEFAULT_OFF = {
+    "chat_agent_exec": False,
+    "chat_agent_write_enabled": False,
+}
+
+
+def test_security_switches_default_to_off(tmp_path):
+    """安全开关默认值双重钉住：**有效值**（归一化之后用户看到的那一项）与**源码字面量**。"""
+    cfg = Config(base=tmp_path)
+    source = inspect.getsource(config_mod.Config._initial_data)  # 出厂默认值的唯一来源
+    for key, expected in MUST_DEFAULT_OFF.items():
+        assert cfg.get(key) is expected, f"{key} 的默认值必须保持 {expected!r}（安全开关默认关）"
+        # 源码字面量同样必须是 False：否则「默认关」只是被归一化顺手盖住的假象——
+        # 归一化改了、或字面量被改成 True 而归一化恰好兜住，都是下一次失手的入口。
+        assert re.search(rf'"{key}":\s*False\b', source), (
+            f'pet/config.py 的 `_initial_data()` 里找不到 `"{key}": False`（安全开关不许默认开）'
+        )
 
 
 def test_reload_whitelist_snapshot_matches_current():

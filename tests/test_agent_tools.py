@@ -150,6 +150,49 @@ def test_audit_failure_never_breaks_the_tool_call(tmp_path):
     assert '回显：hi' in outcome.text
 
 
+def test_a_lone_surrogate_in_the_session_id_still_writes_a_readable_audit_line(tmp_path):
+    """编码面规范化：孤立代理只许被替换，不许让通用审计写入自己抛异常。
+
+    `json.dumps(ensure_ascii=False)` 原样保留 `"\\ud800"`，随后 `.encode('utf-8')`
+    抛的是 `UnicodeEncodeError`（不是 `OSError`），旧实现里它直接穿透 `record()`。
+    """
+    audit = at.AgentAuditLog(tmp_path / 'audit.jsonl', character='pet', session='s1\ud800')
+    registry = _echo_registry(audit=audit)
+    outcome = registry.run('echo', {'say': 'hi'})
+
+    assert outcome.ok is True
+    lines = _audit_lines(audit.path)  # 读不出来就是落盘面留下了非法 UTF-8
+    assert lines and lines[0]['session'] == 's1\ufffd'
+
+
+def test_audit_mode_none_closes_the_generic_bypass(tmp_path):
+    """受控执行 v2 §2.5.1：`audit_mode="none"` 的工具在通用 JSONL 里**零新增行**。
+
+    三条输入都要覆盖（非法配方 + 疑似凭据、未知参数里的绝对路径、handler 抛异常）：
+    通用旁路一旦漏一行，执行器的专用 schema 就不再是唯一收口。
+    """
+    audit = at.AgentAuditLog(tmp_path / 'audit.jsonl')
+
+    def handler(args):
+        if args.get('boom'):
+            raise RuntimeError('注入异常')
+        return at.ToolOutcome('ok', True)
+
+    registry = at.ToolRegistry([
+        at.ToolSpec('exec_shell', 'd', {'type': 'object', 'properties': {}}, handler, audit_mode='none'),
+    ], audit=audit)
+    registry.run('exec_shell', {'recipe_id': 'sk-ABCDEFGH12345678'})
+    registry.run('exec_shell', {'path': os.path.join('C:/Users/me/Desktop', 'secret.txt')})
+    registry.run('exec_shell', {'boom': True})
+    assert not audit.path.exists(), "audit_mode='none' → 通用审计一行都不写（连文件都不建）"
+
+
+def test_audit_mode_must_be_a_known_value():
+    with pytest.raises(ValueError):
+        at.ToolSpec('t', 'd', {'type': 'object', 'properties': {}},
+                    lambda args: at.ToolOutcome('x'), audit_mode='sideways')
+
+
 def test_audit_rotates_when_too_large(tmp_path):
     audit = at.AgentAuditLog(tmp_path / 'audit.jsonl', max_bytes=200)
     registry = _echo_registry(audit=audit)

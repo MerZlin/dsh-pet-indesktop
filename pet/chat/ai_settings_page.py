@@ -198,6 +198,13 @@ class _AiSettingsPage(QWidget):
             self.chat_memory_dream_manage_btn,
         )
         self.chat_memory_enabled.toggled.connect(self._update_dream_enabled_state)
+        # 受控执行 v2：默认关；执行=当前用户权限（不是沙箱），每次执行弹一次确认框。
+        self.chat_agent_exec = ToggleSwitch()
+        self.chat_agent_exec.setChecked(bool(config.get("chat_agent_exec", False)))
+        self.chat_agent_exec_btn = QPushButton("可用配方与状态…", self)
+        self.chat_agent_exec_btn.setObjectName("chatAgentExecBtn")
+        self.chat_agent_exec_btn.setProperty("variant", "ghost")
+        self.chat_agent_exec_btn.clicked.connect(self._open_exec_status)
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
         # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
@@ -464,6 +471,25 @@ class _AiSettingsPage(QWidget):
                 "唯一允许写入的目录。默认桌面/肥鱼工作区，不存在会在首次写入时创建；"
                 "改到系统目录会被拒绝并回落到默认目录。只读白名单不隐含写权限。",
                 self.chat_agent_write_root,
+            ),
+            SettingRow(
+                "chat_agent_exec", "允许执行命令（受控执行）",
+                "开启后，它能运行内置配方：查看 git 状态/改动/最近提交、运行工作区里的 "
+                "python 脚本、跑 pytest、查询 python/node/uv 版本。注意：执行用的是"
+                "**当前用户权限**，不是沙箱——被运行的代码可以读写任意文件、访问网络、"
+                "启动其他程序。每次执行都会弹一次确认框（默认焦点在「拒绝」，Enter/空格"
+                "不会误批准），确认只覆盖这一次执行。预算：每回合执行 120 秒（不含每次确认"
+                "最多 60 秒的等待）；最坏情况下三次确认等待 + 执行 + 清理可达约 5 分钟。"
+                "git 配方还会读取仓库配置，可能执行配置里关联的外部程序。"
+                "依赖上面的「对话里可用工具」；默认关闭。",
+                self.chat_agent_exec,
+            ),
+            SettingRow(
+                "chat_agent_exec_status", "可用配方与执行状态",
+                "只读查看 8 条内置配方（分级、参数、超时上限）与当前是否被禁用及原因。"
+                "禁用（记录失败、清理失败、平台不支持等）只能重启应用并在这里重新打开开关"
+                "恢复，拨开关本身清不掉。",
+                self.chat_agent_exec_btn,
             ),
             SettingRow(
                 "chat_agent_timeline", "今天干了什么",
@@ -1000,6 +1026,7 @@ class _AiSettingsPage(QWidget):
                         int(self.chat_memory_dream_min_interval_hours.value()))
         self.config.set("chat_memory_dream_fact_archive_days",
                         int(self.chat_memory_dream_fact_archive_days.value()))
+        self.config.set("chat_agent_exec", self.chat_agent_exec.isChecked())
         self.config.set_chat_settings(self.settings)
 
     def _chat_memory(self) -> ChatMemory:
@@ -1030,6 +1057,15 @@ class _AiSettingsPage(QWidget):
             self.config.dir, getattr(self.config, "instance_id", ""), character,
             parent=self,
         )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
+
+    def _open_exec_status(self):
+        """「可用配方与执行状态」：只读（§3 设置 UI：配方表只读查看 + latch 原因显示）。"""
+        from .exec_status_dialog import ExecStatusDialog
+
+        dialog = ExecStatusDialog(self.config, parent=self)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
         return dialog

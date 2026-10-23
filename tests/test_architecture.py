@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -317,8 +318,10 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 净增 = v1-beta 的「记忆」同构入口与「工具（Agent）」组 12 行 + 4.5.0 的
 # 「对话历史」claim 与口径注释 2 行，两条分支各自合入时都绿，叠加后越线
 # （2722 → 2734 / 2724，合并实测 2736）。红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2736  # 2026-10-23：v1-beta + 4.5.0 claim 叠加后实测
-
+# 2026-10-24 受控执行 v2 合入叠加两行 claim（chat_agent_exec / chat_agent_exec_status），
+# 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py。
+# 红线是组合性质，按合并后实测校准。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2738  # 2026-10-24：v1×main 合并 2736 + v2 两行 claim，合并后实测
 
 def _read(name: str) -> str:
     return (PET_DIR / name).read_text(encoding="utf-8")
@@ -368,6 +371,115 @@ def test_decode_fanout_does_not_depend_on_window_or_player():
     for banned in ("pet.window", "pet.webm_clip", "from .window", "from .webm_clip",
                    "import window", "import webm_clip"):
         assert banned not in src, f"decode_fanout 反向依赖 {banned}，破坏单向依赖"
+
+
+# 受控执行 v2（pet/agent_exec/，2026-10-23 阶段一、2026-10-23 阶段二、2026-10-24 阶段三a）：
+# 包内分两层。
+# 纯逻辑层（schema/recipes/policy/request + 阶段三的 audit/confirm/testhooks）零 Qt /
+# 零子进程 / 零网络——它们跑在闸门与协调器线程里，对抗用例（路径逃逸、注入形态、
+# 审计 schema）也要能在没有窗口、没有网的替身上直接跑。`audit.py` 只做 JSONL + fsync，
+# `confirm.py` 只是确认框抽象 + 测试 fake，都不需要 GUI 就能被完整验证。
+# 执行层（job/env/executor + 阶段三的 observe/coordinator）必须用 ctypes 调 Win32，
+# 并复用 `subprocess.list2cmdline` 做命令行序列化（§1.1，纯函数、不派生进程），因此
+# 这一层只禁 Qt / 网络，同时对「subprocess 只用于 list2cmdline」「env.py 不读进程环境」
+# 「不引用 ffmpeg 的 win_job」三条各自加机器守卫。
+EXEC_PURE_LOGIC_MODULES = (
+    "schema.py",
+    "recipes.py",
+    "policy.py",
+    "request.py",
+    "audit.py",
+    "confirm.py",
+    "testhooks.py",
+)
+EXEC_EXECUTOR_MODULES = (
+    "job.py",
+    "env.py",
+    "executor.py",
+    "observe.py",
+    "coordinator.py",
+    "identity.py",
+    "exe.py",
+    "port.py",
+)
+
+EXEC_PURE_LOGIC_BANNED = ("PySide6", "PyQt", "subprocess", "socket", "urllib", "http.client", "requests")
+EXEC_EXECUTOR_BANNED = ("PySide6", "PyQt", "socket", "urllib", "http.client", "requests")
+
+
+def _import_lines(path):
+    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("from ") or stripped.startswith("import "):
+            yield lineno, stripped
+
+
+def test_agent_exec_policy_layer_is_pure_logic():
+    package = PET_DIR / "agent_exec"
+    assert package.is_dir(), "pet/agent_exec/ 缺失（受控执行 v2 阶段一的产物）"
+    names = {path.name for path in sorted(package.glob("*.py"))}
+    assert names >= {"__init__.py", *EXEC_PURE_LOGIC_MODULES}
+    offenders = []
+    for name in EXEC_PURE_LOGIC_MODULES:
+        path = package / name
+        assert path.is_file(), f"agent_exec/{name} 缺失"
+        for lineno, stripped in _import_lines(path):
+            for banned in EXEC_PURE_LOGIC_BANNED:
+                if re.search(rf"\b{re.escape(banned)}\b", stripped):
+                    offenders.append(f"agent_exec/{name}:{lineno}: {stripped}")
+    assert not offenders, "agent_exec 纯逻辑层引入了 Qt/子进程/网络依赖：\n" + "\n".join(offenders)
+
+
+def test_agent_exec_executor_layer_imports_only_what_it_needs():
+    package = PET_DIR / "agent_exec"
+    assert {path.name for path in sorted(package.glob("*.py"))} >= set(EXEC_EXECUTOR_MODULES)
+    offenders = []
+    for name in EXEC_EXECUTOR_MODULES:
+        path = package / name
+        source = path.read_text(encoding="utf-8")
+        for lineno, stripped in _import_lines(path):
+            for banned in EXEC_EXECUTOR_BANNED:
+                if re.search(rf"\b{re.escape(banned)}\b", stripped):
+                    offenders.append(f"agent_exec/{name}:{lineno}: {stripped}")
+        tree = ast.parse(source)
+        # 注释与 docstring 里提到 `subprocess.Popen` 不算违规，只扫真代码（AST）。
+        attributes = {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and node.attr in {"Popen", "list2cmdline", "run", "call", "check_output"}
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "subprocess"
+        }
+        # subprocess 只许用纯函数 list2cmdline（§1.1：执行路径不用 Popen 建进程）
+        assert attributes <= {"list2cmdline"}, (
+            f"agent_exec/{name} 用了 subprocess.{sorted(attributes - {'list2cmdline'})}"
+        )
+        # 不与 ffmpeg 的模块级共享 Job 复用终止域（§2.4.2）
+        imports = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.append(node.module or "")
+        assert not any("win_job" in module for module in imports), (
+            f"agent_exec/{name} 引用了 pet/win_job.py（语义不同，禁止复用）"
+        )
+    assert not offenders, "agent_exec 执行层引入了 Qt/网络依赖：\n" + "\n".join(offenders)
+
+    # 环境必须从空构造（§2.6.1）：env.py 连 os.environ / os.getenv 都不许出现在代码里，
+    # 否则「绝不 os.environ.copy()」就退化成一句注释。（按 AST 扫代码，注释与
+    # docstring 里提到这个名字不算违规。）
+    env_tree = ast.parse((package / "env.py").read_text(encoding="utf-8"))
+    reads_process_env = [
+        node.attr
+        for node in ast.walk(env_tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr in {"environ", "getenv"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "os"
+    ]
+    assert not reads_process_env, "env.py 读了进程环境：环境必须从空环境构造"
 
 
 # TTS provider 层（pet/tts/）的机器化守卫（2026-10-17 加入）：provider 是可被第三方
