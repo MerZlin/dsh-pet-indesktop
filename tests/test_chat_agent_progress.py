@@ -406,18 +406,81 @@ def test_credential_in_a_voice_degrades_to_the_local_line(workspace, tmp_path):
 
 
 def test_narrator_never_emits_a_line_carrying_a_credential():
-    """最后一道网：即便有调用方绕过校验直接挂 voice / 把密钥塞进目标参数，也不上屏。"""
+    """最后一道网：即便有调用方绕过校验直接挂 voice / 把密钥塞进目标参数，也不上屏。
+
+    目标参数这一路现在在**源头**就断了（`target_of` 判在截断之前，命中凭据整段留空），
+    所以这一行仍然会出现——它是如实的一句「正在搜索」，只是不带目标。断言因此盯住
+    「任何一行都不含密钥的任何片段」，而不是「一行都没有」：把"没泄露"和"没播报"
+    混为一谈，会让真正的那条缺陷（截断后漏检）藏在后者背后。
+    """
     secret = 'sk-proj-QAqwertyuiop1234567890'
     narrator = ap.ProgressNarrator()
     bypassed = ap.attach_voice(ap.start_progress('memory_remember', {'text': secret}),
                                '记下这个' + secret)
     assert narrator.narrate(bypassed) == ()
     # 目标参数里带密钥（例如搜索词）同样不许上播报
-    assert narrator.narrate(ap.start_progress('web_search', {'query': secret})) == ()
+    lines = narrator.narrate(ap.start_progress('web_search', {'query': secret}))
+    assert not any(secret in line or 'QAqwertyuiop' in line for line in lines), lines
+    assert ap.target_of('web_search', {'query': secret}) == '', '命中的目标整段留空'
     # 失败行不受影响：它由固定文案表渲染，失败必须照实说
     failed = ap.result_progress('memory_remember', {'text': secret}, ok=False,
                                 code='memory_credential_rejected')
     assert narrator.narrate(failed) != []
+
+
+#: 长前缀凭据：截成 24 字之后长度**不够**过检测器，正是缺陷 3 的形态。
+_LONG_GITHUB_PAT = 'github_pat_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6'
+_LONG_GOOGLE_KEY = 'AIza' + 'SyA' + 'b7C9d2E4f6G8h0J2k4L6n8P0q2R4w6X8z0'
+
+
+def test_a_target_is_checked_for_credentials_before_it_is_clipped():
+    """凭据判定必须发生在**截断之前**：长前缀凭据截成 24 字就再也认不出来了。
+
+    `github_pat_` 要 ≥20 位后缀、`AIza` 要 ≥35 位才判得出；`_clip` 先把搜索词截成
+    24 字，检测器就认不出它，于是「正在搜索 xxx」与成功行会带着凭据的**前半段**进
+    `ChatMessage.activity`（那些行是落盘的）。
+    """
+    assert len(_LONG_GITHUB_PAT) > ap._QUERY_CHARS > 20
+    # 前提：整串本身确实是凭据形态（否则这条用例证明不了任何事）
+    assert ap._credential_kind(_LONG_GITHUB_PAT) == 'github_fine_pat'
+    assert ap._credential_kind(_LONG_GOOGLE_KEY) == 'google_api_key'
+
+    for tool, kwargs in (
+        ('web_search', {'query': _LONG_GITHUB_PAT}),
+        ('web_search', {'query': '查一下 ' + _LONG_GOOGLE_KEY}),
+        ('exec_shell', {'recipe_id': _LONG_GITHUB_PAT}),
+        ('fs_read', {'path': '/home/u/' + _LONG_GITHUB_PAT + '.txt'}),
+        ('fs_list', {'path': _LONG_GITHUB_PAT}),
+        ('fs_write', {'path': 'notes/' + _LONG_GITHUB_PAT}),
+        ('web_fetch', {'url': 'https://example.com/x?token=' + _LONG_GITHUB_PAT}),
+    ):
+        assert ap.target_of(tool, kwargs) == '', (tool, kwargs)
+    # 两段式目标（fs_move）只留干净的那一段：被污染的一段留空，另一段照常显示。
+    moved = ap.target_of('fs_move', {'source': '/tmp/' + _LONG_GITHUB_PAT,
+                                     'target': 'note.txt'})
+    assert 'github_pat' not in moved and 'A1b2C3d4' not in moved, moved
+    assert moved == 'note.txt'
+
+    narrator = ap.ProgressNarrator()
+    for tool, kwargs in (('web_search', {'query': _LONG_GITHUB_PAT}),
+                         ('exec_shell', {'recipe_id': _LONG_GITHUB_PAT}),
+                         ('fs_read', {'path': '/home/u/' + _LONG_GITHUB_PAT + '.txt'})):
+        lines = narrator.narrate(ap.start_progress(tool, kwargs))
+        lines += narrator.narrate(ap.result_progress(tool, kwargs, ok=True))
+        for line in lines:
+            assert 'github_pat' not in line and 'A1b2C3d4' not in line, line
+            assert _LONG_GITHUB_PAT[:16] not in line, line
+
+
+def test_normal_targets_still_show_up_after_the_credential_gate():
+    """反证：凭据闸不许把正常目标一起吃掉（否则播报变成一串没有信息量的行）。"""
+    assert ap.target_of('web_search', {'query': '明天天气 北京'}) == '明天天气 北京'
+    assert ap.target_of('fs_read', {'path': '/home/u/notes.txt'}) == 'notes.txt'
+    assert ap.target_of('web_fetch', {'url': 'https://example.com/a/b?q=1'}) == 'example.com'
+    assert ap.target_of('exec_shell', {'recipe_id': 'py_version'}) == 'py_version'
+    long_query = '很长的搜索词' * 10
+    assert ap.target_of('web_search', {'query': long_query}) == (
+        long_query[:ap._QUERY_CHARS] + '…')
 
 
 def test_guard_matches_scene_fragments_not_only_the_whole_card():
@@ -429,6 +492,29 @@ def test_guard_matches_scene_fragments_not_only_the_whole_card():
     # 判据落在**实体片段**上，不是任意子串：正常播报不许被误杀
     assert ap.validate_public_status(
         '我把窗边的桌子擦了一下，顺便读完了资料', guard=(scene,)) != ''
+
+
+def test_guard_splits_on_plain_spaces_too():
+    """场景卡用**普通空格**分段时也必须拆开比对（分隔符里补了空格/全角空格）。
+
+    卡片是「海底咖啡馆 窗边有红桌子」这种空格分隔的形态时，旧的分隔符只有
+    `\\r\\n\\t`：`_collapse` 只把多个空白折成一个，不拆分，于是播报只泄露其中一段
+    就照样放行。
+    """
+    card = '海底咖啡馆 窗边有红桌子'
+    assert ap.validate_public_status('我正在海底咖啡馆翻资料', guard=(card,)) == ''
+    assert ap.validate_public_status('窗边有红桌子就先坐那', guard=(card,)) == ''
+    # 全角空格同样算边界
+    wide = '海底咖啡馆\u3000窗边有红桌子'
+    assert ap.validate_public_status('我在海底咖啡馆等你', guard=(wide,)) == ''
+    # 折空白不会拆出一堆空片段（多空格 / 制表符混排）
+    pieces = ap._guard_fragments('海底咖啡馆   窗边有红桌子\t坐着')
+    assert '' not in pieces and all(piece.strip() == piece for piece in pieces), pieces
+    assert pieces == ('海底咖啡馆 窗边有红桌子 坐着',) + (
+        '海底咖啡馆', '窗边有红桌子', '坐着'), pieces
+    assert ap._guard_fragments('   ') == ()
+    # 片段阈值照旧：空格拆出来的短片段（3 字以内）不许单独判越界
+    assert ap.validate_public_status('我刚把红桌子擦了', guard=('红桌子 海底咖啡馆',)) != ''
 
 
 def test_guard_fragment_threshold_pins_the_false_kill_boundary():

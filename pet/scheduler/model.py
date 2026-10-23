@@ -198,6 +198,29 @@ REJECT_CODES = (
 
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
 
+#: Windows 保留设备名：以这些名字建目录/写文件会失败或被重定向到设备。
+#: 判据按**主干**比对（`CON.txt`、`com1` 同样命中），大小写不敏感。
+_RESERVED_DEVICE_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+#: Windows 文件名里非法的字符（`/ \ :` 由 `_safe_component` 挡，这里补其余几个）。
+_ILLEGAL_NAME_CHARS = frozenset('<>"|?*')
+
+#: 不允许出现在角色 id 里的 Unicode 类别：
+#: `Cc` 控制符（含 DEL 0x7F）、`Cf` 格式符（U+200B 零宽空格 / U+202E 方向覆盖）、
+#: `Cs` 代理项、`Co` 私用区、`Cn` 未分配。它们会让"看起来一样的两个 id"落到
+#: 不同目录，或者让路径在 Windows 上不可建。
+_FORBIDDEN_CHAR_CATEGORIES = ("Cc", "Cf", "Cs", "Co", "Cn")
+
+
+def _is_reserved_device_name(name: str) -> bool:
+    """`CON` / `CON.txt` / `com1` 这类 Windows 设备名（扩展名不算数）。"""
+    stem = str(name).split(".", 1)[0].strip().upper()
+    return stem in _RESERVED_DEVICE_NAMES
+
 
 def clean_text(text, *, limit: int) -> str:
     """纯文本清洗 + 限长（同 v2 §1.7 纪律）：去控制字符/双向字符、压空白、截断。
@@ -232,11 +255,29 @@ def valid_character_id(value) -> bool:
     控制字符 / 空）。这里只多两条：长度上限，以及"原样即规范"——传进来的必须是
     **最终落盘的那个字符串**（`build_task` 已经在调它之前做过去空白归一），
     免得 `"shenshen "` 与聊天侧的 `"shenshen"` 变成两个目录。
+
+    **在它之上再加一层更严的 Windows 文件名判据**（不改 `_safe_component`：那个函数
+    还服务于角色包安装，改动影响面不可控）。`_safe_component` 只拒
+    `空 / . / .. / 分隔符 / 盘符 / ord<32`，下面这些它能放过去，而它们都会让
+    "角色目录"这件事失真：
+
+    - **保留设备名** `CON` / `PRN` / `AUX` / `NUL` / `COM1-9` / `LPT1-9`（含
+      `CON.txt` 这种带扩展名的形态）：建目录直接失败，任务到点永远写不进记忆；
+    - **尾点 / 尾空格**：Windows 会把 `shenshen.` 别名成 `shenshen`，两个不同的 id
+      落进同一个目录，记忆互相串；
+    - **DEL（0x7F）与 Unicode 格式/控制字符**（U+200B 零宽空格、U+202E 方向覆盖、
+      私用区/未分配码位）：看起来一模一样、实际不同的两个 id，路径也可能不可建；
+    - **Windows 文件名非法字符** `<>"|?*`（`/` `\\` `:` 已由 `_safe_component` 挡）。
     """
     text = str(value or "")
     if not text or len(text) > MAX_CHARACTER_ID_CHARS:
         return False
-    if text != text.strip():
+    # 原样即规范：前后空白一出现就已经不是"最终落盘的那个字符串"了。
+    if text != text.strip() or text.endswith("."):
+        return False
+    if _is_reserved_device_name(text) or _ILLEGAL_NAME_CHARS.intersection(text):
+        return False
+    if any(unicodedata.category(char) in _FORBIDDEN_CHAR_CATEGORIES for char in text):
         return False
     from ..pack_download import _safe_component  # 惰性：纯逻辑层不背网络的导入成本
 

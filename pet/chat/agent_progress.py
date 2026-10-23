@@ -100,8 +100,11 @@ STATUS_ASIDE_MAX_CHARS = 16
 #: 播报，误杀代价是这轮所有人格化播报都丢；4 字起才像设定里专有的说法（「海底咖啡馆」
 #: 「窗边有张红桌子」）。整串仍然任何长度都算命中（旧口径不变）。
 GUARD_FRAGMENT_MIN = 4
-#: 场景卡的片段分隔符：标点/换行/空白/斜杠都算边界（卡片多是多段句式）。
-_GUARD_SPLIT_RE = re.compile(r'[，,。.；;、：:！!？?（）()\[\]【】「」『』“”"\'·…\r\n\t/\\|]+')
+#: 场景卡的片段分隔符：标点/换行/**空白**/斜杠都算边界（卡片多是多段句式）。
+#: 普通空格与全角空格都在内：`海底咖啡馆 窗边有红桌子` 这种空格分隔的卡片不拆开，
+#: 播报里只泄露其中一段就照样放行。
+_GUARD_SPLIT_RE = re.compile(
+    r'[，,。.；;、：:！!？?（）()\[\]【】「」『』“”"\'·…\r\n\t \u3000/\\|]+')
 
 #: 这些工具**不采用**模型句子：高风险 / 不可逆 / 要用户确认，先说事实不耍梗。
 #: ``fs_move`` 在列：它**真的把源文件搬走**（不是复制），卖萌盖住"东西去哪了"是坏体验。
@@ -175,6 +178,7 @@ REASON_TEXT = {
     'web_search_failed': '搜索服务没成功响应',
     'web_fetch_failed': '网页没打开',
     'unknown_tool': '没有这个工具',
+    'tool_args_mismatch': '参数与工具契约对不上',
     'tool_exception': '工具内部出错了',
     'screen_capture_failed': '截屏失败',
     'screen_ocr_unavailable': '本机没有可用的文字识别',
@@ -238,18 +242,52 @@ def _clip(text, limit: int) -> str:
     return value if len(value) <= limit else value[:limit] + '…'
 
 
-def _basename(value) -> str:
-    """路径只留最后一段（Windows / POSIX 分隔符都认），绝对路径不上播报。"""
-    text = str(value or '').strip().replace('\\', '/')
+def _credential_free(raw) -> str:
+    """候选目标的凭据闸：命中（或探测器不可用）→ 空串，否则原样返回。
+
+    **必须判在原始值上**（截断之前）：凭据形态表要的是"前缀 + 足够长的随机串"
+    （`github_pat_` ≥20 位、`AIza` ≥35 位、`sk-` ≥16 位）。先截再判的话，24 字的
+    搜索词只留下前缀加十几个字符，检测器就再也认不出来，于是「正在搜索 xxx」与成功
+    行会带着凭据的**前半段**进 `ChatMessage.activity`——那些行是落盘的。
+    """
+    text = str(raw or '').strip()
     if not text:
         return ''
-    parts = [part for part in text.split('/') if part and part not in ('.', '..')]
+    kind = _credential_kind(text)
+    if kind:
+        # 只记模式名，值永远不进日志（与 `credential_kind` 的调用口径一致）。
+        log.warning('工具目标含凭据形态（%s），已留空', kind)
+        return ''
+    return text
+
+
+def _safe_target(raw, limit: int) -> str:
+    """先凭据判定、再截断的最小化目标（命中凭据 → 整段留空，不做部分涂抹）。"""
+    text = _credential_free(raw)
+    return _clip(text, limit) if text else ''
+
+
+def _basename(value) -> str:
+    """路径只留最后一段（Windows / POSIX 分隔符都认），绝对路径不上播报。
+
+    凭据判定落在**传进来的原始路径**上：既挡住"文件名本身就是凭据"，也挡住
+    "/home/u/github_pat_xxx…/notes.txt" 这种把凭据摆在上一段里的形态。
+    """
+    text = _credential_free(value)
+    if not text:
+        return ''
+    parts = [part for part in text.replace('\\', '/').split('/')
+             if part and part not in ('.', '..')]
     return _clip(parts[-1] if parts else text, _TARGET_CHARS)
 
 
 def _host_only(value) -> str:
-    """网页只留主机名：路径与查询串里可能带 token / 隐私参数。"""
-    text = str(value or '').strip()
+    """网页只留主机名：路径与查询串里可能带 token / 隐私参数。
+
+    原始 URL 同样先过凭据闸（`?token=…` / `/ghp_…` 这类）：保守方向是"这条播报
+    不带目标"，而不是"只留主机名所以随便放"。
+    """
+    text = _credential_free(value)
     if not text:
         return ''
     match = re.match(r'^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)', text)
@@ -258,7 +296,12 @@ def _host_only(value) -> str:
 
 
 def target_of(tool: str, args) -> str:
-    """从参数派生**可播报**的目标；正文类参数一律不取。"""
+    """从参数派生**可播报**的目标；正文类参数一律不取。
+
+    每个分支都走 :func:`_safe_target` / :func:`_credential_free`：判据是"原始候选值
+    先过凭据闸，再截断"，对所有分支统一成立（`web_search` 的搜索词只是最容易中招的
+    那一条，`exec_shell` 的配方名、路径类工具的路径同样可能被粘上凭据）。
+    """
     payload = args if isinstance(args, dict) else {}
     name = str(tool or '')
     if name in ('fs_read', 'fs_list'):
@@ -273,11 +316,11 @@ def target_of(tool: str, args) -> str:
         pair = f'{source} → {target}' if source and target else (source or target)
         return _clip(pair, _TARGET_CHARS * 2)
     if name == 'web_search':
-        return _clip(payload.get('query'), _QUERY_CHARS)
+        return _safe_target(payload.get('query'), _QUERY_CHARS)
     if name == 'web_fetch':
         return _host_only(payload.get('url'))
     if name == 'exec_shell':
-        return _clip(payload.get('recipe_id'), _TARGET_CHARS)
+        return _safe_target(payload.get('recipe_id'), _TARGET_CHARS)
     # 记忆正文（text）/ 屏幕提问（question）/ 定时任务标题（title）都不上播报。
     return ''
 
@@ -421,9 +464,9 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
 def _guard_fragments(fragment) -> tuple[str, ...]:
     """把一个 guard（整张场景卡/人物卡）拆成可比对的**实体级片段**。
 
-    第一位是整串（与旧口径逐字等价），其余是按标点/换行/斜杠切开的各段去空白版本。
-    场景卡天然就是「海底咖啡馆，窗边有一张红桌子」这种多段句式，只有拆开才能发现
-    「播报只泄露了其中一段」。
+    第一位是整串（与旧口径逐字等价），其余是按标点/换行/**空白**/斜杠切开的各段去
+    空白版本。场景卡天然就是「海底咖啡馆，窗边有一张红桌子」或「海底咖啡馆 窗边有
+    红桌子」这种多段句式，只有拆开才能发现「播报只泄露了其中一段」。
     """
     raw = str(fragment or '')
     pieces: list[str] = []

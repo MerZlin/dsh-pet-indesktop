@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import logging
 import threading
 
@@ -104,6 +105,46 @@ def presence_provider(app):
     return _snapshot
 
 
+def _key_digest(value) -> str:
+    """凭据摘要（**明文不进缓存键**）：只用来让"换了 Key"这件事改变指纹。
+
+    为什么不直接放明文：`_config_fingerprint` 的结果会作为字典键存在内存里，也可能
+    出现在断言/诊断输出中。摘要长度取 12 位十六进制——这里只需要"变了没有"，不是
+    身份认证，碰撞后果仅是"沿用旧 Key"（与不加这一项等价），不是新的安全边界。
+    """
+    text = str(value or "")
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def _web_settings(config):
+    """联网设置的**唯一真实入口**：`config.chat_settings().web_search`。
+
+    真实 `Config` **没有** `web_search` 属性（chat 那半边的设置放在 `data["chat"]`
+    里，只经 `chat_settings()` 解析成 `ChatSettings`）。这里曾经写的是
+    `getattr(config, "web_search", None)`：永远拿到 None，于是用户在设置里开了联网
+    搜索，定时任务里也从来没有 `web_search` / `web_fetch`——而创建期能力表照样放行
+    （`policy.TOOL_CAPABILITIES`），用户等一天才看到 `failed/tool_error`。
+
+    返回的 `WebSearchSettings` 正好是 `agent_tools._web_tools` 需要的形状：
+    `enabled` / `fetch_pages` / `engine` / `max_results` / `resolve_api_key()`。
+
+    `chat_settings()` 每次都新建一份设置对象，所以调用方**不许**用对象身份做缓存键，
+    必须取值进指纹（见 :func:`_config_fingerprint`）。
+    """
+    getter = getattr(config, "chat_settings", None)
+    if not callable(getter):
+        log.warning("配置对象没有 chat_settings()：定时任务不挂联网工具")
+        return None
+    try:
+        settings = getter()
+    except Exception:  # noqa: BLE001 - 读设置失败 ≠ 整个工具面装配失败
+        log.warning("读取 chat_settings() 失败：定时任务不挂联网工具", exc_info=True)
+        return None
+    return getattr(settings, "web_search", None)
+
+
 def _config_fingerprint(config) -> tuple:
     """注册表装配结果依赖的配置指纹（缓存键的另一半）。
 
@@ -113,21 +154,31 @@ def _config_fingerprint(config) -> tuple:
     - `chat_agent_fs_roots` → 只读白名单根（`_fs_tools(roots)`）；
     - `chat_agent_write_enabled` → 写工具到底挂不挂；
     - `chat_agent_write_root` → `write_tools(root)` 把工作区根**固定在闭包**里；
-    - `web_search.enabled` / `.fetch_pages` / `timeout` / `verify_ssl` → 联网那一族；
+    - `chat_settings().web_search` 的 `enabled` / `fetch_pages` / `engine` /
+      `max_results` / `api_key_ref` / `api_key`（摘要）→ 联网那一族。`_web_tools`
+      把整份设置对象闭包进去了，所以**改了引擎、条数、Key 都必须重建**，只盯
+      `enabled` 会让"换了搜索引擎"沿用旧注册表；
+    - `timeout` / `verify_ssl` → `_web_tools` 从 `config` 上读的两个网络口径。
+      真实 `Config` 两者都没有 → 取 `_web_tools` 自己的缺省值（20 秒夹取 / 校验
+      证书）。留这两项是让"将来把 runner 接到 provider 形状的 config 上"时不会漏键；
     - `dir` / `instance_id` → 记忆文件与工具审计文件的落点。
 
     值取**原始配置值**而不是解析后的路径：解析（`resolve_workspace_root` /
     `fs_roots_from_config`）要 stat 磁盘，而这里每次工具调用都会跑一次。
     """
-    settings = getattr(config, "web_search", None)
+    web = _web_settings(config)
     return (
         str(getattr(config, "dir", "") or ""),
         str(getattr(config, "instance_id", "") or ""),
         str(config.get("chat_agent_fs_roots", "") or ""),
         _write_enabled(config),
         str(config.get("chat_agent_write_root", "") or ""),
-        bool(settings is not None and getattr(settings, "enabled", False)),
-        bool(getattr(settings, "fetch_pages", True)),
+        bool(web is not None and getattr(web, "enabled", False)),
+        bool(getattr(web, "fetch_pages", True)),
+        str(getattr(web, "engine", "") or ""),
+        str(getattr(web, "max_results", "") or ""),
+        str(getattr(web, "api_key_ref", "") or ""),
+        _key_digest(getattr(web, "api_key", "")),
         getattr(config, "timeout", None),
         bool(getattr(config, "verify_ssl", True)),
     )
@@ -154,6 +205,10 @@ def make_tool_runner(config):
     诚实边界：屏幕工具（`screen_ocr` / `screen_look`）仍不在这一面里，见
     :data:`UNMOUNTED_TOOLS`；这类动作**创建期**就被拒（`tool_not_mounted`），到点的
     `failed/tool_error` 只是历史任务的兜底。
+
+    **只有"成功且完整"的装配进缓存**（见 :func:`_build_registry` 的第二个返回值）：
+    一次瞬时失败（磁盘抖动、路径暂时不可读）或降级装配（记忆路径解析不了 → 少了记忆
+    工具与红线网关）不该被永久钉住，否则环境恢复了也永远拿不到完整工具面。
     """
     cache: dict[tuple, object] = {}
     lock = threading.Lock()
@@ -164,22 +219,79 @@ def make_tool_runner(config):
         with lock:
             if key in cache:
                 return cache[key]
-            registry = _build_registry(config, key_character)
-            cache[key] = registry
+            registry, cacheable = _build_registry(config, key_character)
+            if registry is not None and cacheable:
+                cache[key] = registry
             return registry
 
     def runner(name: str, args: dict, *, character: str = "") -> tuple[bool, str, str]:
         registry = _registry(character)
         if registry is None:
             return False, "tool_unavailable", ""
+        problem = _args_contract_problem(registry, name, args)
+        if problem:
+            log.warning("定时任务工具调用的参数与真实契约不符：%s", problem)
+            return False, "tool_args_mismatch", problem
         outcome = registry.run(name, args)
         return bool(outcome.ok), str(outcome.code or ""), str(outcome.text)
 
     return runner
 
 
-def _build_registry(config, character: str):
-    """一个角色的工具注册表；装配失败 → ``None``（动作记 `failed/tool_error`）。"""
+def _args_contract_problem(registry, name: str, args) -> str:
+    """执行前的参数契约校验：返回**人话原因**（只含键名，不含值），契约成立则空串。
+
+    创建期的参数名守卫（`policy.TOOL_CAPABILITIES` ↔ 真实 `ToolSpec.required`）只管
+    **新任务**。从磁盘加载的任务不重新过 `build_task`，直接执行：`fs_write` 的旧参数
+    是 `{"path": ..., "text": ...}`，而工具读的是 `content`——`_text_arg` 拿不到键就
+    返回空串，于是**清空已有文件并报成功**（最差的一种：数据没了还说成了）。
+
+    所以执行前对着**真实 schema**（`registry` 里那份 `ToolSpec.parameters`）核一次：
+
+    - 少一个 `required` 键：拒。缺省值不是用户确认过的那个值（`content` 缺省就是空串）。
+    - 多一个 schema 不认识的键：拒。`text` 这种"写入内容挂在没人读的键上"的形态，
+      静默忽略等于按缺省值跑，而用户以为它写的是那句话。
+
+    未知工具名不在这里判（`registry.run` 自己有 `unknown_tool`），没有 schema 也没法判。
+    """
+    wanted = str(name or "")
+    spec = None
+    for tool in getattr(registry, "tools", ()) or ():
+        if getattr(tool, "name", "") == wanted:
+            spec = tool
+            break
+    if spec is None:
+        return ""
+    parameters = getattr(spec, "parameters", None)
+    if not isinstance(parameters, dict):
+        return ""
+    properties = parameters.get("properties")
+    known = set(properties) if isinstance(properties, dict) else None
+    present = {str(key) for key in args} if isinstance(args, dict) else set()
+    missing = sorted(set(parameters.get("required") or ()) - present)
+    extra = sorted(present - known) if known is not None else []
+    if not missing and not extra:
+        return ""
+    parts = []
+    if missing:
+        parts.append("缺少 " + "/".join(missing))
+    if extra:
+        parts.append("不认识 " + "/".join(extra))
+    return f"{wanted or '工具'} 的参数与工具契约不符：{'，'.join(parts)}"
+
+
+def _build_registry(config, character: str) -> tuple[object | None, bool]:
+    """一个角色的工具注册表；装配失败 → ``(None, False)``（动作记 `failed/tool_error`）。
+
+    第二个返回值是**这份结果值不值得缓存**：
+
+    - 装配异常 → `(None, False)`：`None` 不写缓存，下一次调用重新装配。瞬时故障
+      （磁盘抖动、路径暂时不可读）不该让同配置同角色后续**永远**没有工具面。
+    - 降级装配（记忆路径解析失败 → 少了记忆一族与红线网关）→ 可用的注册表但
+      `cacheable=False`：`fs_*` 照旧可用（失败方向取可用），但"少了记忆"这个状态
+      不进缓存，环境恢复后下一次调用自动拿回完整的工具面。
+    - 其余（含 `character` 缺失这种**有意的** fail-closed）→ `(registry, True)`。
+    """
     try:
         from ..chat import agent_tools as agent_tools_module
 
@@ -189,7 +301,7 @@ def _build_registry(config, character: str):
         )
         if roots:
             tools.extend(agent_tools_module._fs_tools(roots))  # noqa: SLF001 - 同包工厂
-        settings = getattr(config, "web_search", None)
+        settings = _web_settings(config)
         if settings is not None and bool(getattr(settings, "enabled", False)):
             tools.extend(agent_tools_module._web_tools(config, settings))  # noqa: SLF001
         if _write_enabled(config):
@@ -203,28 +315,33 @@ def _build_registry(config, character: str):
             # 刻意**不**传只读根：定时任务里 fs_move 只能搬工作区内部，
             # 免得「到点了把下载里的文件移走」这种无人确认的真删除。
             tools.extend(write_tools(root))
-        memory_tools, lesson_source = _memory_face(config, character, agent_tools_module)
+        memory_tools, lesson_source, memory_ok = _memory_face(
+            config, character, agent_tools_module)
         tools.extend(memory_tools)
         if not tools:
-            return None
+            return None, memory_ok
         return agent_tools_module.ToolRegistry(
             tools,
             audit=_tool_audit(config, character, agent_tools_module),
             lesson_source=lesson_source,
-        )
+        ), memory_ok
     except Exception:  # noqa: BLE001 - 装配失败 → 动作记 failed/tool_error
         log.exception("定时任务工具面装配失败")
-        return None
+        return None, False
 
 
 def _memory_face(config, character: str, agent_tools_module):
-    """`(记忆工具, 红线网关)`：character 缺失或记忆路径解析不了 → 两者都不挂（fail-closed）。
+    """`(记忆工具, 红线网关, 是否完整)`：character 缺失或路径解析不了 → 记忆一律不挂。
 
     两者必须一起装：只给工具不给 `lesson_source`，定时的写动作就绕过了动作红线
     （`fs_write` 的定时路径此前正在裸奔——这正是本批次要修的第二个洞）。
+
+    第三个返回值是"这次记忆面是不是**完整**装配了"：解析失败时 `False`，让缓存层
+    不把"少了记忆"的降级结果钉住（见 :func:`_build_registry`）。`character` 缺失是
+    **有意的** fail-closed（一句长期事实记进谁的记忆不能靠猜），所以仍算完整。
     """
     if not character:
-        return [], None
+        return [], None, True
     try:
         from ..chat.memory import memory_path
 
@@ -233,11 +350,11 @@ def _memory_face(config, character: str, agent_tools_module):
         )
     except Exception:  # noqa: BLE001 - 路径解析失败 → 只少掉记忆这一族
         log.warning("定时任务记忆路径解析失败（本角色不挂记忆工具，也不挂红线网关）")
-        return [], None
+        return [], None, False
     tools = agent_tools_module._memory_tools(path)  # noqa: SLF001 - 同包工厂
     # 红线网关：同一份记忆既是工具的存储，也是动作前约束的来源（与对话侧同款惰性读取）。
     lesson_source = functools.partial(agent_tools_module._load_entries, path)  # noqa: SLF001
-    return tools, lesson_source
+    return tools, lesson_source, True
 
 
 def _tool_audit(config, character: str, agent_tools_module):
