@@ -1727,4 +1727,3 @@ def test_p1_1_the_source_line_must_be_a_single_bounded_string():
         coordinator.Submission(turn_uid="t1", source_note="x" * 401)
     with pytest.raises(TypeError):
         coordinator.Submission(turn_uid="t1", source_note=42)
-

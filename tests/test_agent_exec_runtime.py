@@ -272,4 +272,3 @@ def test_p1_2_quiet_mode_denies_instead_of_popping_a_card(qt_app, tmp_path):
     assert runtime.coordinator.budget_snapshot(origin=coordinator_module.ORIGIN_SCHEDULER)[0] == 0, (
         "no_surface 不扣确认预算"
     )
-

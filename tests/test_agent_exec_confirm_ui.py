@@ -330,4 +330,3 @@ def test_p1_1_a_user_turn_dialog_has_no_source_line(qt_app):
     finally:
         dialog.deleteLater()
         qt_app.processEvents()
-
