@@ -547,7 +547,10 @@ def test_build_messages_appends_memory_section():
         memory_text="【关于用户的记忆】\n- 我不吃辣",
     )
     system = messages[0]["content"]
-    assert system.endswith("【关于用户的记忆】\n- 我不吃辣")
+    assert "【关于用户的记忆】\n- 我不吃辣" in system
+    # v2d B6：记忆段在时间块之前，时间块是 system 最后一段（每分钟变的放最后）
+    assert system.index("【关于用户的记忆】") < system.index("【时间信息】")
+    assert system.rstrip().endswith("不要在回复中复述或模仿这种时间标记。")
 
 
 @pytest.mark.parametrize("memory_text", [None, "", "   "])

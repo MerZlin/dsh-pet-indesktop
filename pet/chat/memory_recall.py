@@ -27,6 +27,13 @@ v2c（语义融合 + 动作触发红线）：
 - 动作红线（``lesson_hits`` / ``static_lessons`` / ``render_lesson_block``）：agent
   执行动作类工具前用「工具 + 动作词汇 + 参数」现算同一套 BM25，命中的 lesson 以
   约束块注入（在不可信信封之外）；手钉的 lesson 作为静态手册进 planner system。
+
+v2d（质量批，本文件部分）：
+- B1 诚实门（``honest_gate`` / ``gate_observation``）：命中之后额外算一次
+  「覆盖率 + 领先 margin」裁决，**只做影子记账**，不改本轮注入结果；
+- B5 不交半张地图：命中段/快照段因字预算截断时明写「另有 N 条未展开」，
+  一条都放不下时给"地图缺失"的 stub，不返回空串；
+- B16 user 层水位：快照段尾自带「本段已用 X/Y 字符，本层共 N 条」。
 """
 
 from __future__ import annotations
@@ -78,6 +85,21 @@ ACTION_LESSON_QUERY_CHARS = 4000
 #: 静态手册（manual 钉的 lesson）进 planner system 的条数与字符上限。
 STATIC_LESSON_MAX = 8
 STATIC_LESSON_CHAR_LIMIT = 600
+
+#: 段尾「还有 N 条未展开」提示的预留（v2d B5）。提示自己必须**占自己的预算**：
+#: 先扣预留再塞条目，否则「段长 ≤ char_limit」这条硬约束会被提示本身撑破。
+#: 最长形态「（另有 3 条相关记忆因本段 1200 字符上限未展开）≈28 字」，留到 40。
+TRUNCATION_NOTE_RESERVE = 40
+#: user 层水位行预留（v2d B16）：最长形态
+#: 「（user 层记忆：本段已用 1200/1200 字符，本层共 100 条，另有 100 条未展开）≈47 字」。
+WATERMARK_RESERVE = 64
+
+#: 诚实门常量（v2d B1，**本版只观测**，不影响真实注入）。一次命中要同时满足：
+#: ① 覆盖本轮查询侧可达权重的一个比例——coverage 归一，防"一个稀有词伪造置信度"；
+#: ② 领先第二名一个 margin——并列/扎堆的命中不够可信。
+#: 这两个数字是给 B12 基准（`scripts/memory_bench_v2d.py`）调用的起点，不是结论。
+GATE_COVERAGE_MIN = 0.34
+GATE_MARGIN_MIN = 1.20
 
 #: 差异信号（§7.5.1-4）：否定极性词表与成对极性词（≤12 对，写死在模块里）。
 _NEGATION_MARKERS = ("不", "没", "别", "勿", "无", "never", "not")
@@ -769,6 +791,108 @@ def rank_entries(
     return scored
 
 
+# ---------------------------------------------------------------- 诚实门（v2d B1）
+#: 诚实门的观测计数器（进程内，带锁）。**只记数与原因，不记查询、不记记忆正文**：
+#: 隐私边界与凭据闸同口径；重启归零，没有旁路文件。
+_GATE_REASONS = ("ok", "low_coverage", "low_margin", "no_candidate")
+_GATE_LOCK = threading.Lock()
+_GATE_STATS: dict[str, int] = {
+    "turns": 0,
+    "would_inject": 0,
+    "would_silence": 0,
+    **{reason: 0 for reason in _GATE_REASONS},
+}
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """诚实门对**本轮命中**的裁决。
+
+    ``inject=False`` 的意思是"这次命中不可信，如果真按门走就不该注入"。
+    v2d 只观测：``recall`` 照旧注入，裁决只进计数器（``gate_observation()``）。
+    """
+
+    inject: bool
+    reason: str
+    coverage: float
+    margin: float
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON 友好形态（``margin`` 无第二名时是 inf → None）。"""
+        return {
+            "inject": bool(self.inject),
+            "reason": self.reason,
+            "coverage": round(float(self.coverage), 4),
+            "margin": round(float(self.margin), 4) if math.isfinite(self.margin) else None,
+        }
+
+
+def _matched_weight(
+    entry: dict[str, Any],
+    query_keywords: set[str],
+    idf: dict[str, float],
+) -> float:
+    """本条命中项在本轮查询侧的 idf 权重和（与 ``score_entry`` 的 intersection 同源）。"""
+    return sum(
+        idf.get(keyword, 0.0)
+        for keyword in _entry_keywords(entry)
+        if keyword in query_keywords
+    )
+
+
+def honest_gate(
+    ranked: list[tuple[float, dict[str, Any]]],
+    query_keywords: set[str],
+    idf: dict[str, float],
+    *,
+    coverage_min: float = GATE_COVERAGE_MIN,
+    margin_min: float = GATE_MARGIN_MIN,
+) -> GateVerdict:
+    """纯函数：本轮命中该不该被信任（``ranked`` 是 ``rank_entries`` 的输出）。
+
+    coverage = 第一名的命中权重 / 查询侧可达权重（只算库里真有的词，所以一个
+    全库都有的常见词不会压低覆盖率，也不会有"零权重"导致的假低于阈值）；
+    margin = 第一名 / 第二名（只有一个候选时视为无穷大，即不做"扎堆"判据）。
+
+    ``ranked`` 为空 → ``reason="no_candidate"``（没有命中，不是门挡的）。
+    """
+    if not ranked:
+        return GateVerdict(False, "no_candidate", 0.0, 0.0)
+    total = sum(idf.get(keyword, 0.0) for keyword in query_keywords)
+    best_score, best_entry = ranked[0]
+    coverage = (_matched_weight(best_entry, query_keywords, idf) / total) if total > 0 else 0.0
+    second_score = ranked[1][0] if len(ranked) > 1 else 0.0
+    margin = (best_score / second_score) if second_score > 0 else math.inf
+    if coverage < coverage_min:
+        return GateVerdict(False, "low_coverage", coverage, margin)
+    if margin < margin_min:
+        return GateVerdict(False, "low_margin", coverage, margin)
+    return GateVerdict(True, "ok", coverage, margin)
+
+
+def _observe_gate(verdict: GateVerdict) -> None:
+    """影子记账：只累加计数（shadow 观测，不改变本轮注入结果）。"""
+    with _GATE_LOCK:
+        _GATE_STATS["turns"] += 1
+        _GATE_STATS["would_inject" if verdict.inject else "would_silence"] += 1
+        if verdict.reason in _GATE_STATS:
+            _GATE_STATS[verdict.reason] += 1
+
+
+def gate_observation() -> dict[str, int]:
+    """当前进程的诚实门观测快照（含 ``turns`` 与各 reason 计数）。"""
+    with _GATE_LOCK:
+        return dict(_GATE_STATS)
+
+
+def reset_gate_observation() -> None:
+    """清空观测计数（测试/长跑前用；真实调用方不需要）。"""
+    with _GATE_LOCK:
+        _GATE_STATS.update({"turns": 0, "would_inject": 0, "would_silence": 0})
+        for reason in _GATE_REASONS:
+            _GATE_STATS[reason] = 0
+
+
 # ---------------------------------------------------------------- 动作红线（v2c）
 #: 红线所在的层：只有 ``lesson`` 进红线网关（fact/topic/user 各有自己的注入路径）。
 LESSON_LAYER = "lesson"
@@ -914,33 +1038,67 @@ class RecallResult:
     seen: frozenset[str] = field(default_factory=frozenset)
 
 
-def _render_entries(
+def _fit_entries(
     header: str,
     entries: list[dict[str, Any]],
-    char_limit: int,
-    *,
-    conflict_ids: frozenset[str] | set[str] = frozenset(),
-) -> tuple[str, tuple[dict[str, Any], ...]]:
-    """user 快照与 recall 命中段共用的渲染入口；返回 ``(text, included)``。
+    limit: int,
+    hinted: frozenset[str],
+) -> tuple[str, list[dict[str, Any]], int]:
+    """把条目按顺序塞进 ``limit``；返回 ``(section, included, overflow)``。
 
-    Q4（SPEC-v2c-dream §7.5.4）：``conflict_ids`` 里的条目在行尾带
-    ``CONFLICT_HINT``（≤12 字），**占用既有字符预算**——先拼提示再判上限，超了
-    按既有规则 ``break``（整条不注入，不截断文本）。返回形态不变。
+    ``overflow`` 是**因预算没展开**的条目数（空正文条目不算候选，也不计数）。
     """
-    limit = max(0, int(char_limit))
-    hinted = frozenset(conflict_ids or ())
     section = header
     included: list[dict[str, Any]] = []
-    for entry in entries:
+    overflow = 0
+    for index, entry in enumerate(entries):
         text = str(entry.get("text", "")).strip()
         if not text:
             continue
         suffix = CONFLICT_HINT if str(entry.get("id", "")) in hinted else ""
         candidate = f"{section}\n- {text}{suffix}"
         if len(candidate) > limit:
+            overflow = sum(
+                1 for rest in entries[index:]
+                if str(rest.get("text", "")).strip()
+            )
             break
         section = candidate
         included.append(entry)
+    return section, included, overflow
+
+
+def _render_entries(
+    header: str,
+    entries: list[dict[str, Any]],
+    char_limit: int,
+    *,
+    conflict_ids: frozenset[str] | set[str] = frozenset(),
+    note: "Callable[[int, int, str], str] | None" = None,
+    reserve: int = 0,
+) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """user 快照与 recall 命中段共用的渲染入口；返回 ``(text, included)``。
+
+    Q4（SPEC-v2c-dream §7.5.4）：``conflict_ids`` 里的条目在行尾带
+    ``CONFLICT_HINT``（≤12 字），**占用既有字符预算**——先拼提示再判上限，超了
+    按既有规则断在这里（整条不注入，不截断文本）。返回形态不变。
+
+    v2d B5：塞不下的条目**不再静默消失**。``note(已展开条数, 未展开条数, 段正文)``
+    返回的说明追加在段尾，它的长度由 ``reserve`` 先扣出来（``limit - reserve``
+    才是条目的预算），所以「段长 ≤ ``char_limit``」仍然成立；段内一条都放不下时
+    返回的就是这句说明本身（"地图缺失"的 stub），**绝不返回空串冒充"没有记忆"**
+    ——两者的区别是"库里没有"与"我看到的地方不够"。
+    """
+    limit = max(0, int(char_limit))
+    hinted = frozenset(conflict_ids or ())
+    note_reserve = max(0, int(reserve)) if note is not None else 0
+    section, included, overflow = _fit_entries(
+        header, entries, max(0, limit - note_reserve), hinted)
+    tail = ""
+    if note is not None and (included or overflow):
+        tail = str(note(len(included), overflow, section) or "")
+    if tail:
+        return ((f"{section}\n{tail}" if section else tail), tuple(included))
     if not included:
         return "", ()
     return section, tuple(included)
@@ -957,12 +1115,22 @@ def render_user_snapshot(
 
     ``dismissed`` 是「都留着」的裁决集合（P1-a ①：**由 ``memory_payload()``
     读一次再传进来**，本函数自己不读盘）。冲突短提示经 ``conflict_ids()`` 现算。
+
+    v2d B16：段尾带一行**真实水位**（本段已用字符 / 本层上限 / 本层条数），
+    模型据此自己收敛写入——上限本身就是提示。水位行占自己的预留
+    （``WATERMARK_RESERVE``），段总长仍 ≤ ``char_limit``。
+    v2d B5：预算放不下的 user 条目在段尾明写「另有 N 条未展开」，一条都放不下时
+    整段退化成水位 stub，不返回空串。本层**没有任何条目**时仍返回空串（与无记忆
+    逐字节一致），因为那时"池子有多大"没有任何可写的东西作为参照。
     """
+    limit = max(0, int(char_limit))
     moment = _now(now)
     user_entries = [
         entry for entry in entries
         if layer_of(entry) == "user" and str(entry.get("text", "")).strip()
     ]
+    if not user_entries:
+        return ""
     user_entries.sort(
         key=lambda entry: (
             -(importance(entry) * decay(entry, moment)),
@@ -970,8 +1138,17 @@ def render_user_snapshot(
         )
     )
     hinted = conflict_ids(user_entries, entries, now=moment, dismissed=dismissed)
+
+    def _watermark(shown: int, overflow: int, section: str) -> str:
+        line = (f"（user 层记忆：本段已用 {len(section)}/{limit} 字符，"
+                f"本层共 {len(user_entries)} 条")
+        if overflow:
+            line += f"，另有 {overflow} 条未展开"
+        return line + "）"
+
     text, _included = _render_entries(
-        _USER_HEADER, user_entries, char_limit, conflict_ids=hinted)
+        _USER_HEADER, user_entries, limit, conflict_ids=hinted,
+        note=_watermark, reserve=WATERMARK_RESERVE)
     return text
 
 
@@ -1006,6 +1183,12 @@ def recall(
     顺延到下一个未见条目（防止「越搜越偏」）。
     v2f N2：相对门槛只在本轮最高分 25% 以上的条目里选（最高分 ≤0 直接不注入），
     绝不让 score ≤ 0 的条目进入注入段。
+
+    v2d B1：命中之后额外算一次诚实门裁决（``honest_gate``）并**只做影子记账**
+    （``gate_observation``）——本轮的 ``entries`` / ``text`` / 已见集合一个字都不变，
+    所以行为与 v2c 逐字节一致，先把"门会挡掉什么"跑出来再谈启用。
+    v2d B5：命中段因字预算截断时，段尾明写「另有 N 条未展开」；一条都放不下时
+    ``text`` 是一句"地图缺失"的 stub（``entries`` 为空，不给命中回写记账）。
     """
     seen_ids = frozenset(str(item) for item in (seen or ()))
     if int(turn_index) <= 1:
@@ -1016,6 +1199,12 @@ def recall(
     idf, avgdl = _corpus_stats(
         [entry for entry in entries if not is_archived(entry, moment)])
     ranked = rank_entries(entries, query, now=moment, idf=idf, avgdl=avgdl)
+    # 影子观测：与上面的排序/门槛共用同一份 idf，但**不影响**任何返回值。
+    _observe_gate(honest_gate(
+        ranked,
+        set(extract_keywords(str(query or ""), limit=_QUERY_KEYWORD_LIMIT)),
+        idf,
+    ))
     if not ranked:
         return RecallResult(seen=seen_ids)
     best_score = ranked[0][0]
@@ -1037,10 +1226,22 @@ def recall(
     if not selected:
         return RecallResult(seen=seen_ids)
     hinted = conflict_ids(selected, entries, now=moment, dismissed=dismissed)
+    limit = max(0, int(char_limit))
+
+    def _note(shown: int, overflow: int, _section: str) -> str:
+        if not overflow:
+            return ""
+        if not shown:
+            return f"（本段 {limit} 字符预算内一条都没放下，另有 {overflow} 条相关记忆未展开）"
+        return f"（另有 {overflow} 条相关记忆因本段 {limit} 字符上限未展开）"
+
     text, included = _render_entries(
-        _RECALL_HEADER, selected, char_limit, conflict_ids=hinted)
+        _RECALL_HEADER, selected, limit, conflict_ids=hinted,
+        note=_note, reserve=TRUNCATION_NOTE_RESERVE)
     if not included:
-        return RecallResult(seen=seen_ids)
+        # stub：预算一条都装不下时也不交空串（"没有记忆"与"我看不到"必须能区分），
+        # 但不给已见集合/命中回写记账——没有任何条目真的进过窗口。
+        return RecallResult(text=text, seen=seen_ids)
     updated = seen_ids | {_entry_key(entry) for entry in included}
     return RecallResult(entries=included, text=text, seen=frozenset(updated))
 

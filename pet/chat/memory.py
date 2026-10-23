@@ -22,6 +22,12 @@
   `chat_memory_enabled` 关 = 注入段为空，零成本。
 - 命中记录：`note_recalled` 只更新进程内 `last_hit_at` 缓存并入队，磁盘写
   由单飞 daemon 线程完成（同一 topic ≥60s 去抖），GUI 线程零磁盘写。
+- 凭据闸（v2d B7）：全部**新增文本**只有两个收口——`add`（手动钉 / 「记住：」/
+  模型 `memory_remember`）与 `apply_ops`（后台提炼）；两处都先过 `credential_kind`
+  的高置信形态表（sk-…/AKIA…/ghp_…/xox…/AIza…/JWT/Bearer/`password=`/中文
+  「密码是…」等），命中即**拒写**：盘上零字节改动、日志只写模式名不写原文、
+  拒绝代码留在 `last_reject`。`FORGET` 不受限（删掉含凭据的旧条目必须能执行），
+  `apply_dream` 也不挡（合并不产生新文本，在那里丢条目等于替用户删数据）。
 
 存储纪律照抄 `pet/proactive/memory.py`（三层锁，直接复用它的进程内锁表与
 锁文件约定，不新造轮子）：
@@ -45,6 +51,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -121,6 +128,62 @@ MAX_TOTAL_CHARS = 4000
 MAX_ENTRY_CHARS = 500
 #: 注入段的硬字符上限（设计稿 §4：条列，带字符上限，超出按 hits/时间截）。
 INJECT_CHAR_LIMIT = 1200
+
+# ---------------------------------------------------------------- 凭据闸（v2d B7）
+#: 高置信凭据形态表：``(模式名, 正则)``。只认**能确定是凭据**的形状（前缀 + 足够
+#: 长的随机串），不做"像密钥就拒"的泛化判断。取值口径是 fail-closed：误拒一次只是
+#: 让用户/模型换个说法（可恢复），漏拒一次是永久落盘 + 每轮注入（不可恢复）。
+#: 模式名会进日志与审计，**值永远不进**（见 ``credential_kind`` 的调用点）。
+_CREDENTIAL_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
+    # OpenAI / Anthropic 风格：sk-…、sk-ant-…、sk-proj-…
+    ("openai_key", re.compile(r"(?i)\bsk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,}")),
+    # AWS 访问密钥 ID（AKIA/ASIA + 16 位大写字母数字）
+    ("aws_access_key_id", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+    # GitHub：ghp_/gho_/ghu_/ghs_/ghr_ 与细粒度 token
+    ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}")),
+    ("github_fine_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    # Slack：xoxb-/xoxp-/xoxa-/xoxr-/xoxs-
+    ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{10,}")),
+    # Google API key（AIza + 35 位；尾部不要求词边界，- 会打断 \b）
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35,40}")),
+    # Stripe 私钥（pk_ 是公开的发布密钥，不拦）
+    ("stripe_secret_key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}")),
+    # 私钥块（PEM）
+    ("private_key_block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    # JWT（header.payload.signature 三段）
+    ("jwt", re.compile(
+        r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
+    # Authorization: Bearer <token>
+    ("bearer_token", re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{16,}")),
+    # 赋值形态的密钥（必须带 ``=`` / ``:``，所以「用 token 鉴权」这类正常记忆不误拒）
+    ("password_assignment", re.compile(
+        r"(?i)(?:password|passwd|pwd|passphrase)\s*[:=]\s*[^\s,;，。]{6,}")),
+    ("api_key_assignment", re.compile(
+        r"(?i)(?:api[_\- ]?key|secret[_\- ]?key|access[_\- ]?key|"
+        r"client[_\- ]?secret|access[_\- ]?token|auth[_\- ]?token)"
+        r"\s*[:=]\s*[^\s,;，。]{8,}")),
+    # 中文口述的密码/密钥（「我的密码是 …」，值要 ≥6 个非空白字符才算高置信）
+    ("password_cn", re.compile(r"(?:密码|口令|密钥)\s*(?:是|为|[:：=])\s*[^\s,;，。]{6,}")),
+)
+#: 凭据闸拒绝时写进 ``ChatMemory.last_reject`` 的代码（UI/工具据此说人话）。
+REJECT_CREDENTIAL = "credential"
+
+
+def credential_kind(text: Any) -> str | None:
+    """文本里的高置信凭据形态名；没有 → None。**只回模式名，绝不回值**。
+
+    B7 落库前闸的判定核心（纯函数）：``add`` 与 ``apply_ops`` 是记忆**全部**新增
+    文本的入口，两处都调它。返回的名字进日志/审计时不含任何原文片段——真出事故
+    时日志只说"命中了 openai_key"，不会把密钥再抄一遍。
+    """
+    body = str(text or "")
+    if not body:
+        return None
+    for name, pattern in _CREDENTIAL_PATTERNS:
+        if pattern.search(body):
+            return name
+    return None
+
 
 #: 手动钉四前缀（中英文冒号都认；长前缀在前，避免被「记住：」抢匹配）。
 _REMEMBER_LAYERS = (
@@ -213,6 +276,9 @@ def render_injection(
     条目处截断（"超出按 hits/时间截"，不跳着拣短条目——顺序就是优先级）。
     v2b：默认**排除归档 topic**（后台提炼不再把归档条目喂回模型而静默复活）；
     显式 ``include_archived=True`` 才包含。
+    v2d 边界：本函数是**旧注入段 / 后台提炼 prompt** 的渲染入口，v2d B5 的
+    「另有 N 条未展开」只加在 ``memory_recall._render_entries``（每轮真正进对话的
+    两条路）——在这里加提示会挤掉那条"预算只够一条"的既有语义，故留原样。
     """
     if not entries:
         return ""
@@ -630,6 +696,10 @@ class ChatMemory:
         #: 上次 ``clear()`` 的失败说明（空串 = 全清）。UI 用它区分「拿不到锁」与
         #: 「``.dream/`` 残留」，不许把两者混成一句「已清空」（§9.4）。
         self.last_clear_detail = ""
+        #: 上次写入的拒绝代码（v2d B7）：``""`` = 没被拒 / ``REJECT_CREDENTIAL`` = 命中
+        #: 凭据闸。``add`` / ``apply_ops`` 每次进来先清空，调用方在拿到 ``None`` /
+        #: ``False`` 之后读它，才能把「有凭据所以不写」与「文件被占用」分开说。
+        self.last_reject = ""
 
     # ------------------------------------------------------------ 读
     def _retry_with_narrow_lock(self, step: Callable[[], Any], *, attempts: int) -> Any:
@@ -754,8 +824,14 @@ class ChatMemory:
         ``layer`` 缺省时从 ``RememberCommand`` 或完整「记住…：」文本里取；再缺省
         按 ``fact``。返回 ``(entry, created)``：``created=False`` 表示同一文本已
         在记忆里（去重：updated_at 刷新 + hits+1，不新增条目）。返回 None：文本
-        为空、读失败或拿不到跨进程锁——后两种情况盘上**一个字节都没动**。
+        为空、**命中凭据闸**、读失败或拿不到跨进程锁——后三种情况盘上**一个字节
+        都没动**（凭据闸在读盘之前返回，所以老数据一个也不会被删）。
+
+        v2d B7：``credential_kind(raw)`` 命中即拒写，并把模式名留在日志里（不含
+        原文）、把 ``last_reject`` 置成 ``REJECT_CREDENTIAL``；调用方据此说人话，
+        而不是把它混成「记忆文件正被占用」。
         """
+        self.last_reject = ""
         layer_hint = layer or getattr(text, "layer", None)
         raw = str(text or "").strip()
         if not layer_hint:
@@ -765,6 +841,13 @@ class ChatMemory:
                 raw = str(parsed).strip()
         raw = raw[:MAX_ENTRY_CHARS]
         if not raw:
+            return None
+        kind = credential_kind(raw)
+        if kind is not None:
+            self.last_reject = REJECT_CREDENTIAL
+            log.warning(
+                "记忆写入被凭据闸拒绝（未落盘、未回显原文）: pattern=%s source=%s path=%s",
+                kind, str(source or "manual"), self.path)
             return None
         explicit_layer = normalize_layer(layer_hint) if layer_hint else None
         keywords = extract_keywords(raw)
@@ -861,10 +944,17 @@ class ChatMemory:
         发版终审：自动来源对已有条目**永不改层**（ops 显式带 layer 也不生效）——
         提炼按内容分类，会把手动钉的 user 偏好降级成 fact 而丢失恒定注入。
 
-        返回本次有没有真的落盘（空操作 / 读失败 / 拿不到跨进程锁 = False，
-        后两种情况盘上一个字节都没动）。
+        v2d B7（凭据闸）：ADD/UPDATE 的正文命中 ``credential_kind`` 时**整条丢弃**，
+        并只把模式名记进日志（不含原文）；``FORGET`` 不受限——用户/模型要求删掉一条
+        含凭据的记忆是应该被执行的，闸不能拿"安全"当借口拒绝清理。整批都被闸挡掉时
+        返回 False 且盘上零写。
+
+        返回本次有没有真的落盘（空操作 / 全部被闸挡 / 读失败 / 拿不到跨进程锁 =
+        False，后三种情况盘上一个字节都没动）。
         """
+        self.last_reject = ""
         normalized = []
+        rejected: list[str] = []
         for item in ops or []:
             if not isinstance(item, dict):
                 continue
@@ -872,11 +962,22 @@ class ChatMemory:
             text = str(item.get("text", "")).strip()[:MAX_ENTRY_CHARS]
             if op not in ("ADD", "UPDATE", "FORGET") or not text:
                 continue
+            if op != "FORGET":
+                kind = credential_kind(text)
+                if kind is not None:
+                    rejected.append(kind)
+                    continue
             explicit_layer = (
                 normalize_layer(item.get("layer")) if item.get("layer") else None
             )
             keywords = _clean_keyword_list(item.get("keywords"))
             normalized.append((op, text, explicit_layer, keywords))
+        if rejected:
+            self.last_reject = REJECT_CREDENTIAL
+            log.warning(
+                "记忆整理被凭据闸丢弃 %d 条（未落盘、未回显原文）: patterns=%s source=%s path=%s",
+                len(rejected), ",".join(sorted(set(rejected))), str(source or "auto"),
+                self.path)
         if not normalized:
             return False
         with self._lock:
@@ -1777,6 +1878,12 @@ class ChatMemory:
         审计 → state → **轮换账本**（`_commit_rotation` 锁内读改写）。
 
         裁决文件不在这里写（只由用户动作写）；`plan.rotation_after` 不落盘。
+
+        v2d B7：本事务**不是**新增文本的入口——``apply_merge`` 绝不生成新文本
+        （赢家的 ``id``/``text``/``layer``/``source`` 原样保留），合并后的正文一定是
+        库里已经有的字符串，所以凭据闸不需要（也不该）在这里再挡一次：在这里丢条目
+        等于替用户删老数据。凭据闸的两个收口是 ``add``（手动/模型）与 ``apply_ops``
+        （自动提炼），见 ``credential_kind``。
         """
         module = _dream()
         moment = now or self._clock()
