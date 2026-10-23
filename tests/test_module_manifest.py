@@ -219,6 +219,20 @@ class TestSchema:
         problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "demo", body))
         assert "entry" in problems
 
+    @pytest.mark.parametrize("entry", ["pet.weather.child", "pet.a.b.c", "pet.weather.inner.child"])
+    def test_multi_level_entry_is_rejected(self, tmp_path, entry):
+        """入口只许包根的直接子模块：多级路径的存在性检查会执行父包。
+
+        ``importlib.util.find_spec("pet.weather.child")`` 发现父包不在
+        ``sys.modules`` 时先 ``__import__("pet.weather")``——父包的 ``__init__``
+        就跑了。真实 PyInstaller 产物里已复现（父包哨兵抛错）。所以 schema 层
+        直接限死两段，不靠逐级查找绕副作用。
+        """
+        body = _with(_MINIMAL.format(feature_id="demo"), f'entry = "{entry}"')
+        problems = _problems(module_manifest.parse_manifest, _write_package(tmp_path, "demo", body))
+        assert "直接子模块" in problems and "恰好两段" in problems
+        assert entry in problems
+
     def test_manifest_size_is_capped(self, tmp_path):
         # 声明只放 id/文案/依赖/键名；几 MB 的文件不该在启动早期被整个读进来解析
         body = _MINIMAL.format(feature_id="demo") + "\n#" + "x" * module_manifest.MAX_MANIFEST_BYTES
@@ -389,6 +403,49 @@ class TestFrozenBundle:
         _write_package(tmp_path, "frozen_demo", entry=False)
         problems = _problems(module_manifest.discover, _root(tmp_path))
         assert "找不到对应模块" in problems
+
+    def test_multi_level_entry_never_reaches_the_module_table(self, monkeypatch):
+        """多级入口在 shape 层就被拒，``_FIND_SPEC`` 一次都不许被调用。
+
+        这是复核缺陷的正面防线：冻结产物里 ``find_spec("pet.weather.child")``
+        会先导入 ``pet.weather``（执行它的 ``__init__``），父包哨兵当场抛错。
+        只要 schema 还允许两段以上，这条断言就是红的。
+        """
+        calls: list[str] = []
+
+        def spy(name):
+            calls.append(name)
+            raise AssertionError(f"多级入口不该走到 find_spec：{name}")
+
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(module_manifest, "_FIND_SPEC", spy)
+        manifest = module_manifest.ModuleManifest(
+            id="weather",
+            name="天气",
+            desc="一句话说明。",
+            category="生活",
+            batch=1,
+            entry="pet.weather.child",
+        )
+        problems = module_manifest.entry_problems(manifest, PACKAGE_ROOT)
+        assert problems and "直接子模块" in problems[0]
+        assert calls == []
+
+    def test_declared_multi_level_entry_fails_the_load_before_any_lookup(
+        self, monkeypatch, tmp_path
+    ):
+        # 同一件事走装载面：声明文件里写多级入口时，discover 报的是声明错误，
+        # 不是「不在冻结产物的模块表里」——说明它没走到查表那一步
+        calls: list[str] = []
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(
+            module_manifest, "_FIND_SPEC", lambda name: calls.append(name) or None
+        )
+        body = _with(_MINIMAL.format(feature_id="demo"), 'entry = "pet.demo.child"')
+        _write_package(tmp_path, "demo", body, entry=False)
+        problems = _problems(module_manifest.discover, _root(tmp_path))
+        assert "直接子模块" in problems and "不在冻结产物的模块表里" not in problems
+        assert calls == []
 
 
 # ==================================================== 三、与静态清单过渡期共存

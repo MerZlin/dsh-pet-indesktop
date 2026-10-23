@@ -148,7 +148,12 @@ not-yet-migrated modules; a declared spec for an existing id **replaces it in pl
 and must match the static entry field-for-field (mismatch raises at import, never a
 warning); declared-only ids append at the end. `entry` is existence-checked, never
 imported — the loader runs before any optional service exists and must stay Qt-free
-(guarded in `tests/test_architecture.py`). Existence is asked of the right place: on
+(guarded in `tests/test_architecture.py`). That promise only holds for a
+**direct sub-module** (`pet.<pkg>`, exactly two segments): `find_spec` imports an
+unloaded parent package, so a nested `pet.weather.child` would execute
+`pet/weather/__init__.py` (reproduced in a real PyInstaller build), and the schema
+therefore rejects anything below two segments instead of walking the package chain.
+Existence is asked of the right place: on
 disk in a dev tree, and from the **frozen module table** (`sys.frozen` →
 `find_spec`, which must carry an `origin` so the `--add-data` directory is not
 mistaken for a module) in a PyInstaller build, where `.py` lives in the PYZ and a

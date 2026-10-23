@@ -18,6 +18,10 @@
   仍走手写 import），这里只做存在性检查：既能抓住「包搬走了、声明忘了改」，又不会
   在启动早期把 Qt 模块拉进进程。冻结产物（PyInstaller onedir）里 ``.py`` 进了 PYZ
   归档、磁盘上没有对应文件，存在性改查**冻结模块表**（``find_spec``，同样不执行）。
+  这条承诺只在 ``entry`` **恰好两段**时成立：``find_spec("pet.weather.child")``
+  发现父包没加载就先 ``__import__("pet.weather")``，把父包 ``__init__`` 执行掉
+  （真实 PyInstaller 产物里复现过）。所以入口就是功能包自己（``pet.<包名>``），
+  声明不描述包内子模块、也不描述嵌套包。
 
 schema（``schema_version = 1``，顶层只许这两个键）::
 
@@ -29,7 +33,7 @@ schema（``schema_version = 1``，顶层只许这两个键）::
     desc = "每天抽一支签……"      # 必填，一句话
     category = "生活"           # 必填，features.CATEGORY_ORDER 里的分组
     batch = 1                  # 必填，实施批次（features.BATCH_*）
-    entry = "pet.divination"   # 必填，入口模块（点号路径，必须真实存在）
+    entry = "pet.divination"   # 必填，入口模块（点号路径，恰好两段 pet.<包名>，必须真实存在）
     search_aliases = ["抽签"]    # 可选，设置搜索别名
     requires = []              # 可选，硬依赖（缺一个模块就不可运行）
     optional_deps = ["voice"]  # 可选，可选增强（缺了只是少一块能力）
@@ -148,15 +152,30 @@ class ModuleManifest:
 
 # ---------------------------------------------------------------- 形状校验
 def _entry_shape_problems(entry: str) -> list[str]:
-    """``entry`` 必须是点号模块路径，每段是合法标识符。
+    """``entry`` 必须是 ``pet.<包名>``：点号路径、每段合法标识符、**恰好两段**。
 
     拒掉的形态里最要紧的是绝对路径（``pet.D:/x/y``）：它会被
     ``root.joinpath(*parts[1:])`` 当成绝对路径直接吞掉包根，于是「入口在 pet/ 下」
     这条边界形同虚设。``..``/``~``/路径分隔符同样不是标识符，一起挡在形状层。
+
+    多级路径（``pet.weather.child``）在这里也直接拒掉，理由与安全无关而是**副作用**：
+    冻结产物里的存在性检查走 ``importlib.util.find_spec``，它对未加载的父包先
+    ``__import__``——``find_spec("pet.weather.child")`` 会执行 ``pet/weather/__init__.py``，
+    「入口只验存在、绝不 import」当场失效（复核探针在真实 PyInstaller 产物里
+    复现了父包哨兵被执行）。逐级 ``find_spec`` 也能避开副作用，但那要在装载期
+    自己维护包链查找、把「查表」扩成一段会随打包格式变化的逻辑；为一条存在性
+    检查不值得。限死两段之后父包只有 ``pet``，而装载器本身就在 ``pet`` 包里、
+    ``pet`` 必然已在 ``sys.modules``——查表不会再执行任何功能代码。
     """
     parts = entry.split(".")
     if len(parts) < 2 or any(not part.isidentifier() for part in parts):
         return [f"entry {entry!r} 必须是点号模块路径（每段是合法标识符，如 pet.weather）"]
+    if len(parts) != 2:
+        return [
+            f"entry {entry!r} 必须是包根的直接子模块（恰好两段，如 pet.weather）："
+            "多级路径的存在性检查会先导入父包、执行它的 __init__，"
+            "而入口检查的承诺是只验存在、绝不执行任何功能代码"
+        ]
     return []
 
 
@@ -310,9 +329,12 @@ def _is_frozen_bundle() -> bool:
 def _frozen_entry_exists(entry: str) -> bool:
     """冻结产物里的入口存在性：查模块表，**不执行**入口模块。
 
-    父包此刻已经在 ``sys.modules`` 里（装载器自己就住在 ``pet`` 包里），
-    ``find_spec`` 不会为了查这个点号路径而执行任何功能代码——这一点与冻结前的
-    文件级检查是同一个承诺，只是换了查表的地方。
+    ``entry`` 已被形状层限死为 ``pet.<包名>``（见 :func:`_entry_shape_problems`），
+    它的父包只有 ``pet``，而装载器自己就住在 ``pet`` 包里——``pet`` 必然已在
+    ``sys.modules``，于是 ``find_spec`` 不会为了查这个点号路径去导入任何东西。
+    这一点与冻结前的文件级检查是同一个承诺，只是换了查表的地方；多级路径会让
+    ``find_spec`` 先导入中间的父包（执行它的 ``__init__``），所以那种形态连
+    schema 都过不去，不会走到这里。
 
     ``spec.origin`` 必须非空：``--add-data`` 会把 ``pet/<包>/`` 目录建出来，于是
     PEP 420 命名空间包也会返回一个 spec（``origin is None``、``loader is None``），
@@ -329,8 +351,11 @@ def _frozen_entry_exists(entry: str) -> bool:
 def entry_problems(manifest: ModuleManifest, root: str | Path) -> tuple[str, ...]:
     """校验 ``entry`` 指向的模块真实存在（**绝不 import**）。
 
-    ``root`` 是包根（``pet/``），``entry`` 必须是它下面的点号路径：``pet.weather``
-    对应 ``<root>/weather/__init__.py`` 或 ``<root>/weather.py``。
+    ``root`` 是包根（``pet/``），``entry`` 必须是它下面的**直接子模块**：
+    ``pet.weather`` 对应 ``<root>/weather/__init__.py`` 或 ``<root>/weather.py``。
+    多级路径（``pet.weather.child``）在形状层就被拒——冻结环境查表用的
+    ``find_spec`` 会先导入中间父包、执行它的 ``__init__``，「绝不 import」的承诺
+    在那种形态下无法兑现（见 :func:`_entry_shape_problems`）。
 
     冻结产物里 ``pet/weather/__init__.py`` 只存在于 PYZ 归档，磁盘上最多有
     ``--add-data`` 带进来的 ``module.toml``——这时候查磁盘会把每一份声明都判成坏
