@@ -1,0 +1,39 @@
+# 看看屏幕模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 本模块是**单文件模块**（pet/vision.py），没有自己的代码包：声明目录按 id
+# 命名、里面只有本文件，装载器的入口判定认同名 .py
+# （tests/test_module_manifest.py::test_single_file_module_entry_is_accepted）。
+# 硬依赖 chat（翻译/问答走 chat 文本接口）；OCR 子进程
+# python -m pet.screen_capture.ocr_worker 是 needs_external_process 的来源。
+# 注意 pet/vision.py 同时被全屏自动隐藏与光标穿透复用，门控只能切「截图→
+# 模型」那一段——本声明只表达模块边界，切点留在执行层。
+schema_version = 1
+
+[module]
+id = "vision"
+name = "看看屏幕"
+desc = "看一眼屏幕或框选一块区域截图，让 AI 描述、翻译或回答问题。"
+category = "智能"
+batch = 3
+entry = "pet.vision"
+
+search_aliases = ["看看屏幕", "截图", "识屏", "视觉", "看图", "vision", "screenshot", "OCR"]
+requires = ["chat"]
+optional_deps = []
+menu_action_ids = ["look_screen", "screen_capture"]
+config_keys = [
+    "chat.providers.<id>.vision_same_as_chat",
+    "chat.providers.<id>.vision_model",
+    "chat.providers.<id>.vision_base_url",
+    "chat.providers.<id>.vision_api_key_ref",
+    "chat.providers.<id>.vision_api_key",
+    "hotkey_look_screen",
+    "hotkey_screen_capture",
+]
+needs_network = true
+needs_paid = true
+needs_external_process = true
+entry_names = ["「看看屏幕」「截图提问」及对应全局快捷键"]

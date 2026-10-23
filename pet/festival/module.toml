@@ -1,0 +1,41 @@
+# 节日提醒模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 菜单 festival_now / festival_toggle（默认布局 visible:false）。13 个键全为
+# 全局键；festival_reminder_animation 与 festival_birthday 是既有「死开关」
+# （除设置页与默认值外零读点），仍如实登记——停用时要连设置行一起藏。
+schema_version = 1
+
+[module]
+id = "festival"
+name = "节日提醒"
+desc = "节日与节气提醒，支持自定义文案和生日提醒。"
+category = "生活"
+batch = 1
+entry = "pet.festival"
+
+search_aliases = ["节日", "节气", "生日", "农历", "festival", "holiday"]
+requires = []
+optional_deps = ["voice"]
+menu_action_ids = ["festival_now", "festival_toggle"]
+config_keys = [
+    "festival_reminder_enabled",
+    "festival_reminder_cn",
+    "festival_reminder_solar_terms",
+    "festival_reminder_west",
+    "festival_reminder_mode",
+    "festival_reminder_count",
+    "festival_reminder_times",
+    "festival_reminder_show_quote",
+    "festival_reminder_speak",
+    "festival_reminder_animation",
+    "festival_birthday",
+    "festival_custom_quotes_cn",
+    "festival_custom_quotes_west",
+]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["「节日提醒」设置组与提醒气泡"]

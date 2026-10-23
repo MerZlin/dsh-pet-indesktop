@@ -1,0 +1,44 @@
+# 灵动岛模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 实现全在 pet/island/（dynamic_island / balance / fps / segments / layout）。
+# 模块 id 与包名不同，所以声明目录按 id 命名、里面只有本文件——entry 指向
+# 真正的实现包。
+# `dynamic_island.enabled` 两处缺省值不一致（config.py 为 True、设置页 .get
+# 为 False），门控不得用它判「模块是否激活」；island_network_enabled 已废弃为
+# 写入来源，不作为模块键登记。FPS 与余额是它的子能力，不单独成模块。
+schema_version = 1
+
+[module]
+id = "dynamic_island"
+name = "灵动岛"
+desc = "桌面胶囊，显示时间、网速、CPU/内存/显卡、游戏帧率和服务余额。"
+category = "联动"
+batch = 3
+entry = "pet.island"
+
+search_aliases = ["灵动岛", "胶囊", "桌面组件", "网速", "帧率", "余额", "island", "FPS", "balance"]
+requires = []
+optional_deps = ["chat", "agent_link"]
+menu_action_ids = ["balance", "network_info"]
+config_keys = [
+    "dynamic_island",
+    "island_metrics",
+    "network_probe_interval_seconds",
+    "network_info_menu_enabled",
+    "spawn_inherit_dynamic_island",
+    "click_show_balance",
+    "game_fps_target_mode",
+    "game_fps_process",
+    "balance_refresh_minutes",
+    "balance_tier_labels_mode",
+    "balance_tier_label_peak",
+    "balance_tier_label_idle",
+    "balance_tier_color_enabled",
+]
+needs_network = true
+needs_paid = false
+needs_external_process = true
+entry_names = ["桌面胶囊（灵动岛）、「DeepSeek 余额」「网络信息」"]

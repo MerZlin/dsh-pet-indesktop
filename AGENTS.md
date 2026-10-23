@@ -139,6 +139,54 @@ seams (services are not constructed — gate before construction, not stop
 after — timers/threads/hotkeys/precaches stay off). Gating tests:
 `tests/test_feature_modules_gating.py`.
 
+**Per-package module manifests (4.5.0 B-2, `pet/module_manifest.py`).** A feature
+package may carry `<pkg>/module.toml` declaring id/name/category/batch/entry/deps/
+config keys (schema + rationale in `pet/module_manifest.py`). `features.load_declared`
+scans `pet/` and `features.merge_declared` composes the runtime table: `STATIC_FEATURES`
+stays the fallback layer, the ordering authority and the registration point for
+not-yet-migrated modules; a declared spec for an existing id **replaces it in place**
+and must match the static entry field-for-field (mismatch raises at import, never a
+warning); declared-only ids append at the end. `entry` is existence-checked, never
+imported — the loader runs before any optional service exists and must stay Qt-free
+(guarded in `tests/test_architecture.py`). That promise only holds for a
+**direct sub-module** (`pet.<pkg>`, exactly two segments): `find_spec` imports an
+unloaded parent package, so a nested `pet.weather.child` would execute
+`pet/weather/__init__.py` (reproduced in a real PyInstaller build), and the schema
+therefore rejects anything below two segments instead of walking the package chain.
+Existence is asked of the right place: on
+disk in a dev tree, and from the **frozen module table** (`sys.frozen` →
+`find_spec`, which must carry an `origin` so the `--add-data` directory is not
+mistaken for a module) in a PyInstaller build, where `.py` lives in the PYZ and a
+disk check would fail every manifest at import. Load-time checks also reject
+`entry`/scan paths that leave `pet/` (dotted-name shape per segment, `resolve()`
+containment per candidate so a junction cannot smuggle a manifest in from outside),
+hard-dependency cycles in the composed table (`alpha → beta → alpha` can never be
+activated), and manifests over 64 KB; parse failures — including `RecursionError`
+from deep nesting — are aggregated as `ModuleManifestError` with the file path.
+`FEATURES` is still the single runtime
+truth, so `all_features`/`get`/`feature_for_action`/`resolve_dependencies` keep their
+signatures and semantics: this is not a new gate. Bundles need one `--add-data` line
+per manifest (onedir packs `.py` into PYZ, so manifests are absent otherwise and the
+static layer silently takes over); `tests/test_module_manifest.py` guards the schema,
+the static reconciliation, the frozen entry check and all three build scripts.
+Deliberately **not** a plugin
+surface: no external/plugin search path, permissions wait for agent v2.
+
+**All 16 built-in modules now declare (4.5.0 batch follow-up).** `DECLARED_FEATURES`
+covers `STATIC_FEATURES` id-for-id, so the static table is a pure fallback and the
+`tests/test_module_manifest.py` reconciliation asserts equality, not "at least these".
+Six of them (`dynamic_island`, `quick_launch`, `stream_capture`, `cross_screen`,
+`system_tools`, `vision`) have no package named after their id — their code lives in
+`pet/island/`, `pet/context_menus/`, `pet/overlay_settings_command.py`,
+`pet/overlay_shell.py`, `pet/memory_trim.py`+`pet/harness_launcher.py` and the single
+file `pet/vision.py`. Those declaration directories hold **only** `module.toml`, and
+`entry` points at the module that actually implements the feature. A declaration
+directory must never gain an `__init__.py`: FileFinder resolves a package directory
+before a same-named `.py`, so `pet/vision/__init__.py` would silently replace
+`pet/vision.py` with an empty package (both directions guarded in
+`tests/test_module_manifest.py`). When adding a module, put the manifest in the
+package that owns it and make `id` equal that directory name.
+
 ## Change discipline
 
 - Preserve user changes in a dirty worktree and keep generated build output out

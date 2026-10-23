@@ -374,6 +374,10 @@ if (-not $SkipBuild) {
     # 漏掉这一行不会有任何报错（只有源文件不存在时 PyInstaller 才会挡下），因此由
     # tests/test_application_icon.py 的打包契约测试守着。见 docs\ONEDIR_PACKAGING.md
     # 「运行期应用图标」。
+    # 功能模块自带声明 module.toml 必须随包走：onedir 把 pet/ 的 .py 打进 PYZ，
+    # 磁盘上没有这些目录，漏掉 --add-data 的后果不是报错，而是产物里扫不到声明、
+    # 静默回退到 pet/features.py 的静态清单（行为一致，但声明层等于没跑）。
+    # 守卫：tests/test_module_manifest.py 逐份声明核对三端构建参数。
     python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
         --name $name `
         --distpath dist-onedir `
@@ -391,6 +395,22 @@ if (-not $SkipBuild) {
         --add-data "assets\big_blue_fat_fish;assets\big_blue_fat_fish" `
         --add-data "pet\persona_presets;pet\persona_presets" `
         --add-data "pet\menu_templates;pet\menu_templates" `
+        --add-data "pet\agent_link\module.toml;pet\agent_link" `
+        --add-data "pet\chat\module.toml;pet\chat" `
+        --add-data "pet\cross_screen\module.toml;pet\cross_screen" `
+        --add-data "pet\divination\module.toml;pet\divination" `
+        --add-data "pet\dynamic_island\module.toml;pet\dynamic_island" `
+        --add-data "pet\festival\module.toml;pet\festival" `
+        --add-data "pet\file_interpret\module.toml;pet\file_interpret" `
+        --add-data "pet\music\module.toml;pet\music" `
+        --add-data "pet\proactive\module.toml;pet\proactive" `
+        --add-data "pet\quick_launch\module.toml;pet\quick_launch" `
+        --add-data "pet\stream_capture\module.toml;pet\stream_capture" `
+        --add-data "pet\system_tools\module.toml;pet\system_tools" `
+        --add-data "pet\todo\module.toml;pet\todo" `
+        --add-data "pet\vision\module.toml;pet\vision" `
+        --add-data "pet\voice\module.toml;pet\voice" `
+        --add-data "pet\weather\module.toml;pet\weather" `
         @chatData `
         --add-data "assets\sounds;assets\sounds" `
         --add-data "assets\chat;assets\chat" `
