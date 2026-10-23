@@ -95,7 +95,7 @@ MUSIC_LABELS = (
 )
 CHAT_GATED_LABELS = ("AI 对话", "看看屏幕", "主动识屏", "DeepSeek 余额")
 # Windows 专有项：主动识屏 v1 依赖 win32 前台窗口/截屏能力（vision.py /
-# proactive.py 仅 win32 起监视器），菜单注册处 shared.add_proactive_menu 与
+# proactive/__init__.py 仅 win32 起监视器），菜单注册处 shared.add_proactive_menu 与
 # registry proactive_screen 均按 sys.platform == "win32" 门控——posix 上
 # 两侧建造器都不产出该项，期望模板须按平台分流（test_menu_layout.py 同先例）。
 WIN32_ONLY_LABELS = ("主动识屏",)

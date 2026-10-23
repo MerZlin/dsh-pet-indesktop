@@ -3548,7 +3548,7 @@ class TestModelAccessStreakCleanup:
 
     @staticmethod
     def _retry():
-        from pet.agent_event_normalizer import normalize_event
+        from pet.agent_link.event_normalizer import normalize_event
         return normalize_event({"event": "llm/retry", "agent": "dsh", "sessionId": "s-1",
                                 "errorCode": "RATE_LIMIT", "errorMessage": "429 too many requests"})
 
@@ -4020,7 +4020,7 @@ class TestNotifyDshState:
     """dsh_state 收敛状态注入（notify_dsh_state）回归。
 
     legacy AgentStatus 基线只有 working/idle（bridge 设计），thinking 等状态由
-    dsh_state.py 收敛后经此喂给既有呈现管线——DSH 的思考气泡/对话开始反应
+    agent_link/dsh_state.py 收敛后经此喂给既有呈现管线——DSH 的思考气泡/对话开始反应
     因此稳定触发（此前该状态对 legacy 监视器结构性不可见）。
     """
 

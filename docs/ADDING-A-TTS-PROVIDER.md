@@ -2,7 +2,7 @@
 
 语音报时的合成后端是**注册表 + 声明式 provider**：核心代码（调度、缓存、设置页、
 服务层）只认接口，不认具体厂家。接入新 TTS 的标准动作是「加一个模块 + 在包里注册
-它」，**不需要改** `voice_chime.py` / `voice_chime_service.py` / `voice_chime_settings.py`
+它」，**不需要改** `pet/voice/chime.py` / `pet/voice/chime_service.py` / `pet/voice/chime_settings.py`
 （配置键由 provider 自己声明，`config.py` 会自动收编）。
 
 > 代码位置：接口与注册表 `pet/tts/base.py`；内置实现 `pet/tts/edge.py`（edge-tts）、

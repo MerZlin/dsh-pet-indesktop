@@ -23,7 +23,7 @@
 - 命中记录：`note_recalled` 只更新进程内 `last_hit_at` 缓存并入队，磁盘写
   由单飞 daemon 线程完成（同一 topic ≥60s 去抖），GUI 线程零磁盘写。
 
-存储纪律照抄 `pet/proactive_memory.py`（三层锁，直接复用它的进程内锁表与
+存储纪律照抄 `pet/proactive/memory.py`（三层锁，直接复用它的进程内锁表与
 锁文件约定，不新造轮子）：
   ① 跨进程：旁路 `<name>.lock` 的 QLockFile，包住 add/remove/clear 的 读→改→写；
   ② 同进程写者：按路径共享的可重入宽锁（`proactive_memory._lock_for`）；

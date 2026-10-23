@@ -43,7 +43,7 @@ pytest>=8      # 开发依赖
 ruff>=0.5      # 开发依赖（仅 F 级规则，见 pyproject.toml）
 ```
 
-- **语音合成额外依赖 edge-tts**：代码运行时按需导入（`voice_chime_service.py` 内惰性导入），未安装时功能降级为「只有气泡、没有声音」。若需完整语音能力：
+- **语音合成额外依赖 edge-tts**：代码运行时按需导入（`pet/voice/chime_service.py` 内惰性导入），未安装时功能降级为「只有气泡、没有声音」。若需完整语音能力：
 
   ```powershell
   pip install edge-tts
@@ -52,7 +52,7 @@ ruff>=0.5      # 开发依赖（仅 F 级规则，见 pyproject.toml）
 - **重要环境注意**：本机控制台默认 GBK，直接用 `Get-Content` 读 UTF-8 源码会显示乱码（文件本身正常）。排查源码请加编码参数：
 
   ```powershell
-  Get-Content pet\voice_chime.py -Encoding UTF8
+  Get-Content pet\voice\chime.py -Encoding UTF8
   ```
 
 ### 1.3 目录结构总览
@@ -74,10 +74,10 @@ D:\dsh-pet\
 │   ├── settings_widgets.py       # 设置控件库（ToggleSwitch / SettingRow / ModernSelect …）
 │   ├── speech_bubble.py          # 气泡绘制与交互（1491 行）
 │   ├── speech_bubble_text.py     # 气泡分页/定位纯函数（408 行）
-│   ├── voice_chime.py            # ★ 语音报时纯逻辑层（483 行，零 Qt / 零 edge_tts）
-│   ├── voice_chime_service.py    # ★ 语音报时服务层（835 行，tick + 合成 + 播放）
-│   ├── voice_chime_settings.py   # ★ 语音报时设置页（239 行）
-│   ├── voice_chime_quotes.py     # ★ 台词/歌词纯数据库（237 行，中文 120 / 英文 96 条）
+│   ├── voice\chime.py            # ★ 语音报时纯逻辑层（483 行，零 Qt / 零 edge_tts）
+│   ├── voice\chime_service.py    # ★ 语音报时服务层（835 行，tick + 合成 + 播放）
+│   ├── voice\chime_settings.py   # ★ 语音报时设置页（239 行）
+│   ├── voice\chime_quotes.py     # ★ 台词/歌词纯数据库（237 行，中文 120 / 英文 96 条）
 │   ├── context_menus\            # 右键菜单（registry.py 动作注册 + modern/fun_entry/shared）
 │   ├── menu_templates\           # 菜单布局 JSON（modern-default-v1.json，唯一布局来源）
 │   ├── chat\                     # AI 对话子系统（Chat 版打包变体）
@@ -100,8 +100,8 @@ D:\dsh-pet\
 
 | 层 | 职责 | 代表文件 | 约束 |
 |---|---|---|---|
-| 纯逻辑层 | 可无 GUI 直接导入测试的纯函数/纯数据 | `collision.py`、`physics.py`、`collision_codec.py`、`speech_bubble_text.py`、**`voice_chime.py`**、**`voice_chime_quotes.py`** | 禁止 import Qt；`voice_chime.py` 另禁 edge_tts |
-| 服务层 | 调度、线程、IO、播放，Qt 惰性导入 | `voice_chime_service.py`、`todo_reminder.py`、`proactive.py`、`agent_link.py` | 不继承 QObject 的服务需由 AppShell 持引用保证生命周期 |
+| 纯逻辑层 | 可无 GUI 直接导入测试的纯函数/纯数据 | `collision.py`、`physics.py`、`collision_codec.py`、`speech_bubble_text.py`、**`pet/voice/chime.py`**、**`pet/voice/chime_quotes.py`** | 禁止 import Qt；`pet/voice/chime.py` 另禁 edge_tts |
+| 服务层 | 调度、线程、IO、播放，Qt 惰性导入 | `pet/voice/chime_service.py`、`todo/reminder.py`、`proactive/__init__.py`、`agent_link.py` | 不继承 QObject 的服务需由 AppShell 持引用保证生命周期 |
 | UI 层 | 窗口、设置、菜单、气泡绘制 | `window.py`、`modern_settings_dialog.py`、`speech_bubble.py`、`context_menus\*`、`settings_widgets.py` | 受行数预算约束；跨线程只经 queued 信号 |
 
 ### 2.2 核心文件职责
@@ -118,7 +118,7 @@ D:\dsh-pet\
 | `pet/menu_templates/modern-default-v1.json` | 默认菜单布局树（右键菜单「工具」段含语音报时节点） |
 | `pet/speech_bubble.py` / `speech_bubble_text.py` | 气泡绘制/交互 与 分页定位纯函数（报时气泡复用该通道） |
 | `pet/chat/*` | AI 对话子系统（独立打包变体启用），`modern_settings_dialog` 顶层禁止 import 它 |
-| `pet/voice_chime*.py` | 本次定制：纯逻辑 / 服务 / 设置页 / 台词库（详见第五章） |
+| `pet/voice/chime*.py` | 本次定制：纯逻辑 / 服务 / 设置页 / 台词库（详见第五章） |
 
 ### 2.3 关键调用链
 
@@ -139,12 +139,12 @@ python -m pet
 
 ```text
 VoiceChimeService.start()  →  QTimer(20s)  →  _on_tick(now)
-  ├─ voice_chime.is_chime_minute(now, cfg)     # 六种调度判定
-  ├─ voice_chime.chime_slot(now, cfg)          # "YYYY-MM-DDTHH:MM#模式"，同分钟只报一次
+  ├─ chime.is_chime_minute(now, cfg)     # 六种调度判定
+  ├─ chime.chime_slot(now, cfg)          # "YYYY-MM-DDTHH:MM#模式"，同分钟只报一次
   ├─ _consume_precache(slot)                   # 命中则直接拿到已合成 mp3（近零延迟）
   │     └─ 消费前先取 _precache_bubble（气泡文本，与语音文本解耦）
-  ├─ 未命中：voice_chime.build_chime_sentence(now, cfg)  # 中文数字口播（TTS 输入 + 缓存键）
-  │            voice_chime.build_bubble_sentence(now, cfg) # 阿拉伯数字气泡文本
+  ├─ 未命中：chime.build_chime_sentence(now, cfg)  # 中文数字口播（TTS 输入 + 缓存键）
+  │            chime.build_bubble_sentence(now, cfg) # 阿拉伯数字气泡文本
   ├─ cache_key(text, cfg) → config.dir/voice_chime_cache/<16位哈希>.mp3
   │     ├─ 缓存命中：直接 _play_and_bubble()
   │     └─ 未命中：_TTSWorker（threading.Thread，edge-tts asyncio）
@@ -203,7 +203,7 @@ modern_settings_dialog.py
 
 ### 3.2 依赖方向
 
-- **纯逻辑层零 Qt**：`collision.py` / `physics.py` / `collision_codec.py` 源码中出现 `PySide6` 即红（`test_pure_logic_modules_do_not_import_qt`）。语音报时的 `voice_chime.py`、`voice_chime_quotes.py` 同样保持零 Qt、零 edge_tts（约定，人工与 review 共同守护）。
+- **纯逻辑层零 Qt**：`collision.py` / `physics.py` / `collision_codec.py` 源码中出现 `PySide6` 即红（`test_pure_logic_modules_do_not_import_qt`）。语音报时的 `pet/voice/chime.py`、`pet/voice/chime_quotes.py` 同样保持零 Qt、零 edge_tts（约定，人工与 review 共同守护）。
 - **单向依赖**：`decode_fanout.py` 禁止反向 import `pet.window` / `pet.webm_clip`（钩子经 `movie` 属性注入）。
 - **窗口私有面冻结**：`app.py` / `agent_link.py` / `context_menus/*.py` 中不得出现 `win._xxx` / `pet._xxx` / `window._xxx` 形式的私有成员访问（`test_window_private_surface_frozen`）。语音报时的窗口钩子因此走**公有属性赋值**（`win.on_voice_chime_now = ...`），而非私有成员。
 - **打包变体隔离**：`modern_settings_dialog.py` 的**模块顶层**禁止 import `pet.chat.*`（no-chat 变体 excludes 掉 `pet.chat`，顶层 import 会让打包版设置界面整体打不开）；chat 依赖必须延迟到 `include_ai` 分支内的函数级 import。
@@ -283,10 +283,10 @@ modern_settings_dialog.py
 
 | 文件 | 行数 | 层 | 职责 |
 |---|---|---|---|
-| `pet/voice_chime.py` | 483 | 纯逻辑 | 配置清洗、调度判定、槽位幂等、报时/气泡文本、台词每日排列轮换、edge 参数与缓存键。**零 Qt、零 edge_tts**，可脱离 GUI 直接单测 |
-| `pet/voice_chime_service.py` | 835 | 服务 | 20s tick、预合成、`edge-tts` 后台合成、`_AudioBridge` 信号桥、`QMediaPlayer` 播放、气泡落地、缓存裁剪、降级 |
-| `pet/voice_chime_settings.py` | 239 | UI | 设置页（全部控件包 `SettingRow`），`apply_to_config` |
-| `pet/voice_chime_quotes.py` | 237 | 数据 | 台词/歌词库：中文 120 条 / 英文 96 条（`CHINESE_QUOTES` / `ENGLISH_QUOTES`），纯数据零依赖 |
+| `pet/voice/chime.py` | 483 | 纯逻辑 | 配置清洗、调度判定、槽位幂等、报时/气泡文本、台词每日排列轮换、edge 参数与缓存键。**零 Qt、零 edge_tts**，可脱离 GUI 直接单测 |
+| `pet/voice/chime_service.py` | 835 | 服务 | 20s tick、预合成、`edge-tts` 后台合成、`_AudioBridge` 信号桥、`QMediaPlayer` 播放、气泡落地、缓存裁剪、降级 |
+| `pet/voice/chime_settings.py` | 239 | UI | 设置页（全部控件包 `SettingRow`），`apply_to_config` |
+| `pet/voice/chime_quotes.py` | 237 | 数据 | 台词/歌词库：中文 120 条 / 英文 96 条（`CHINESE_QUOTES` / `ENGLISH_QUOTES`），纯数据零依赖 |
 
 ### 5.1 六种调度与「槽位幂等」
 
@@ -345,7 +345,7 @@ _on_tick(now)
 - `pick_quote(now, cfg)`：**条目 = 当天排列的第 `chime_index_in_day % 库长` 条** —— 顺序取用、用尽回环。
 - 语言选择：`voice` 以 `zh` 开头用中文库，否则用英文库。
 - 自定义：`voice_chime_custom_quotes_zh/en` 非空时**整体替换**对应语言内置库（单条上限 120 字，去控制字符、去重保序）；库短于当天报时次数时按天顺序回环。
-- 新增台词只需往 `voice_chime_quotes.py` 的元组里加行，**无需登记任何配置**（洗牌只看库长）。
+- 新增台词只需往 `pet/voice/chime_quotes.py` 的元组里加行，**无需登记任何配置**（洗牌只看库长）。
 
 > **v3 定稿点（2026-09-28，用户反馈「台词几乎每天都是一样」）**：v2 的「8 小时整批轮换」里批次 =`（日期序数 × 3 + 当日第几段）% 3` —— 乘 3 与取模 3 恰好对消，**日期被自己抵消**，批次只由「当天第几段」决定：每天同一时刻永远是同一句、同一批 14/13/13 条来回打转。v3 改为「每天一整套新排列 + 日内顺序取用」，并把库扩到中文 120 / 英文 96（盖得住每 15 分钟一天 96 次），实测 09:00 连续 7 天 6 天以上不同、单日 96 次全不重句。
 
@@ -540,7 +540,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -Variant webm-
 4. **`modern_settings_dialog.py` 顶层禁止 import `pet.chat`**：no-chat 变体会 exclude `pet.chat`，顶层 import 会让设置界面整体打不开。
 5. **菜单动作四件套同步**：registry + 模板 JSON + 两处测试断言，缺一即红。
 6. **`window.py`「只许瘦不许胖」**：当前 4599 行（预算 4632）。增量按 `docs/WINDOW_PY_SPLIT_GUIDE.md` 域地图拆控制器；超预算只随实测校准（写日期+理由）。
-7. **纯逻辑层禁 Qt / 禁 edge_tts**：`voice_chime.py`、`voice_chime_quotes.py` 不得 import Qt 与 edge_tts；`edge-tts` 只在服务层惰性导入（缺失即降级为纯气泡）。
+7. **纯逻辑层禁 Qt / 禁 edge_tts**：`pet/voice/chime.py`、`pet/voice/chime_quotes.py` 不得 import Qt 与 edge_tts；`edge-tts` 只在服务层惰性导入（缺失即降级为纯气泡）。
 8. **跨线程纪律**：`_TTSWorker` 中禁止触碰 QWidget/QMediaPlayer；一律经 `_AudioBridge` queued 信号回 GUI 线程。
 9. **预合成状态的清理时机**：`_consume_precache` 会清空整组状态，气泡文本必须先取后用（历史缺陷点）。
 10. **缓存 IO 静默降级**：缓存目录不可访问时不报错、只记 debug 日志，排查报时无声时先看目录权限与磁盘。
@@ -654,9 +654,9 @@ pet/
 ├── desktop_notify.py         # 自绘右下角系统通知
 ├── slot_manager.py           # slot 身份/配置落种/旧 spawn 迁移/runtime 标记
 ├── file_eater.py             # 拖拽文件“吃”动画与统计（不真实删除/移动文件）
-├── proactive.py              # 主动识屏陪伴（Watcher 编排）
-├── proactive_limiter.py      # 主动识屏频控
-├── proactive_memory.py       # 主动识屏记忆
+├── proactive\__init__.py     # 主动识屏陪伴（Watcher 编排）
+├── proactive\limiter.py      # 主动识屏频控
+├── proactive\memory.py       # 主动识屏记忆
 ├── agent_link.py             # Agent 联动监视器（多 Agent 事件源：CLI/IDE/SQLite 轮询）
 ├── multi_window_shared.py    # 进程级多窗共享子系统（agent_link/proactive/全屏 watcher）
 ├── vision.py                 # 视觉模型调用（看看屏幕/主动识屏；PIL 懒加载）
@@ -665,8 +665,8 @@ pet/
 ├── settings_widgets.py       # 设置控件库（自绘开关/SettingRow/ModernSelect 等）
 ├── settings_menu_layout_editor.py # 右键菜单布局编辑器
 ├── settings_theme_qss.py     # 设置主题 QSS（明暗）
-├── todo_reminder.py          # 待办提醒调度（气泡/桌面通知；进程级单例）
-├── todo_panel.py             # 待办管理面板（右键菜单「待办提醒」打开）
+├── todo\reminder.py          # 待办提醒调度（气泡/桌面通知；进程级单例）
+├── todo\panel.py             # 待办管理面板（右键菜单「待办提醒」打开）
 ├── context_menus/            # 现代右键菜单建造器（注册表/图标/彩蛋入口/共享建造器）
 ├── chat/                     # 独立 AI 对话子系统（现代双栏 + 经典手机式）
 │   ├── models.py             # 数据模型（ProviderConfig/ChatSession/...）
@@ -755,9 +755,9 @@ explorer "%APPDATA%\dsh-pet-standalone-webm-chat"
 | 语音报时 11 键默认值 | `pet/config.py` 693-703 行 |
 | 语音报时 reload 白名单 | `pet/config.py` 913-923 行 |
 | 配置键三处登记护栏 | `tests/test_config_schema.py`（`DEFAULTS_SNAPSHOT` / `RELOAD_WHITELIST_SNAPSHOT`） |
-| 语音报时纯逻辑总入口 | `pet/voice_chime.py`（`normalize_chime_config` 226 行、`chime_slot` 299 行、`build_chime_text` 313 行、`build_chime_bubble_text` 416 行、`pick_quote` 381 行、`cache_key` 454 行） |
-| 语音报时服务 | `pet/voice_chime_service.py`（常量 125-127 行、`_on_tick` 194 行、`_maybe_precache` 218 行、`_bubble` 403 行、`_prune_cache` 460 行） |
-| 语音报时设置页 | `pet/voice_chime_settings.py` |
+| 语音报时纯逻辑总入口 | `pet/voice/chime.py`（`normalize_chime_config` 226 行、`chime_slot` 299 行、`build_chime_text` 313 行、`build_chime_bubble_text` 416 行、`pick_quote` 381 行、`cache_key` 454 行） |
+| 语音报时服务 | `pet/voice/chime_service.py`（常量 125-127 行、`_on_tick` 194 行、`_maybe_precache` 218 行、`_bubble` 403 行、`_prune_cache` 460 行） |
+| 语音报时设置页 | `pet/voice/chime_settings.py` |
 | 语音报时设置页接入 | `pet/modern_settings_dialog.py` 928-931（构造）、1777-1791（域收集）、2133-2135（写回）、2221（试听） |
 | 语音报时服务启停 | `pet/app.py` 1107-1131（`_chime_wanted` / `_ensure_chime_service` / `_sync_chime_service`）、2302-2314（`trigger_voice_chime_now` / `toggle_voice_chime`） |
 | 菜单动作注册 | `pet/context_menus/registry.py` 125-133、219-224 行 |

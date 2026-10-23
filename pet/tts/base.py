@@ -4,7 +4,7 @@
 **接入一个新 TTS 的完整步骤**：写一个 ``pet/tts/<name>.py``（声明 ``id`` / ``label`` /
 ``fields``，实现 ``plan()`` 与 ``synth()``），在 ``pet/tts/__init__.py`` 里 import 它。
 设置页、配置清洗、合成尝试链、缓存键与裁剪、降级文案会自动跟上——**不需要改
-voice_chime*、config.py、UI 或服务层**（配置键仍需在 config.py 登记，见各 provider
+pet/voice/chime*、config.py、UI 或服务层**（配置键仍需在 config.py 登记，见各 provider
 的 ``fields[].key``）。
 
 分层边界是「纯」与「有 IO」：

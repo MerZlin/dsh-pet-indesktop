@@ -6,7 +6,7 @@
 - clamp 辅助与 effective_proactive_config（有效运行时配置计算）；
 - ProactiveLimiter（跨实例共享状态、每日上限、冷却、熔断、dry_run 隔离）。
 
-依赖方向：proactive -> proactive_limiter，本模块不得反向 import pet.proactive。
+依赖方向：proactive -> proactive.limiter，本模块不得反向 import pet.proactive。
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .config import atomic_replace_with_retry
+from ..config import atomic_replace_with_retry
 
 
 # 合法参数范围与默认值常量定义（依据实施手册 §2 与 §3）

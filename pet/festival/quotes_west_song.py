@@ -9,7 +9,7 @@
 
 之所以与 ``pet/festival_quotes_west.py``（纯公有领域引文库）以及电影/游戏两个
 受版权库都**分文件物理隔离**，是为了让需要「纯公有领域版本」的人可以删除对应
-模块；``pet/festival.py`` 的取词处会因 ImportError 降级为空表，无需改动其它代码。
+模块；``pet/festival/__init__.py`` 的取词处会因 ImportError 降级为空表，无需改动其它代码。
 
 选材原则
 --------

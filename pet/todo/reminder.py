@@ -2,7 +2,7 @@
 """待办提醒：纯逻辑决策 + 条目存储 + GUI 线程调度服务。
 
 模块顶部为纯函数与纯文件 IO（零 Qt），可在无 Qt 环境导入测试；
-TodoReminderService 在 __init__ 内惰性导入 Qt（同 pet/proactive.py 约定），
+TodoReminderService 在 __init__ 内惰性导入 Qt（同 pet/proactive/__init__.py 约定），
 QTimer 全程运行在 GUI 线程，无跨线程对象。
 
 条目持久化在独立文件 todo_items[-<instance_id>].json（config.dir 下），

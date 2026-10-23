@@ -14,7 +14,7 @@
 
 **参数区按后端折叠**（2026-10-13 整理）：当前后端的字段平铺在最上面，其余后端各占一个
 可展开的折叠头（标题＝后端短名＋「（未启用）」，默认收起）。行序与显隐的编排在
-``pet/voice_chime_tts_panel.py``——它在「语音」域把行搬进平卡之后仍然成立（详见该模块文档）。
+``pet/voice/chime_tts_panel.py``——它在「语音」域把行搬进平卡之后仍然成立（详见该模块文档）。
 
 密码类字段（``kind="secret"``）单独进「要你自己去拿的凭据」组：值只写系统钥匙串
 （``pet/tts_secrets``），**不落 config.json**；行提示只说「已保存 / 还没设置 /
@@ -49,7 +49,7 @@ from ..modern_settings_dialog import (
     ToggleSwitch,
 )
 from ..settings_widgets import ModernSelect
-from ..voice_chime import (
+from .chime import (
     DEFAULT_BACKEND,
     DEFAULT_SHOW_BUBBLE,
     DEFAULT_SHOW_QUOTE,
@@ -62,7 +62,7 @@ from ..voice_chime import (
     clean_schedule,
     clean_volume,
 )
-from ..voice_chime_tts_panel import (
+from .chime_tts_panel import (
     CREDENTIAL_HINT,
     CREDENTIAL_TITLE,
     TtsBackendPanel,
@@ -120,7 +120,7 @@ class VoiceChimeSettingsPage(QWidget):
 
         provider_rows: list[SettingRow] = []
         # 后端参数行按后端分块交给折叠编排：当前后端平铺在最上面，其余后端各自折叠
-        # （行会被「语音」域搬进一张平卡，所以折叠只能落在行上——见 voice_chime_tts_panel）。
+        # （行会被「语音」域搬进一张平卡，所以折叠只能落在行上——见 chime_tts_panel）。
         self._tts_panel = TtsBackendPanel()
         for provider in tts.providers():
             provider_rows.append(self._tts_panel.add_provider(provider))

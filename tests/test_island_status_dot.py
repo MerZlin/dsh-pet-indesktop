@@ -9,7 +9,7 @@
   回落后定时器销毁——停表纪律）；
 - 宠物隐藏 / DSH 离线 = 主题次色**空心环**（1.5px 描边）；
 - 待确认/待回答 = accent **空心环**（读 ``dsh_state`` 的 waiting 锁存位：
-  gated 口径在 ``pet/dsh_state.py``，本层不碰原始事件流）；
+  gated 口径在 ``pet/agent_link/dsh_state.py``，本层不碰原始事件流）；
 - 错误 = 红实心 ``#F2777A`` + 感叹矢量（QPainterPath 两笔，不用字符 glyph）；
 - 工作 = accent 实心点。
 
@@ -816,7 +816,7 @@ def test_appshell_forwards_converged_state_verbatim(tmp_path):
 
 
 def test_dsh_converger_to_dot_end_to_end(tmp_path):
-    """全链：真收敛器（pet/dsh_state.py）产出的状态 → 状态点五态。
+    """全链：真收敛器（pet/agent_link/dsh_state.py）产出的状态 → 状态点五态。
 
     覆盖 gated 口径：``approval/asked`` 这类会话级审计信号**不**算待确认，
     带 requestId 的 ``cordis/request-run`` 才算。

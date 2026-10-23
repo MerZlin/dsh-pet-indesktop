@@ -11,7 +11,7 @@
     festival_custom_quotes_west
 
 语音播报（``festival_reminder_speak``）复用语音报时服务的音频通道，不新增音色/
-语速/音调/音量键；同一分钟两者都到点时由报时让位（见 ``pet/festival_service.py``
+语速/音调/音量键；同一分钟两者都到点时由报时让位（见 ``pet/festival/service.py``
 的 ``should_speak_at``）。
 
 **呈现整理（2026-10-13）**：常用项平铺在最上面，按心智分三段——何时提醒
@@ -20,8 +20,8 @@
 收进一个折叠头行（默认收起，可展开）。折叠的编排在 ``pet/festival_settings_panel``，
 它只碰可见性与行序——配置键、读写、调度语义、动画/音效链路一行没动。
 
-界面上**不出现**配置键名与实现细节，那些留在本文件、``pet/festival.py`` 与
-``pet/festival_service.py`` 的注释里。例如：语音播报走的是报时服务的同一条音频
+界面上**不出现**配置键名与实现细节，那些留在本文件、``pet/festival/__init__.py`` 与
+``pet/festival/service.py`` 的注释里。例如：语音播报走的是报时服务的同一条音频
 通道（``AppShell.ensure_audio_channel()``，底层是 ``edge-tts`` 合成、失败自动
 回退）；节日动画的素材名形如「中秋赏月吃月饼」「端蛋糕送礼物」，当前角色素材池里
 没有对应动作时静默跳过、只出气泡；「附带文案」的引文来自内置古诗词/名言库，
@@ -29,7 +29,7 @@
 版权保护的内容由用户自行添加。
 
 **从界面收起来的调度细节**（改调度时看这里）：次数模式的 1–6 次由
-``festival.py`` 均匀铺在 09:00–21:00；时间模式按用户填写的 ``HH:MM``（逗号分隔，
+``festival/__init__.py`` 均匀铺在 09:00–21:00；时间模式按用户填写的 ``HH:MM``（逗号分隔，
 非法值由 ``clean_custom_times`` 丢弃）、留空回落 09:00；生日（``festival_birthday``）
 不受三个类别开关约束，但同样需要总开关开启；「立即试听」只演示一次、不写调度状态。
 
@@ -37,7 +37,7 @@
 空 = 不提醒；2 月 29 日仅在闰年提醒）。仓库、测试与文档里**不得**出现任何真实
 个人日期，测试一律用合成值。
 
-风格对齐 pet/voice_chime_settings.py：
+风格对齐 pet/voice/chime_settings.py：
 自含 QWidget 页，提供 apply_to_config（与 ``refresh_backend_rows`` 供对话框在
 域构建后回调），由 modern_settings_dialog.py 在「语音」域注册并参与
 ``_write_config`` 保存。
@@ -49,7 +49,7 @@ modern_settings_dialog.py 的行数预算只剩个位数余量（见该文件顶
 
 关于导入方向：本模块顶层 ``from .modern_settings_dialog import ...`` 看似
 循环导入，实际安全——modern_settings_dialog 在 ``__init__`` 内**函数级**
-import 本模块，模块级依赖是单向的（与 voice_chime_settings 同构）。
+import 本模块，模块级依赖是单向的（与 chime_settings 同构）。
 """
 
 from __future__ import annotations
@@ -89,7 +89,7 @@ from ..modern_settings_dialog import (
     ToggleSwitch,
 )
 from ..settings_widgets import ModernSelect
-from ..voice_chime import clean_flag
+from ..voice.chime import clean_flag
 
 
 class FestivalSettingsPage(QWidget):

@@ -86,12 +86,12 @@ QTimer 8s（仅 enabled && 可见时运行；禁用/隐藏时零定时器）
 
 | 新功能 | 位置 |
 |---|---|
-| `match_process_whitelist()`（纯函数） | `pet/proactive.py` 新增 |
-| `image_dhash()` / `hamming()`（纯函数） | `pet/proactive.py` |
-| `RateLimiter`（冷却/每日上限/持久化，纯函数+文件） | `pet/proactive.py` |
+| `match_process_whitelist()`（纯函数） | `pet/proactive/__init__.py` 新增 |
+| `image_dhash()` / `hamming()`（纯函数） | `pet/proactive/__init__.py` |
+| `RateLimiter`（冷却/每日上限/持久化，纯函数+文件） | `pet/proactive/__init__.py` |
 | `foreground_window_info()`（进程/标题/Rect/DWM 边界/虚屏原点） | 扩展 `pet/vision.py` |
 | `capture_window_rect()`（后台线程抓取+裁剪） | `pet/vision.py` |
-| `ProactiveWatcher`（8s QTimer + 漏斗 + 线程信号桥） | `pet/proactive.py`，挂到 `PetWindow` |
+| `ProactiveWatcher`（8s QTimer + 漏斗 + 线程信号桥） | `pet/proactive/__init__.py`，挂到 `PetWindow` |
 | 右键二级菜单「主动识屏」（开关/穿透允许/设置入口） | `pet/window.py` contextMenuEvent |
 | 设置页（白名单、频率、上限、免费优先） | `pet/settings_dialog.py` |
 

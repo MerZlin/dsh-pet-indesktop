@@ -2682,7 +2682,7 @@ class ModernSettingsDialog(QDialog):
         """
         if self.standalone:
             # 独立进程没有父级 AppShell：改走本地合成+播放通道（懒 import，
-            # 启动路径不加载 voice_chime_service/edge-tts）。
+            # 启动路径不加载 chime_service/edge-tts）。
             from .settings_standalone import preview_voice_chime
 
             preview_voice_chime(self, text)

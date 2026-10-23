@@ -28,7 +28,7 @@ from typing import NamedTuple
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton, QWidget
 
-from .settings_widgets import SettingRow, SettingsCard
+from ..settings_widgets import SettingRow, SettingsCard
 
 #: 凭据组的标题与说明（机主口径：组标题直说用途，组内讲清存在哪）
 CREDENTIAL_TITLE = "要你自己去拿的凭据"
