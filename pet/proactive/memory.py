@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """主动识屏短期陪伴记忆 — ProactiveMemory。
 
-批6-1 从 proactive.py 整体迁出（纯搬移，逻辑/默认值/时序零改动）：
+批6-1 从 pet/proactive/__init__.py 整体迁出（纯搬移，逻辑/默认值/时序零改动）：
 - 存储文件：<config.dir>/proactive_screen_memory.json；
 - 仅记录元数据（时间戳、进程名、活动分类），绝不保存截图；
 - 最多保留 max_entries（默认 20 条），新记录置于头部，尾部自动截断；
@@ -25,7 +25,7 @@
 为什么需要跨进程锁（真实产品路径，不是理论场景）：
     默认「独立设置页」是另一个进程（`python -m pet --settings`，
     app.py:1704），其"清空记忆"入口 `modern_settings_dialog.py:1174`
-    与主进程后台主动识屏 `proactive/__init__.py:631` 的 record 写同一个文件。
+    与主进程后台主动识屏 `pet/proactive/__init__.py` 的 record 写同一个文件。
     没有跨进程互斥时两边各自 读→改→写，后写的会把前一条挤掉；clear 也可能
     先删完返回，随后 in-flight 的旧快照把它复活（实测两进程各 25 条只剩
     1~28 条）。
@@ -35,7 +35,7 @@
     冲突：读句柄还开着时 os.replace 覆盖同一文件报 WinError 5，1297 次替换里 890
     次冲突，atomic_replace_with_retry 的重试预算耗尽后只落盘 407/500 条；读侧同口径
     拿到 275 次空快照。所以读要的是"不与本地写重叠"（窄锁），而不是"等写者排空"
-    （宽锁）——产品调用点 `proactive/__init__.py:550` 的 latest() 在 GUI 主线程上，实测被
+    （宽锁）——产品调用点 `pet/proactive/__init__.py` 的 latest() 在 GUI 主线程上，实测被
     宽锁拖到 965ms。
 """
 
@@ -68,7 +68,7 @@ DEFAULT_LOCK_TIMEOUT_MS = 1000
 #: OSError（ENOSPC、ENOENT……）重试一万次也一样，立即如实上报。
 _RETRY_BASE_DELAY = 0.02
 _RETRY_MAX_DELAY = 0.2
-#: 读重试少：读在 GUI 线程上（`proactive/__init__.py:550` 的 latest()），3 次 × 20/40ms
+#: 读重试少：读在 GUI 线程上（`pet/proactive/__init__.py` 的 latest()），3 次 × 20/40ms
 #: ≈ 60ms 上限，只用来骑过"另一个进程正在原子替换/删除"的瞬时窗口。
 _READ_ATTEMPTS = 3
 #: 删文件重试多：unlink 撞上"别的读者还开着这个文件"（Windows WinError 32）时只能
@@ -178,7 +178,7 @@ class ProactiveMemory:
 
         为什么退避必须离开窄锁：这把锁要挡的只是"读句柄与本地读/替换/删除重叠"
         （Windows 上替换撞上读句柄会报 WinError 5）。退避期间没有任何文件操作，
-        把锁一起睡掉就只是让 GUI 读者陪睡——产品调用点 `proactive/__init__.py:550` 的
+        把锁一起睡掉就只是让 GUI 读者陪睡——产品调用点 `pet/proactive/__init__.py` 的
         latest() 实测被 20/40/80/160ms 的退避按在 310ms 上。
 
         重试口径复用 config 的冲突判定（``_is_replace_conflict``：WinError 5/32、
@@ -211,7 +211,7 @@ class ProactiveMemory:
         走 ``os.stat``，pathlib 只吞 ENOENT/ENOTDIR/EBADF/ELOOP 这类"本来就没有"
         的错误，EACCES/EIO/WinError 5/32 一律**原样上抛**（本机 CPython 实测）。
         它不是"没有记忆"，而是"读不到"；放任它抛出去的代价落在产品调用点
-        （``proactive/__init__.py:550`` 的 latest() 在 GUI 主线程上、且调用前已盖频控章）
+        （``pet/proactive/__init__.py`` 的 latest() 在 GUI 主线程上、且调用前已盖频控章）
         ——异常穿出去，这次主动识屏就死在构造记忆上下文那一步，视觉请求不再派发。
 
         读改写链（record）必须把 None 当"未知"并放弃修改；纯读路径（load/latest）

@@ -1352,8 +1352,8 @@ class AppShell:
         self._notification_click_callback = None
         self._toast_windows: list[DesktopNotification] = []
         self.island = None
-        self.island_collision = None  # 果冻墙：岛的静态碰撞体（island_collision.py）
-        self.island_chat = None  # 岛对话气泡：桌宠隐藏时的交互面（island_chat.py）
+        self.island_collision = None  # 果冻墙：岛的静态碰撞体（pet/island/collision.py）
+        self.island_chat = None  # 岛对话气泡：桌宠隐藏时的交互面（pet/island/chat.py）
         self._spawned_pet_count = 0
         self._balance_busy = False
         # 静默余额查询（岛卡片展开）独立忙标志与节流时间戳；

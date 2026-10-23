@@ -4,7 +4,7 @@
 本模块零 Qt、零子进程、零系统调用（除 :func:`machine_architecture` 读两个
 ``PROCESSOR_*`` 环境变量），只吃字符串与数字：CSV 表头与行的解析、按 swapchain 分窗的
 帧率统计、读数格式化、采集命令行拼装、后端失败归类。谁去开关子进程、谁去订阅
-目标，是 ``pet/fps_monitor.py`` 的事——那一层可以注入替身，这一层可以逐条断言。
+目标，是 ``pet/island/fps_monitor.py`` 的事——那一层可以注入替身，这一层可以逐条断言。
 
 **口径（不可与其它帧率混算）**：主数值是**目标应用自己的 Present 帧率**，取官方
 默认指标集里的 ``MsBetweenPresents``（"相邻两次 Present 调用的间隔"，毫秒）换算：
@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 #: 文件名、SHA256 与 :data:`SOURCE_TEXT`，避免"同名不同版"的静默替换）。
 BACKEND_EXE_NAME = "PresentMon-2.6.0-x64.exe"
 #: 后端在源码树 / 冻结包里的相对目录。冻结包按 ``sys._MEIPASS`` 为根（与
-#: ``pet/agent_link.py::bundled_plugin_dir`` 同一约定）。
+#: ``pet/agent_link/__init__.py::bundled_plugin_dir`` 同一约定）。
 BACKEND_RELATIVE_DIR = ("resources", "presentmon")
 #: 官方 v2.6.0 release 资产的 SHA256（**实机复核过**：2026-10-11 从
 #: ``GameTechDev/PresentMon`` release 下载独立 exe，本地 ``sha256sum`` 与 GitHub

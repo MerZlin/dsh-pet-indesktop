@@ -426,7 +426,7 @@ class MusicLyricController(QObject):
 
         **仍存活的线程保留引用**，不置 None：它可能正卡在 WinRT 里，丢掉引用
         就变成孤儿，之后醒来仍会 emit，与新线程抢 ``_sampling``（同类教训见
-        pet/music_detect.py）。已退出的线程才清引用，供下次重建。
+        pet/music/detect.py）。已退出的线程才清引用，供下次重建。
 
         时序（R02）：``_on_tick`` 是**先记** ``_sampling=True`` 再唤醒 worker 的。
         worker 若在起跑前撞上关闭，就会消费掉唤醒口、在 ``_sample_loop`` 的停止检查
@@ -714,7 +714,7 @@ class MusicLyricController(QObject):
         """**常驻**采样线程：等信号 → 采一次 → 回报，循环直到关闭。
 
         刻意不每拍新建线程：winrt 会按线程初始化 COM apartment，每秒新建一个
-        线程等于每秒多一个 apartment，正是 pet/music_detect.py 记录过的
+        线程等于每秒多一个 apartment，正是 pet/music/detect.py 记录过的
         「句柄累积可能导致崩溃」（那里为此只初始化一次 COM 对象）。
         常驻线程只初始化一次，且即使 WinRT 调用卡住也只影响本线程。
 

@@ -129,7 +129,7 @@ def test_pet_third_party_imports_are_declared():
 def test_psutil_is_declared_for_player_probe():
     """psutil 专项保险：歌词显示靠它绕开 SMTC 的永久阻塞，缺了就白修（见模块 docstring）。"""
     assert "psutil" in _declared_requirement_names(), (
-        "psutil 必须留在 requirements.txt：pet/now_playing.py 用它判断播放器进程在不在，"
+        "psutil 必须留在 requirements.txt：pet/music/now_playing.py 用它判断播放器进程在不在，"
         "进程不在时直接启动播放器而**不碰 WinRT**；缺失时该判断放行，"
         "SMTC 卡住的老路会照旧走。"
     )

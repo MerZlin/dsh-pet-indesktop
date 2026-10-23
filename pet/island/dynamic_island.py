@@ -7,7 +7,7 @@
   主信息），被折段同时撤销采样；段数据/落位/收缩判定全在 ``island_layout.py``；
 - 支持拖拽、四边停靠半隐藏（收成细条、鼠标靠近滑出）、位置持久化；
 - 单击胶囊按 ``click_action`` 展开卡片（余额/最近消息/快捷按钮）或切换桌宠显隐；
-  桌宠隐藏时（``hidden_chat`` 开启）单击改为弹岛对话气泡（island_chat.py）；
+  桌宠隐藏时（``hidden_chat`` 开启）单击改为弹岛对话气泡（pet/island/chat.py）；
 - 事件动效（``event_effects``）：AI 回复/余额刷新/峰谷切换时位移弹跳 +
   表面轻压 + 短暂呼吸，静止时完全无定时器开销；状态点是形状+颜色双通道五态
   （空闲中性 / 工作·待确认跟主题色 / 完成绿 4s 瞬态 / 错误红+感叹 / 隐藏·离线空心环，
@@ -488,7 +488,7 @@ class _CardStatusDot(QWidget):
 
 # ---------------------------------------------------------------- 段管线（P1 D1/D2）
 # 胶囊内容行 = 头像 + 角色名 + 主信息段 + 指标段… + 状态点（见设计稿 §1.1）。
-# 行内几何、段数据与收缩判定全部下沉在 ``pet/island_layout.py``（零 Qt 纯函数层，
+# 行内几何、段数据与收缩判定全部下沉在 ``pet/island/layout.py``（零 Qt 纯函数层，
 # 度量对象注入、替身上可验）；本文件只管"什么时候重算、拿什么值来算、画到
 # QPainter 上"——所以这里只剩字体与绘制相关的常量。
 #: 字号阶梯（逻辑 px；``setPixelSize`` 不用 pt——pt 要过一次 DPI 换算的二次取整）。
@@ -723,7 +723,7 @@ class DynamicIsland(QWidget):
 
         # 游戏帧率段（``island_metrics`` 的 fps 成员，**默认关**）：采集是**进程里唯一
         # 一场** ETW 会话（宿主 ``island_fps.FpsHub`` 按岛计数，多宠共用一个采集器），
-        # 段自己的状态机（订阅/屏障/四态/卡片素材）全在 ``pet/island_fps.py``——这里只
+        # 段自己的状态机（订阅/屏障/四态/卡片素材）全在 ``pet/island/fps.py``——这里只
         # 留两行接线：配置或可见性一变调 ``sync``、按 1Hz 调 ``poll`` 读快照。读数因此
         # 不进绘制路径（GUI 不做 syscall、不 join 采集线程）。
         self._fps = island_fps.FpsSlot()
@@ -1587,7 +1587,7 @@ class DynamicIsland(QWidget):
         保留订阅（隐藏→显示按同一路径恢复）；③ 恢复时先清旧值，且**只认新序列的
         第一份新读数**（屏障在 ``FpsSlot`` 里）。
 
-        段自己的状态机全在 ``pet/island_fps.py``：这里既不管订阅计数，也不管"哪一
+        段自己的状态机全在 ``pet/island/fps.py``：这里既不管订阅计数，也不管"哪一
         份快照该拒收"——多宠共用一个采集器，那些账必须集中在一处。
         """
         mode, process = self._fps_target()
@@ -3010,7 +3010,7 @@ class DynamicIsland(QWidget):
                         severity=self._alert_severity.get(island_segments.GPU, ""))
 
     def _fps_segment(self) -> _InfoSeg:
-        """游戏帧率段：读数来自 ``pet/island_fps.py`` 的段状态机（无快照 = sampling）。
+        """游戏帧率段：读数来自 ``pet/island/fps.py`` 的段状态机（无快照 = sampling）。
 
         与 GPU 逐条同款，但**段对象与四态判定都不在这里**：``FpsSlot.segment`` 是唯一
         出口（它同时管"格式化出口唯一"与"盒宽样本恒为 4 位"）。这里只做转发，岛侧不

@@ -6,7 +6,7 @@
 glob ``dsh*.jsonl``，兼容旧版单文件 ``dsh.jsonl``）。
 
 减法后（2026-10）本模块只剩**纯函数/纯类**：唯一的桥接读方是
-``pet/agent_link.py`` 的 ``DshMonitor``（一个 DirGlobTailer + 一个轮询线程，
+``pet/agent_link/__init__.py`` 的 ``DshMonitor``（一个 DirGlobTailer + 一个轮询线程，
 解析一次记录，分发给信号分派与本收敛器两个消费者）。本模块负责把桥接事件
 收敛为统一桌宠可见状态：
 
@@ -561,7 +561,7 @@ class DshStateConverger:
     只产出一条折叠态——否则一个实例的 idle 会把另一个实例的 busy 顶掉（假完成、
     动画切回待机），A 的 ``question/resolved`` 会解开 B 的问题锁存（气泡自动消失）。
     折叠次序见 :meth:`_fold`；``handle_record`` 的 ``owner`` 参数就是写者归属
-    （摄入侧给出，见 ``pet/agent_link.py::record_owner``）。
+    （摄入侧给出，见 ``pet/agent_link/__init__.py::record_owner``）。
     """
 
     SCOPE_REGISTRY_MAX = SCOPE_REGISTRY_MAX
