@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from pet.chat.agent_tools import (
     UNTRUSTED_HEAD,
     AgentAuditLog,
     AgentRuntime,
+    ToolError,
     ToolRegistry,
     agent_registry,
     build_agent_runtime,
@@ -467,6 +469,13 @@ def _journals(workspace: Path) -> list[Path]:
     return sorted(root.rglob("move-*.json"))
 
 
+#: 事务面测试用的固定内容（bytes 字面量只能写 ASCII，中文一律 encode）。
+SOURCE_TEXT = "源内容".encode("utf-8")
+OTHER_TEXT = "别人写的内容".encode("utf-8")
+ORIGINAL_TEXT = "原样".encode("utf-8")
+EDITED_TEXT = "我后来改的".encode("utf-8")
+
+
 def _make_dangling_link(link: Path, target: Path) -> None:
     """造一个**悬空**的目录链接：先连上再删掉目标（Windows 上不悬空就建不出来）。"""
     target.mkdir(parents=True, exist_ok=True)
@@ -820,6 +829,226 @@ def test_fs_move_rolls_back_when_unlink_fails(tmp_path, monkeypatch):
     assert not list((workspace / ".feiyu-backup").rglob("*.bak")), "回滚后不留备份"
 
 
+def test_fs_move_concurrent_same_target_only_one_wins(tmp_path, monkeypatch):
+    """两个 fs_move 同时抢同一个目标：**恰好一个**成功，另一个如实报 fs_target_exists。
+
+    竞态是手工造的（不是靠 sleep 猜时序）：两边都过了「目标是否存在」检查——在
+    ``_ensure_parent`` 里对齐，那是检查之后、提交之前的唯一公共接缝——再一起去提交。
+    提交必须是「不存在才创建」：旧实现用 ``os.replace`` 落目标，后者会盖掉前者，
+    两个源都被删掉、目标只剩一个人的内容，却两边都报成功。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    payloads = {"a.txt": "甲的内容".encode("utf-8"), "b.txt": "乙的内容".encode("utf-8")}
+    for name, payload in payloads.items():
+        (workspace / name).write_bytes(payload)
+    registry = _move_registry(workspace)
+
+    barrier = threading.Barrier(2, timeout=60)
+    real_ensure_parent = agent_write._ensure_parent
+
+    def align_then_ensure(target, root):
+        # 先对齐再干活：`_ensure_parent` 的调用点就在「目标是否存在」检查之后，所以两边
+        # 一到栅栏就已经都通过了检查；把栅栏放在建目录/复制之前，后面任何一步失败都不会
+        # 把另一边晾在栅栏上（那会变成一条假的竞态失败）。
+        barrier.wait()
+        real_ensure_parent(target, root)
+
+    monkeypatch.setattr(agent_write, "_ensure_parent", align_then_ensure)
+
+    results: dict[str, object] = {}
+
+    def worker(name, source):
+        results[name] = registry.run(
+            "fs_move", {"source": source, "target": "归档/同名.txt"})
+
+    threads = [
+        threading.Thread(target=worker, args=("a", "a.txt"), daemon=True),
+        threading.Thread(target=worker, args=("b", "b.txt"), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    assert set(results) == {"a", "b"}, f"两个线程都必须收口：{results}"
+    winners = [name for name, outcome in results.items() if outcome.ok]
+    assert len(winners) == 1, f"同一目标只能有一个移动成功：{results}"
+    winner = winners[0]
+    loser = "b" if winner == "a" else "a"
+    assert results[loser].code == "fs_target_exists"
+
+    target = workspace / "归档" / "同名.txt"
+    assert target.read_bytes() == payloads[f"{winner}.txt"], "目标必须是成功那一侧的完整内容"
+    assert not (workspace / f"{winner}.txt").exists(), "成功那一侧的源被移走"
+    assert (workspace / f"{loser}.txt").read_bytes() == payloads[f"{loser}.txt"], \
+        "失败那一侧的源文件必须原样还在"
+    assert len(_journals(workspace)) == 1, "只有一次移动落地，只能有一条日志"
+    assert not [item for item in (workspace / "归档").iterdir() if item.name.endswith(".tmp")], \
+        "失败那一侧不许留下临时文件"
+
+
+def test_commit_new_file_refuses_to_overwrite_the_same_target_twice(tmp_path):
+    """提交原语的确定性口径：同一个目标只认第一个提交者（不靠线程调度）。"""
+    source_a = tmp_path / "a.bin"
+    source_a.write_bytes(SOURCE_TEXT)
+    source_b = tmp_path / "b.bin"
+    source_b.write_bytes(OTHER_TEXT)
+    target = tmp_path / "target.bin"
+
+    staged_a = agent_write._stage_copy(source_a, target.parent, target.name)
+    agent_write._commit_new_file(staged_a, target)
+    staged_b = agent_write._stage_copy(source_b, target.parent, target.name)
+    with pytest.raises(FileExistsError):
+        agent_write._commit_new_file(staged_b, target)
+
+    assert target.read_bytes() == SOURCE_TEXT, "后提交的必须失败，且不许盖掉先提交的内容"
+    assert not list(target.parent.glob(".*.tmp")), "失败提交的临时文件要清掉"
+
+
+def test_fs_move_rollback_never_deletes_a_target_it_does_not_own(tmp_path, monkeypatch):
+    """回滚只删本事务创建的目标：事务中途目标被别人换掉，回滚一个字都不许碰。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_journal = agent_write._write_journal
+
+    def journal_then_source_moves_and_target_is_stolen(root, entry):
+        path = real_journal(root, entry)
+        info = source.stat()
+        os.utime(str(source), ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+        # 目标在提交之后被别的写面换掉（fs_write/覆盖写就是 os.replace 语义）
+        (workspace / "抢位.tmp").write_bytes(OTHER_TEXT)
+        os.replace(str(workspace / "抢位.tmp"), str(target))
+        return path
+
+    monkeypatch.setattr(
+        agent_write, "_write_journal", journal_then_source_moves_and_target_is_stolen)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_source_changed"
+    assert target.read_bytes() == OTHER_TEXT, "回滚删掉了不是本事务创建的文件"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+
+
+def test_fs_move_rolls_back_the_new_target_when_the_backup_dir_is_blocked(tmp_path):
+    """备份目录被同名文件占住：删源之前就失败，新目标必须被撤掉，源原地不动。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    moved = workspace / agent_write.BACKUP_DIR_NAME / agent_write.MOVED_BACKUP_DIR_NAME
+    moved.parent.mkdir(parents=True, exist_ok=True)
+    moved.write_text("同名文件占位", encoding="utf-8")
+    registry = _move_registry(workspace)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_write_failed"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须还在"
+    assert not (workspace / "归档" / "a.txt").exists(), "删源前的失败必须把新目标撤掉"
+    assert not _journals(workspace), "没落地就没有日志"
+
+
+def test_fs_move_rolls_back_the_new_target_when_the_journal_write_fails(tmp_path, monkeypatch):
+    """写移动日志失败：源还在但目标已落盘、又没有日志可撤销——必须回滚成「只有源」。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    registry = _move_registry(workspace)
+
+    def fail_journal(root, entry):
+        raise ToolError("写移动日志失败（模拟）", code="fs_write_failed")
+
+    monkeypatch.setattr(agent_write, "_write_journal", fail_journal)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_write_failed"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须还在"
+    assert not (workspace / "归档" / "a.txt").exists(), "没有日志的新目标必须撤掉"
+    assert not list((workspace / agent_write.BACKUP_DIR_NAME).rglob("*.bak")), \
+        "这次移动的备份也要撤掉"
+
+
+def test_fs_move_without_hardlink_support_still_refuses_to_overwrite(tmp_path, monkeypatch):
+    """文件系统不支持硬链接（FAT/部分网络盘）时退回 O_EXCL 占位：**仍然**不覆盖。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_bytes(SOURCE_TEXT)
+    (workspace / "b.txt").write_bytes(OTHER_TEXT)
+    registry = _move_registry(workspace)
+
+    def no_hardlinks(src, dst, *args, **kwargs):
+        raise OSError(1, "simulated: no hardlink support", str(dst))
+
+    monkeypatch.setattr(agent_write.os, "link", no_hardlinks)
+
+    first = registry.run("fs_move", {"source": "a.txt", "target": "归档/同名.txt"})
+    assert first.ok, first.text
+    assert (workspace / "归档" / "同名.txt").read_bytes() == SOURCE_TEXT
+
+    second = registry.run("fs_move", {"source": "b.txt", "target": "归档/同名.txt"})
+    assert second.ok is False
+    assert second.code == "fs_target_exists"
+    assert (workspace / "归档" / "同名.txt").read_bytes() == SOURCE_TEXT, "后者不许覆盖前者"
+    assert (workspace / "b.txt").read_bytes() == OTHER_TEXT
+
+    # 兜底路径落地的事务同样能撤销
+    assert registry.run("fs_undo", {"path": "归档/同名.txt"}).ok
+    assert (workspace / "a.txt").read_bytes() == SOURCE_TEXT
+
+
+def test_exclusive_placeholder_is_cleaned_up_when_the_write_fails(tmp_path, monkeypatch):
+    """兜底提交写到一半失败：占位文件必须按归属清掉，不许留半截目标。"""
+    staged = tmp_path / "staged.bin"
+    staged.write_bytes(b"x" * 4096)
+    target = tmp_path / "target.txt"
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            agent_write.shutil, "copyfileobj",
+            lambda *a, **k: (_ for _ in ()).throw(OSError("simulated write failure")))
+        with pytest.raises(OSError):
+            agent_write._write_new_file_exclusive(staged, target)
+    assert not target.exists(), "写失败必须清掉自己创建的占位文件"
+
+    target.write_bytes(OTHER_TEXT)
+    with pytest.raises(FileExistsError):
+        agent_write._write_new_file_exclusive(staged, target)
+    assert target.read_bytes() == OTHER_TEXT, "占位提交同样不许覆盖已有文件"
+
+    # 同名**目录**在 Windows 上会让 O_EXCL 报 PermissionError：要统一成「目标已存在」，
+    # 否则并发抢位会被报成一次普通失败。
+    occupied = tmp_path / "占位目录"
+    occupied.mkdir()
+    with pytest.raises(FileExistsError):
+        agent_write._write_new_file_exclusive(staged, occupied)
+
+
+def test_unlink_owned_only_deletes_files_this_transaction_created(tmp_path):
+    """归属校验的单元口径：没有凭据、或者 inode 对不上，一个字都不删。"""
+    path = tmp_path / "x.txt"
+    path.write_bytes(SOURCE_TEXT)
+
+    assert agent_write._unlink_owned(path, None) is False
+    assert agent_write._unlink_owned(path, (0, 0)) is False
+    assert path.exists()
+
+    info = os.lstat(str(path))
+    assert agent_write._unlink_owned(path, (info.st_dev, info.st_ino)) is True
+    assert not path.exists()
+
+
 def test_fs_undo_moves_the_file_back_and_marks_the_journal(tmp_path):
     workspace = tmp_path / "workspace"
     readonly = tmp_path / "Downloads"
@@ -871,6 +1100,114 @@ def test_fs_undo_refuses_when_target_changed_after_the_move(tmp_path):
     assert outcome.code == "fs_move_target_changed"
     assert (workspace / "归档" / "a.txt").read_text(encoding="utf-8") == "我后来改的"
     assert not (workspace / "a.txt").exists()
+
+
+def _fail_publish_to(monkeypatch, blocked: Path) -> None:
+    """让「把文件发布到 ``blocked`` 这个路径」这一步失败（权限变化 / 文件被占用）。
+
+    旧实现用 ``os.replace(staged, source)`` 发布，新实现走「不存在才创建」的
+    ``_publish_new_file``；两边都打断——测的是发布失败之后磁盘留下了什么，而不是
+    具体的发布手段。
+    """
+    real_replace = os.replace
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(str(dst)) == blocked:
+            raise PermissionError(13, "simulated publish failure", str(dst))
+        return real_replace(src, dst, *args, **kwargs)
+
+    def publish(staged, target):
+        raise PermissionError(13, "simulated publish failure", str(target))
+
+    monkeypatch.setattr(agent_write.os, "replace", replace)
+    monkeypatch.setattr(agent_write, "_publish_new_file", publish, raising=False)
+
+
+def test_fs_undo_keeps_the_target_when_the_restore_cannot_be_published(tmp_path, monkeypatch):
+    """恢复源文件那一步失败：目标必须仍然在，不许出现「两处都没有文件」。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    payload = "甲的内容".encode("utf-8")
+    (workspace / "a.txt").write_bytes(payload)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    with monkeypatch.context() as patched:
+        _fail_publish_to(patched, workspace / "a.txt")
+        outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_failed"
+    assert target.read_bytes() == payload, "恢复失败把唯一一份完整文件删掉了"
+    assert not (workspace / "a.txt").exists()
+    assert not [item for item in workspace.iterdir() if item.name.endswith(".tmp")], \
+        "失败后不留临时文件"
+
+    # 故障消失后必须能自愈：再来一次撤销就搬回去了
+    retry = registry.run("fs_undo", {"path": "归档/a.txt"})
+    assert retry.ok, retry.text
+    assert (workspace / "a.txt").read_bytes() == payload
+    assert not target.exists()
+
+
+def test_fs_undo_rolls_the_source_back_when_the_target_cannot_be_removed(tmp_path, monkeypatch):
+    """源已恢复、目标删不掉：把刚恢复的源撤回，磁盘回到「文件仍在目标处」。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    payload = "甲的内容".encode("utf-8")
+    (workspace / "a.txt").write_bytes(payload)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    real_unlink = os.unlink
+
+    def fail_target_unlink(path, *args, **kwargs):
+        if Path(str(path)) == target:
+            raise PermissionError(13, "simulated unlink failure", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_write.os, "unlink", fail_target_unlink)
+        outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_failed"
+    assert target.read_bytes() == payload, "文件必须仍完整留在目标处"
+    assert not (workspace / "a.txt").exists(), "撤销没有执行完，刚恢复的源要撤回"
+
+    retry = registry.run("fs_undo", {"path": "归档/a.txt"})
+    assert retry.ok, retry.text
+    assert (workspace / "a.txt").read_bytes() == payload
+
+
+def test_fs_undo_does_not_delete_a_target_that_changed_during_the_restore(
+        tmp_path, monkeypatch):
+    """恢复途中目标被改过：宁可整体不撤销，也不删掉那份改过的文件。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_bytes(ORIGINAL_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    real_stage = agent_write._stage_copy
+
+    def stage_then_touch(*args, **kwargs):
+        staged = real_stage(*args, **kwargs)
+        target.write_bytes(EDITED_TEXT)
+        return staged
+
+    monkeypatch.setattr(agent_write, "_stage_copy", stage_then_touch)
+
+    outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_target_changed"
+    assert target.read_bytes() == EDITED_TEXT, "改过的目标不许删"
+    assert not (workspace / "a.txt").exists(), "撤销没有执行，刚恢复的源要撤回"
+    assert not [item for item in workspace.iterdir() if item.name.endswith(".tmp")]
 
 
 def test_fs_move_audit_records_source_and_target(tmp_path):
