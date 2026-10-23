@@ -6824,6 +6824,11 @@ class OverlayShell(QObject):
             self._shutdown_library(new_lib, "character-save-failed")
             return
         target._profile_character = character_id
+        # 换库前先摘 clip：clip 是旧库的 C++ 子对象，旧库随后 shutdown + 丢弃
+        # （库对象销毁连带销毁子 clip）。sprite 还攥着旧 clip 时，下一拍
+        # ``bind_clip`` 的 ``stop()`` 就打在已销毁的 C++ 对象上——PySide 抛
+        # RuntimeError 或原生访问违例（issue #358）。
+        self._release_sprite_clip(self.sprite)
         old_lib = self.lib
         self.lib = new_lib
         self.sprite.library = new_lib
@@ -6869,6 +6874,25 @@ class OverlayShell(QObject):
         cache = getattr(self, "_menu_icon_cache", None)
         if isinstance(cache, dict):
             cache.clear()
+
+    @staticmethod
+    def _release_sprite_clip(sprite) -> None:
+        """换库前把这 sprite 从**旧库的 clip** 上摘下来（issue #358）。
+
+        clip 是素材库的 C++ 子对象（``MovieLibrary.movie`` 建对象时
+        ``parent=self``）：库一销毁，子 clip 的 C++ 侧随之消失。sprite 若还
+        攥着它，下一拍 ``bind_clip`` 的 ``stop()``（``QTimer.stop()``）就打到
+        已销毁的 C++ 对象上——PySide 抛 ``RuntimeError: Internal C++ object
+        already deleted``，同一悬空指针换到别的调用点就是原生访问违例
+        （报告里的 ``shiboken6.abi3.dll / 0xc0000005``，无 traceback）。
+
+        换库（主宠 ``switch_character`` / 子宠 ``_switch_child_character``）
+        必须在旧库收尾**之前**调它。替身 sprite 没有该方法时按 no-op 跳过
+        （与 ``_shutdown_library`` 的 getattr 口径一致）。
+        """
+        release = getattr(sprite, "release_clip", None)
+        if callable(release):
+            release()
 
     def _sync_chat_surfaces(self, character_id: str) -> None:
         """把新角色同步到各聊天面（B07）：快速对话气泡 + 完整聊天窗/岛对话气泡。
@@ -6929,6 +6953,9 @@ class OverlayShell(QObject):
         egg = sprite_host.throw_egg
         if egg is not None:
             egg.cancel_all("character_switch")
+        # 换库前先摘 clip（口径同主宠 switch_character）：clip 随旧库销毁，
+        # 攥着旧 clip 的 sprite 下一条绑定路径就打到已销毁的 C++ 对象上。
+        self._release_sprite_clip(sprite)
         old_lib = self.lib if slot == 0 else self._spawned_libs.get(sprite)
         if slot == 0:
             self.lib = new_lib
