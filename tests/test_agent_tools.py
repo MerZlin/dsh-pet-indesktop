@@ -380,6 +380,60 @@ def test_memory_forget_unknown_text_reports_no_match(tmp_path):
     assert '没有' in outcome.text
 
 
+def _seed_archived(path, reason):
+    """盘上一条已被**后台归档**的 fact（dream 的 stale_fact，不是用户明确忘掉的）。"""
+    path.write_text(json.dumps({'version': 1, 'entries': [{
+        'id': 'f1', 'text': '我住在城东', 'layer': 'fact', 'source': 'auto',
+        'created_at': '2026-10-10T00:00:00+00:00',
+        'updated_at': '2026-10-10T00:00:00+00:00',
+        'hits': 1, 'keywords': [],
+        'archived': True, 'archived_at': '2026-10-20T00:00:00+00:00',
+        'archived_reason': reason,
+    }]}, ensure_ascii=False), encoding='utf-8')
+
+
+def test_memory_forget_upgrades_a_dream_archive_so_it_cannot_be_revived(tmp_path):
+    """忘掉一条**后台已归档**的记忆：理由必须升级成 user_forget，否则会被复活。
+
+    后台 dream 因陈旧归档时写的是 ``stale_fact``；``memory.apply_ops`` 的复活通道
+    只跳过 ``user_forget``，所以只要理由还留在 ``stale_fact``，下一次后台提炼逐字
+    重申同一句就会把用户明确忘掉的东西救回来、重新注入。这条测试走**工具入口**：
+    底层 ``apply_ops`` 是好的，缺口在 ``forget`` 分支提前 return。
+    """
+    from pet.chat.memory import FORGET_ARCHIVE_REASON, ChatMemory, render_injection
+
+    path = tmp_path / 'memory.json'
+    _seed_archived(path, 'stale_fact')
+    registry = _registry_for([], memory_path=path)
+
+    outcome = registry.run('memory_forget', {'text': '我住在城东'})
+    assert outcome.ok is True
+    stored = ChatMemory(path).load()[0]
+    assert stored['archived'] is True
+    assert stored['archived_reason'] == FORGET_ARCHIVE_REASON, '明确忘掉必须升级理由'
+
+    # 后台提炼逐字重申：不许复活
+    ChatMemory(path).apply_ops([{'op': 'ADD', 'text': '我住在城东'}], source='auto')
+    revived = ChatMemory(path).load()[0]
+    assert revived['archived'] is True
+    assert '我住在城东' not in render_injection(ChatMemory(path).load())
+
+    # 升级之后重复忘掉才是幂等成功（理由已是 user_forget，不再落盘）
+    again = registry.run('memory_forget', {'text': '我住在城东'})
+    assert again.ok is True and '已经忘掉' in again.text
+
+
+def test_memory_forget_marks_an_implicitly_stale_entry_as_forgotten(tmp_path):
+    """只写了 ``archived=True``（没有理由）的条目也一样升级成 user_forget。"""
+    from pet.chat.memory import FORGET_ARCHIVE_REASON, ChatMemory
+
+    path = tmp_path / 'memory.json'
+    _seed_archived(path, '')
+    registry = _registry_for([], memory_path=path)
+    assert registry.run('memory_forget', {'text': '我住在城东'}).ok is True
+    assert ChatMemory(path).load()[0]['archived_reason'] == FORGET_ARCHIVE_REASON
+
+
 def test_memory_remember_refuses_empty_text(tmp_path):
     path = tmp_path / 'memory.json'
     registry = _registry_for([], memory_path=path)

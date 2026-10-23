@@ -13,8 +13,9 @@
   同一请求、同一回合，不新增任何 LLM 调用。不同事件、不同结果说的是不同的话，
   不是每步塞同一句模板。
 
-**本地模板只是降级，不是主路径。** 模型没给、给畸形、越界（场景卡片段/角色卡回声/
-绝对路径/括号心声超标）时，才用这里的中性真实状态兜底；兜底不带角色口吻，也不编造。
+**本地模板只是降级，不是主路径。** 模型没给、给畸形、越界（凭据形态/场景卡片段/
+角色卡回声/绝对路径/括号心声超标）时，才用这里的中性真实状态兜底；兜底不带角色口吻，
+也不编造。
 
 三条硬规：
 
@@ -22,15 +23,17 @@
 2. **绝不伪造**：播报只陈述已发生的真实动作/状态/下一步工具意图。真实思维链一个字都
    不进播报（planner 请求本身关思考）；括号心声是**给人看的人格化吐槽**，不是思考
    过程，且小概率出现。失败由本地结构化事件落成失败行——模型写的句子永远不能把失败
-   说成成功（失败/拒绝之后那一轮不采用模型句子）；高风险动作（执行/写文件/删记忆）
+   说成成功（失败/拒绝之后那一轮不采用模型句子）；高风险动作（执行/写文件/移动/删记忆）
    不采用模型句子，先说事实。
 3. **旁路不阻塞**：渲染只是把事件翻成字符串，经既有 ``StreamEvent('status')`` →
    Qt 队列信号进界面；渲染/校验抛异常只丢这一行，绝不影响工具执行。
 
 隐私口径：本地行里的路径只留最后一段名字、网页只留主机名、记忆正文一个字都不进
-播报；模型句子过 ``validate_public_status``（长度、绝对路径、场景卡、角色卡回声、
-括号心声配额）。完整私人 system prompt **不下传**：播报只认 :data:`FEIDA_YU_STYLE`
-这张公开角色卡。
+播报；模型句子过 ``validate_public_status``（长度、**凭据形态**、绝对路径、场景卡
+**任一片段**、角色卡回声、括号心声配额）。这些行会随回复写进
+``ChatMessage.activity`` **落盘**，所以凭据检查与记忆闸（``memory.credential_kind``）
+用的是同一个检测器，旁白器渲染前还会再兜一道。完整私人 system prompt **不下传**：
+播报只认 :data:`FEIDA_YU_STYLE` 这张公开角色卡。
 """
 
 from __future__ import annotations
@@ -60,7 +63,7 @@ FEIDA_YU_STYLE = (
     "- 一句话、不超过 20 字，说人话，有梗，敢吐槽敢反问。\n"
     "- 很少量地用一对小括号补句心声（如「（才不是想干活呢）」）：那是给用户看的"
     "人格化反应，不是你真正的思考过程，不许写分析、不许每步都来一句。\n"
-    "- 正式结果、失败、高风险动作（执行/写文件/删记忆）先说事实：不耍梗、不硬凹可爱、"
+    "- 正式结果、失败、高风险动作（执行/写文件/移动/删记忆）先说事实：不耍梗、不硬凹可爱、"
     "不许拿可爱盖住失败。\n"
     "- 只说你真做过/正在做/下一步要做的事；没发生的结果不许说成完成。"
 )
@@ -92,9 +95,18 @@ STATUS_MAX_CHARS = 60
 STATUS_PROMPT_WINDOW = 16
 #: 括号心声配额：一条播报最多一对括号，括号内最多这么多字（防「心声」变成思考过程）。
 STATUS_ASIDE_MAX_CHARS = 16
+#: 场景卡/人物卡被切成实体片段后，**命中最短这么长的片段**就弃用模型句子。
+#: 阈值取 4 是误杀与漏放的折中：3 字以内（「桌子」「海底」「晚上」）太容易撞上正常
+#: 播报，误杀代价是这轮所有人格化播报都丢；4 字起才像设定里专有的说法（「海底咖啡馆」
+#: 「窗边有张红桌子」）。整串仍然任何长度都算命中（旧口径不变）。
+GUARD_FRAGMENT_MIN = 4
+#: 场景卡的片段分隔符：标点/换行/空白/斜杠都算边界（卡片多是多段句式）。
+_GUARD_SPLIT_RE = re.compile(r'[，,。.；;、：:！!？?（）()\[\]【】「」『』“”"\'·…\r\n\t/\\|]+')
 
 #: 这些工具**不采用**模型句子：高风险 / 不可逆 / 要用户确认，先说事实不耍梗。
-SOBER_TOOLS = frozenset({'exec_shell', 'fs_write', 'fs_edit', 'fs_undo', 'memory_forget'})
+#: ``fs_move`` 在列：它**真的把源文件搬走**（不是复制），卖萌盖住"东西去哪了"是坏体验。
+SOBER_TOOLS = frozenset({'exec_shell', 'fs_write', 'fs_edit', 'fs_undo', 'fs_move',
+                         'memory_forget'})
 
 _TARGET_CHARS = 32
 _QUERY_CHARS = 24
@@ -121,6 +133,7 @@ TOOL_SPECS: dict[str, _ToolSpec] = {
     'fs_write': _ToolSpec(KIND_EDIT, '✍️', '写文件', '写完'),
     'fs_edit': _ToolSpec(KIND_EDIT, '✂️', '改文件', '改完'),
     'fs_undo': _ToolSpec(KIND_EDIT, '↩️', '撤销改动', '撤回完'),
+    'fs_move': _ToolSpec(KIND_EDIT, '📦', '移动文件', '移动完'),
     'screen_ocr': _ToolSpec(KIND_READ, '👀', '识别屏幕', '识别完'),
     'screen_look': _ToolSpec(KIND_READ, '👀', '看屏幕', '看完了'),
     'exec_shell': _ToolSpec(KIND_RUN, '🖥️', '跑一条命令', '跑完'),
@@ -185,7 +198,23 @@ _PRIVATE_PATTERNS = (re.compile(r'[A-Za-z]:[\\/]'), re.compile(r'/(?:Users|home|
 _ECHO_MARKERS = ('【场景卡】', '【时间信息】', '【红线', '系统提示', 'system prompt',
                  '<|', '```')
 _SEARCH_GLYPHS = ('🔍', '📄')
-_TOOL_GLYPHS = ('📁', '🧠', '✍️', '✂️', '↩️', '👀', '🖥️', '🛠', '⏰', '❗', '🚫', '⏹')
+_TOOL_GLYPHS = ('📁', '🧠', '✍️', '✂️', '↩️', '📦', '👀', '🖥️', '🛠', '⏰', '❗', '🚫', '⏹')
+
+
+def _credential_kind(text: str) -> str | None:
+    """复用记忆闸的**同一个**凭据检测器（``memory.credential_kind``）。
+
+    播报是旁路模块，所以惰性 import（别为了一个字符串检查把记忆栈拉进来）。检测器
+    自己抛异常时按"命中"处理并记日志：宁可少说一句，也不把可能的密钥送进 activity
+    ——那些行会被 ``ChatMessage.activity`` 持久化进会话文件。
+    """
+    try:
+        from .memory import credential_kind
+
+        return credential_kind(text)
+    except Exception:  # noqa: BLE001 - 隐私闸坏了要 fail-closed，但必须留痕
+        log.warning('播报的凭据检测不可用（这一行按越界处理）', exc_info=True)
+        return 'unavailable'
 
 
 def spec_for(tool: str) -> _ToolSpec:
@@ -236,6 +265,13 @@ def target_of(tool: str, args) -> str:
         return _basename(payload.get('path') or payload.get('target'))
     if name in ('fs_write', 'fs_edit', 'fs_undo'):
         return _basename(payload.get('path'))
+    if name == 'fs_move':
+        # 移动把源文件**真的搬走**：源与目标都要说清（否则用户看不到东西去哪了），
+        # 但只取最后一段名字——路径正文不上播报，也不插值任何文件内容。
+        source = _basename(payload.get('source'))
+        target = _basename(payload.get('target'))
+        pair = f'{source} → {target}' if source and target else (source or target)
+        return _clip(pair, _TARGET_CHARS * 2)
     if name == 'web_search':
         return _clip(payload.get('query'), _QUERY_CHARS)
     if name == 'web_fetch':
@@ -304,8 +340,9 @@ def result_progress(tool: str, args, *, ok: bool, code: str = '', detail: str = 
 def attach_voice(progress: ToolProgress, voice: str) -> ToolProgress:
     """把模型那句已校验的播报挂到这条事件上（只对 ``start`` 阶段有意义）。
 
-    ``SOBER_TOOLS``（执行命令 / 写文件 / 删记忆）一律**不挂**：高风险与不可逆动作
-    要用户先看清事实，这时候卖萌是坏体验，也让确认框更难读。
+    ``SOBER_TOOLS``（执行命令 / 写文件 / 移动 / 删记忆）一律**不挂**：高风险与不可逆
+    动作要用户先看清事实，这时候卖萌是坏体验，也让确认框更难读——``fs_move`` 会真的
+    把源文件搬走，源与目标路径比一句俏皮话重要得多。
     """
     text = str(voice or '')
     if not text or progress.phase != PHASE_START or progress.tool in SOBER_TOOLS:
@@ -345,7 +382,13 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
     拒绝的条件（都是"宁可不说，也不能说错/说漏"的方向）：
 
     * 空、超过 :data:`STATUS_MAX_CHARS`、或带代码块/ECHO 标记；
-    * 含 ``guard`` 片段（场景卡 / 在场人物）——扮演不许混进 agent；
+    * 含**凭据形态**（复用 :func:`pet.chat.memory.credential_kind` 那一个检测器）：
+      播报行会随回复写进 ``ChatMessage.activity`` 并落盘，所以它和落库前闸必须同源。
+      典型路径是模型一边调 ``memory_remember`` 一边把密钥写进播报——记忆闸拒写了，
+      播报却先把正文存下来了；
+    * 含 ``guard`` 的**任一片段**（场景卡 / 在场人物）——扮演不许混进 agent。整张
+      卡片常常是「海底咖啡馆，窗边有一张红桌子」这种多段文本，只比整串的话，
+      播报里泄露一段就能过（见 :data:`GUARD_FRAGMENT_MIN`）；
     * 含绝对路径形态（隐私正文不上播报）；
     * 与角色卡（``style``，默认 :data:`FEIDA_YU_STYLE`）有 ≥
       :data:`STATUS_PROMPT_WINDOW` 字的连续重合：角色卡是说话方式的约束，不是台词，
@@ -358,6 +401,8 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
         return ''
     if any(marker in text for marker in _ECHO_MARKERS):
         return ''
+    if _credential_kind(text):
+        return ''
     if any(pattern.search(text) for pattern in _PRIVATE_PATTERNS):
         return ''
     if aside_count(text) > 1:
@@ -365,15 +410,44 @@ def validate_public_status(raw, *, guard=(), style='') -> str:
     inner = _longest_aside(text)
     if inner and len(inner) > STATUS_ASIDE_MAX_CHARS:
         return ''
-    low = text.casefold()
-    for fragment in guard or ():
-        piece = _collapse(fragment)
-        if piece and piece.casefold() in low:
-            return ''
+    if _leaks_guard(text, guard):
+        return ''
     card = _collapse(style or FEIDA_YU_STYLE)
     if _shares_window(text, card, STATUS_PROMPT_WINDOW):
         return ''
     return text
+
+
+def _guard_fragments(fragment) -> tuple[str, ...]:
+    """把一个 guard（整张场景卡/人物卡）拆成可比对的**实体级片段**。
+
+    第一位是整串（与旧口径逐字等价），其余是按标点/换行/斜杠切开的各段去空白版本。
+    场景卡天然就是「海底咖啡馆，窗边有一张红桌子」这种多段句式，只有拆开才能发现
+    「播报只泄露了其中一段」。
+    """
+    raw = str(fragment or '')
+    pieces: list[str] = []
+    for part in [raw, *_GUARD_SPLIT_RE.split(raw)]:
+        text = _collapse(part)
+        if text and text not in pieces:
+            pieces.append(text)
+    return tuple(pieces)
+
+
+def _leaks_guard(text: str, guard=()) -> bool:
+    """``text`` 是否含 guard 的整串、或某个足够长的实体片段。"""
+    low = text.casefold()
+    for fragment in guard or ():
+        whole = _collapse(fragment).casefold()
+        for piece in _guard_fragments(fragment):
+            piece_low = piece.casefold()
+            if piece_low not in low:
+                continue
+            # 整串永远算命中（旧口径不动）；拆开的片段要够长才算，否则「桌子」
+            # 这种两三个字的通用词会把正常播报全杀掉。
+            if piece_low == whole or len(piece) >= GUARD_FRAGMENT_MIN:
+                return True
+    return False
 
 
 def _longest_aside(text: str) -> str:
@@ -484,6 +558,11 @@ class ProgressNarrator:
         if not text:
             return []
         if not critical:
+            if _credential_kind(text):
+                # 播报行会随回复落进 ``ChatMessage.activity``：凭据形态一律不上屏。
+                # 只拦非关键行——失败/拒绝行由固定文案表渲染，永远不含正文。
+                log.warning('播报行含凭据形态，已丢弃')
+                return []
             if self._lines >= MAX_LINES_PER_TURN:
                 if self._capped:
                     return []
