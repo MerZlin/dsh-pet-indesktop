@@ -55,6 +55,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_follow_pet",
         "chat_memory_auto_extract",
         "chat_memory_extract_interval",
+        "chat_memory_dream_enabled",
+        "chat_memory_dream_fact_archive_days",
+        "chat_memory_dream_idle_hours",
+        "chat_memory_dream_min_interval_hours",
         "chat_memory_enabled",
         "chat_reply_voice_enabled",
         "chat_ui_style",
@@ -247,6 +251,9 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 一次；共创者定稿的 token 成本闸），白名单 159。
 # 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
 # 每宠键，默认关/空），白名单 162。
+# 2026-10-23 加记忆整理 4 键（chat_memory_dream_enabled 默认 **False**：首发不让后台
+# 自动改写用户数据；idle_hours=3 / min_interval_hours=24 / fact_archive_days=120
+# 为其阈值），白名单 166。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

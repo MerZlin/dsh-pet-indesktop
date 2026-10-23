@@ -1309,6 +1309,12 @@ class Config:
             "chat_memory_enabled": True,  # 对话全局记忆注入总开关（档 A 手动钉；关 = system 不附「关于用户的记忆」段）
             "chat_memory_auto_extract": True,  # 档 B：回复后静默自动提炼记忆（默认开：被动形成；关 = 只手动钉）
             "chat_memory_extract_interval": 5,  # 提炼频率：每 N 轮回复提炼一次（1=每轮；共创者定稿 5）
+            # dream 整理（SPEC-v2c-dream §13.1；Q1 定「首发默认关」：不让后台**自动**
+            # 改写用户数据默认发生，手动入口不受此键限制）
+            "chat_memory_dream_enabled": False,  # 空闲时自动整理记忆（合并重复/封存过时/提示矛盾）
+            "chat_memory_dream_idle_hours": 3,  # 离开多久算空闲（1–24；还要求无在飞任务）
+            "chat_memory_dream_min_interval_hours": 24,  # 两次自动整理的最小间隔（6–168）
+            "chat_memory_dream_fact_archive_days": 120,  # 多久没被用到的事实算过时（30–730，封存不删除）
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1599,6 +1605,10 @@ class Config:
             "chat_memory_enabled",
             "chat_memory_auto_extract",
             "chat_memory_extract_interval",
+            "chat_memory_dream_enabled",
+            "chat_memory_dream_idle_hours",
+            "chat_memory_dream_min_interval_hours",
+            "chat_memory_dream_fact_archive_days",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
