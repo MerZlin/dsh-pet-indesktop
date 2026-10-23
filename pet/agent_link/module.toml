@@ -1,0 +1,45 @@
+# Agent 联动模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 14 个 agent_link.* 子键 + agent_cost_enabled（消费统计线程直接拉余额，
+# needs_network 因此为 true）+ pnpm_bin。pnpm_bin 唯一归本模块（归属守卫：
+# 一键一主），系统工具的 Harness 复用同一个键但不登记。needs_external_process
+# 是装桥走 pnpm 子进程。
+schema_version = 1
+
+[module]
+id = "agent_link"
+name = "Agent 联动"
+desc = "把 DSH、Claude Code、Cursor、OpenCode 的工作进度接到桌宠身上。"
+category = "联动"
+batch = 3
+entry = "pet.agent_link"
+
+search_aliases = ["Agent", "联动", "DSH", "Claude", "Cursor", "OpenCode", "harness"]
+requires = []
+optional_deps = []
+menu_action_ids = ["agent_link", "agent_cost"]
+config_keys = [
+    "agent_link.dsh",
+    "agent_link.claude",
+    "agent_link.cursor",
+    "agent_link.opencode",
+    "agent_link.custom_agents",
+    "agent_link.sound_enabled",
+    "agent_link.sound_start_path",
+    "agent_link.sound_done_path",
+    "agent_link.sound_error_path",
+    "agent_link.sound_volume",
+    "agent_link.sound_cooldown_seconds",
+    "agent_link.sound_start_enabled",
+    "agent_link.sound_done_enabled",
+    "agent_link.sound_error_enabled",
+    "agent_cost_enabled",
+    "pnpm_bin",
+]
+needs_network = true
+needs_paid = false
+needs_external_process = true
+entry_names = ["「Agent 联动」与状态气泡、「消费统计」"]

@@ -1,0 +1,52 @@
+# 语音模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# B-1 已把散件归拢进 pet/voice/（chime_service / chime_settings / self_talk）。
+# 键面是 20 个 voice_chime_* 加点击朗读四键；needs_external_process 是豆包
+# 本地变调拉 ffmpeg。默认引擎 edge 免费，主路径记 needs_paid = false。
+schema_version = 1
+
+[module]
+id = "voice"
+name = "语音"
+desc = "语音报时与台词朗读，可切换多种语音引擎。"
+category = "声音"
+batch = 2
+entry = "pet.voice"
+
+search_aliases = ["语音", "报时", "朗读", "朗读台词", "音色", "TTS", "voice", "speech"]
+requires = []
+optional_deps = []
+menu_action_ids = ["voice_chime_now", "voice_chime_toggle"]
+config_keys = [
+    "voice_chime_enabled",
+    "voice_chime_schedule",
+    "voice_chime_custom_times",
+    "voice_chime_volume",
+    "voice_chime_show_bubble",
+    "voice_chime_show_quote",
+    "voice_chime_custom_quotes_zh",
+    "voice_chime_custom_quotes_en",
+    "voice_chime_tts_backend",
+    "voice_chime_tts_fallback",
+    "voice_chime_voice",
+    "voice_chime_rate",
+    "voice_chime_pitch",
+    "voice_chime_mimo_model",
+    "voice_chime_mimo_voice",
+    "voice_chime_mimo_style",
+    "voice_chime_sapi_voice",
+    "voice_chime_sapi_rate",
+    "voice_chime_doubao_speaker",
+    "voice_chime_doubao_pitch",
+    "self_talk_speak_enabled",
+    "click_show_self_talk",
+    "self_talk_voice_precache_enabled",
+    "self_talk_texts",
+]
+needs_network = true
+needs_paid = false
+needs_external_process = true
+entry_names = ["「语音报时」「点击台词朗读」「助手回复朗读」"]

@@ -172,6 +172,21 @@ the static reconciliation, the frozen entry check and all three build scripts.
 Deliberately **not** a plugin
 surface: no external/plugin search path, permissions wait for agent v2.
 
+**All 16 built-in modules now declare (4.5.0 batch follow-up).** `DECLARED_FEATURES`
+covers `STATIC_FEATURES` id-for-id, so the static table is a pure fallback and the
+`tests/test_module_manifest.py` reconciliation asserts equality, not "at least these".
+Six of them (`dynamic_island`, `quick_launch`, `stream_capture`, `cross_screen`,
+`system_tools`, `vision`) have no package named after their id — their code lives in
+`pet/island/`, `pet/context_menus/`, `pet/overlay_settings_command.py`,
+`pet/overlay_shell.py`, `pet/memory_trim.py`+`pet/harness_launcher.py` and the single
+file `pet/vision.py`. Those declaration directories hold **only** `module.toml`, and
+`entry` points at the module that actually implements the feature. A declaration
+directory must never gain an `__init__.py`: FileFinder resolves a package directory
+before a same-named `.py`, so `pet/vision/__init__.py` would silently replace
+`pet/vision.py` with an empty package (both directions guarded in
+`tests/test_module_manifest.py`). When adding a module, put the manifest in the
+package that owns it and make `id` equal that directory name.
+
 ## Change discipline
 
 - Preserve user changes in a dirty worktree and keep generated build output out

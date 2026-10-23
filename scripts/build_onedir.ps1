@@ -395,8 +395,21 @@ if (-not $SkipBuild) {
         --add-data "assets\big_blue_fat_fish;assets\big_blue_fat_fish" `
         --add-data "pet\persona_presets;pet\persona_presets" `
         --add-data "pet\menu_templates;pet\menu_templates" `
+        --add-data "pet\agent_link\module.toml;pet\agent_link" `
+        --add-data "pet\chat\module.toml;pet\chat" `
+        --add-data "pet\cross_screen\module.toml;pet\cross_screen" `
         --add-data "pet\divination\module.toml;pet\divination" `
+        --add-data "pet\dynamic_island\module.toml;pet\dynamic_island" `
+        --add-data "pet\festival\module.toml;pet\festival" `
         --add-data "pet\file_interpret\module.toml;pet\file_interpret" `
+        --add-data "pet\music\module.toml;pet\music" `
+        --add-data "pet\proactive\module.toml;pet\proactive" `
+        --add-data "pet\quick_launch\module.toml;pet\quick_launch" `
+        --add-data "pet\stream_capture\module.toml;pet\stream_capture" `
+        --add-data "pet\system_tools\module.toml;pet\system_tools" `
+        --add-data "pet\todo\module.toml;pet\todo" `
+        --add-data "pet\vision\module.toml;pet\vision" `
+        --add-data "pet\voice\module.toml;pet\voice" `
         --add-data "pet\weather\module.toml;pet\weather" `
         @chatData `
         --add-data "assets\sounds;assets\sounds" `
