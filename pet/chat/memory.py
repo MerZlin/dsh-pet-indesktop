@@ -1054,19 +1054,46 @@ class ChatMemory:
                     log.warning("对话记忆读取失败，本次不记录命中: %s", self.path)
                     return None
                 changed = False
-                for entry in entries:
-                    entry_id = str(entry.get("id"))
-                    moment = hits.get(entry_id)
-                    if moment is None:
-                        continue
+                redirected: dict[tuple[str, str], int] = {}
+                dropped: list[str] = []
+                by_id = {str(entry.get("id")): entry for entry in entries
+                         if entry.get("id")}
+                for entry_id, moment in hits.items():
+                    target = by_id.get(entry_id)
+                    if target is None:
+                        # H8（§11.4）：loser 被合并删掉后，排队中的命中要按
+                        # ``merged_from`` 重定向到幸存者；解析不到就如实丢弃。
+                        survivor = next(
+                            (entry for entry in entries
+                             if entry_id in _merged_from_ids(entry)), None)
+                        if survivor is None:
+                            dropped.append(entry_id)
+                            continue
+                        survivor_id = str(survivor.get("id"))
+                        target = survivor
+                        redirected[(entry_id, survivor_id)] = (
+                            redirected.get((entry_id, survivor_id), 0) + 1)
                     # v2f L6：命中不只刷新 last_hit_at，还要累加 hits——淘汰与
                     # 注入排序都看 hits，旧实现让真实命中永远停在 1。
-                    entry["hits"] = int(entry.get("hits", 0) or 0) + 1
+                    target["hits"] = int(target.get("hits", 0) or 0) + 1
                     # P5（SPEC-v2c-dream §3）：``last_hit_at`` 扩到**所有层**——
                     # fact 的软封存唯一依赖「最近活跃时间」，基线只给 topic 写
                     # 它会让「创建 130 天、昨天刚被真实召回」的 fact 被误封。
-                    entry["last_hit_at"] = moment.isoformat()
+                    target["last_hit_at"] = moment.isoformat()
                     changed = True
+                if redirected:
+                    # 即时写（R7）：跨进程的设置进程没有地方攒计数，攒了也会随
+                    # 进程退出丢失；写失败只 warning，不影响命中落盘。
+                    for (from_id, to_id), count in redirected.items():
+                        self._append_audit_safe({
+                            "t": "redirect", "at": datetime.now().astimezone().isoformat(),
+                            "from": from_id, "to": to_id, "count": count,
+                        })
+                if dropped:
+                    self._append_audit_safe({
+                        "t": "hit_dropped", "at": datetime.now().astimezone().isoformat(),
+                        "count": len(dropped), "ids": sorted(dropped),
+                    })
                 if sweep_moment is not None:
                     changed = archive_stale_topics(entries, sweep_moment) or changed
                 if not changed:
@@ -1194,10 +1221,12 @@ class ChatMemory:
             try:
                 memory_gone = self._unlink()
                 dream_gone, detail = self._remove_dream_dir()
+                problems = []
                 if not memory_gone:
-                    self.last_clear_detail = "记忆文件未能删除（仍被占用）"
-                elif not dream_gone:
-                    self.last_clear_detail = detail
+                    problems.append("记忆文件未能删除（仍被占用）")
+                if not dream_gone:
+                    problems.append(detail or "整理记录未能完全删除")
+                self.last_clear_detail = "；".join(problems)
                 return bool(memory_gone and dream_gone)
             finally:
                 qlock.unlock()
@@ -1269,11 +1298,15 @@ class ChatMemory:
             log.warning("记忆整理审计轮转失败: %s (%s)", path, exc)
 
     def _append_audit_safe(self, event: dict[str, Any]) -> bool:
-        """审计的"不抛"包装；返回是否写成功（供 ``audit_failed`` 上报）。"""
+        """审计的"不抛"包装；返回是否写成功（供 ``audit_failed`` 上报）。
+
+        审计写失败**不能**让整理失败（§10.1）：抛异常只记 warning、结果照常。
+        """
         try:
             self._append_audit(event)
             return True
-        except _AuditWriteError:
+        except Exception as exc:  # noqa: BLE001 - 审计是旁路，绝不影响主结果
+            log.warning("记忆整理审计写入失败（结果照常）: %s (%s)", self.dream_dir, exc)
             return False
 
     def _remove_dream_dir(self) -> tuple[bool, str]:
@@ -1363,9 +1396,9 @@ class ChatMemory:
             return True                     # 幂等：不动盘、不再记审计
         module = _dream()
         row = module.decision_row(kind, key, pair=pair or {}, now=moment)
-        candidate_rows = [row for row in rows if row.kind != kind] + [*existing, row]
+        # 两个集合各自有界（dismissed / ignored 各 500）：GC 只看同一个 kind 的行
         trusted = self._trusted_entries_map()
-        kept, stats = module.gc_decisions(candidate_rows, trusted)
+        kept, stats = module.gc_decisions([*existing, row], trusted)
         payload = module.decisions_payload(
             [item for item in rows if item.kind != kind] + kept)
         with self._lock:
@@ -1942,6 +1975,14 @@ def _cache_decisions(path: str, mtime_ns, size, rows: list) -> None:
 def _invalidate_decision_cache(path: str) -> None:
     with _DECISION_CACHE_LOCK:
         _DECISION_CACHE.pop(path, None)
+
+
+def _merged_from_ids(entry: dict[str, Any]) -> set[str]:
+    """条目的 ``merged_from``（命中重定向的索引；缺失/非法一律空集）。"""
+    raw = entry.get("merged_from")
+    if not isinstance(raw, list):
+        return set()
+    return {str(item) for item in raw if str(item)}
 
 
 def _op_label(op: Any, module: Any) -> str:
