@@ -19,6 +19,7 @@ import pytest
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from pet.catalog import DEFAULT_CHARACTER
 from pet.scheduler import engine, model, policy, timeline
 from pet.scheduler import tools as tools_module
 from tests.scheduler_harness import (
@@ -50,13 +51,14 @@ def qt_app():
     yield app
 
 
-def _handler(harness, name: str, *, origin="user", origin_of=None):
+def _handler(harness, name: str, *, origin="user", origin_of=None, character_id=""):
     specs = tools_module.scheduler_tools(
         service_provider=lambda: harness.service,
         turn_uid="turn-1",
         turn_origin=origin,
         origin_of=origin_of,
         confirm_provider=lambda: harness.confirmer,
+        character_id=character_id,
     )
     return {spec.name: spec.handler for spec in specs}[name]
 
@@ -67,7 +69,7 @@ def _draft(**overrides) -> dict:
         "kind": "at",
         "schedule": {"at_utc": timeline.format_iso_utc(BASE + timedelta(minutes=10))},
         "action": notify_action("该开会了"),
-        "character": "0",
+        "character": DEFAULT_CHARACTER,
     }
     draft.update(overrides)
     return draft
@@ -281,6 +283,60 @@ def test_s11_model_supplied_task_id_is_ignored(qt_app, tmp_path):
     outcome = handler(_draft(task_id="model-chosen-id"))
     assert outcome.ok
     assert harness.service.tasks()[0]["task_id"] != "model-chosen-id"
+
+
+# ---------------------------------------------------------------- 角色归属（character）
+
+def test_creating_without_a_character_uses_the_role_that_asked(qt_app, tmp_path):
+    """模型不填 `character` → 落到**这一轮的角色**（不是旧的硬编码 `"0"`）。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", character_id="big_blue_fat_fish")
+    draft = _draft()
+    draft.pop("character")
+
+    outcome = handler(draft)
+
+    assert outcome.ok, outcome.text
+    assert harness.service.tasks()[0]["character"] == "big_blue_fat_fish"
+    assert harness.confirmer.cards[0]["character"] == "big_blue_fat_fish", "卡上要写出归属角色"
+
+
+def test_creating_without_a_usable_character_is_refused(qt_app, tmp_path):
+    """上下文也给不出角色 → 创建期拒绝：写进谁的记忆，装配层不猜。"""
+    for context in ("", "   ", "../x", "a/b"):
+        harness = Harness(tmp_path / (context.strip() or "empty").replace("/", "_"))
+        handler = _handler(harness, "schedule_create", character_id=context)
+        draft = _draft()
+        draft.pop("character")
+
+        outcome = handler(draft)
+
+        assert outcome.ok is False, context
+        assert outcome.code == model.REJECT_SCHEMA_INVALID, (context, outcome.text)
+        assert harness.confirmer.cards == [], "连卡都不该弹（没有可授权的归属）"
+        assert harness.service.tasks() == []
+
+
+def test_a_bad_character_from_the_model_is_refused_before_the_card(qt_app, tmp_path):
+    """模型自己乱填角色 id（`../x` 之类）→ 创建期拒绝，零弹卡零落盘。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", character_id=DEFAULT_CHARACTER)
+    for bad in ("../x", "a/b", "C:evil"):
+        outcome = handler(_draft(character=bad))
+        assert outcome.code == model.REJECT_SCHEMA_INVALID, bad
+    assert harness.confirmer.cards == []
+    assert harness.service.tasks() == []
+
+
+def test_an_unmountable_tool_is_refused_with_an_actionable_hint(qt_app, tmp_path):
+    """屏幕工具在定时任务里装配不到：创建期拒 + 对模型给出可行动的提示语。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create")
+    outcome = handler(_draft(action={"class": "tool", "tool": "screen_look", "args": {}}))
+    assert outcome.code == model.REJECT_TOOL_NOT_MOUNTED
+    assert "定时任务" in outcome.text and "用不了" in outcome.text
+    assert harness.confirmer.cards == []
+    assert harness.service.tasks() == []
 
 
 # ---------------------------------------------------------------- S12 注入防护

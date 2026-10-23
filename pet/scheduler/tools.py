@@ -62,6 +62,9 @@ _HINTS = {
     model.REJECT_MEMORY_ONESHOT_ONLY: (
         "写记忆只能用在一次性任务（kind=at / after）上：周期重申会改写记忆条目的来源。"
     ),
+    model.REJECT_TOOL_NOT_MOUNTED: (
+        "这个工具在定时任务里用不了（现在只能调用读文件、写工作区、联网检索、写记忆这几族）。"
+    ),
 }
 
 
@@ -92,12 +95,17 @@ def scheduler_tools(
     turn_origin: str = "user",
     origin_of=None,
     confirm_provider=None,
+    character_id: str = "",
 ) -> list[ToolSpec]:
     """构造五条 `schedule_*` 工具（装配层在调度器可用时挂载）。
 
     `service_provider()` 返回当前的 :class:`pet.scheduler.service.SchedulerService`
     （不存在 → `denied_scheduler_disabled`）；`confirm_provider()` 返回创建/取消的
     确认面（有 `.confirm(card)`，返回 `allow`/`deny`/`expired`/`no_surface`）。
+
+    `character_id` 是**发起这一轮的角色 id**（聊天侧 `AgentRuntime.character_id`）。
+    模型没填 `character` 时用它注入——提醒/记忆归属哪个角色不该由模型猜，也不该由
+    装配层猜默认值；拿不到就 fail-closed（`schema_invalid`），绝不落一个 `"0"`。
     """
 
     def _service():
@@ -129,7 +137,15 @@ def scheduler_tools(
         if service is None:
             return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
                                code=model.REJECT_DENIED_DISABLED)
-        task, code = service.create_task(_draft_from_args(args), turn=turn_uid)
+        draft = _draft_from_args(args)
+        # 模型没填 `character` → 用**这一轮正在跑的角色**。拿不到就留空，让
+        # `build_task` 按 `schema_invalid` 拒（fail-closed：不猜一个角色，
+        # 更不落旧的 `"0"`——那会把记忆写到别的角色的文件里）。
+        if not str(draft.get("character") or "").strip():
+            current = str(character_id or "").strip()
+            if current:
+                draft["character"] = current
+        task, code = service.create_task(draft, turn=turn_uid)
         if code:
             return ToolOutcome(hint_for(code), False, code=code)
         now = service._now()  # noqa: SLF001 - 同一份时钟，避免"卡上/返回里"两套时间
@@ -264,7 +280,13 @@ def scheduler_tools(
                     "condition": {"type": "object", "description": "可选：always / status_in / output_contains / value_threshold"},
                     "delivery": {"type": "object", "description": "可选：{channel, coalesce}"},
                     "allow_absent_egress": {"type": "boolean", "description": "无人时是否允许联网（默认否）"},
-                    "character": {"type": "string", "description": "提醒呈现目标角色 id"},
+                    "character": {
+                        "type": "string",
+                        "description": (
+                            "这条任务归属的角色 id（= 当前对话角色的 character_id；"
+                            "定时记忆会写进该角色的记忆文件）。不填就用当前对话的角色。"
+                        ),
+                    },
                 },
                 "required": ["title", "kind", "schedule", "action"],
             },

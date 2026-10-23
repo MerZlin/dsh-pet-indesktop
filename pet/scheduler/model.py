@@ -26,6 +26,7 @@ __all__ = [
     "FAIL_STREAK_PAUSE",
     "MAX_OCCURRENCE_RECORDS",
     "MAX_ARG_CHARS",
+    "MAX_CHARACTER_ID_CHARS",
     "MAX_PERIOD_S",
     "MAX_PERIODIC",
     "MAX_REARM_MS",
@@ -57,6 +58,7 @@ __all__ = [
     "empty_state",
     "new_runtime",
     "task_runtime",
+    "valid_character_id",
 ]
 
 # ---------------------------------------------------------------- 上限与时间常量（D16）
@@ -83,13 +85,15 @@ MAX_BUBBLES_PER_REPLAN = 1
 MAX_TITLE_CHARS = 80
 MAX_NOTIFY_TEXT_CHARS = 200
 MAX_CONDITION_TEXT_CHARS = 200
-MAX_CHARACTER_ID = 128
+#: 角色 id 的长度上限（**不是** slot 编号：`character` 是配置里的角色 id 字符串，
+#: 与聊天侧 `character_id` 同一命名空间，默认角色是 `catalog.DEFAULT_CHARACTER`）。
+MAX_CHARACTER_ID_CHARS = 128
 #: 动作参数里单个字符串的上限（`_validate_action` 用它拒超长参数；确认卡的清洗
 #: 也以它为界，所以卡上的"原文究竟多长"只看这一个常量）。
 MAX_ARG_CHARS = 4000
-#: 确认卡上一个**正文参数**的显示上限。`memory_remember` / `fs_write` 的唯一/关键参数
-#: 就是正文，用户在批准前必须看见要落盘的那句话，所以它不再被剔除；超过上限截断显示
-#: （不改变落盘内容）。控制字符先清掉，凭据由创建期的凭据闸挡在卡片之前。
+#: 确认卡上一个**正文参数**的显示上限。`memory_remember`（`text`）/ `fs_write`（`content`）
+#: 的关键参数就是正文，用户在批准前必须看见要落盘的那句话，所以它不再被剔除；超过上限
+#: 截断显示（不改变落盘内容）。控制字符先清掉，凭据由创建期的凭据闸挡在卡片之前。
 CARD_PARAM_CHARS = 120
 
 #: 「系统会话」的常量 session_id（D11：不建对话线程、不进会话列表、不写聊天消息）。
@@ -168,6 +172,9 @@ REJECT_DENIED_DISABLED = "denied_scheduler_disabled"
 REJECT_MEMORY_CREDENTIAL = "memory_credential_rejected"
 #: 写记忆只允许一次性计划（`at`/`after`）：周期重申会把条目 `source` 翻成 manual。
 REJECT_MEMORY_ONESHOT_ONLY = "memory_oneshot_only"
+#: 动作里的工具在定时任务的工具面上装配不到（`policy.UNMOUNTED_TOOLS`）。
+#: 这类任务"创建能过、到点必失败"，用户白等一次——创建期直接拒。
+REJECT_TOOL_NOT_MOUNTED = "tool_not_mounted"
 
 #: 拒绝族全清单（§2.7.4；封闭集合，测试逐条钉住）。
 REJECT_CODES = (
@@ -186,6 +193,7 @@ REJECT_CODES = (
     REJECT_STORE_BLOCKED,
     REJECT_MEMORY_CREDENTIAL,
     REJECT_MEMORY_ONESHOT_ONLY,
+    REJECT_TOOL_NOT_MOUNTED,
 )
 
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
@@ -210,6 +218,35 @@ def clean_title(text) -> str:
     return clean_text(text, limit=MAX_TITLE_CHARS)
 
 
+def valid_character_id(value) -> bool:
+    """`character` 是不是一个可用的**角色 id**（单段目录名，长度 ≤ `MAX_CHARACTER_ID_CHARS`）。
+
+    为什么是"角色 id"而不是数字 slot：任务到点要把记忆写进
+    `<sessions>/<character_id>/memory.json`，而聊天侧的读取路径正是
+    `SessionStore(config, instance_id).root / character_id / "memory.json"`
+    （`pet/chat/widgets.py` 的 `ChatMemory(...)`）。两边必须是同一个字符串，
+    否则写入成功、聊天窗口永远看不到那条记忆。
+
+    校验规则复用**同一个路径组件判据** `pet/pack_download._safe_component`
+    ——角色 id 被拼进安装路径时用的就是它（不许分隔符 / 盘符 / 上跳 / 点号 /
+    控制字符 / 空）。这里只多两条：长度上限，以及"原样即规范"——传进来的必须是
+    **最终落盘的那个字符串**（`build_task` 已经在调它之前做过去空白归一），
+    免得 `"shenshen "` 与聊天侧的 `"shenshen"` 变成两个目录。
+    """
+    text = str(value or "")
+    if not text or len(text) > MAX_CHARACTER_ID_CHARS:
+        return False
+    if text != text.strip():
+        return False
+    from ..pack_download import _safe_component  # 惰性：纯逻辑层不背网络的导入成本
+
+    try:
+        _safe_component(text, "character")
+    except ValueError:
+        return False
+    return True
+
+
 def _reject(code: str) -> tuple[None, str]:
     return None, code
 
@@ -232,9 +269,14 @@ def _validate_action(action) -> str | None:
     if cls == policy.ACTION_TOOL:
         if set(action) - {"class", "tool", "args"}:
             return REJECT_SCHEMA_INVALID
-        capability = policy.tool_capability(action.get("tool"))
+        tool = str(action.get("tool") or "")
+        capability = policy.tool_capability(tool)
         if capability is None:
             return REJECT_SCHEMA_INVALID
+        # 能力表收了、但工具面装配不到（屏幕工具需要 GUI 抓屏通道）：创建期就拒。
+        # 这类任务"创建能过、到点必失败"，用户白等一次才发现。
+        if not policy.tool_mounted(tool):
+            return REJECT_TOOL_NOT_MOUNTED
         args = action.get("args", {})
         if not isinstance(args, dict):
             return REJECT_SCHEMA_INVALID
@@ -475,8 +517,12 @@ def build_task(
         return _reject(REJECT_SCHEMA_INVALID)
     if allow_egress and not policy.requires_egress_grant(action):
         return _reject(REJECT_SCHEMA_INVALID)
-    character = str(draft.get("character", "0") or "0")
-    if not character.isdigit() or int(character) > MAX_CHARACTER_ID:
+    character = str(draft.get("character") or "").strip()
+    # `character` 是**角色 id**（与聊天侧 `character_id` 同一命名空间），不是数字 slot。
+    # 缺失或非法一律拒：写进哪个角色的记忆必须由任务定义决定，装配层不猜一个默认值
+    # ——旧实现默认 `"0"`，于是默认角色（`shenshen`）的窗口里创建「到点记一句话」，
+    # 任务报成功，记忆却落在 `sessions/0/memory.json`，聊天窗口永远看不到。
+    if not valid_character_id(character):
         return _reject(REJECT_SCHEMA_INVALID)
     active = [task for task in existing if isinstance(task, dict)]
     active = [task for task in active if task.get("state") != STATE_CANCELLED]

@@ -443,6 +443,39 @@ def test_max_rounds_clamped_to_hard_cap():
     assert at.max_rounds(_with_agent(at.AgentRuntime())) == at.DEFAULT_MAX_ROUNDS
 
 
+def test_schedule_create_inherits_the_running_character(tmp_path):
+    """装配层的接线：`AgentRuntime.character_id` 必须真的传到 `schedule_create`。
+
+    任务归属哪个角色只能来自"发起这一轮的那个窗口"：模型没填 `character` 时由这里注入。
+    接线一断，定时记忆就会落到默认/错误的角色文件里（旧实现硬编码 `"0"`），而聊天窗口
+    永远看不到那条记忆——所以这条接缝单独钉一次。
+    """
+    from pet.scheduler import runtime as scheduler_runtime
+
+    captured: dict = {}
+
+    class _Service:
+        def create_task(self, draft, *, turn=""):
+            captured["draft"] = dict(draft)
+            return None, "denied_by_user"
+
+    scheduler_runtime.set_service(_Service())
+    try:
+        runtime = at.AgentRuntime(character_id="shenshen", turn_uid="turn-x")
+        registry = at.agent_registry(runtime)
+        handler = {tool.name: tool for tool in registry.tools}["schedule_create"].handler
+        handler({
+            "title": "开会",
+            "kind": "at",
+            "schedule": {"at_utc": "2099-01-01T00:00:00Z"},
+            "action": {"class": "notify", "text": "该开会了"},
+        })
+    finally:
+        scheduler_runtime.set_service(None)
+
+    assert captured["draft"]["character"] == "shenshen"
+
+
 def _with_agent(runtime):
     config = _provider_config()
     config.agent = runtime

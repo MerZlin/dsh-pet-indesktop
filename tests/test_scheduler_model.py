@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from pet.catalog import DEFAULT_CHARACTER
 from pet.chat import agent_screen, agent_tools, agent_write
 from pet.scheduler import engine, model, policy, timeline
 
@@ -103,7 +104,7 @@ def _draft(**overrides) -> dict:
         "kind": "at",
         "schedule": {"at_utc": timeline.format_iso_utc(NOW + timedelta(minutes=10))},
         "action": {"class": "notify", "text": "该开会了"},
-        "character": "0",
+        "character": DEFAULT_CHARACTER,
     }
     draft.update(overrides)
     return draft
@@ -283,7 +284,122 @@ def test_limits_are_code_constants_not_config_keys():
     assert model.MAX_SCHEDULE_CONFIRMS_PER_TURN == 3
     assert model.SCHEDULE_CONFIRM_TIMEOUT_S == 40
     assert model.MAX_BUBBLES_PER_REPLAN == 1
+    assert model.MAX_CHARACTER_ID_CHARS == 128
     from pet import config as config_mod
 
     source = inspect.getsource(config_mod.Config._initial_data)
     assert '"scheduler_enabled": False' in source
+
+
+# ---------------------------------------------------------------- character = 角色 id
+
+def test_character_is_a_character_id_not_a_numeric_slot():
+    """`character` 是角色 id 字符串（与聊天侧 `character_id` 同一命名空间）。
+
+    曾经这里是 `str(draft.get("character", "0") or "0")` + `isdigit()`：默认角色
+    （`shenshen`）窗口里创建的「到点记一句话」，记忆被写进 `sessions/0/memory.json`，
+    聊天窗口永远看不到，而用户填真实角色 id 反而被 `schema_invalid` 拒。
+    """
+    task, code = model.build_task(_draft(), now=NOW)
+    assert code == ""
+    assert task["character"] == DEFAULT_CHARACTER
+
+    task, code = model.build_task(_draft(character="big_blue_fat_fish"), now=NOW)
+    assert code == "" and task["character"] == "big_blue_fat_fish"
+
+
+def test_a_missing_character_is_refused_instead_of_defaulted():
+    """不填 character → 拒绝（默认值就是缺陷本身：绝不猜一个角色）。"""
+    draft = _draft()
+    draft.pop("character")
+    _task, code = model.build_task(draft, now=NOW)
+    assert code == model.REJECT_SCHEMA_INVALID
+
+    for empty in ("", "   ", None, 0):
+        _task, code = model.build_task(_draft(character=empty), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, empty
+
+
+def test_illegal_character_ids_are_refused_at_creation():
+    """单段目录名规则：跳目录 / 分隔符 / 盘符 / 超长 / 控制字符一律拒。"""
+    bad = [
+        "../x",              # 上跳
+        "..",
+        ".",
+        "a/b",               # 分隔符
+        "a\\b",
+        "C:evil",            # 盘符
+        "C:\\Windows",
+        "/etc",
+        "shen\nshen",        # 控制字符
+        "x" * (model.MAX_CHARACTER_ID_CHARS + 1),
+    ]
+    for value in bad:
+        assert model.valid_character_id(value) is False, value
+        _task, code = model.build_task(_draft(character=value), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, value
+
+    assert model.valid_character_id(DEFAULT_CHARACTER) is True
+    assert model.valid_character_id("x" * model.MAX_CHARACTER_ID_CHARS) is True
+
+
+def test_a_padded_character_is_normalized_not_stored_verbatim():
+    """前后空白只会被归一（落盘的那个字符串必须与聊天侧的目录名逐字相同）。"""
+    task, code = model.build_task(_draft(character=" shenshen "), now=NOW)
+    assert code == ""
+    assert task["character"] == DEFAULT_CHARACTER
+
+
+# ---------------------------------------------------------------- 参数名与真实工具同源
+
+def test_fs_write_is_created_with_content_not_text():
+    """真实 `fs_write` 只读 `content`；创建期也认 `content`，`text` 不再放行。
+
+    旧能力表写的是 `("path", "text")`：模型照 schema 传 `text`，到点工具读到空
+    `content` → 创建空文件 / 清空已有文件，还报成功。
+    """
+    ok_task, code = model.build_task(
+        _draft(action={"class": "tool", "tool": "fs_write",
+                       "args": {"path": "notes.txt", "content": "正文"}}),
+        now=NOW,
+    )
+    assert code == "", code
+    assert ok_task["action"]["args"] == {"path": "notes.txt", "content": "正文"}
+
+    for args in ({"path": "notes.txt", "text": "正文"}, {"path": "notes.txt"}):
+        _task, code = model.build_task(
+            _draft(action={"class": "tool", "tool": "fs_write", "args": args}), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, args
+
+
+def test_fs_edit_requires_the_texts_it_will_replace():
+    """`fs_edit` 缺 `old_text`/`new_text` 时创建期就拒（否则到点必失败）。"""
+    _task, code = model.build_task(
+        _draft(action={"class": "tool", "tool": "fs_edit", "args": {"path": "notes.txt"}}),
+        now=NOW,
+    )
+    assert code == model.REJECT_SCHEMA_INVALID
+
+    task, code = model.build_task(
+        _draft(action={"class": "tool", "tool": "fs_edit",
+                       "args": {"path": "notes.txt", "old_text": "旧", "new_text": "新"}}),
+        now=NOW,
+    )
+    assert code == ""
+    assert task["action"]["args"]["old_text"] == "旧"
+
+
+# ---------------------------------------------------------------- 装配不到的工具
+
+def test_tools_the_scheduler_cannot_mount_are_refused_at_creation():
+    """屏幕工具需要 GUI 抓屏通道，调度器没有：创建期就拒，不让用户白等一天。"""
+    assert policy.UNMOUNTED_TOOLS, "这份清单不该是空的（屏幕工具就是装配不到的那两个）"
+    for tool in sorted(policy.UNMOUNTED_TOOLS):
+        assert policy.tool_mounted(tool) is False
+        _task, code = model.build_task(
+            _draft(action={"class": "tool", "tool": tool, "args": {}}), now=NOW)
+        assert code == model.REJECT_TOOL_NOT_MOUNTED, tool
+
+    assert model.REJECT_TOOL_NOT_MOUNTED in model.REJECT_CODES
+    for tool in ("fs_read", "fs_write", "memory_remember"):
+        assert policy.tool_mounted(tool) is True

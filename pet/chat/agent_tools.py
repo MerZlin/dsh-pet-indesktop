@@ -979,7 +979,11 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
             character=getattr(runtime, 'character_id', ''),
             progress=getattr(runtime, 'exec_progress', None),
         ))
-    tools.extend(_scheduler_tools(coordinator, getattr(runtime, 'turn_uid', '')))
+    tools.extend(_scheduler_tools(
+        coordinator,
+        getattr(runtime, 'turn_uid', ''),
+        character_id=getattr(runtime, 'character_id', ''),
+    ))
     return ToolRegistry(
         tools,
         audit=audit if audit is not None else getattr(runtime, 'audit', None),
@@ -994,11 +998,14 @@ def _load_entries(memory_file: Path) -> list:
     return ChatMemory(memory_file).load()
 
 
-def _scheduler_tools(coordinator, turn_uid: str):
+def _scheduler_tools(coordinator, turn_uid: str, character_id: str = ''):
     """Personal Agent v3：`schedule_*` 工具面（调度器关着时也挂，返回明确原因码）。
 
     **关着也挂**是刻意的：不挂的话模型只会撞「未知工具」，用户得不到「定时任务未开启，
     请在任务面板开启后再试」这条可行动的提示（§2.7.4 的拒绝族）。
+
+    `character_id` 只做一件事：模型没填 `character` 时把**这一轮的角色**注入 draft。
+    任务归属哪个角色必须来自发起它的那个窗口，不能靠默认值猜。
     """
     try:
         from ..scheduler.runtime import peek_service
@@ -1012,6 +1019,7 @@ def _scheduler_tools(coordinator, turn_uid: str):
             turn_uid=str(turn_uid or ''),
             origin_of=origin_of,
             confirm_provider=_scheduler_confirmer,
+            character_id=str(character_id or ''),
         )
     except Exception:  # noqa: BLE001
         log.exception('定时任务工具装配失败（本次不提供 schedule_*）')
