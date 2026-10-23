@@ -1329,6 +1329,63 @@ def new_run_id() -> str:
     return uuid.uuid4().hex[:16]
 
 
+def manual_gate(
+    config: Any,
+    *,
+    now: datetime,
+    inflight_chat: bool = False,
+    inflight_extract: bool = False,
+) -> tuple[bool, str]:
+    """手动入口的门控判定（§6.5 矩阵）：``force=True`` 只跳过 disabled/时钟/空闲/冷却。
+
+    ``chat_memory_enabled`` / ``is_active("chat")`` / 两个在飞信号**一律不能跳**
+    ——记忆都不注入了整理没有意义，正在回复/提炼时也不碰。
+    """
+    snapshot = DreamSnapshot(
+        system_idle_seconds=0.0,
+        effective_idle_seconds=0.0,
+        inflight_chat=bool(inflight_chat),
+        inflight_extract=bool(inflight_extract),
+        tick_gap_wall=0.0,
+        tick_gap_mono=0.0,
+        now_monotonic=0.0,
+    )
+    return should_run(snapshot, DreamState(), config, now=now, force=True)
+
+
+def preview(memory: Any, *, config: Any, now: datetime) -> DreamPlan:
+    """手动「立即整理…」的 dry-run：**只算计划，一个字节都不写**（§13.3/E4）。
+
+    读一次原始 entries + 裁决集合 + 轮换账本，全部交给纯函数 ``build_plan``。
+    """
+    raw = memory.load_raw()
+    return build_plan(
+        list(raw or []), now=now, config=config,
+        decisions=memory.load_decisions(), rotation=memory.load_rotation())
+
+
+def apply_manual(
+    memory: Any,
+    plan: DreamPlan,
+    *,
+    now: datetime,
+    run_id: str = "",
+) -> DreamResult:
+    """手动「执行」：走同一条事务（同一把锁、同一份两段校验、同一份审计）。
+
+    空计划（只有候选）仍要落 state 与轮换账本，所以走 ``touch_dream_state``。
+    """
+    run_id = str(run_id or new_run_id())
+    if plan.is_empty():
+        reason = memory.touch_dream_state(plan, now=now, run_id=run_id)
+        return DreamResult(
+            ok=False, reason=reason, remaining_merges=int(plan.remaining_merges),
+            run_id=run_id, plan_id=plan.plan_id(),
+            suggestions=[hint_state_row(hint) for hint in plan.hints],
+        )
+    return memory.apply_dream(plan, run_id=run_id, now=now, trigger="manual")
+
+
 def run_once(
     memory: Any,
     *,
@@ -1379,7 +1436,8 @@ __all__ = [
     "build_plan", "decision_row", "decisions_of", "decisions_payload",
     "entry_ref", "explicit_archived", "fact_should_archive", "fact_archive_days",
     "gc_decisions", "hint_state_row", "hint_status", "is_manual", "keyword_set",
-    "new_run_id", "parse_decision_rows", "parse_rotation", "parse_state",
+    "manual_gate", "new_run_id", "parse_decision_rows", "parse_rotation",
+    "parse_state", "preview",
     "pick_winner", "rel", "remaining_for", "rotation_payload", "should_hint_pair",
     "should_run", "topic_should_archive", "truncate_text", "verify_external",
     "verify_semantic",
