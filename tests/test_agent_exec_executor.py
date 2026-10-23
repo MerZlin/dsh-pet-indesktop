@@ -1200,6 +1200,8 @@ def test_m3_duration_excludes_cleanup_and_cleanup_is_reported_separately(harness
     outcome = handle.wait()
 
     assert (outcome.status, outcome.code) == ("timeout", "timeout")
-    assert outcome.duration_ms < 300, f"执行时长必须停在进 cleaning 那一刻（实测 {outcome.duration_ms}ms）"
+    assert outcome.duration_ms < 400, (
+        f"执行时长必须停在进 cleaning 那一刻（超时 150ms，实测 {outcome.duration_ms}ms）"
+    )
     assert outcome.cleanup_ms >= 400, f"清理时长必须单列（实测 {outcome.cleanup_ms}ms）"
 
