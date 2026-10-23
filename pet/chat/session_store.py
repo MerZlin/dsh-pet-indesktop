@@ -415,7 +415,11 @@ def _scan_sessions_dir(
         for entry in entries:
             try:
                 if not entry.is_file():
-                    continue  # 目录/设备不是会话也不是 sidecar
+                    # 目录/设备不是会话也不是 sidecar。dream 的旁路子目录（`.dream/`，
+                    # SPEC-v2c-dream §5.1）就靠这道门被挡在外面：它下面的 json 一旦被
+                    # 枚举成会话，解析失败会被改名成 `.corrupt-<ts>`，撤销快照/裁决就没了。
+                    # 本函数恒为**非递归**枚举——改成递归前必须显式跳过该目录。
+                    continue
             except OSError:
                 continue  # 枚举期间被删：当作不存在
             name = entry.name

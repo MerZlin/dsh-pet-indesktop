@@ -1,5 +1,5 @@
 from __future__ import annotations
-import logging, threading, uuid
+import logging, threading, uuid, weakref
 from typing import Any
 from PySide6.QtCore import QObject, Qt, QThread, Signal
 from PySide6.QtWidgets import QApplication
@@ -7,6 +7,25 @@ from .models import ProviderConfig
 from .providers import OpenAICompatibleProvider, StreamEvent
 
 log = logging.getLogger(__name__)
+
+#: 进程内所有活着的 ``ChatService``（dream 的「无在飞任务」聚合用；弱引用，
+#: 不阻止实例被回收，也不改变既有调用方）。
+_INSTANCES: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def any_inflight() -> bool:
+    """进程级「有没有对话回复在飞」（含已 stop、线程仍在校尾的）。
+
+    dream 整理的空闲判定用它回答「记忆是不是正在被生产」（§6.1 的信号 B）。
+    查询失败一律按"有在飞"处理——宁可这一轮不整理，也不要撞上正在写的回复。
+    """
+    try:
+        return any(service.has_running_workers() for service in list(_INSTANCES))
+    except Exception:  # noqa: BLE001 - 聚合失败不能让调用方崩
+        log.warning("对话在飞聚合失败（按有在飞处理）", exc_info=True)
+        return True
+
+
 class _Worker(QThread):
     delta_received=Signal(str); completed=Signal(str); failed=Signal(str); stopped_by_user=Signal()
     # 非正文事件：(kind, text)，kind 为 'reasoning'（思考过程）或 'status'（联网进度）
@@ -63,6 +82,11 @@ class ChatService(QObject):
     def __init__(self,provider=None,parent=None):
         super().__init__(parent); self.provider=provider or OpenAICompatibleProvider(); self._request_id=None; self._cancel=None; self._worker=None; self._workers=set()
         self._detached=False
+        # dream 整理（SPEC-v2c-dream §6.4）：进程级在飞聚合。现状没有实例注册表
+        # （widgets / legacy_widgets / quick_chat 各自 new 一个 ChatService），这里
+        # 加一个模块级 WeakSet 供 ``any_inflight()`` 汇总；``QThread.isRunning()``
+        # 是线程安全的，所以查询不需要额外加锁。
+        _INSTANCES.add(self)
         # 档 B 记忆提炼（pet/chat/memory_extract）：前端在构造后挂 hook
         # （(user_text, reply_text, provider, provider_config) -> None），
         # finished 路径在发完信号后同步调一次——hook 内部只做护栏检查并起后台线程。

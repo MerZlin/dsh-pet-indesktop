@@ -59,6 +59,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_follow_pet",
         "chat_memory_auto_extract",
         "chat_memory_extract_interval",
+        "chat_memory_dream_enabled",
+        "chat_memory_dream_fact_archive_days",
+        "chat_memory_dream_idle_hours",
+        "chat_memory_dream_min_interval_hours",
         "chat_memory_enabled",
         "chat_reply_voice_enabled",
         "chat_ui_style",
@@ -254,6 +258,9 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 2026-10-22 加对话自动压缩 4 键（chat_auto_compact 默认 True /
 # chat_compact_trigger_messages 80 / chat_compact_trigger_chars 24000 /
 # chat_compact_keep_recent 12；发送侧滚动摘要），白名单 166。
+# 2026-10-23 加记忆整理 4 键（chat_memory_dream_enabled 默认 **False**：首发不让后台
+# 自动改写用户数据；idle_hours=3 / min_interval_hours=24 / fact_archive_days=120
+# 为其阈值），白名单 170（与上一批对话自动压缩 4 键叠加）。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

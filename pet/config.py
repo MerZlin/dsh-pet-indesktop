@@ -1315,6 +1315,12 @@ class Config:
             "chat_compact_trigger_messages": 80,  # 未覆盖消息条数达到即触发（范围 20-500）
             "chat_compact_trigger_chars": 24000,  # 未覆盖消息总字符数达到即触发（范围 4000-200000）
             "chat_compact_keep_recent": 12,  # 尾部保留不摘要的最近消息条数（范围 4-100）
+            # dream 整理（SPEC-v2c-dream §13.1；Q1 定「首发默认关」：不让后台**自动**
+            # 改写用户数据默认发生，手动入口不受此键限制）
+            "chat_memory_dream_enabled": False,  # 空闲时自动整理记忆（合并重复/封存过时/提示矛盾）
+            "chat_memory_dream_idle_hours": 3,  # 离开多久算空闲（1–24；还要求无在飞任务）
+            "chat_memory_dream_min_interval_hours": 24,  # 两次自动整理的最小间隔（6–168）
+            "chat_memory_dream_fact_archive_days": 120,  # 多久没被用到的事实算过时（30–730，封存不删除）
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1609,6 +1615,10 @@ class Config:
             "chat_compact_trigger_messages",
             "chat_compact_trigger_chars",
             "chat_compact_keep_recent",
+            "chat_memory_dream_enabled",
+            "chat_memory_dream_idle_hours",
+            "chat_memory_dream_min_interval_hours",
+            "chat_memory_dream_fact_archive_days",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",

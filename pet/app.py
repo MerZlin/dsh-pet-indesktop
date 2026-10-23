@@ -1423,6 +1423,10 @@ class AppShell:
         # 即静默缺失（agent_link/主动识屏/全屏 watcher 无人承载）。
         #（位置在 _instances 就绪之后，共享 manager 构造期即遍历窗集合）。
         self._shared = None
+        #: dream 整理调度器（SPEC-v2c-dream §6.4）：`None` = 未装配（chat 未激活 /
+        #: 纯桌宠构建）。它只承载一个常驻 daemon 线程，退出时在
+        #: ``_flush_chat_memory_hits`` 同一处 stop。
+        self._dream_scheduler = None
         # 每窗容器：批5.1 单进程单窗仅一个；批5.2 spike 扩成多窗集合
         #（self.instance 指主窗 = instances[0]，兼容既有调用面）。
         self._instances: list[PetInstance] = []
@@ -1480,7 +1484,57 @@ class AppShell:
         shared_link = self._shared.agent_link
         if shared_link is not None:
             shared_link.dsh_state_changed.connect(self._on_dsh_state_changed)
+        self._start_dream_scheduler()
         _LIVE_SHELLS.add(self)
+
+    # ------------------------------------------------------------ dream 整理
+    def _start_dream_scheduler(self) -> "object | None":
+        """装配 dream 整理调度器（SPEC-v2c-dream §6.4）：一个常驻 daemon 线程。
+
+        门控在**构造之前**（AGENTS：inactive 模块的服务不构造）：chat 功能未激活
+        或本进程不启用聊天时不建调度器，也就没有线程、没有定时唤醒。
+        定时闸门（``chat_memory_dream_enabled``，默认**关**）在
+        ``should_run`` 内部判，所以默认配置下即使线程在，也不会自动改写用户数据。
+        """
+        if not getattr(self.instance, "enable_chat", False):
+            return None
+        try:
+            from . import feature_activation as _fa
+            from .chat import memory as chat_memory
+            from .chat import memory_dream as dream
+        except ImportError:            # 纯桌宠构建没有 chat 模块
+            return None
+        if not _fa.is_active("chat"):
+            return None
+        config = self.instance.config
+
+        def _memory_path():
+            character = str(config.get("character") or "")
+            return chat_memory.memory_path(
+                config.dir, getattr(config, "instance_id", ""), character)
+
+        def _run_once(*, path, now, trigger):
+            mem = chat_memory.ChatMemory(path)
+            return dream.run_once(mem, config=config, now=now, trigger=trigger)
+
+        def _any_inflight():
+            from .chat.service import any_inflight
+            return any_inflight()
+
+        def _is_extracting(path):
+            from .chat.memory_extract import is_extracting
+            return is_extracting(path)
+
+        scheduler = dream.DreamScheduler(
+            config=config,
+            memory_path_of=_memory_path,
+            run_once=_run_once,
+            any_inflight=_any_inflight,
+            is_extracting=_is_extracting,
+        )
+        self._dream_scheduler = scheduler
+        scheduler.start()
+        return scheduler
 
     def _mark_slot0_profile_unusable(self, migration) -> None:
         """slot0 档案不可用（单槽损坏）：**降级该槽**，不拖死整个应用（ops D2）。
@@ -3299,7 +3353,20 @@ class AppShell:
         self._teardown_config_watcher()
 
     def _flush_chat_memory_hits(self) -> None:
-        """退出前冲刷对话记忆命中队列（L2）：带总超时，失败只记日志。"""
+        """退出前冲刷对话记忆命中队列（L2）：带总超时，失败只记日志。
+
+        dream 调度器挂在同一处收口（SPEC-v2c-dream §6.4 / M6）：``stop(timeout)``
+        是**等待上限**，不是「写必完成」的承诺——等待期内已进入事务的 run 会把那
+        一次原子写做完；超时后进程照常退出，最坏结果是「本次 run 未落盘」
+        （快照的 ``after_digest`` 与盘上不一致 ⟹ ``undo`` 报无需撤销，
+        ``state.last_run_at`` 不推进，下一次 run 重新来过）。
+        """
+        scheduler = getattr(self, "_dream_scheduler", None)
+        if scheduler is not None:
+            try:
+                scheduler.stop(timeout=2.0)
+            except Exception:
+                logging.exception("退出时停止记忆整理调度器失败")
         try:
             from .chat.memory import flush_pending_hits
         except ImportError:

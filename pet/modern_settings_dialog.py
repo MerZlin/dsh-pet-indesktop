@@ -2048,7 +2048,7 @@ class ModernSettingsDialog(QDialog):
                     ("对话历史", claim("chat_auto_compact")),
                     # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
                     # include_ai=False 时 ai_page 不存在、这里整段不构造）。
-                    ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage")),
+                    ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage", "chat_memory_dream_enabled", "chat_memory_dream_idle_hours", "chat_memory_dream_min_interval_hours", "chat_memory_dream_fact_archive_days", "chat_memory_dream_manage")),
                     # 余额是灵动岛模块的子能力：岛未激活时不挂出（行已 claim 防
                     # 「待分类」），运行时查询链也已被 show_balance 挡住
                     *([("余额与服务状态", balance_rows)]
