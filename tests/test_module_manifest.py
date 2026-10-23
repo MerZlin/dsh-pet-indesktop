@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import subprocess
 import sys
 import types
@@ -39,8 +40,17 @@ BUILD_SCRIPTS = {
     "macos": REPO / "scripts" / "build_macos.sh",
 }
 
-#: 本轮迁移到声明层的模块（后续批次会继续搬，所以这里用「至少这些」而不是相等）。
-MIGRATED = {"weather", "divination", "file_interpret"}
+#: 声明目录里**没有** ``__init__.py`` 的模块：它们的实现没有以 id 命名的包
+#: （单文件的 ``pet/vision.py``，或散在别的包里的 island/context_menus/… 等）。
+#: 这些目录只放 module.toml，靠 ``entry`` 指向真正的实现模块。
+DECLARATION_ONLY = {
+    "dynamic_island",
+    "quick_launch",
+    "stream_capture",
+    "cross_screen",
+    "system_tools",
+    "vision",
+}
 
 _MINIMAL = """schema_version = 1
 
@@ -450,8 +460,26 @@ class TestFrozenBundle:
 
 # ==================================================== 三、与静态清单过渡期共存
 class TestStaticReconciliation:
-    def test_migrated_modules_are_declared(self):
-        assert MIGRATED <= set(DECLARED_FEATURES)
+    def test_every_builtin_module_is_declared(self):
+        # 全量迁移：声明层与静态清单逐 id 相等（不只是「至少这些」）。
+        # 之后新增模块也必须带 module.toml，静态清单退成纯回退层。
+        assert set(DECLARED_FEATURES) == set(STATIC_FEATURES) == set(FEATURES)
+        assert len(MANIFESTS) == len(FEATURES)
+
+    def test_declaration_only_packages_carry_no_code(self):
+        # 6 个模块的实现没有以 id 命名的包，声明目录里只放 module.toml：
+        # 放 __init__.py 会把同名目录变成真包——``pet.vision`` 会从此解析到空包
+        # 而不是 pet/vision.py（FileFinder 先看包目录再看同名 .py），等于把模块藏了。
+        for feature_id in DECLARATION_ONLY:
+            package = PACKAGE_ROOT / feature_id
+            assert (package / module_manifest.MANIFEST_NAME).is_file(), feature_id
+            assert not (package / "__init__.py").exists(), feature_id
+
+    def test_single_file_module_is_not_shadowed_by_its_declaration_dir(self):
+        # 声明的存在不许改变任何一条 import 的落点：pet.vision 仍是那个单文件模块。
+        spec = importlib.util.find_spec("pet.vision")
+        assert spec is not None and spec.origin is not None
+        assert Path(spec.origin).name == "vision.py", spec.origin
 
     def test_every_declared_spec_matches_the_static_entry(self):
         for feature_id, declared in DECLARED_FEATURES.items():
