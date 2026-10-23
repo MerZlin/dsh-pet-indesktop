@@ -173,6 +173,7 @@ from .persona_template import (
     PARAMETERS,
 )
 from . import settings_default_marks
+from .settings_domains import ai as settings_domains_ai
 from .file_interpret import settings as settings_file_interpret
 from . import settings_interaction
 from .music import settings as settings_music
@@ -1990,90 +1991,15 @@ class ModernSettingsDialog(QDialog):
             if section.rows and all(row.isHidden() for row in section.rows):
                 section.setVisible(False)
 
-        ai_sections = None
-        if self.ai_page is not None:
-            balance_rows = claim_prefix("balance_")
-            # 照常 claim（防掉「待分类」并保有控件），挂载与否由语音模块决定
-            chat_reply_voice_rows = claim("chat_reply_voice_enabled")
-            # 视觉能力组同理：claim 照做，挂载与否由手动视觉模块决定
-            vision_rows = claim("vision_same", "vision_model", "vision_url", "vision_key")
-            appearance_rows = claim(
-                "chat_ui_style", "chat_background", "chat_background_file", "chat_background_opacity", "chat_background_fill", "chat_bg_crops", "modern_chat_card_opacity"
-            )
-            ai_sections = page_content(
-                [
-                    ("API 列表", claim("provider_list")),
-                    (
-                        "模型与连接",
-                        claim(
-                            "provider_name",
-                            "api_url",
-                            "model",
-                            "api_key",
-                            "system_prompt",
-                            "connection_test",
-                        ),
-                    ),
-                    ("场景扮演", claim("roleplay_enabled", "roleplay_scene")),
-                    (
-                        "深度思考与联网",
-                        claim(
-                            "thinking_mode",
-                            "reasoning_effort",
-                            "web_search_enabled",
-                            "web_search_engine",
-                            "web_search_key",
-                            "web_search_max_results",
-                            "web_search_fetch_pages",
-                        ),
-                    ),
-                    ("系统通知", claim("system_notifications_enabled")),
-                    # 回复朗读依赖语音模块（共用其音频通道）：语音未激活时不挂出
-                    *([("助手回复朗读", chat_reply_voice_rows)]
-                      if _fa.is_active("voice") else []),
-                    # 视觉能力组依赖手动视觉模块：模块停用时不挂出（行已被上面 claim）
-                    *([("视觉能力", vision_rows)] if _fa.is_active("vision") else []),
-                    (
-                        "生成参数（高级）",
-                        claim(
-                            "timeout",
-                            "temperature",
-                            "max_tokens",
-                            "skip_ssl",
-                        ),
-                        True,
-                    ),
-                    ("对话窗口", appearance_rows),
-                    # 「对话历史」组：发送侧滚动摘要的开关（只改发给模型那一份，原文不动）。
-                    ("对话历史", claim("chat_auto_compact")),
-                    # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
-                    # include_ai=False 时 ai_page 不存在、这里整段不构造）。
-                    ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage", "chat_memory_dream_enabled", "chat_memory_dream_idle_hours", "chat_memory_dream_min_interval_hours", "chat_memory_dream_fact_archive_days", "chat_memory_dream_manage")),
-                    # 「工具（Agent）」组：随 chat 模块挂出（与「记忆」同一条门控）
-                    (
-                        "工具（Agent）",
-                        claim(
-                            "chat_agent_tools",
-                            "chat_agent_tool_rounds",
-                            "chat_agent_fs_roots",
-                            "chat_agent_write_enabled",
-                            "chat_agent_write_root",
-                            "chat_agent_exec",
-                            "chat_agent_exec_status",
-                            "chat_agent_timeline",
-                        ),
-                    ),
-                    # 余额是灵动岛模块的子能力：岛未激活时不挂出（行已 claim 防
-                    # 「待分类」），运行时查询链也已被 show_balance 挡住
-                    *([("余额与服务状态", balance_rows)]
-                      if _fa.is_active("dynamic_island") else []),
-                ]
-            )
-            ai_sections.setObjectName("settingsDomain_ai")
-            # Keep the control owner alive for save/dependency behavior, but
-            # visible rows now belong directly to the shared domain layout.
-            self.ai_page.setParent(self)
-            self.ai_page.hide()
+        # 「AI 与对话」域的装配在本模块之外（settings_domains/ai.py，C 线首刀）：
+        # 这里只剩接线。认领/排布闭包由本函数提供（读的是本地 all_rows 与 claimed，
+        # 在域模块里重建就是第二份真值），调用位置决定了认领顺序，故原地不动。
+        ai_sections = settings_domains_ai.build_ai_domain(
+            self,
+            claim=claim,
+            claim_prefix=claim_prefix,
+            page_content=page_content,
+        )
 
         # 「主动识屏」「语音报时」「节日提醒」的旧页分区在域装配时被压平成单张卡片，这里按行键重组（行键以代码实际为准，顺序同旧页）。
         proactive_sections = [
