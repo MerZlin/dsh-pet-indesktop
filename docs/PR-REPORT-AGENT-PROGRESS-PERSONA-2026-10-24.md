@@ -1,7 +1,7 @@
 # agent 干活过程的固定角色播报（progress persona）
 
 > **基线**：`0be0addd`（4.5.0 总装 merge：跨屏坐标链专项进 main）
-> **分支**：`feat/agent-progress-persona`　**日期**：2026-10-25
+> **分支**：`feat/agent-progress-persona`　**日期**：2026-10-24
 > **范围**：11 个文件（实现 7、测试 1、文档 2、工具 1）
 > **关联**：`.scratch/personal-agent/SPEC-v4-progress-persona.md`（本地设计稿，gitignore）
 
@@ -70,7 +70,7 @@ agent 真办事时，用户过去只看到零散、事后补发的工具状态�
 ## 四、性能分析
 
 **方法（可复现）**：`python tools/progress_persona_cost.py`（纯本地：无网络、无 Qt、不读配置）
-环境：Windows 11 / Python 3.13.7 / 本机 2026-10-25
+环境：Windows 11 / Python 3.13.7 / 本机 2026-10-24
 
 | 指标 | 实测 | 归属 |
 |---|---|---|

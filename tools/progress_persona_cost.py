@@ -2,7 +2,7 @@
 
 用法（仓库根目录）：``python tools/progress_persona_cost.py``
 纯本地：无网络、无 Qt、不读配置，只量提示词字数与本模块的 CPU 成本。
-报告：docs/PR-REPORT-AGENT-PROGRESS-PERSONA-2026-10-25.md §四。
+报告：docs/PR-REPORT-AGENT-PROGRESS-PERSONA-2026-10-24.md §四。
 """
 import sys
 import time
