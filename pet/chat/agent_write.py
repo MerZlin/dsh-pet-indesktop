@@ -5,23 +5,30 @@
 **不 import Qt**，跑在聊天 worker 线程里；工具注册与审计收口复用
 ``pet/chat/agent_tools.py``。
 
-四条边界：
+五条边界：
 
 1. **默认关**：只有 ``chat_agent_write_enabled=True`` 时，装配点才会把工作区
-   根交给这里并注册 ``fs_write`` / ``fs_edit`` / ``fs_undo``。
+   根交给这里并注册 ``fs_write`` / ``fs_edit`` / ``fs_undo`` / ``fs_move``。
 2. **唯一工作区根**：写面与只读白名单严格分离；所有路径都经 realpath +
    ``_within`` + 设备名/保留名校验，``..``、目录联接/符号链接逃逸一律拒绝。
 3. **原子写 + 备份**：同目录临时文件 + flush + ``os.replace``；目标已存在时先
    把旧内容复制到 ``<工作区>/.feiyu-backup/<相对路径>.<UTC 时间戳>.bak``。
 4. **可撤销**：撤销恢复该路径最新一份备份，并先备份当前状态，所以再撤销一次
    可以回到撤销前（可逆）。
+5. **移动 = 复制 + 校验 + 备份 + journal + 删源**：目标严格只限工作区，源允许
+   工作区 ∪ 只读根、一次一个普通文件；**不用** ``os.rename`` / ``shutil.move``，
+   删源前复核 ``(dev, ino, size, mtime_ns)``，任何一步失败都回滚新目标。撤销走
+   ``.feiyu-backup/_moves/*.json`` journal，把目标搬回原处。
 """
 
 from __future__ import annotations
 
 import difflib
+import hashlib
+import json
 import os
 import shutil
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,11 +38,17 @@ from .agent_tools import _DEVICE_NAMES, ToolError, ToolOutcome, ToolSpec
 #: 单文件上限 / 单次编辑文本上限（SPEC §工具语义）。
 WRITE_MAX_BYTES = 256 * 1024
 EDIT_TEXT_MAX_BYTES = 8 * 1024
+#: 单次移动上限：初值 64 MB（SPEC §4），按本机上限处实测耗时校准（见 PR 报告）。
+MOVE_MAX_BYTES = 64 * 1024 * 1024
 #: 兼容更直白的旧名（测试与调用方都能一眼对上 spec）。
 FS_WRITE_MAX_BYTES = WRITE_MAX_BYTES
 FS_EDIT_TEXT_MAX_BYTES = EDIT_TEXT_MAX_BYTES
+FS_MOVE_MAX_BYTES = MOVE_MAX_BYTES
 
 BACKUP_DIR_NAME = ".feiyu-backup"
+#: 移动的原样备份区与 journal 区（都在 ``.feiyu-backup`` 之下，同级互不干扰）。
+MOVED_BACKUP_DIR_NAME = "_moved"
+MOVE_JOURNAL_DIR_NAME = "_moves"
 WORKSPACE_DIR_NAME = "肥鱼工作区"
 _BACKUP_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
@@ -93,6 +106,35 @@ def _invalid_part(part: str) -> bool:
 
 def _device_in_path(path: Path) -> bool:
     return any(_device_part(part) for part in path.parts[1:])
+
+
+def _is_link_like(path) -> bool:
+    """符号链接**或 Windows junction**：必须在 realpath 之前拦住。
+
+    Windows 的 junction 不是 ``os.path.islink`` 意义上的链接——本机实测
+    ``islink()=False`` 而 ``lstat().st_reparse_tag=0xA0000003``（IO_REPARSE_TAG_MOUNT_POINT），
+    只查 islink 会整类漏掉目录联接。这里用 lstat 的 reparse 标记统一判。
+    """
+    try:
+        info = os.lstat(str(path))
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return bool(getattr(info, "st_reparse_tag", 0))
+
+
+def _identity(info) -> tuple[int, int, int, int]:
+    """TOCTOU 复核用的身份四元组：设备 + inode + 字节数 + 纳秒修改时间。"""
+    return (int(info.st_dev), int(info.st_ino), int(info.st_size), int(info.st_mtime_ns))
+
+
+def _quiet_unlink(path) -> None:
+    """尽力删除（回滚路径上不允许再抛异常盖住真正的失败原因）。"""
+    try:
+        os.unlink(str(path))
+    except OSError:
+        pass
 
 
 def _invalid_absolute_path(path: Path) -> bool:
@@ -253,22 +295,34 @@ def _atomic_write_bytes(target: Path, data: bytes) -> None:
         raise
 
 
-def _atomic_copy(source: Path, target: Path) -> None:
-    """流式复制到同目录临时文件再 replace（大文件备份不整份进内存）。"""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+def _stage_copy(source: Path, dest_dir: Path, name: str) -> Path:
+    """流式复制到 ``dest_dir`` 下的临时文件（大文件不整份进内存），返回临时路径。"""
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ToolError(f"创建目录失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+    fd, temp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=str(dest_dir))
     try:
         with os.fdopen(fd, "wb") as out, open(source, "rb") as inp:
             shutil.copyfileobj(inp, out, 1024 * 1024)
             out.flush()
             os.fsync(out.fileno())
+    except BaseException:
+        _quiet_unlink(Path(temp_name))
+        raise
+    return Path(temp_name)
+
+
+def _atomic_copy(source: Path, target: Path) -> int:
+    """流式复制到同目录临时文件再 replace；返回落盘字节数（供调用方核对）。"""
+    temp_name = _stage_copy(source, target.parent, target.name)
+    try:
+        size = int(temp_name.stat().st_size)
         os.replace(temp_name, target)
     except BaseException:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        _quiet_unlink(temp_name)
         raise
+    return size
 
 
 def _ensure_backup_root(root: Path) -> Path:
@@ -376,6 +430,258 @@ def _restore_backup(target: Path, backup: Path, root: Path) -> Path | None:
     except OSError as exc:
         raise ToolError(f"撤销失败（{type(exc).__name__}）", code="fs_write_failed") from exc
     return current_backup
+
+
+# ---------------------------------------------------------------- 移动（fs_move）
+#
+# 事务硬顺序（SPEC §4，改之前先读完）：
+#   ① 源先拒链接再 realpath → 工作区 ∪ 只读根；目标走 resolve_workspace_path；
+#   ② 源体检：普通文件 / 非链接 / 非设备 / 非保护区 / 非备份区 / 不超限；
+#   ③ lexists(target) 已存在则拒绝，source == target 拒绝；
+#   ④ _ensure_parent + _atomic_copy，核对字节数；
+#   ⑤ 备份源到 .feiyu-backup/_moved/，再写 _moves/*.json journal；
+#   ⑥ TOCTOU 复核 (dev, ino, size, mtime_ns)，一致才 os.unlink(源)，失败回滚新目标。
+#
+# **不用 os.rename / shutil.move**：跨卷 rename 会退化成整份复制且不可中断，
+# shutil.move 在目标已存在时行为依平台而异（Windows 直接抛），两者都拿不到
+# 「先备份、再复核、可回滚」的中间态。撤销走 journal，不靠猜备份名。
+
+def _move_allowed_roots(root, roots) -> tuple[Path, ...]:
+    """源允许的范围：唯一工作区 + 只读根（后者为空时只剩工作区）。"""
+    values = [_workspace_root(root)]
+    for item in tuple(roots or ()):
+        try:
+            values.append(_real(item))
+        except OSError:
+            continue
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in values:
+        key = _norm(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(path)
+    return tuple(out)
+
+
+def _move_source_message(allowed) -> str:
+    names = "、".join(str(path) for path in allowed) or "（当前没有可用目录）"
+    return f"源文件不在可移动范围里（只能是工作区或只读白名单里的文件：{names}）"
+
+
+def resolve_move_source(raw, root=None, roots=()) -> Path:
+    """把模型给的**源**路径解析成真实路径；链接/设备名/备份区/范围外一律拒绝。
+
+    与 :func:`resolve_workspace_path` 的差别只有两点：允许的根多了只读白名单，
+    并且在 realpath **之前**先拒链接（真移走的东西不能是别人指过去的）。
+    """
+    allowed = _move_allowed_roots(root, roots)
+    workspace = allowed[0]
+    text = str(raw or "").strip().strip('"\'')
+    if not text:
+        raise ToolError("没有给出源文件路径", code="fs_no_path")
+    if text.endswith(("/", "\\")):
+        raise ToolError("这是目录路径，移动只接受单个文件", code="fs_is_directory")
+    candidate = Path(os.path.expandvars(text)).expanduser()
+    if candidate.is_absolute():
+        _check_parts(candidate.parts[1:])
+    else:
+        _check_parts(candidate.parts)
+        relative = candidate
+        candidate = workspace / relative
+        if not os.path.lexists(str(candidate)) and len(allowed) > 1:
+            # 相对路径先按工作区解析，工作区里没有才依次试只读根（与 fs_read 同口径）
+            matches = [base / relative for base in allowed[1:]
+                       if os.path.lexists(str(base / relative))]
+            if matches:
+                candidate = matches[0]
+    if _is_link_like(candidate):
+        raise ToolError("这是一个链接（符号链接/目录联接），移动不跟随链接",
+                        code="fs_move_link")
+    source = _real(candidate)
+    if _device_name(source) or _device_in_path(source):
+        raise ToolError("Windows 设备名不能当文件路径", code="fs_outside_workspace")
+    if _invalid_absolute_path(source):
+        raise ToolError("文件名/目录名不合法（尾点、尾空格或非法字符）", code="fs_invalid_name")
+    for base in allowed:
+        if _within(source, _real(base / BACKUP_DIR_NAME)):
+            raise ToolError("备份区里的文件不能移动", code="fs_outside_workspace")
+    if not any(_within(source, base) for base in allowed):
+        raise ToolError(_move_source_message(allowed), code="fs_outside_workspace")
+    return source
+
+
+def _moved_backup_root(root: Path) -> Path:
+    """``<备份区>/_moved``：移动的原样备份，与 ``.bak`` 恢复链互不干扰。"""
+    backup_root = _ensure_backup_root(root)
+    moved = backup_root / MOVED_BACKUP_DIR_NAME
+    return _ensure_under(backup_root, moved, "移动备份目录")
+
+
+def _journal_root(root: Path) -> Path:
+    """``<备份区>/_moves``：移动事务日志的根（撤销的唯一依据）。"""
+    backup_root = _ensure_backup_root(root)
+    journal = backup_root / MOVE_JOURNAL_DIR_NAME
+    return _ensure_under(backup_root, journal, "移动日志目录")
+
+
+def _journal_key(target) -> str:
+    """目标路径的稳定短哈希：一条目标路径一个日志桶，撤销不必扫全目录。"""
+    return hashlib.sha256(_norm(str(target)).encode("utf-8")).hexdigest()[:16]
+
+
+def _journal_dir(root: Path, target, *, create: bool) -> Path | None:
+    """该目标路径的日志目录；``create=False`` 时不建目录（撤销/写入之外的读路径）。"""
+    if not create:
+        backup_root = root / BACKUP_DIR_NAME
+        base = backup_root / MOVE_JOURNAL_DIR_NAME
+        if not _is_dir(base) or _is_link_like(base):
+            return None
+        real_base = _real(base)
+        if not _within(real_base, backup_root) or not _within(real_base, root):
+            return None
+        bucket = real_base / _journal_key(target)
+        if not _is_dir(bucket) or _is_link_like(bucket):
+            return None
+        return bucket
+    base = _journal_root(root)
+    return _ensure_under(base, base / _journal_key(target), "移动日志目录")
+
+
+def _ensure_under(parent: Path, path: Path, label: str) -> Path:
+    """建出目录并复核 realpath 仍在 ``parent`` 里（防被联接点带出去）。"""
+    if os.path.lexists(str(path)) and not _is_dir(path):
+        raise ToolError(f"{label}被同名文件占用，无法写入", code="fs_write_failed")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ToolError(f"创建{label}失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+    real_path = _real(path)
+    if not _within(real_path, parent):
+        raise ToolError(f"{label}被链接带出了备份区，已拒绝", code="fs_outside_workspace")
+    return real_path
+
+
+def _move_backup_path(target: Path, root: Path) -> Path:
+    moved_root = _moved_backup_root(root)
+    try:
+        relative = target.relative_to(root)
+    except ValueError:
+        relative = Path(target.name)
+    base = moved_root / relative
+    base.parent.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT)
+    candidate = base.with_name(f"{base.name}.{stamp}.bak")
+    counter = 0
+    while os.path.lexists(str(candidate)):
+        counter += 1
+        candidate = base.with_name(f"{base.name}.{stamp}-{counter}.bak")
+    return candidate
+
+
+def _write_journal(root: Path, entry: dict) -> Path:
+    journal_dir = _journal_dir(root, Path(str(entry.get("target") or "")), create=True)
+    stamp = datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT)
+    candidate = journal_dir / f"move-{stamp}.json"
+    counter = 0
+    while os.path.lexists(str(candidate)):
+        counter += 1
+        candidate = journal_dir / f"move-{stamp}-{counter}.json"
+    payload = json.dumps(entry, ensure_ascii=False, indent=2).encode("utf-8")
+    try:
+        _atomic_write_bytes(candidate, payload)
+    except OSError as exc:
+        raise ToolError(f"写移动日志失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+    return candidate
+
+
+def _read_journal(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and data.get("kind") == "move" else None
+
+
+def _iter_journals(root: Path, target: Path) -> list[tuple[Path, dict]]:
+    """只读**这条目标路径**名下的日志目录（按目标哈希分桶，撤销成本与搬过几次无关）。"""
+    journal_dir = _journal_dir(root, target, create=False)
+    if journal_dir is None:
+        return []
+    out: list[tuple[Path, dict]] = []
+    try:
+        entries = sorted(journal_dir.glob("move-*.json"))
+    except OSError:
+        return out
+    for path in entries:
+        if _is_link_like(path) or not path.is_file():
+            continue
+        entry = _read_journal(path)
+        if entry is not None:
+            out.append((path, entry))
+    return out
+
+
+def _same_path(left, right) -> bool:
+    return _norm(str(left)) == _norm(str(right))
+
+
+def _live_move_journal(root: Path, target: Path) -> tuple[Path, dict] | None:
+    """该目标路径**未撤销且未回滚**的最新一条移动日志（撤销的唯一入口）。"""
+    found: tuple[Path, dict] | None = None
+    for path, entry in _iter_journals(root, target):
+        if entry.get("undone_at") or entry.get("rolled_back_at"):
+            continue
+        if not _same_path(entry.get("target") or "", target):
+            continue
+        found = (path, entry)  # 文件名按 UTC 时间戳排序，后者更新
+    return found
+
+
+def _undone_move_journal(root: Path, target: Path) -> bool:
+    for _path, entry in _iter_journals(root, target):
+        if not entry.get("undone_at"):
+            continue
+        if _same_path(entry.get("target") or "", target):
+            return True
+    return False
+
+
+def _mark_journal(path: Path, **fields) -> None:
+    entry = _read_journal(path)
+    if entry is None:
+        return
+    entry.update(fields)
+    try:
+        _atomic_write_bytes(
+            path, json.dumps(entry, ensure_ascii=False, indent=2).encode("utf-8"))
+    except OSError:
+        pass  # 标记失败不改判结果：回滚与撤销本身已经做完
+
+
+def _rollback_move(target: Path, backup: Path | None, journal: Path | None, reason: str) -> None:
+    """回滚一次没走完的移动：删新目标、删这次备份、把日志标成已回滚。"""
+    _quiet_unlink(target)
+    if backup is not None:
+        _quiet_unlink(backup)
+    if journal is not None:
+        _mark_journal(
+            journal,
+            rolled_back_at=datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
+            rollback_reason=reason,
+        )
+
+
+def _ensure_move_parent(source: Path, allowed) -> None:
+    """撤销时重建源的父目录，并复核 realpath 仍在允许范围内。"""
+    try:
+        source.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ToolError(f"创建目录失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+    real_parent = _real(source.parent)
+    if not any(_within(real_parent, base) for base in allowed):
+        raise ToolError(_move_source_message(allowed), code="fs_outside_workspace")
 
 
 def _text_arg(args: dict, key: str) -> str:
@@ -518,10 +824,193 @@ def fs_edit(args: dict, root=None) -> ToolOutcome:
     return ToolOutcome(body, True, (f"✂️ 正在编辑：{target}",))
 
 
-def fs_undo(args: dict, root=None) -> ToolOutcome:
-    """恢复该路径最新一份备份；当前状态同样先备份，所以撤销可逆。"""
+def _raw_target_candidate(raw, workspace: Path) -> Path | None:
+    """模型提交的目标路径**未解析**的样子（用来查悬空链接：realpath 之后它就不见了）。"""
+    text = str(raw or "").strip().strip('"\'')
+    if not text:
+        return None
+    candidate = Path(os.path.expandvars(text)).expanduser()
+    return candidate if candidate.is_absolute() else workspace / candidate
+
+
+def fs_move(args: dict, root=None, roots=()) -> ToolOutcome:
+    """把**一个**普通文件移到工作区内：复制 + 校验 + 备份 + journal + 删源。"""
+    workspace = _workspace_root(root)
+    source = resolve_move_source(args.get("source"), workspace, roots)
+    if not os.path.lexists(str(source)):
+        raise ToolError("源文件不存在", code="fs_not_found")
+    if _is_dir(source):
+        raise ToolError("这是目录，移动只接受单个文件（不做目录搬迁）", code="fs_is_directory")
+    if _is_link_like(source):
+        raise ToolError("这是一个链接（符号链接/目录联接），移动不跟随链接",
+                        code="fs_move_link")
+    if _is_protected(source):
+        raise ToolError("这是系统目录里的文件，不能移动", code="fs_outside_workspace")
+    try:
+        info = os.lstat(str(source))
+    except OSError as exc:
+        raise ToolError(f"读取源文件失败（{type(exc).__name__}）", code="fs_not_found") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise ToolError("这不是普通文件，不能移动", code="fs_move_not_file")
+    size = int(info.st_size)
+    if size > MOVE_MAX_BYTES:
+        raise ToolError(
+            f"文件超过 {MOVE_MAX_BYTES // (1024 * 1024)} 兆字节上限，没有移动",
+            code="fs_move_too_large",
+        )
+    identity = _identity(info)
+
+    target = resolve_workspace_path(args.get("target"), workspace)
+    if _same_path(source, target):
+        raise ToolError("源和目标是同一个位置，不用移动", code="fs_same_path")
+    raw_target = _raw_target_candidate(args.get("target"), workspace)
+    # lexists 而不是 exists：**悬空链接**占着这个位置也算「已有东西」，不许覆盖。
+    # 未解析的原始路径也要查一遍——悬空链接 realpath 之后会变成它的（不存在的）
+    # 目标路径，只查解析结果等于把「链接占位」放过去。
+    if (os.path.lexists(str(target))
+            or (raw_target is not None and os.path.lexists(str(raw_target)))):
+        raise ToolError("目标位置已经有东西了（移动不覆盖）", code="fs_target_exists")
+
+    _ensure_parent(target, workspace)
+    try:
+        copied = _atomic_copy(source, target)
+    except OSError as exc:
+        raise ToolError(
+            f"复制失败（{type(exc).__name__}），源文件没有动", code="fs_move_failed") from exc
+    if copied != size:
+        _rollback_move(target, None, None, "copy_mismatch")
+        raise ToolError("复制出来的字节数和源不一致，已撤销新文件，源文件没有动",
+                        code="fs_move_copy_mismatch")
+    target_identity = _identity(os.lstat(str(target)))
+
+    backup = _move_backup_path(target, workspace)
+    try:
+        backup_bytes = _atomic_copy(source, backup)
+    except OSError as exc:
+        _rollback_move(target, None, None, "backup_failed")
+        raise ToolError(
+            f"备份源文件失败（{type(exc).__name__}），已撤销新文件，源文件没有动",
+            code="fs_move_failed") from exc
+    if backup_bytes != size:
+        _rollback_move(target, backup, None, "backup_mismatch")
+        raise ToolError("备份的字节数和源不一致，已撤销新文件，源文件没有动",
+                        code="fs_move_copy_mismatch")
+
+    journal = _write_journal(workspace, {
+        "kind": "move",
+        "version": 1,
+        "created_at": datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
+        "source": str(source),
+        "target": str(target),
+        "backup": str(backup),
+        "bytes": size,
+        "identity": list(identity),
+        "target_identity": list(target_identity),
+    })
+
+    try:
+        after = os.lstat(str(source))
+    except OSError as exc:
+        _rollback_move(target, backup, journal, "source_vanished")
+        raise ToolError(
+            f"复制期间源文件消失了（{type(exc).__name__}），已撤销新文件",
+            code="fs_move_source_changed") from exc
+    if _identity(after) != identity:
+        _rollback_move(target, backup, journal, "source_changed")
+        raise ToolError(
+            "复制期间源文件被改动过（大小或修改时间变了），已撤销新文件，源文件没有动，请重试",
+            code="fs_move_source_changed",
+        )
+
+    try:
+        os.unlink(str(source))
+    except OSError as exc:
+        _rollback_move(target, backup, journal, "unlink_failed")
+        raise ToolError(
+            f"删除源文件失败（{type(exc).__name__}），已撤销新文件，源文件没有动",
+            code="fs_move_unlink_failed") from exc
+
+    body = (
+        f"已移动：{source}\n→ {target}\n字节数：{size}\n"
+        f"原样备份：{backup}\n"
+        f"要搬回原处就说一声（对目标路径撤销）：{target}"
+    )
+    return ToolOutcome(body, True, (f"📦 正在移动：{source.name} → {target}",))
+
+
+def _undo_move(entry: dict, journal: Path, workspace: Path, roots=()) -> ToolOutcome:
+    """按 journal 把文件搬回原处：先备好源，再删目标（失败不留半成品）。"""
+    allowed = _move_allowed_roots(workspace, roots)
+    try:
+        source = Path(str(entry.get("source") or ""))
+        target = Path(str(entry.get("target") or ""))
+        backup = Path(str(entry.get("backup") or ""))
+        size = int(entry.get("bytes") or 0)
+    except (TypeError, ValueError) as exc:
+        raise ToolError("移动日志损坏，无法撤销", code="fs_move_journal_invalid") from exc
+    if not str(backup) or not backup.is_file() or _is_link_like(backup):
+        raise ToolError("这次移动的备份不见了，无法撤销", code="fs_move_backup_missing")
+    if not _within(_real(backup), _real(workspace / BACKUP_DIR_NAME)):
+        raise ToolError("这次移动的备份不在备份区里，无法撤销", code="fs_outside_workspace")
+    if not any(_within(_real(source), base) for base in allowed):
+        # 撤销要把文件搬回源的目录：那个目录已经不在允许范围里（配置改了/根没了）
+        raise ToolError(_move_source_message(allowed), code="fs_outside_workspace")
+    if os.path.lexists(str(source)):
+        raise ToolError("原位置已经有文件了，不覆盖（先挪开它再撤销）",
+                        code="fs_move_source_exists")
+    if not os.path.lexists(str(target)):
+        raise ToolError("目标文件已经不在了，无法撤销", code="fs_move_target_missing")
+    recorded = entry.get("target_identity")
+    if isinstance(recorded, list) and len(recorded) == 4:
+        try:
+            if _identity(os.lstat(str(target))) != tuple(int(item) for item in recorded):
+                raise ToolError("目标文件在移动之后被改动过，不敢删它，撤销已取消",
+                                code="fs_move_target_changed")
+        except OSError as exc:
+            raise ToolError(f"读取目标文件失败（{type(exc).__name__}）",
+                            code="fs_move_target_missing") from exc
+
+    _ensure_move_parent(source, allowed)
+    try:
+        staged = _stage_copy(backup, source.parent, source.name)
+    except OSError as exc:
+        raise ToolError(f"恢复源文件失败（{type(exc).__name__}），目标没有动",
+                        code="fs_move_failed") from exc
+    if int(staged.stat().st_size) != size:
+        _quiet_unlink(staged)
+        raise ToolError("备份的字节数和日志记录不一致，目标没有动", code="fs_move_backup_missing")
+    try:
+        os.unlink(str(target))
+    except OSError as exc:
+        _quiet_unlink(staged)
+        raise ToolError(
+            f"删除目标文件失败（{type(exc).__name__}），撤销没有执行，文件仍在目标处",
+            code="fs_move_failed") from exc
+    try:
+        os.replace(str(staged), str(source))
+    except OSError as exc:
+        raise ToolError(
+            f"把文件放回原处失败（{type(exc).__name__}）；内容还在 {backup} 与临时文件 {staged}",
+            code="fs_move_failed") from exc
+
+    _mark_journal(journal, undone_at=datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT))
+    body = (
+        f"已撤销这次移动：{target}\n→ 搬回原处：{source}\n"
+        f"恢复自备份：{backup}"
+    )
+    return ToolOutcome(body, True, (f"↩️ 正在搬回：{source}",))
+
+
+def fs_undo(args: dict, root=None, roots=()) -> ToolOutcome:
+    """撤销：先看有没有这次路径的**移动日志**，没有才走最新一份备份的恢复链。"""
     workspace = _workspace_root(root)
     target = resolve_workspace_path(args.get("path"), workspace)
+    found = _live_move_journal(workspace, target)
+    if found is not None:
+        journal, entry = found
+        return _undo_move(entry, journal, workspace, roots)
+    if _undone_move_journal(workspace, target):
+        raise ToolError("这次移动已经撤销过了，不能重复撤销", code="fs_move_already_undone")
     backup = _latest_backup(target, workspace)
     if backup is None:
         raise ToolError("这个路径没有可撤销的备份", code="fs_no_backup")
@@ -539,14 +1028,25 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def write_tools(root) -> list:
-    """装配三个写工具；``root`` 是唯一工作区根（调用方已做配置校验）。"""
+def write_tools(root, roots=()) -> list:
+    """装配四个写工具；``root`` 是唯一工作区根，``roots`` 是只读根（只给 fs_move 的源用）。
+
+    调用方已做配置校验：``roots`` 为空时 ``fs_move`` 的源只能来自工作区内部
+    （调度器就是这样装配的，所以定时任务搬不动只读白名单里的文件）。
+    """
     workspace = _workspace_root(root)
+    source_roots = tuple(roots or ())
     root_text = str(workspace)
     workspace_rule = (
         f"只能写工作区目录：{root_text}。写之前不用问，但要在回复里告诉用户你写了什么。"
     )
+    move_source_rule = (
+        f"源只能是工作区或只读白名单里的**一个普通文件**；目标只能是工作区（{root_text}）。"
+        "移动会把源文件真正移走（不是复制），原样备份留在 .feiyu-backup 里，"
+        "对目标路径调 fs_undo 可以搬回原处。"
+    )
     return [
+
         ToolSpec(
             "fs_write",
             "在工作区目录内创建或覆写一个 UTF-8 文本文件（同目录原子写入，"
@@ -580,9 +1080,10 @@ def write_tools(root) -> list:
         ),
         ToolSpec(
             "fs_undo",
-            "撤销工作区内某个文件最近一次写入/编辑：恢复最新一份 .feiyu-backup 备份，"
-            "并先把当前状态也备份一份，所以再撤销一次可以回到撤销前。"
-            f"{workspace_rule}没有备份时会明确报错。",
+            "撤销工作区内某个文件最近一次写入/编辑，或者撤销一次移动："
+            "写入/编辑恢复最新一份 .feiyu-backup 备份（当前状态也先备份，所以可逆）；"
+            "移动则按 .feiyu-backup/_moves 里的日志把文件搬回原处。"
+            f"{workspace_rule}没有备份也没有移动记录时会明确报错。",
             {
                 "type": "object",
                 "properties": {
@@ -590,7 +1091,23 @@ def write_tools(root) -> list:
                 },
                 "required": ["path"],
             },
-            lambda args: fs_undo(args, workspace),
+            lambda args: fs_undo(args, workspace, source_roots),
+        ),
+        ToolSpec(
+            "fs_move",
+            "把一个普通文件移动到工作区目录里（工作区内改名/归档也算），"
+            "目标目录不存在会自动创建。不覆盖已有目标、不移动目录、不通配批量、不跟随链接。"
+            "单文件上限 64 MB。"
+            f"{move_source_rule}",
+            {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "要移走的文件（工作区或只读白名单内的绝对/相对路径）"},
+                    "target": {"type": "string", "description": "工作区内的目标文件路径"},
+                },
+                "required": ["source", "target"],
+            },
+            lambda args: fs_move(args, workspace, source_roots),
         ),
     ]
 

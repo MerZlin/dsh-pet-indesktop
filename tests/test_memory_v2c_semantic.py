@@ -401,10 +401,13 @@ def _memory_registry(lessons, *, tool="memory_remember", calls=None):
 
 @pytest.mark.parametrize("tool", ["memory_remember", "memory_forget"])
 def test_memory_tools_are_action_tools(tool):
-    """写记忆也是写操作（2026-10-23 主线裁定）：两条记忆工具都在动作集合里。"""
+    """写记忆也是写操作（2026-10-23 主线裁定）：两条记忆工具都在动作集合里。
+
+    `fs_move` 在 4.5.0 加入动作集合：它会**真删掉源文件**，属于不可逆落盘动作。
+    """
     assert tool in at._ACTION_TOOL_NAMES
     assert set(at._ACTION_TOOL_NAMES) == {
-        "fs_write", "fs_edit", "fs_undo",
+        "fs_write", "fs_edit", "fs_undo", "fs_move",
         "memory_remember", "memory_forget",
         "exec_shell",
     }
