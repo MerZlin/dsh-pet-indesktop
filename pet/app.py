@@ -34,12 +34,14 @@ from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon, QWidget
 
+from .platform_mac import _mac_set_dock_icon_visible
+
 from . import autostart as autostart_mod
 from . import catalog
 from . import click_sound
 from . import feature_activation as feature_activation_mod
 from . import overlay_instance_gate as overlay_gate_mod
-from . import self_talk_voice
+from .voice import self_talk as self_talk_voice
 from . import slot_manager as slot_manager_mod
 from . import updater
 from . import webm_clip as webm_clip_mod
@@ -54,8 +56,8 @@ from .fun_image_popup import restore_ojingjing_windows
 from .runtime_cleanup import cleanup_stale_runtime_dirs
 from .session_watcher import install_session_watcher
 from .decode_fanout import DecodeFanoutHub
-from .todo_reminder import TodoReminderService
-from .voice_chime_service import VoiceChimeService
+from .todo.reminder import TodoReminderService
+from .voice.chime_service import VoiceChimeService
 from .persona_phrases import PhrasePicker
 
 
@@ -177,12 +179,12 @@ def _show_balance_payload(win, payload) -> None:
     网络查询、内存缓存、文件缓存三条路径统一走这里，避免缓存命中时
     没有副标题/不播动画导致的行为不一致。
 
-    pet.balance 按需导入（内存瘦身第二刀）：该模块自带整套档位文案/价格提示
+    pet.island.balance 按需导入（内存瘦身第二刀）：该模块自带整套档位文案/价格提示
     表，实测独占 4.75MB Python 堆（tools/import_cost.py），而余额查询在
     默认配置下从不发生（balance_refresh_minutes=0 且用户没点"看余额"）——
     启动就不该为它付这份常驻。函数内 import 只在真正要显示余额时才付。
     """
-    from . import balance as balance_mod
+    from .island import balance as balance_mod
 
     if win is None or not shiboken6.isValid(win):
         return
@@ -209,6 +211,8 @@ def _show_balance_payload(win, payload) -> None:
         subtitle = balance_mod.deepseek_pricing_hint(
             peak_label=peak_label, idle_label=idle_label,
         )
+    # 只保护这一次上屏的字符串。缓存、format_balance 和接口原文仍是明文。
+    text = balance_mod.format_balance_display(text)
     win.show_bubble(
         text, duration_ms=6000,
         subtitle=subtitle,
@@ -455,7 +459,7 @@ def _warm_music_player_paths() -> None:
     首屏。这条口径由 ``tests/test_music_player_cache.py`` 的
     ``test_ui_ready_prewarm_schedules_music_player_cache_warm`` 钉住。
     """
-    from . import music_players
+    from .music import players as music_players
 
     for player_key in ("netease", "qqmusic"):
         music_players.warm_cache_async(player_key)
@@ -899,6 +903,11 @@ class PetInstance:
         from .quick_chat import QuickChatBubble
 
         if self.quick_chat is None:
+            # 缓存单例（关闭只 hide）**有意保留**，与完整聊天窗的「关闭即销毁」
+            # 不同：气泡只有 18 个控件、构造后驻留约 33 KiB pet 源码分配，探针
+            # （.scratch/chat-window-close/probe_window_lifetime.py）实测第二轮
+            # 开关的增量是 0.0 KiB / 0 控件——一次性驻留，不随开关增长，不是泄漏。
+            # 换成每次重建反而要给这个高频动作付会话/prompt 重建成本。
             self.quick_chat = QuickChatBubble(self.config, pet_window=self.win)
             self.quick_chat.open_chat_callback = self.open_chat
         else:
@@ -916,7 +925,7 @@ class PetInstance:
         if self._defer_while_popup_active("legacy-chat", self.open_chat):
             return
         from .chat.legacy_widgets import ChatWindow
-        if self.legacy_chat_window is None:
+        if not self._chat_window_usable(self.legacy_chat_window):
             self.legacy_chat_window = ChatWindow(
                 self.config,
                 str(self.config.get('character', catalog.DEFAULT_CHARACTER)),
@@ -924,10 +933,12 @@ class PetInstance:
                 notifier=self.shell.system_notify,
                 auth_callback=self.open_chat_settings,
             )
+            self._own_chat_window(self.legacy_chat_window)
         else:
             self.legacy_chat_window.set_pet_window(host)
         self.chat_window = self.legacy_chat_window
-        self._present_dialog(self.legacy_chat_window, lambda: self.legacy_chat_window.position_near_pet(host))
+        window = self.legacy_chat_window
+        self._present_dialog(window, lambda: window.position_near_pet(host))
 
     def open_modern_chat(self) -> None:
         host = self._chat_host()
@@ -936,7 +947,7 @@ class PetInstance:
         if self._defer_while_popup_active("modern-chat", self.open_modern_chat):
             return
         from .chat.widgets import ChatWindow
-        if self.modern_chat_window is None:
+        if not self._chat_window_usable(self.modern_chat_window):
             self.modern_chat_window = ChatWindow(
                 self.config,
                 str(self.config.get('character', catalog.DEFAULT_CHARACTER)),
@@ -944,10 +955,37 @@ class PetInstance:
                 notifier=self.shell.system_notify,
                 auth_callback=self.open_chat_settings,
             )
+            self._own_chat_window(self.modern_chat_window)
         else:
             self.modern_chat_window.set_pet_window(host)
         self.chat_window = self.modern_chat_window
-        self._present_dialog(self.modern_chat_window, lambda: self.modern_chat_window.position_near_pet(host))
+        window = self.modern_chat_window
+        self._present_dialog(window, lambda: window.position_near_pet(host))
+
+    @staticmethod
+    def _chat_window_usable(window) -> bool:
+        """缓存槽里那只聊天窗还能用吗（关闭即销毁后槽位会被清空/变悬挂）。
+
+        聊天窗不再是「关闭只隐藏」的常驻单例：关窗即销毁，槽位在 ``finished``
+        里被清成 None。这里再判一次 C++ 对象存活是防御——对象可能已被父级
+        收走而信号还没到（同 ``open_network_info`` 的收口方式）。
+        """
+        return window is not None and shiboken6.isValid(window)
+
+    def _own_chat_window(self, window) -> None:
+        """把新造的聊天窗挂进本实例的收口链：窗口一收起就清掉缓存槽。
+
+        关窗即销毁（``pet/chat/lifecycle.py``）之后，槽位必须跟着窗口走——
+        否则下次打开会去 show 一个已排队删除的对象，而 ``self.chat_window``
+        这类裸引用会在死对象上抛 "Internal C++ object already deleted"
+        （``sync_look_to_chat`` / 设置页刷新都读它）。
+        """
+        window.finished.connect(lambda _result=0, window=window: self._forget_chat_window(window))
+
+    def _forget_chat_window(self, window) -> None:
+        for attr in ("modern_chat_window", "legacy_chat_window", "chat_window"):
+            if getattr(self, attr, None) is window:
+                setattr(self, attr, None)
 
     def _defer_while_popup_active(self, key: str, callback) -> bool:
         """Avoid constructing a heavy dialog inside QMenu.exec()."""
@@ -980,6 +1018,9 @@ class PetInstance:
         防止弹窗长期不消失时无限空转。
         """
         if attempt > 60:
+            return
+        if not shiboken6.isValid(dialog):
+            # 缓存窗口已销毁（聊天窗/待办面板的「关闭即销毁」）：没必要再呈现。
             return
         if QApplication.activePopupWidget() is not None:
             QTimer.singleShot(60, lambda: self._present_dialog(dialog, before_present, attempt + 1))
@@ -1057,6 +1098,7 @@ class PetInstance:
                 self.win,
                 include_ai=self.enable_chat,
                 initial_page=initial_page,
+                chat_build_capable=self.chat_build_capable,
             )
             dialog.finished.connect(self._modern_settings_finished)
             self.modern_settings_dialog = dialog
@@ -1312,6 +1354,10 @@ class AppShell:
     资源的分段释放（窗级字段与进程级 broker/碰撞/permanent writer 分开，
     见 §2.2-E2 / R5）。
     """
+
+    #: 类级默认值：测试用 ``__new__`` 绕开 __init__ 拼壳时按「构建带聊天」处理
+    #: （同 platform_passthrough 的 _applied_state 惯例）。
+    _chat_build_capable: bool = True
 
     def __init__(self, app: QApplication, config: Config, enable_chat: bool = True,
                  slot_id: int | None = None,
@@ -1802,7 +1848,12 @@ class AppShell:
     # ------------------------------------------------- 功能门控（助手回复朗读）
     def _chat_reply_voice_wanted(self) -> bool:
         # 默认关（主动打扰型功能）：关着时不建通道、不订阅、不建定时器，
-        # 行为与 v4.3.0 完全一致。
+        # 行为与 v4.3.0 完全一致。voice/chat 任一模块未激活都不建对象、
+        # 不订阅（与门控「模块关了不建对象」的口径一致；朗读落点在 voice
+        # 层的 ensure_audio_channel 另有一闸）。
+        if not (feature_activation_mod.is_active("voice")
+                and feature_activation_mod.is_active("chat")):
+            return False
         return bool(self.config.get("chat_reply_voice_enabled", False))
 
     def _ensure_chat_reply_reader(self):
@@ -2030,13 +2081,13 @@ class AppShell:
     def _ensure_festival_service(self):
         """懒创建节日提醒服务（仅在开启提醒/手动触发时创建）。
 
-        pet.festival_service 连带 festival/festival_calendar/festival_data 与
+        pet.festival.service 连带 festival/calendar/data 与
         五份节日文案表，实测 2.95MB Python 堆（tools/import_cost.py）。总开关
         默认关闭（主动打扰型功能），关闭时整套文案表都不该常驻——import 收到
         构造点，开启/试听时按需付一次。
         """
         if getattr(self, "festival_service", None) is None:
-            from .festival_service import FestivalReminderService
+            from .festival.service import FestivalReminderService
 
             self.festival_service = FestivalReminderService(self)
         return self.festival_service
@@ -2308,6 +2359,12 @@ class AppShell:
         environment.insert("DSH_PET_INSTANCE", "")
         environment.insert(settings_command_mod.ENV_PARENT_TOPOLOGY,
                            settings_command_mod.runtime_topology_env_value())
+        # 本次冻结的功能快照透传给设置进程：盘上未判定时以它为准——新装用户
+        # 在首次自然保存前打开设置不会拿到全激活基线（盲审存疑 B）。
+        feature_snapshot = feature_activation_mod.snapshot_env_value()
+        if feature_snapshot is not None:
+            environment.insert(feature_activation_mod.ENV_FEATURE_SNAPSHOT,
+                               feature_snapshot)
         try:
             started = self._spawn_settings_process(program, arguments, workdir,
                                                   environment)
@@ -2947,7 +3004,7 @@ class AppShell:
         路径的纪律是"静默、快速、不再派生任何进程"（issue #111），只做有界硬停。
         """
         try:
-            from . import island_fps as island_fps_mod
+            from .island import fps as island_fps_mod
         except ImportError:  # pragma: no cover - 纯桌宠变体没有岛模块
             return
         try:
@@ -3143,6 +3200,7 @@ class AppShell:
         # 退出标记（R2 第五缺口）：在途自动拉起 worker 凭它中止或补偿收口——
         # 否则「退出时登记表为空 → worker 随后 spawn 登记」会留下永远无人收的进程。
         self._quitting = True
+        self._flush_chat_memory_hits()
         # 窗级收口：逐窗保存位置、停本窗预热与 Agent、提交本窗会话
         for inst in self._instances:
             win = inst.win
@@ -3277,6 +3335,17 @@ class AppShell:
         # timeout 连接会从 Qt C++ 侧强引用住本对象图，不停则阻碍回收）。
         self._teardown_config_watcher()
 
+    def _flush_chat_memory_hits(self) -> None:
+        """退出前冲刷对话记忆命中队列（L2）：带总超时，失败只记日志。"""
+        try:
+            from .chat.memory import flush_pending_hits
+        except ImportError:
+            return  # 纯桌宠构建没有 chat 模块
+        try:
+            flush_pending_hits(timeout=2.0)
+        except Exception:
+            logging.exception("退出时冲刷对话记忆命中失败")
+
     @classmethod
     def _shutdown_live_for_tests(cls) -> None:
         """收口测试直接创建、未走 aboutToQuit 的 AppShell（对齐 agent_link 同族防线）。
@@ -3295,7 +3364,7 @@ class AppShell:
         那是「全部退出」，测试收口不得触发。
         """
         try:
-            from . import island_fps as _island_fps
+            from .island import fps as _island_fps
 
             _island_fps._clear_exit_latch_for_tests()
         except Exception:  # pragma: no cover - 纯桌宠变体没有岛模块
@@ -3464,7 +3533,7 @@ class AppShell:
             self._sync_island_collision(island_cfg)
             return
         if getattr(self, "island", None) is None:
-            from .dynamic_island import DynamicIsland
+            from .island.dynamic_island import DynamicIsland
 
             self.island = DynamicIsland(self.config)
             # 纯桌宠版（无聊天模块）：hidden_chat 的岛单击路由回退为展开卡片，
@@ -3547,7 +3616,7 @@ class AppShell:
                 body.stop()
             return
         if body is None:
-            from .island_collision import IslandCollisionBody
+            from .island.collision import IslandCollisionBody
 
             body = IslandCollisionBody(
                 self.island, self.config,
@@ -3678,7 +3747,7 @@ class AppShell:
         """弹出锚定灵动岛的对话气泡（activate=False 为不抢焦点的预览弹出）。"""
         if not self._island_chat_available():
             return
-        from .island_chat import IslandChatBubble
+        from .island.chat import IslandChatBubble
 
         chat_config = self._chat_identity_config()
         if getattr(self, "island_chat", None) is None:
@@ -3739,7 +3808,7 @@ class AppShell:
         island = getattr(self, "island", None)
         if island is None or not shiboken6.isValid(island):
             return False
-        from .island_chat import IslandChatBubble
+        from .island.chat import IslandChatBubble
 
         if getattr(self, "island_chat", None) is None:
             self.island_chat = IslandChatBubble(self._chat_identity_config())
@@ -3956,10 +4025,10 @@ class AppShell:
     def _island_tier_hint(self) -> str:
         """灵动岛余额峰谷提示文案（与 _update_island_balance / 静默查询共用）。
 
-        pet.balance 按需导入：本函数只在"岛卡片展开 / 余额查询返回"时才被调用，
+        pet.island.balance 按需导入：本函数只在"岛卡片展开 / 余额查询返回"时才被调用，
         启动路径（_sync_dynamic_island）不碰它（见 _show_balance_payload）。
         """
-        from . import balance as balance_mod
+        from .island import balance as balance_mod
 
         peak_label, idle_label = balance_mod.resolve_tier_labels(
             str(self.config.get("balance_tier_labels_mode", "default") or "default"),
@@ -4116,14 +4185,14 @@ class AppShell:
             # （旧布局残留/外部触发），不建服务、不起网络线程。
             logging.info("天气模块未激活，忽略「查看天气」请求")
             return
-        from .weather_service import WeatherService
+        from .weather.service import WeatherService
 
         if self._weather_service is None:
             self._weather_service = WeatherService(self)
         self._weather_service.show_weather(parent)
 
     def _balance_worker(self, bridge, base_url: str, api_key: str, verify_ssl: bool, provider_key: str = '', *, quiet: bool = False) -> None:
-        from . import balance as balance_mod  # 按需导入（见 _show_balance_payload）
+        from .island import balance as balance_mod  # 按需导入（见 _show_balance_payload）
         try:
             info = balance_mod.fetch_balance(base_url, api_key, verify_ssl=verify_ssl)
             text = balance_mod.format_balance(info)
@@ -4582,9 +4651,10 @@ class AppShell:
     def _close_instance_subwindows(self, instance: PetInstance) -> None:
         """批5.2 P1-5：关闭本窗拥有的聊天窗/设置窗并断开引用。
 
-        ChatWindow.closeEvent 只隐藏复用（widgets.py），因此还要显式隐藏 +
-        调度 deleteLater + 清空实例引用，否则孤儿顶层窗在「退出这只」关掉本窗
-        writer 之后仍可经 store 提交、复活写盘 worker（常驻到进程结束）。
+        ChatWindow 自 4.4.0 起**关闭即销毁**（`pet/chat/lifecycle.py`）：close()
+        收尾后由 `done()` 排队 deleteLater，`finished` 信号同时把实例上的缓存槽
+        清空。这里仍显式关闭 + 清引用，是为了覆盖「程序内直接退出这只」这条
+        不走用户关窗的路径（且 writer 关闭后残留顶层窗会复活写盘 worker）。
 
         设置页（``modern_settings_dialog``）正常情况下已经在收口**之前**由
         ``_settings_window_releasable`` 过完闸门并断开引用；这里再列一次是防御
@@ -4602,7 +4672,10 @@ class AppShell:
             try:
                 # N-4：WA_DeleteOnClose 的对话框 close() 已调度销毁，再排
                 # deleteLater 会对已删 C++ 对象抛 RuntimeError（噪音）。
-                if not dialog.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose):
+                # 聊天窗的销毁由 lifecycle 接管（_release_scheduled）：它会等在飞
+                # worker 退出再删，这里补一刀会赶在 worker 之前删掉宿主对象。
+                if (not dialog.testAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+                        and not getattr(dialog, "_release_scheduled", False)):
                     QTimer.singleShot(0, dialog.deleteLater)
             except Exception:
                 pass
@@ -4740,7 +4813,7 @@ class AppShell:
             # 服务并把 30s tick 跑起来，所以闸必须在懒创建之前。
             logging.info("待办模块未激活，忽略「待办提醒」请求")
             return
-        from .todo_panel import TodoPanelDialog
+        from .todo.panel import TodoPanelDialog
 
         # Phase 1：即使总开关关闭，用户主动打开面板也需要服务对象（懒创建）。
         self._ensure_todo_service()
@@ -4750,6 +4823,9 @@ class AppShell:
             parent = self.win
             dialog = TodoPanelDialog(
                 self, parent=parent if isinstance(parent, QWidget) else None)
+            # 已是「关闭即销毁」形态（不必再改）：探针实测关窗后存活控件回到 0、
+            # 槽位清空、重开是新对象且不残留 pet 分配（
+            # .scratch/chat-window-close/probe_window_lifetime.py）。
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
             dialog.finished.connect(self._todo_panel_finished)
             self.todo_panel = dialog
@@ -4851,7 +4927,7 @@ class AppShell:
     def _ensure_divination_service(self):
         """懒创建抽签服务（纯逻辑 + 无定时器，创建很轻，但仍按开关懒建）。"""
         if getattr(self, "divination_service", None) is None:
-            from .divination_service import DivinationService
+            from .divination.service import DivinationService
 
             self.divination_service = DivinationService(self)
             # 建好就刷一次配置：`apply_config()` 会顺手把今天的语音预合成提交掉，
@@ -5141,37 +5217,6 @@ class AppShell:
                 # 菜单刚被接管，正常不会走到；防御性跳过避免拖垮托盘刷新
                 continue
         self._tray_actions = snapshot
-
-
-def _mac_set_dock_icon_visible(visible: bool) -> None:
-    """Switch the macOS application policy without restarting the pet.
-
-    The speech bubble itself owns the non-activating window flags; application
-    activation policy must not be used as a focus workaround because Accessory
-    Regular (0) displays a Dock item; Accessory (1) keeps the application out
-    of the Dock. Pet tool windows own their independent visibility/focus flags.
-    """
-    if sys.platform != 'darwin':
-        return
-    try:
-        import ctypes
-        import ctypes.util
-
-        objc = ctypes.cdll.LoadLibrary(ctypes.util.find_library('objc') or '/usr/lib/libobjc.A.dylib')
-        objc.sel_registerName.restype = ctypes.c_void_p
-        objc.objc_getClass.restype = ctypes.c_void_p
-        msg = objc.objc_msgSend
-        msg.restype = ctypes.c_void_p
-        msg.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        shared = msg(
-            objc.objc_getClass(b'NSApplication'),
-            objc.sel_registerName(b'sharedApplication'),
-        )
-        # NSApplicationActivationPolicyRegular = 0; Accessory = 1
-        msg.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
-        msg(shared, objc.sel_registerName(b'setActivationPolicy:'), 0 if visible else 1)
-    except Exception:
-        pass
 
 
 def _default_xcb_platform_on_wayland() -> None:

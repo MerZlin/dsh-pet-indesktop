@@ -79,18 +79,21 @@ class ThrowPhysicsController:
             self._advance_thrown(sprite, float(dt))
 
     def _effective_bounds(self, sprite) -> QRectF:
-        """这次积分该用的边界：多矩形跨屏域按**身体带并集**（legacy band 语义）。
+        """这次积分该用的边界：**侧墙并集外接 + 地板按身体 x 带**。
 
-        跨屏时 sprite 的合法域是多块屏的并集（``_clamp_rects``）。旧实现取
-        「离身体最近的那一块屏」做反弹边界：墙挡着身体、身体中心过不去、
-        墙就永远不收——并列双屏下抛掷被永久锁在本屏（issue #319）。
-        改回 legacy ``window_placement.band_bounds`` 的语义：与身体 x 带
-        相交的屏决定左右、与 y 带相交的屏决定上下——并列双屏右墙在副屏
-        右缘（飞行穿缝），错位拼接仍挡「不属于任何显示器」的空洞。
-        单矩形域（单屏/未开跨屏）band 结果恒等于该矩形，行为逐位不变。
+        跨屏时 sprite 的合法域是多块屏的并集（``_clamp_rects``）。三面语义
+        演进：最初取「离身体最近的那一块屏」——墙挡着身体、中心过不去、
+        墙就永远不收，并列双屏抛掷被永久锁在本屏（issue #319）；换纯并集
+        外接后侧墙对了，但**地板也取了并集最深的底**——异高屏（主 1392 +
+        副 1032）上副屏的宠会沉到主屏地板线（用户实机：运动时掉到屏幕
+        下面、静止又被吸附拉回，2026-10-22）。
+        定稿：左右墙 = 并集外接（过缝通行）；上下界 = band_bounds 的纵向
+        部分（与身体 x 带相交的屏决定地板——在副屏上地板就是副屏的底，
+        跨缝时取较深一侧）。单矩形域恒等，行为逐位不变。
         """
         clamp_rects = getattr(sprite, "_clamp_rects", None)
         if clamp_rects:
+            union = _united(clamp_rects)
             body_local = sprite._body_local_rect()
             body = QRect(
                 int(sprite.pos.x() + body_local.x()),
@@ -98,12 +101,24 @@ class ThrowPhysicsController:
                 body_local.width(), body_local.height(),
             )
             area = DesktopArea(
-                bounds=_united(clamp_rects),
+                bounds=union,
                 screens=tuple(QRect(int(r.x()), int(r.y()), int(r.width()), int(r.height()))
                               for r in clamp_rects),
             )
-            return QRectF(band_bounds(area, body))
+            band = band_bounds(area, body)
+            return QRectF(union.left(), band.top(),
+                          union.width(), band.bottom() - band.top() + 1)
         return QRectF(self._bounds)
+
+    def _snap_into_screen_if_needed(self, sprite) -> None:
+        """落点吸附：静止时身体不被各屏并集覆盖 → 收进最近的屏（SPEC §语义）。
+
+        实现唯一来源是 pet_sprite 的同名方法（鸭子类型调用，防两份拷贝漂移
+        ——k3 盲审 A1）；fake sprite 没有该方法时静默 no-op。
+        """
+        snap = getattr(sprite, "_snap_into_screen_if_needed", None)
+        if callable(snap):
+            snap()
 
     def _sprite_bounds(self, sprite) -> tuple[float, float, float, float]:
         """sprite 左上角的可活动范围：身体框贴 bounds 四边（V-2）。
@@ -150,7 +165,9 @@ class ThrowPhysicsController:
         speed = math.hypot(vx, vy)
         if physics_mod.is_at_rest(py, vx, vy, bottom, bounced_any, speed):
             # 落地静止：velocity 归零停住（advance 只对 "normal" 积分，
-            # 归零后原地不动），交还行为控制器
+            # 归零后原地不动），交还行为控制器。交还前先落点吸附——过缝
+            # 通行语义下飞行可穿空洞，但静止不许落在里面（SPEC §语义）
+            self._snap_into_screen_if_needed(sprite)
             sprite.set_velocity(QPointF(0, 0))
             # F4：速率必须先复位——duration() 除以 playback_speed
             # （webm_clip.py:1387-1390），留着飞行倍率会让落地后的第一次
