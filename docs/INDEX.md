@@ -314,6 +314,7 @@
 
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
+| [`ROLEPLAY-STATE-DESIGN-2026-10-24.md`](ROLEPLAY-STATE-DESIGN-2026-10-24.md) | **4.5.0 P2-1 扮演状态设计稿**：场景状态不进 `AgentRuntime`/工具循环，落 `ChatSession.roleplay`，由 `PromptBuilder` 注入最终回答 system；v1 仅按场景卡指纹更新（零 LLM、零解析、零新写通道），v2 复用既有压缩请求；含字段上限、归属裁决、降级矩阵、token 上限与先红后绿 seam。 | 实现「场景状态/扮演状态」、改 system 段序或 `ChatSession` 落盘字段、或考虑把扮演信息交给工具循环之前必读。 |
 | [`plugin-phase-03-worker/PHASE3_PROCESS_PLUGIN_RESEARCH.md`](plugin-phase-03-worker/PHASE3_PROCESS_PLUGIN_RESEARCH.md) | Phase 3 调研/设计稿：把 AI 聊天、Agent 联动、主动识屏等可关功能从主进程拆到独立进程/插件容器的成本与收益。 | 讨论"关闭即不加载"的内存天花板、或考虑把某功能移出主进程之前。 |
 | [`OPEN-SOURCE-HARNESS-RISK-RESEARCH.md`](OPEN-SOURCE-HARNESS-RISK-RESEARCH.md) | 开源 Harness 风险与轨迹设计调研：DSH / LangGraph / SWE-agent 的事件模型、身份、Action/Observation 对比与 Pet 采用结论。 | 设计或调整 Pet 侧的事件轨迹/风险聚合模型时；查"为什么保留 raw facts 而不派生风险"的结论来源。 |
 
