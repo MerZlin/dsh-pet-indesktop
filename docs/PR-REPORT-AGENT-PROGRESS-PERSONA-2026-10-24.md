@@ -4,7 +4,8 @@
 > **合流**：已 merge main `2220d276`（记忆 v2d 质量批 / 可逆遗忘 + Personal Agent 端到端验收集），
 > 冲突只落在 `pet/chat/agent_tools.py` 一处，解冲突记录见 §六「合流」
 > **分支**：`feat/agent-progress-persona`　**日期**：2026-10-24
-> **范围**：11 个文件（实现 7、测试 1、文档 2、工具 1）——口径 `git diff --numstat main HEAD`
+> **范围**：11 个文件（实现 7、测试 1、文档 2、工具 1）——口径 `git diff --numstat 2220d276 HEAD`
+> （合流后在 main 上跑同一句仍是这 11 个文件；`git diff --numstat main HEAD` 在合完之后自然为空）
 > **关联**：`.scratch/personal-agent/SPEC-v4-progress-persona.md`（本地设计稿，gitignore）
 
 ## 一、核心特性
@@ -62,7 +63,7 @@ agent 真办事时，用户过去只看到零散、事后补发的工具状态�
 `pet/chat/exec_card.py`、`pet/chat/agent_write.py`、`pet/scheduler/*`、`pet/chat/memory*.py`、
 会话存储（`session_store.py`）、`pet/chat/legacy_widgets.py`（经典界面分支不传
 `status_guard`，播报照常、只是不做扮演片段过滤）。核验命令：
-`git diff --numstat main HEAD`——上表之外一行没有。
+`git diff --numstat 2220d276 HEAD`（main 上的合入提交对 main 旧头的净 diff）——上表之外一行没有。
 
 合流把 main 的记忆 v2d / 端到端验收一并带进来，所以**这几个目录在 workspace 里是有改动的**
 （`pet/scheduler/service.py`、`actions.py`、`pet/chat/memory.py`、`memory_recall.py`、
@@ -198,7 +199,25 @@ HTTP 假端点模拟 OpenAI 兼容服务（不是 mock 对象，走真实 `urlli
 | 合流带入的界面/对话族 | `pytest -q tests/test_agent_context_bridge.py tests/test_chat_history_paging.py tests/test_chat_markdown.py tests/test_chat_roleplay.py tests/test_chat_session_list_light.py tests/test_chat_shared_behavior.py tests/test_chat_subsystem.py tests/test_chat_themes.py tests/test_chat_window_lifecycle.py tests/test_chat_timeline_scroll.py tests/test_agent_acceptance_runner.py` | **398 passed, 1 skipped**（48.47s） |
 | 静态检查 | `ruff check pet/ tests/ tools/` | All checks passed |
 | 空白/冲突残留 | `git diff --check` | 干净（无输出） |
-| 全量 | `python -m pytest -q` | **未跑**（本轮按交接单只跑聚焦 + 三族相关；AGENTS.md 的「累积分支合流前跑全量」这一条**未满足**，见 §七） |
+| 全量（main 上实跑，无 `-x`） | `python -m pytest -q` | **10635 passed, 18 skipped, 1 failed**（36:13）——唯一红是 **main 既有**的 `tests/test_ci_workflows.py::TestPrTestCaptureAndFailureDiagnostics::test_prefix_diagnostics_covers_first_file_to_config_schema_range`，与本分支无关（证明见下） |
+| 合入 main 后重跑（同一组七件） | 同第一行的命令，cwd 换成 `D:/dsh-pet-wt-main` | **392 passed, 1 skipped**（20.19s）；`ruff` All checks passed；`git diff --check` 干净 |
+
+**那条全量红不是本分支的**：断言内容是「CI `--prefix` 诊断清单的起点 = 收集序首个测试文件」，
+main 自己新增了 `tests/test_agent_acceptance_runner.py`（提交 `4389bc0b`，端到端验收集），
+它按文件名排序落在 `test_agent_context_bridge.py` 之前，而 workflow 里的前缀清单没跟着改。
+在临时 worktree 里 checkout main 的**合流前旧头** `2220d276` 单跑该用例，同样失败：
+
+```
+$ git worktree add /tmp/wt-premerge 2220d276 && cd /tmp/wt-premerge
+$ QT_QPA_PLATFORM=offscreen python -m pytest -q \
+    "tests/test_ci_workflows.py::TestPrTestCaptureAndFailureDiagnostics::test_prefix_diagnostics_covers_first_file_to_config_schema_range"
+E         - test_agent_context_bridge.py
+E         + test_agent_acceptance_runner.py
+1 failed in 22.60s
+```
+
+修法（**本轮未做**，不在交接单范围内）：把 `.github/workflows/` 里那一步 `--prefix` 清单的
+起点改成 `tests/test_agent_acceptance_runner.py`（保持升序、终点仍是 `test_config_schema.py`）。
 
 分支级（合流前，历史记录，未重跑）：`tests/test_chat_agent_progress.py` 21 passed；
 `tests/test_agent_tools_loop.py + test_chat_thinking_web_search.py + test_agent_tools.py +
@@ -208,8 +227,9 @@ test_agent_exec_tool.py + test_agent_context_bridge.py + test_agent_exec_card.py
 
 ## 七、已知限制与后续
 
-- **全量测试未跑**：`python -m pytest -q` 本轮没跑（只跑了聚焦 + 合流带入的三族）。
-  AGENTS.md 要求「最终累积分支合流前跑全量」，这条是缺口，合入 main 后应补一次全量。
+- **全量已跑（main 上，36:13）**：`10635 passed, 18 skipped, 1 failed`。唯一红是 main 既有的
+  `test_ci_workflows.py::...prefix_diagnostics...`（证明与修法见 §六），**不是本分支引入的**；
+  本分支相关三族（392 + 364 + 398）全绿。
 - **真实端点与人工观感未验**：见 §五 的三条「未验」。
 - `web_only` 路径（只挂联网搜索、没有 agent 运行时）没有角色卡通路，播报仍是中性行。
 - 经典界面 `pet/chat/legacy_widgets.py` 未传 `status_guard`。
