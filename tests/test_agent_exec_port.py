@@ -146,6 +146,45 @@ def test_protected_root_inside_the_workspace_still_rejects(workspace):
     assert info.value.code == "protected_path"
 
 
+def test_request_level_limits_reject_before_any_file_content_is_read(workspace, monkeypatch):
+    """§2.2.1「请求级限长先于一切类型校验」+ §2.2.4 的 8 MiB 硬拒，都发生在读文件之前。
+
+    这条钉的是**顺序**，不是某个分支：把限长挪到类型校验/身份计算之后、或让
+    `content_digest` 在大小检查之前跑，本用例立刻变红（`reads` 会多出一条）。
+    调用链（当前实现）：`port.evaluate`（port.py:209）→ `checked_recipe`（:218）→
+    `validate_params`（schema.py:618，8192 bytes 限长在 :629，类型校验在 :647）→
+    `resolve_params` → `resolve_relpath`（schema.py:441，8 MiB 硬拒在 :477-484）→
+    `_content_digests`（port.py:234 → identity.content_digest，读内容的唯一入口）。
+    """
+    port = _port(workspace)  # 先建 registry：它在启用期就算 exe 摘要，与本用例无关
+    reads: list[str] = []
+    real = identity.content_digest
+
+    def spy(path, **kwargs):
+        reads.append(str(path))
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(identity, "content_digest", spy)
+
+    # ① 请求 JSON 超过 8192 bytes：连参数类型校验都还没开始
+    with pytest.raises(RequestRejected) as info:
+        port.evaluate(_submission({"recipe_id": "py_run_file", "params": {"script": "x" * 9000}}))
+    assert info.value.code == "schema_invalid"
+    assert "请求 JSON" in info.value.detail and "超过上限" in info.value.detail
+
+    # ② 目标文件超过 8 MiB：按大小硬拒，不读内容（不采样、不降级）
+    oversized = workspace / "big.py"
+    oversized.write_bytes(b"#" * (8 * 1024 * 1024 + 1))
+    with pytest.raises(RequestRejected) as info:
+        port.evaluate(_submission({"recipe_id": "py_run_file", "params": {"script": "big.py"}}))
+    assert info.value.code == "file_too_large_for_identity"
+    assert reads == [], f"硬拒之前不许读过文件内容：{reads}"
+
+    # 对照：合法的同一请求会读到一次（证明上面为空不是因为 spy 没接上）
+    port.evaluate(_submission({"recipe_id": "py_run_file", "params": {"script": "hello.py"}}))
+    assert len(reads) == 1
+
+
 def test_unknown_recipe_and_extra_params_are_rejected(workspace):
     port = _port(workspace)
     with pytest.raises(RequestRejected) as info:
