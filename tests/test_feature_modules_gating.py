@@ -343,7 +343,7 @@ def test_divination_draw_active_lazy_creates_service(monkeypatch):
 
 
 def test_todo_sync_inactive_creates_no_service(monkeypatch):
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     created = []
 
@@ -351,7 +351,8 @@ def test_todo_sync_inactive_creates_no_service(monkeypatch):
         def __init__(self, _app):
             created.append("new")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    # 构造点在 pet/services/todo.py（TodoReminderService 是该模块的模块级 import）
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     _freeze_all_but("todo")
     app_mod, shell = _shell(
         config=_Cfg(todo_reminder_enabled=True), todo_service=None, todo_panel=None)
@@ -377,7 +378,7 @@ def test_todo_sync_inactive_stops_service_and_frees_it():
 
 def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
     """面板打开即懒创建服务（「总开关关着也要服务对象」）：模块闸必须在它之前。"""
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     created = []
 
@@ -385,7 +386,7 @@ def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
         def __init__(self, _app):
             created.append("new")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     _freeze_all_but("todo")
     app_mod, shell = _shell(config=_Cfg(), todo_service=None, todo_panel=None)
     app_mod.AppShell.open_todo_panel(shell)
@@ -395,7 +396,7 @@ def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
 
 
 def test_todo_sync_active_lazy_creates_and_starts_service(monkeypatch):
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     events = []
 
@@ -411,7 +412,7 @@ def test_todo_sync_active_lazy_creates_and_starts_service(monkeypatch):
         def apply_config(self):
             events.append("apply_config")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     fa.freeze_snapshot_for_tests(["todo"])
     app_mod, shell = _shell(
         config=_Cfg(todo_reminder_enabled=True), todo_service=None, todo_panel=None)

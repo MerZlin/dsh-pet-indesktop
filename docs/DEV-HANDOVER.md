@@ -109,7 +109,8 @@ D:\dsh-pet\
 | 文件 | 职责要点 |
 |---|---|
 | `pet/__main__.py` | 入口，构造 `PetApp` 并进入 Qt 事件循环 |
-| `pet/app.py` | `PetInstance`（单窗装配）+ `AppShell`（进程级：托盘、多窗共享、配置、可选服务启停）。语音报时服务的懒创建/启停/收口都在这里（`_chime_wanted` / `_ensure_chime_service` / `_sync_chime_service`，约 1107-1131 行；菜单回调 `trigger_voice_chime_now` / `toggle_voice_chime` 约 2302-2314 行） |
+| `pet/app.py` | `PetInstance`（单窗装配）+ `AppShell`（进程级：托盘、多窗共享、配置、生命周期）。4.5.0 C 线第一刀后，**各服务的装配族已按服务搬到 `pet/services/`**（见下一行），本文件只剩 `start` / `aboutToQuit` 的启停顺序与分段释放；菜单回调 `trigger_voice_chime_now` / `toggle_voice_chime` 仍在这里 |
+| `pet/services/*.py` | 服务装配族（每服务一个模块，`AppShell` 的基类就是注册表）：`todo.py` / `festival.py` / `voice.py`（进程级音频通道 + 回复朗读 + 台词语音）/ `divination.py` / `dream.py`。判据（模块闸 ∧ 行为键）、构造点、启停与释放都在这几个文件里 |
 | `pet/window.py` | `PetWindow` 组合根：透明窗口、鼠标穿透、拖拽、动画切换、气泡位、碰撞钩子。**新功能优先拆控制器，不要往这里塞**（见第三章） |
 | `pet/config.py` | `Config` 类：默认值 dict、`reload()` 白名单、迁移、`set/get/save`。语音报时 11 键默认值在 693-703 行，reload 白名单在 913-923 行 |
 | `pet/modern_settings_dialog.py` | 现代设置主对话框：域导航（`_rebuild_domain_navigation`，1591 行起）、`SettingRow` 收集机制、`_write_config` 写回（2133 行起）。控件库/AI 设置页/菜单编辑器/主题 QSS 已拆出 |
@@ -759,7 +760,7 @@ explorer "%APPDATA%\dsh-pet-standalone-webm-chat"
 | 语音报时服务 | `pet/voice/chime_service.py`（常量 125-127 行、`_on_tick` 194 行、`_maybe_precache` 218 行、`_bubble` 403 行、`_prune_cache` 460 行） |
 | 语音报时设置页 | `pet/voice/chime_settings.py` |
 | 语音报时设置页接入 | `pet/modern_settings_dialog.py` 928-931（构造）、1777-1791（域收集）、2133-2135（写回）、2221（试听） |
-| 语音报时服务启停 | `pet/app.py` 1107-1131（`_chime_wanted` / `_ensure_chime_service` / `_sync_chime_service`）、2302-2314（`trigger_voice_chime_now` / `toggle_voice_chime`） |
+| 语音报时服务启停 | `pet/services/voice.py`（`_chime_wanted` / `_ensure_chime_service` / `_sync_chime_service`）、`pet/app.py`（菜单回调 `trigger_voice_chime_now` / `toggle_voice_chime`） |
 | 菜单动作注册 | `pet/context_menus/registry.py` 125-133、219-224 行 |
 | 菜单模板节点 | `pet/menu_templates/modern-default-v1.json` |
 | 行数预算常量 | `tests/test_architecture.py`（`WINDOW_PY_LINE_BUDGET` / `MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET`） |
