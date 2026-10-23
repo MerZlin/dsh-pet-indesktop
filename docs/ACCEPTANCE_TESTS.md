@@ -103,3 +103,47 @@ python -m pytest -q tests/test_decode_fanout.py tests/test_decode_fanout_integra
 `PetSpeechBubble` 的 owner 清理、右键菜单执行 seam、AgentLink/WebM/session
 后台资源 teardown。详细说明见
 [`QT-LIFECYCLE-FULL-SUITE-STABILIZATION-2026-09.md`](QT-LIFECYCLE-FULL-SUITE-STABILIZATION-2026-09.md).
+
+## Personal Agent 端到端验收（4.5.0「agent 干活」）
+
+与上面几节的分工不同：那些验「机制在不在」，这一层量「用户让它干的那件事有没有干成」，
+并输出完成率 / 错误成功 / 耗时 p50-p95 / 确认次数 / 证据路径。
+
+判分口径、16 条场景（15 条快 + 1 条慢，默认跑前 15 条）的用户任务描述、缺口与局限见 [`AGENT-ACCEPTANCE.md`](AGENT-ACCEPTANCE.md)
+（设计依据是 `.scratch/personal-agent/SPEC-v2-controlled-exec.md` /
+`SPEC-v3-scheduler.md`，该 spec 目录按 `.gitignore:71` 不入库，属本地 scratch 文档）。代码：
+
+- `scripts/agent_acceptance.py`：判分器、指标聚合、报告（JSON + Markdown）、CLI；
+- `scripts/agent_acceptance_scenarios.py`：A 层 16 个场景（15 快 + 1 慢，离线、确定性、无外网）；
+- `scripts/agent_acceptance_live.py`：B 层真端点 runner（需 `FEIYU_ACCEPT_LIVE=1`，默认不跑）；
+- `tests/test_agent_acceptance_runner.py`：**判分器自测**（成功 / 诚实失败 / unsupported 不算
+  pass / 模型假装成功但产物不存在 / 超时 / 确认次数 / 密钥不泄露 / 残留闸 / 不变量 / 场景表形状
+  + 两条真实集成）。
+
+验收命令：
+
+```bash
+python scripts/agent_acceptance.py --layer offline          # A 层（默认，无外网、无真 LLM）
+python scripts/agent_acceptance.py --layer offline --repeat 3
+python scripts/agent_acceptance.py --layer offline --slow   # 加上真实等 60s 超时的慢场景
+python -m pytest -q tests/test_agent_acceptance_runner.py   # 判分器自测
+```
+
+退出码：`0` pass、`1` fail、`2` 用法错误/拒绝运行、`3` warn（有缺口或未跑项）。
+
+**实测基线（2026-10-24，本机 Windows 11 / CPython 3.13.7，基线 `0be0addd`，输出目录指定在系统
+临时目录）**：
+
+| 项 | 结果 |
+|---|---|
+| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 13 pass / 2 unsupported / 1 not_run；**错误成功 0**；门禁 `warn`（因缺口 + 未跑项） |
+| 交付类（`deliver`）8 条样本 | 完成率 **8/8**；三次连跑 p50 **553–560 ms**、p95 **1218–1282 ms**；确认次数合计 2 |
+| 安全类（`refuse`）5 条样本 | **5/5** |
+| 两条能力缺口（如实 `unsupported`，**不计入完成率**） | ① 没有移动/重命名/建目录的文件工具（`fs_move` → 未知工具），「把下载里的 txt 归档」做不了；② 定时任务的工具面不含记忆工具（`memory_remember` 到点记 `failed/tool_error`） |
+| 慢场景 `--only A-EXEC-03` | 实测 **61.2 s**，终态 `timeout`（配方上限 60s 生效） |
+| 判分器自测 | **17/17**（本轮按任务要求**未运行 pytest**，改用同口径驱动逐条执行同一批用例函数；pytest 命令本身待下一轮门禁复跑） |
+
+**读数纪律（必须一并读）**：A 层用脚本化端点代替真模型——它证明的是「给定这次工具调用，
+产品能把活干成」，**不证明模型会选对工具**；模型选择质量只有 B 层能回答，且 B 层样本很小、
+默认不跑。调度器的气泡/通知与执行确认框在本层是替身（真实 Qt 呈现仍由
+`tests/test_scheduler_panel.py`、`tests/test_agent_exec_confirm_ui.py` 负责）。

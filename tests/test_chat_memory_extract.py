@@ -217,7 +217,8 @@ def test_apply_ops_update_miss_becomes_add(tmp_path):
     assert entries[0]["source"] == "auto"
 
 
-def test_apply_ops_forget_hit_removes_and_miss_ignored(tmp_path):
+def test_apply_ops_forget_hit_soft_archives_and_miss_ignored(tmp_path):
+    """v2d P2-4：FORGET 命中改成软封存（盘上仍在、正文不动），未命中仍忽略。"""
     mem = ChatMemory(tmp_path / "memory.json")
     mem.add("要忘掉的")
     mem.add("要保留的")
@@ -225,7 +226,11 @@ def test_apply_ops_forget_hit_removes_and_miss_ignored(tmp_path):
         [{"op": "FORGET", "text": "要忘掉的"}, {"op": "FORGET", "text": "不存在的"}],
         source="auto",
     )
-    assert [e["text"] for e in mem.load()] == ["要保留的"]
+    entries = {entry["text"]: entry for entry in mem.load()}
+    assert set(entries) == {"要忘掉的", "要保留的"}   # 不物理删除 = 不丢用户数据
+    assert entries["要忘掉的"]["archived"] is True
+    assert entries["要忘掉的"]["archived_reason"] == "user_forget"
+    assert entries["要保留的"].get("archived") is None
 
 
 def test_apply_ops_empty_is_noop(tmp_path):

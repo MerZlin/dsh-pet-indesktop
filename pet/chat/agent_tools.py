@@ -650,11 +650,6 @@ def resolve_in_roots(raw, roots) -> Path:
 
 # ---------------------------------------------------------------- 本地只读工具
 
-def _clip(text: str, limit: int) -> str:
-    text = str(text or '')
-    return text if len(text) <= limit else text[:limit] + '…'
-
-
 def _decode_text(data: bytes) -> str | None:
     for encoding in ('utf-8', 'gb18030'):
         try:
@@ -760,14 +755,25 @@ def _memory_tools(memory_path) -> list:
         return ChatMemory(memory_path)
 
     def remember(args: dict) -> ToolOutcome:
-        from .memory import MAX_ENTRY_CHARS
+        from .memory import MAX_ENTRY_CHARS, REJECT_CREDENTIAL
 
         text = str(args.get('text', '') or '').strip()[:MAX_ENTRY_CHARS]
-        status = (f'🧠 正在记住：{_clip(text, 40)}',)
+        # v2d B7：进度行**不带记忆正文**——它经 ``StreamEvent('status')`` 变成气泡的
+        # activity 行，随后被 ``ChatMessage.activity`` 持久化进会话文件；凭据即使被闸
+        # 拒写，也会因为这一行留在会话副本里。模型契约（ToolOutcome.text / 审计）不变，
+        # 审计侧本来就把 ``text`` 按 ``_SENSITIVE_ARG_KEYS`` 只记长度。
+        status = ('🧠 正在记住这件事…',)
         if not text:
             raise ToolError('没有给出要记住的内容', code='memory_empty_text')
-        result = _store().add(text, source='agent')
+        store = _store()
+        result = store.add(text, source='agent')
         if result is None:
+            if store.last_reject == REJECT_CREDENTIAL:
+                # 不含原文：把"含凭据所以不写"与"文件被占用"分开说
+                raise ToolError(
+                    '这段内容像密码或密钥，我没有写进记忆（凭据不该长期保存）；'
+                    '要记就记「有这件事」，别记值本身',
+                    code='memory_credential_rejected')
             raise ToolError('记忆没写进去（记忆文件正被占用），稍后再试', code='memory_lock_conflict')
         _entry, created = result
         return ToolOutcome(f'已记住：{text}' if created else f'这条我本来就记得：{text}', True, status,
@@ -775,31 +781,40 @@ def _memory_tools(memory_path) -> list:
 
     def forget(args: dict) -> ToolOutcome:
         from .memory import MAX_ENTRY_CHARS
+        from .memory_recall import is_archived
 
         text = str(args.get('text', '') or '').strip()[:MAX_ENTRY_CHARS]
-        status = (f'🧠 正在忘记：{_clip(text, 40)}',)
+        # 同 remember：状态行只说"在做什么"，不复述要忘掉的正文
+        status = ('🧠 正在忘掉这件事…',)
         if not text:
             raise ToolError('没有给出要忘记的内容', code='memory_empty_text')
         store = _store()
-        if not any(str(entry.get('text', '')) == text for entry in store.load()):
+        found = next((entry for entry in store.load()
+                      if str(entry.get('text', '')) == text), None)
+        if found is None:
             return ToolOutcome(f'记忆里没有这条：{text}', True, status,
                                detail='记忆里没有这条')
+        if is_archived(found):
+            # v2d：FORGET 是软封存，重复忘掉同一条已是幂等成功，不再落盘
+            return ToolOutcome(f'这条已经忘掉了：{text}', True, status)
         if not store.apply_ops([{'op': 'FORGET', 'text': text}], source='agent'):
-            raise ToolError('删除没成功（记忆文件正被占用），稍后再试', code='memory_lock_conflict')
+            raise ToolError('没忘掉成功（记忆文件正被占用），稍后再试', code='memory_lock_conflict')
         return ToolOutcome(f'已忘记：{text}', True, status)
 
     return [
         ToolSpec(
             'memory_remember',
             '把一条关于用户的长期事实或偏好写进跨会话记忆（用户说「记住这件事」时用）。'
-            '只记用户明确说出、且以后还会用得上的事。',
+            '只记用户明确说出、且以后还会用得上的事；像密码、密钥、令牌这类凭据不会被收进记忆。',
             {'type': 'object', 'properties': {'text': {'type': 'string', 'description': '要记住的一句话事实'}},
              'required': ['text']},
             remember,
         ),
         ToolSpec(
             'memory_forget',
-            '按原文从记忆里删掉一条（用户说「忘掉这件事」时用）。匹配不上的会如实说没有这条。',
+            '按原文把一条记忆忘掉（用户说「忘掉这件事」时用）。忘掉是**可逆**的：'
+            '内容仍留在记忆库里、只是不再被使用，用户可以在记忆管理里恢复，所以别对用户说"删掉了"。'
+            '匹配不上的会如实说没有这条。',
             {'type': 'object', 'properties': {'text': {'type': 'string', 'description': '要忘掉的那条记忆的原文'}},
              'required': ['text']},
             forget,

@@ -147,9 +147,10 @@ def test_build_messages_injects_summary_between_memory_and_recall():
     positions = [
         system.index(persona),
         system.index(ROLEPLAY_GUIDE),
-        system.index("【时间信息】"),
         system.index("【关于用户的记忆】记忆段"),
         system.index("【前情提要】\n早期剧情摘要"),
+        # v2d B6：时间块挪到 system 最后一段（它每分钟变，后面不能再跟内容）
+        system.index("【时间信息】"),
     ]
     assert positions == sorted(positions)
 
@@ -166,8 +167,8 @@ class _Settings:
 def test_summary_coexists_with_user_snapshot_and_recall_hit(tmp_path):
     """摘要段 / 记忆 user 快照 / recall 命中三段共存：顺序固定，互不吞并。
 
-    v2a-fix 的注入链是「time → user 快照 → recall」，压缩只插在 user 快照
-    之后、recall 之前；命中回写（note_hits）与已见去重必须照旧生效。
+    v2d B6 起的注入链是「user 快照 → 摘要 → recall 命中 → time」，压缩仍插在
+    user 快照之后、recall 之前；命中回写（note_hits）与已见去重必须照旧生效。
     """
     from pet.chat.memory import ChatMemory, memory_payload
     from pet.chat.memory_recall import _SEEN
@@ -192,10 +193,11 @@ def test_summary_coexists_with_user_snapshot_and_recall_hit(tmp_path):
         persona = _Settings().default_system_prompt.strip()
         positions = [
             system.index(persona),
-            system.index("【时间信息】"),
             system.index("我住在杭州"),
             system.index(f"{SUMMARY_HEADER}\n早期剧情摘要"),
             system.index("那个 Bug 出在网关层"),
+            # v2d B6：时间块是 system 最后一段
+            system.index("【时间信息】"),
         ]
         assert positions == sorted(positions), system
         assert "【相关记忆】" in system

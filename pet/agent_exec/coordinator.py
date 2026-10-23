@@ -111,6 +111,8 @@ _CONFIRM_BUDGET_BY_ORIGIN = {ORIGIN_USER: CONFIRM_BUDGET, ORIGIN_SCHEDULER: SCHE
 TURN_EXEC_BUDGET_S = 120.0
 #: 单次确认等待上限（T8）。
 CONFIRM_TIMEOUT_S = 60.0
+#: 来源行（v3 §2.11-B1）的长度上限：它是**一行说明**，不是第二个数据区。
+SOURCE_NOTE_LIMIT = 400
 
 
 def confirm_budget_for(origin: str) -> int:
@@ -260,6 +262,12 @@ class Submission:
     ``origin`` 是**回合来源**（v3 §2.11-V1）：默认 ``user``，定时任务铸造回合时显式传
     ``scheduler``。表外取值在这里就拒（``ValueError``），不允许它悄悄落成 user——来源
     决定「谁能失效谁的回合」，标错来源等于把定时回合当成用户回合撕掉。
+
+    ``source_note`` 是**可信端给的来源行**（v3 §2.11-B1）：只有调度器一侧从
+    `task.title + 原定时刻` 生成，模型的参数包里没有这个字段（`exec_tool` 不转发它）。
+    它只进展示（`ConfirmPresentation.source_lines`），**不进** `request_digest`——授权
+    仍然只绑定被执行的那份快照；也**不进**审计信封。只接受单行、有上限：来源行若能被
+    拆成多段，就能假装成第二条来源或第二段提示。
     """
 
     turn_uid: str
@@ -267,10 +275,18 @@ class Submission:
     character: str = ""
     payload: object = None
     origin: str = ORIGIN_USER
+    source_note: str = ""
 
     def __post_init__(self) -> None:
         if self.origin not in ORIGINS:
             raise ValueError(f"origin 不在 {list(ORIGINS)} 内：{self.origin!r}")
+        note = self.source_note
+        if type(note) is not str:
+            raise TypeError("source_note 必须是 str")
+        if "\n" in note or "\r" in note:
+            raise ValueError("source_note 必须是单行（来源行不能拆成多段）")
+        if len(note) > SOURCE_NOTE_LIMIT:
+            raise ValueError(f"source_note 最多 {SOURCE_NOTE_LIMIT} 个字符")
 
 
 @dataclass(frozen=True, slots=True)
@@ -520,6 +536,8 @@ class _Live:
     turn_uid: str
     #: 回合来源（v3 §2.11-V1）：取消/失效/预算/账本都按它归属到**各自的回合**。
     origin: str = ORIGIN_USER
+    #: 可信端给的来源行（v3 §2.11-B1）：只进展示快照的 `source_lines`，不进 digest。
+    source_note: str = ""
     state: str = PENDING_CONFIRM
     shown: bool = False
     consumed: bool = False
@@ -1023,6 +1041,7 @@ class ExecCoordinator:
             character=submission.character,
             turn_uid=submission.turn_uid,
             origin=submission.origin,
+            source_note=submission.source_note,
         )
         with self._lock:
             self._live[request_id] = live
@@ -1308,6 +1327,9 @@ class ExecCoordinator:
             title="确认执行",
             risk_lines=confirm_module.risk_lines_for(int(request.effective_tier)),
             tier_lines=tuple(reason.text for reason in request.tier_reasons),
+            # 来源行只由可信端（调度器）在 `Submission` 上给出；用户回合为空，
+            # 模型的参数包也进不来这一层（`exec_tool` 只转发 recipe/params）。
+            source_lines=(live.source_note,) if live.source_note else (),
         )
 
     # ---- 重算 -----------------------------------------------------------

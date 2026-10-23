@@ -11,6 +11,9 @@
 3. **恢复**：启用后立刻跑一次 `coordinator.recover()`（§2.5.5，只在启动后跑一次）。
 4. **回合发布与应用退出**：`bind_turn()` 在新用户输入时发布回合失效（T9b 的发布点，
    输入线程）；`shutdown()` 对在途请求逐个 `request_cancel(..., "app_exit")`（T10c）。
+5. **确认面**：`_default_broker()` 把产品的确认框接上既有的免打扰/全屏信号
+   （`quiet_mode` 的唯一判据）；免打扰期间请求走 `no_surface`（T6），不弹卡、零执行。
+   这个信号只决定「要不要弹」，不参与任何授权判断。
 
 锁序提醒（§2.3.6）：`WorkspaceGate._lock` → `ExecCoordinator._lock`。本模块只按这个
 方向取锁，不反向。
@@ -182,7 +185,7 @@ def exec_runtime_for(
             protected_roots=protected,
             generation_provider=lambda: gate.generation,
         )
-        runtime_broker = broker if broker is not None else _default_broker()
+        runtime_broker = broker if broker is not None else _default_broker(config)
         coordinator = ExecCoordinator(
             config_dir=config_dir,
             workspace_root=workspace_root,
@@ -276,10 +279,46 @@ def _app_dir() -> str:
     return os.path.dirname(here)
 
 
-def _default_broker():
+def _default_broker(config=None):
+    """产品确认框适配器：接上「有没有可展示的面」这一个**既有**信号（T6）。
+
+    `surface_provider` 只回答「要不要弹卡」：免打扰（手动或 `quiet_also_on_fullscreen`
+    的全屏等效）期间为 ``False``，于是一次执行请求按 `no_surface` 收尾——v2 §2.3.2 T6：
+    `denied/denied_no_surface`、不扣预算、不写账本、零执行。它**不是**授权通道：
+    ``True`` 只意味着「可以弹」，之后仍然要一次真实点击，回执还要绑定展示的那份摘要。
+    """
     from .exec_confirm import QtConfirmBroker
 
-    return QtConfirmBroker()
+    return QtConfirmBroker(surface_provider=lambda: _surface_available(config))
+
+
+def _surface_available(config) -> bool:
+    """可展示 = 当前不在免打扰（含全屏等效）。
+
+    读状态失败按**可展示**（显示层 fail-open）：读不到免打扰不能变成「整体拒绝」，
+    那会把一次读取故障变成一次静默的少授权。
+    """
+    return not _quiet_suppressed(config)
+
+
+def _quiet_suppressed(config) -> bool:
+    """免打扰判据（复用 `quiet_mode` 的唯一口径，不另起探测器）。"""
+    try:
+        from .. import quiet_mode
+
+        also_on_fullscreen = quiet_mode.DEFAULT_QUIET_ALSO_ON_FULLSCREEN
+        if config is not None:
+            also_on_fullscreen = bool(
+                config.get("quiet_also_on_fullscreen", also_on_fullscreen)
+            )
+        return bool(
+            quiet_mode.shared_quiet_state().suppression_active(
+                also_on_fullscreen=also_on_fullscreen
+            )
+        )
+    except Exception:  # noqa: BLE001 - 只影响展示：读不到就当没有免打扰
+        log.debug("读取免打扰状态失败（确认卡按可展示处理）", exc_info=True)
+        return False
 
 
 def peek_exec_runtime() -> "ExecRuntime | None":

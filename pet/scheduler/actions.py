@@ -24,7 +24,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 
-from . import engine, model, policy
+from . import engine, model, policy, timeline
 
 __all__ = ["ActionReport", "ExecAction", "NotifyAction", "ToolAction", "default_thread_factory"]
 
@@ -188,6 +188,7 @@ class ExecAction:
                 "params": dict(action.get("params") or {}),
             },
             origin=ORIGIN_SCHEDULER,
+            source_note=source_note_for(task, decision),
         )
 
         def _run() -> None:
@@ -224,8 +225,30 @@ class ExecAction:
         self._spawn("scheduler-exec", _run)
 
 
+def source_note_for(task, decision) -> str:
+    """定时来源行（v3 §2.11-B1）：任务标题 + 原定时刻，**由调度器一侧拼**。
+
+    模型的参数包进不来这一行（`exec_tool` 只转发 recipe/params），所以卡上的归因
+    只可能来自用户确认过的那条任务定义。单行是硬要求：标题先按 `model.clean_title`
+    去掉换行/控制字符，再压空白与限长——标题再怎么构造也只能落成「一行来源说明」，
+    伪造不出第二段提示。
+    """
+    title = _one_line(task.get("title") if isinstance(task, dict) else "") or "（未命名任务）"
+    planned = timeline.parse_iso_utc(getattr(decision, "planned_utc", "") or "")
+    if planned is None:
+        return f"定时任务「{title}」"
+    local = planned.astimezone(timeline.local_zone())
+    return f"定时任务「{title}」（原定 {local.strftime('%Y-%m-%d %H:%M')}）"
+
+
 def detail_field(result, name: str):
     return getattr(result, name, None)
+
+
+def _one_line(text, *, limit: int = 80) -> str:
+    """压成一行纯文本：与 `model.clean_title` 同口径去控制/双向字符，再限长。"""
+    cleaned = model.clean_title(text)
+    return cleaned if len(cleaned) <= limit else cleaned[:limit] + "…"
 
 
 def _decode(chunk) -> str:
