@@ -41,6 +41,10 @@ __all__ = [
     "ENVELOPE_KEYS",
     "EVENT_FIELDS",
     "EVENT_NAMES",
+    "ORIGINS",
+    "ORIGIN_NONE",
+    "ORIGIN_SCHEDULER",
+    "ORIGIN_USER",
     "PHASES",
     "PHASE_ORDER",
     "SOURCES",
@@ -92,6 +96,7 @@ ENVELOPE_KEYS = (
     "request_id",
     "session_id",
     "turn_uid",
+    "origin",
     "character",
     "source",
     "status",
@@ -111,6 +116,16 @@ EVENT_NAMES = (
 )
 
 SOURCES = frozenset({"coordinator", "launcher", "collector", "confirm", "recovery"})
+
+#: 回合来源（v3 §2.11-V1）。它进信封而不是专属字段：来源是**回合**的属性，这条事件的
+#: 每一行都该能回答「这个回合是谁发起的」——撤回/取消的审计因此天然能区分「用户取消」
+#: 与「定时来源撤回」，终态三元组一个都不用动（§2.7.4 仍封闭）。
+#: `ORIGIN_NONE` 是「本次事件不属于任何回合」（恢复期的无请求事件：`turn_uid` 也是空串）。
+ORIGIN_USER = "user"
+ORIGIN_SCHEDULER = "scheduler"
+ORIGIN_NONE = ""
+ORIGINS = (ORIGIN_USER, ORIGIN_SCHEDULER)
+_AUDIT_ORIGINS = frozenset((ORIGIN_USER, ORIGIN_SCHEDULER, ORIGIN_NONE))
 
 TERMINAL_STATUSES = (
     "completed",
@@ -526,6 +541,7 @@ def build_event(
     request_id: str | None = None,
     session_id: str = "",
     turn_uid: str = "",
+    origin: str = ORIGIN_NONE,
     character: str = "",
     source: str = "coordinator",
     status: str | None = None,
@@ -536,7 +552,12 @@ def build_event(
     ts_mono: float | None = None,
     **extras: object,
 ) -> dict:
-    """构造一条事件（信封 + 专属字段）。校验在 :meth:`ExecutionAudit.append` 里统一做。"""
+    """构造一条事件（信封 + 专属字段）。校验在 :meth:`ExecutionAudit.append` 里统一做。
+
+    ``origin`` 缺省 ``""``（= 不属于任何回合）：它对「这条事件属于谁的回合」是必有信息的，
+    所以协调器**每个**调用点都显式给值；缺省值只服务恢复期的无请求事件，以及旧调用点
+    的向下兼容。
+    """
     if event not in _EVENT_FIELDS:
         raise AuditSchemaError(f"未知事件类型：{event!r}")
     allowed = _EVENT_FIELDS[event]
@@ -552,6 +573,7 @@ def build_event(
         "request_id": request_id,
         "session_id": session_id,
         "turn_uid": turn_uid,
+        "origin": origin,
         "character": character,
         "source": source,
         "status": status,
@@ -590,7 +612,9 @@ def validate_event(payload: Mapping) -> dict:
         raise AuditSchemaError(f"v 必须是 1，实际 {payload['v']!r}")
     if payload["source"] not in SOURCES:
         raise AuditSchemaError(f"source 不在 {sorted(SOURCES)} 内：{payload['source']!r}")
-    for name in ("attempt_id", "session_id", "turn_uid", "character"):
+    if payload["origin"] not in _AUDIT_ORIGINS:
+        raise AuditSchemaError(f"origin 不在 {sorted(_AUDIT_ORIGINS)} 内：{payload['origin']!r}")
+    for name in ("attempt_id", "session_id", "turn_uid", "origin", "character"):
         if not isinstance(payload[name], str):
             raise AuditSchemaError(f"{name} 必须是 str")
     for name in ("request_id", "status", "reason", "code", "request_digest"):
@@ -891,6 +915,9 @@ class PhaseRecord:
     request_digest: str
     turn_uid: str
     recipe_id: str
+    #: 回合来源（v3 §2.11-V1）：恢复期写终态时按它标注审计。缺省 `user`——增补之前落盘
+    #: 的记录全是用户来源，因此「读不到就按 user」对全部历史数据都成立。
+    origin: str = ORIGIN_USER
     pid: int | None = None
     process_creation_time: int | None = None
     image_path: str | None = None
@@ -903,6 +930,8 @@ class PhaseRecord:
             raise ValueError("request_id 必须是非空 str")
         if self.phase not in PHASES:
             raise ValueError(f"phase 不在 {list(PHASES)} 内：{self.phase!r}")
+        if self.origin not in ORIGINS:
+            raise ValueError(f"origin 不在 {list(ORIGINS)} 内：{self.origin!r}")
         if self.pid is not None and type(self.pid) is not int:
             raise ValueError("pid 必须是 int 或 None")
         if self.process_creation_time is not None and type(self.process_creation_time) is not int:
@@ -933,6 +962,7 @@ class PhaseRecord:
             "character": self.character,
             "request_digest": self.request_digest,
             "turn_uid": self.turn_uid,
+            "origin": self.origin,
             "recipe_id": self.recipe_id,
             "pid": self.pid,
             "process_creation_time": self.process_creation_time,
@@ -957,6 +987,7 @@ class PhaseRecord:
                 request_digest=str(payload.get("request_digest") or ""),
                 turn_uid=str(payload.get("turn_uid") or ""),
                 recipe_id=str(payload.get("recipe_id") or ""),
+                origin=str(payload.get("origin", ORIGIN_USER) or ORIGIN_USER),
                 pid=payload.get("pid"),
                 process_creation_time=payload.get("process_creation_time"),
                 image_path=payload.get("image_path"),

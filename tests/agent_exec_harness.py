@@ -310,8 +310,10 @@ def make_coordinator(
     return coordinator.ExecCoordinator(**kwargs)
 
 
-def submission(payload=None, *, turn_uid: str = "t1"):
-    return coordinator.Submission(turn_uid=turn_uid, session_id="s1", character="pet", payload=payload or {})
+def submission(payload=None, *, turn_uid: str = "t1", origin: str = coordinator.ORIGIN_USER):
+    return coordinator.Submission(
+        turn_uid=turn_uid, session_id="s1", character="pet", payload=payload or {}, origin=origin
+    )
 
 
 @contextlib.contextmanager

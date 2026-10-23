@@ -38,6 +38,12 @@
 装配层，通过 :class:`RequestPort` 注入（`evaluate` → `build` → `verify` 三次调用，
 分别对应闸门第 5 步、第 7 步 T2、提交前/临界区内的重算）。本模块因此只做状态机，
 不碰 recipes/env/schema——它要能被几十条时序用例在无窗口、无网络的进程里跑。
+
+**回合来源**（v3 §2.11-V1 的 v2 增补）：每个回合带 ``origin ∈ {user, scheduler}``
+（默认 ``user``）。回合的「当前值 / 预算 / 指纹账本」按来源各自独立，因此
+``request_turn_supersede()`` **只失效同来源的回合**——用户随手一句话不会撕掉待确认的
+定时回合，新的定时 occurrence 也不会撕掉用户正在确认的请求。``user`` 来源的行为与
+增补前逐位一致（来源缺省就是 ``user``，只有一个来源在用时看到的世界没有变化）。
 """
 
 from __future__ import annotations
@@ -61,6 +67,9 @@ from .schema import RequestRejected
 __all__ = [
     "CONFIRM_BUDGET",
     "CONFIRM_TIMEOUT_S",
+    "ORIGINS",
+    "ORIGIN_SCHEDULER",
+    "ORIGIN_USER",
     "CancelAck",
     "Candidate",
     "ExecCoordinator",
@@ -72,19 +81,45 @@ __all__ = [
     "RecoveryReport",
     "RequestPort",
     "RequestState",
+    "SCHEDULER_CONFIRM_BUDGET",
     "Submission",
     "TURN_EXEC_BUDGET_S",
     "WorkspaceGate",
+    "confirm_budget_for",
     "ledger_category",
     "stop_event_for",
 ]
 
+#: 回合来源（v3 §2.11-V1）：``user`` = 用户新输入建立的回合，``scheduler`` = 定时任务
+#: 每次 occurrence 铸造的回合（没有用户输入）。**来源是回合的属性，不是请求的属性**：
+#: 它决定「谁能失效谁」与「确认预算给几次」。词表定义在 ``audit``（审计要校验它），
+#: 这里只做转发，避免两份真相。
+ORIGIN_USER = audit_module.ORIGIN_USER
+ORIGIN_SCHEDULER = audit_module.ORIGIN_SCHEDULER
+ORIGINS = audit_module.ORIGINS
+
 #: 确认预算（§2.3.5 常量）：按 T5 实际展示扣减，驳回与超时同样计数。
 CONFIRM_BUDGET = 3
+#: 定时回合的确认预算（v3 §2.11-V2）：一次 occurrence 一次申请，不累计、不跨 occurrence
+#: 结转。给 3 只会让「点允许」变成肌肉记忆（v2 §1.4「确认 UI 永不记忆授权」在周期性
+#: 动作上尤其要守住）。
+SCHEDULER_CONFIRM_BUDGET = 1
+#: 按来源取确认预算。未知来源按**用户档**处理这件事不可以发生——``Submission`` 在构造
+#: 时就拒绝表外来源，所以这里的 ``KeyError`` 是编码错误的硬信号，不是运行期分支。
+_CONFIRM_BUDGET_BY_ORIGIN = {ORIGIN_USER: CONFIRM_BUDGET, ORIGIN_SCHEDULER: SCHEDULER_CONFIRM_BUDGET}
 #: 回合执行预算（§2.3.5 常量）：只累计**实际运行时间**，不含确认等待与清理。
 TURN_EXEC_BUDGET_S = 120.0
 #: 单次确认等待上限（T8）。
 CONFIRM_TIMEOUT_S = 60.0
+
+
+def confirm_budget_for(origin: str) -> int:
+    """该来源一个回合的确认预算（§2.3.5 + v3 §2.11-V2）。"""
+    try:
+        return _CONFIRM_BUDGET_BY_ORIGIN[origin]
+    except KeyError:
+        raise ValueError(f"未知的回合来源：{origin!r}") from None
+
 
 #: 运行期状态（§2.3.1）。`terminal` 是本实现的第六个值：终态发布后请求立即出槽，
 #: 但取消入口仍可能拿着 request_id 回来，需要能回答「已经结束了」。
@@ -220,12 +255,22 @@ def stop_event_for(outcome) -> tuple[str, str]:
 
 @dataclass(frozen=True, slots=True)
 class Submission:
-    """一次执行请求的**原始输入**（模型 tool_call 的参数包原样交给 `RequestPort`）。"""
+    """一次执行请求的**原始输入**（模型 tool_call 的参数包原样交给 `RequestPort`）。
+
+    ``origin`` 是**回合来源**（v3 §2.11-V1）：默认 ``user``，定时任务铸造回合时显式传
+    ``scheduler``。表外取值在这里就拒（``ValueError``），不允许它悄悄落成 user——来源
+    决定「谁能失效谁的回合」，标错来源等于把定时回合当成用户回合撕掉。
+    """
 
     turn_uid: str
     session_id: str = ""
     character: str = ""
     payload: object = None
+    origin: str = ORIGIN_USER
+
+    def __post_init__(self) -> None:
+        if self.origin not in ORIGINS:
+            raise ValueError(f"origin 不在 {list(ORIGINS)} 内：{self.origin!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,6 +518,8 @@ class _Live:
     session_id: str
     character: str
     turn_uid: str
+    #: 回合来源（v3 §2.11-V1）：取消/失效/预算/账本都按它归属到**各自的回合**。
+    origin: str = ORIGIN_USER
     state: str = PENDING_CONFIRM
     shown: bool = False
     consumed: bool = False
@@ -505,6 +552,21 @@ class _CancelIntent:
 class _Reservation:
     attempt_id: str
     since: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class _TurnState:
+    """一个**来源**的当前回合状态（v3 §2.11-V1）。
+
+    回合的「当前值 / 确认计数 / 执行累计 / 指纹账本」天然是一组，且都必须按来源隔离：
+    按来源分开存之后，「用户新输入清空预算」这类动作只清它自己那一份，定时回合的
+    计数与账本不受影响。``user`` 来源的这一份就是增补前的四个字段，逻辑逐位一致。
+    """
+
+    uid: str = ""
+    confirm_used: int = 0
+    exec_used_s: float = 0.0
+    ledger: dict[str, "LedgerEntry"] = field(default_factory=dict)
 
 
 class ExecCoordinator:
@@ -552,14 +614,13 @@ class ExecCoordinator:
         self._cancel_intents: dict[str, _CancelIntent] = {}
         self._latch: ExecLatch | None = None
 
-        # 回合（§2.3.5）：当前 turn_uid、失效集合、撤销闸门、两个预算、指纹账本。
-        self._turn_uid = ""
+        # 回合（§2.3.5 + v3 §2.11-V1）：**按来源分开**的当前回合、两个预算与指纹账本。
+        # `_turn_generation` 是进程级的回合代次（诊断用），`_superseded` / `_revoked`
+        # 按 turn_uid 记（回合身份唯一，不需要再按来源分表）。
+        self._turns: dict[str, _TurnState] = {origin: _TurnState() for origin in ORIGINS}
         self._turn_generation = 0
         self._superseded: set[str] = set()
         self._revoked: set[str] = set()
-        self._turn_confirm_used = 0
-        self._turn_exec_used_s = 0.0
-        self._turn_ledger: dict[str, LedgerEntry] = {}
         self._anomalies: list[str] = []
         self._finished: dict[str, ExecResult] = {}
         self._recovered = False
@@ -578,20 +639,35 @@ class ExecCoordinator:
 
     @property
     def turn_uid(self) -> str:
-        return self._turn_uid
+        """**用户来源**的当前回合（v2 既有出口；多来源请用 :meth:`turn_uid_of`）。"""
+        return self._turns[ORIGIN_USER].uid
+
+    def turn_uid_of(self, origin: str) -> str:
+        """某个来源的当前回合（v3 §2.11-V1：两个来源各自有独立的当前回合）。"""
+        with self._lock:
+            return self._turns[self._turn_state_of(origin)].uid
+
+    def origin_of(self, turn_uid: str) -> str | None:
+        """回合身份 → 来源（对账与诊断用；不认识这个 turn_uid 时返回 ``None``）。"""
+        with self._lock:
+            for origin, state in self._turns.items():
+                if turn_uid and turn_uid == state.uid:
+                    return origin
+            return None
 
     def state_of(self, request_id: str) -> str | None:
         with self._lock:
             live = self._live.get(request_id)
             return None if live is None else live.state
 
-    def ledger_snapshot(self) -> dict[str, LedgerEntry]:
+    def ledger_snapshot(self, *, origin: str = ORIGIN_USER) -> dict[str, LedgerEntry]:
         with self._lock:
-            return dict(self._turn_ledger)
+            return dict(self._turns[self._turn_state_of(origin)].ledger)
 
-    def budget_snapshot(self) -> tuple[int, float]:
+    def budget_snapshot(self, *, origin: str = ORIGIN_USER) -> tuple[int, float]:
         with self._lock:
-            return self._turn_confirm_used, self._turn_exec_used_s
+            state = self._turns[self._turn_state_of(origin)]
+            return state.confirm_used, state.exec_used_s
 
     def anomalies(self) -> tuple[str, ...]:
         with self._lock:
@@ -699,12 +775,19 @@ class ExecCoordinator:
     # 回合管理（§2.3.5）
     # ==================================================================
 
-    def request_turn_supersede(self, new_turn_uid: str) -> tuple[str, ...]:
-        """输入线程发布「新用户输入到达」（T9b 的发布点）。
+    def request_turn_supersede(self, new_turn_uid: str, *, origin: str = ORIGIN_USER) -> tuple[str, ...]:
+        """发布一个**新回合**（T9b 的发布点）：用户新输入（``origin="user"``）或定时任务
+        的一次 occurrence（``origin="scheduler"``，v3 §2.11-V1）。
 
-        **只做快速发布**：递增回合代次、把旧 `turn_uid` 放进失效集合、清空两个预算与
-        指纹账本，并把当时的 `pending_confirm` / `approved_not_started` 记进待失效列表。
-        **不写终态、不写审计**——终态仍只由协调器产生（§2.3.5 第 2 步）。
+        **只做快速发布**：递增回合代次、把**同来源**的旧 `turn_uid` 放进失效集合、清空
+        **该来源**的两个预算与指纹账本，并把当时的 `pending_confirm` /
+        `approved_not_started` 记进待失效列表。**不写终态、不写审计**——终态仍只由
+        协调器产生（§2.3.5 第 2 步）。
+
+        **只失效同来源的回合**（v3 §2.11-V1）：用户随手打一句话不许撕掉待确认的定时
+        回合，反过来也一样。实现上是两条独立事实：① 只把同来源的旧 uid 记进失效集合、
+        只重置同来源的预算/账本；② 待失效列表按 `live.origin` 过滤——跨来源的确认框
+        连 dismiss 都不发（那条 dismiss 就是「撕掉」本身）。
 
         它仍然要取协调器锁，而锁可能正被提交临界区的 fsync 占用，所以「发布何时可见」
         没有硬上界；准确口径是：**发布先获锁 → 提交临界区第 9b 步必然看见失效
@@ -715,45 +798,57 @@ class ExecCoordinator:
         自己的线程，所以它不违反「GUI 只在 GUI 线程操作」。不叫醒的话，T9b 就得等用户
         真的点一下才有机会执行，那是缺陷不是设计。
 
-        返回需要关闭确认框的 request_id 列表。
+        返回需要关闭确认框的 request_id 列表（只有**同来源**的）。
         """
         if not new_turn_uid:
             raise ValueError("new_turn_uid 不得为空")
+        self._turn_state_of(origin)  # 表外来源在这里就炸（来源标错 = 回合归属标错）
         with self._lock:
-            old = self._turn_uid
+            state = self._turns[origin]
+            old = state.uid
             self._turn_generation += 1
             if old:
                 self._superseded.add(old)
-            self._turn_uid = str(new_turn_uid)
-            self._turn_confirm_used = 0
-            self._turn_exec_used_s = 0.0
-            self._turn_ledger.clear()
+            state.uid = str(new_turn_uid)
+            state.confirm_used = 0
+            state.exec_used_s = 0.0
+            state.ledger.clear()
             affected = tuple(
                 live.request_id
                 for live in self._live.values()
-                if live.state in (PENDING_CONFIRM, APPROVED_NOT_STARTED)
+                if live.origin == origin and live.state in (PENDING_CONFIRM, APPROVED_NOT_STARTED)
             )
             running = tuple(
-                live.request_id for live in self._live.values() if live.state in (STARTING, RUNNING, CLEANING)
+                live.request_id
+                for live in self._live.values()
+                if live.origin == origin and live.state in (STARTING, RUNNING, CLEANING)
             )
         for request_id in affected:
             self.broker.close(request_id, "superseded")
         # 回合隔离的另一半：本回合触及路径集合同步清空（§2.3.5）。**在协调器锁外**做——
-        # 锁序固定为 gate → coordinator，反向取锁就是死锁来源（§2.3.6）。
+        # 锁序固定为 gate → coordinator，反向取锁就是死锁来源（§2.3.6）。触及集合是
+        # 「升档历史」的共享输入（不参与回合有效性），因此它保持进程级、不分来源。
         self._gate.reset_touched()
         for request_id in running:
             # T20：运行中/清理中不迁移、不终止，只留诊断（新回合的请求会 denied_busy）。
             self._anomaly("turn_switched_while_running", self._live.get(request_id))
         return affected
 
-    def _turn_valid(self, turn_uid: str) -> bool:
-        """回合有效性（调用方持锁）：必须是当前回合，且不在失效集合里。"""
+    def _turn_state_of(self, origin: str) -> str:
+        """表外来源 → ``ValueError``（fail-closed：不许静默按 user 处理）。"""
+        if origin not in self._turns:
+            raise ValueError(f"未知的回合来源：{origin!r}")
+        return origin
+
+    def _turn_valid(self, turn_uid: str, origin: str = ORIGIN_USER) -> bool:
+        """回合有效性（调用方持锁）：必须是**该来源**的当前回合，且不在失效集合里。"""
         if not turn_uid:
             return False
-        if not self._turn_uid:
-            self._turn_uid = turn_uid  # 第一个回合就地接管
+        state = self._turns[self._turn_state_of(origin)]
+        if not state.uid:
+            state.uid = turn_uid  # 第一个回合就地接管（每个来源各自接管自己的第一个）
             return True
-        return turn_uid == self._turn_uid and turn_uid not in self._superseded
+        return turn_uid == state.uid and turn_uid not in self._superseded
 
     # ==================================================================
     # 取消入口（§2.3.4）
@@ -879,7 +974,7 @@ class ExecCoordinator:
                                        detail=f"{type(exc).__name__}: {exc}")
 
         # ---- 闸门第 6 步：指纹账本（候选指纹，此时还没有 request_id） --------
-        duplicate = self._ledger_hit(submission.turn_uid, candidate.fingerprint)
+        duplicate = self._ledger_hit(submission.origin, candidate.fingerprint)
         if duplicate is not None:
             return self._finish_denied(
                 context,
@@ -911,6 +1006,7 @@ class ExecCoordinator:
             session_id=submission.session_id,
             character=submission.character,
             turn_uid=submission.turn_uid,
+            origin=submission.origin,
         )
         with self._lock:
             self._live[request_id] = live
@@ -934,6 +1030,7 @@ class ExecCoordinator:
                     request_id=request_id,
                     session_id=submission.session_id,
                     turn_uid=submission.turn_uid,
+                    origin=submission.origin,
                     character=submission.character,
                     source="coordinator",
                     request_digest=digest,
@@ -978,16 +1075,18 @@ class ExecCoordinator:
         with self._lock:
             if self._latch is not None:
                 return "denied_exec_disabled"
-            if not self._turn_valid(submission.turn_uid):
+            if not self._turn_valid(submission.turn_uid, submission.origin):
                 return "turn_superseded"
             if submission.turn_uid in self._revoked:
                 # T7 之后：本回合后续执行请求在这里就被挡掉，不进 schema、不弹窗、不扣预算。
                 return "turn_revoked_after_denial"
             if self._slot is not None:
                 return "denied_busy"
-            if self._turn_confirm_used >= CONFIRM_BUDGET:
+            turn = self._turns[submission.origin]
+            # 预算按来源取（v3 §2.11-V2：定时回合 1 次，用户回合 3 次）。
+            if turn.confirm_used >= confirm_budget_for(submission.origin):
                 return "denied_budget"
-            if TURN_EXEC_BUDGET_S - self._turn_exec_used_s < 1.0:
+            if TURN_EXEC_BUDGET_S - turn.exec_used_s < 1.0:
                 return "denied_budget"
             self._slot = _Reservation(attempt_id=owner_attempt_id, since=self._clock())
             return None
@@ -1012,7 +1111,7 @@ class ExecCoordinator:
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
                 return self._cancel_denial_code(intent)
-            if not self._turn_valid(live.turn_uid):
+            if not self._turn_valid(live.turn_uid, live.origin):
                 return "turn_superseded"
             return None
 
@@ -1021,14 +1120,14 @@ class ExecCoordinator:
         """重算失败码 → 未进入原子段的拒绝码（§2.7.4 的 denied 族）。"""
         return code if code in _DENIED_RECHECK_CODES else "request_stale"
 
-    def _ledger_hit(self, turn_uid: str, fingerprint: str) -> LedgerEntry | None:
+    def _ledger_hit(self, origin: str, fingerprint: str) -> LedgerEntry | None:
         """闸门第 6 步（T3/T4/T4b）：命中账本且类别不是 `execution_failed` → 拒绝。
 
         `execution_failed` 放行（T4b：零执行过、授权已消费 → 允许重新申请）；
-        latch 置位时第 1 步已经拦住，轮不到这里。账本按回合隔离，新回合清空。
+        latch 置位时第 1 步已经拦住，轮不到这里。账本按**来源的回合**隔离，新回合清空。
         """
         with self._lock:
-            entry = self._turn_ledger.get(fingerprint)
+            entry = self._turns[self._turn_state_of(origin)].ledger.get(fingerprint)
             if entry is None:
                 return None
             if entry.category in (LEDGER_EXECUTION_FAILED,):
@@ -1075,15 +1174,17 @@ class ExecCoordinator:
         """T5：扣确认预算（1/N）+ 账本标记已展示 + `exec_request{shown}`。失败返回 False。
 
         **扣在哪个回合**按展示时的回合归属：确认框展示之后才被新输入取代的请求，它那次
-        展示属于**旧回合**（旧回合的计数已经被清掉了），不许记到新回合头上。
+        展示属于**旧回合**（旧回合的计数已经被清掉了），不许记到新回合头上。归属要到
+        「同来源的当前回合」这一层（v3 §2.11-V1：两个来源的回合互不影响）。
         """
         with self._lock:
-            current = live.turn_uid == self._turn_uid and live.turn_uid not in self._superseded
+            turn = self._turns[live.origin]
+            current = live.turn_uid == turn.uid and live.turn_uid not in self._superseded
             if current:
-                self._turn_confirm_used += 1
+                turn.confirm_used += 1
                 fingerprint = live.request.fingerprint
-                if fingerprint not in self._turn_ledger:
-                    self._turn_ledger[fingerprint] = LedgerEntry(LEDGER_SHOWN, live.request_id)
+                if fingerprint not in turn.ledger:
+                    turn.ledger[fingerprint] = LedgerEntry(LEDGER_SHOWN, live.request_id)
             live.shown = True
         try:
             self.audit.append(
@@ -1093,6 +1194,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="confirm",
                     request_digest=digest,
@@ -1129,8 +1231,9 @@ class ExecCoordinator:
             return "internal_error", {"detail": mismatch}
 
         with self._lock:
-            # 失效优先于用户决定：新输入（T9b）与取消意图都在这里生效。
-            if not self._turn_valid(live.turn_uid):
+            # 失效优先于用户决定：新输入（T9b）与取消意图都在这里生效。失效只看**同来源**
+            # 的当前回合（v3 §2.11-V1）——用户新回合不许把定时回合的批准判成过期。
+            if not self._turn_valid(live.turn_uid, live.origin):
                 return "turn_superseded", {}
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
@@ -1161,6 +1264,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="confirm",
                     request_digest=digest,
@@ -1234,7 +1338,7 @@ class ExecCoordinator:
                 # §2.5.6：latch 置位后**已接纳但未启动**的请求也不许启动。它还没消费
                 # 授权，所以按「未进入原子段」落 `denied/denied_exec_disabled`。
                 blocked = "denied_exec_disabled"
-            elif not self._turn_valid(live.turn_uid):
+            elif not self._turn_valid(live.turn_uid, live.origin):
                 blocked = "turn_superseded"
         if blocked is not None:
             return self._finish_denied(context, live, blocked)
@@ -1246,7 +1350,7 @@ class ExecCoordinator:
 
         # ---- 第 3 步：预留执行预算（§2.3.3 第 3 步） ----
         with self._lock:
-            remaining = TURN_EXEC_BUDGET_S - self._turn_exec_used_s
+            remaining = TURN_EXEC_BUDGET_S - self._turns[live.origin].exec_used_s
         timeout_s = min(float(request.timeout_s), remaining)
         if timeout_s < 1.0:
             return self._finish_denied(context, live, "denied_budget")
@@ -1269,7 +1373,7 @@ class ExecCoordinator:
                 blocked = self._cancel_denial_code(intent)
             elif self._latch is not None:
                 blocked = "denied_exec_disabled"
-            elif not self._turn_valid(live.turn_uid):
+            elif not self._turn_valid(live.turn_uid, live.origin):
                 blocked = "turn_superseded"
             else:
                 blocked = None
@@ -1335,6 +1439,7 @@ class ExecCoordinator:
             character=live.character,
             request_digest=live.request.request_digest(),
             turn_uid=live.turn_uid,
+            origin=live.origin,
             recipe_id=live.request.recipe_id,
         )
         try:
@@ -1360,6 +1465,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="coordinator",
                     request_digest=live.request.request_digest(),
@@ -1421,6 +1527,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="launcher",
                     request_digest=live.request.request_digest(),
@@ -1526,7 +1633,7 @@ class ExecCoordinator:
         """
         if self._latch is not None:
             return _LATCH_AT_COMMIT
-        if not self._turn_valid(live.turn_uid):
+        if not self._turn_valid(live.turn_uid, live.origin):
             return "turn_superseded"
         if self._gate.generation != live.request.workspace_gen:
             return "stale_at_commit"
@@ -1665,6 +1772,7 @@ class ExecCoordinator:
             request_id=request_id,
             owner_attempt_id=live.attempt_id if live is not None else context.attempt_id,
             turn_uid=live.turn_uid if live is not None else context.submission.turn_uid,
+            origin=live.origin if live is not None else context.submission.origin,
             fingerprint=fingerprint,
             replayed_from=replayed_from,
         )
@@ -1687,6 +1795,7 @@ class ExecCoordinator:
                     request_id=live.request_id if live else None,
                     session_id=live.session_id if live else context.submission.session_id,
                     turn_uid=live.turn_uid if live else context.submission.turn_uid,
+                    origin=live.origin if live else context.submission.origin,
                     character=live.character if live else context.submission.character,
                     source="coordinator",
                     status=status,
@@ -1780,6 +1889,7 @@ class ExecCoordinator:
             request_id=live.request_id,
             owner_attempt_id=live.attempt_id,
             turn_uid=live.turn_uid,
+            origin=live.origin,
         )
         return result
 
@@ -1792,6 +1902,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="coordinator",
                     reason=reason,
@@ -1832,6 +1943,7 @@ class ExecCoordinator:
                     request_id=live.request_id,
                     session_id=live.session_id,
                     turn_uid=live.turn_uid,
+                    origin=live.origin,
                     character=live.character,
                     source="coordinator",
                     status=status,
@@ -1861,6 +1973,7 @@ class ExecCoordinator:
                 character=live.character,
                 request_digest=live.request.request_digest(),
                 turn_uid=live.turn_uid,
+                origin=live.origin,
                 recipe_id=live.request.recipe_id,
             )
         else:
@@ -1969,6 +2082,7 @@ class ExecCoordinator:
         request_id: str | None,
         owner_attempt_id: str,
         turn_uid: str,
+        origin: str = ORIGIN_USER,
         fingerprint: str | None = None,
         replayed_from: str | None = None,
     ) -> None:
@@ -1981,9 +2095,12 @@ class ExecCoordinator:
         - **账本按回合隔离**（与预算同一口径）：运行中任务不因回合切换而迁移（T20），
           所以旧回合的任务收尾时**不得**把类别写进新回合的账本——否则新回合里同指纹的
           请求会被错判成 `duplicate_request`（那正是「旧回合结果污染新回合账本」）。
+          「回合」在这里指 ``(origin, turn_uid)``（v3 §2.11-V1）：定时回合的收尾也不会
+          写进用户回合的账本，反之亦然。
         """
         with self._lock:
-            same_turn = bool(turn_uid) and turn_uid == self._turn_uid
+            turn = self._turns[self._turn_state_of(origin)]
+            same_turn = bool(turn_uid) and turn_uid == turn.uid
             if live is not None:
                 live.state = TERMINAL
                 live.terminal = True
@@ -1993,7 +2110,7 @@ class ExecCoordinator:
                     live.exec_elapsed_s = max(0.0, self._clock() - live.started_mono)
                 if same_turn:
                     # 运行中任务不因回合切换而迁移：预算只记它创建时的那个回合（T20）。
-                    self._turn_exec_used_s += live.exec_elapsed_s
+                    turn.exec_used_s += live.exec_elapsed_s
                 self._cancel_intents.pop(request_id, None)
                 self._live.pop(request_id, None)
                 self._finished[request_id] = result
@@ -2006,24 +2123,24 @@ class ExecCoordinator:
                 category = ledger_category(status, code)
                 if status == "denied" and code == "request_stale":
                     # 「环境已变，不视为同一已决请求」：把 T5 的占位账本撤掉。
-                    self._turn_ledger.pop(fingerprint, None)
+                    turn.ledger.pop(fingerprint, None)
                 elif category is None and status == "denied":
                     # 硬拒绝族「不写账本」（§2.3.5 的账本表）——那就连 T5 的占位也不能留：
                     # 留着占位会把「展示过、没得到有效决定」在闸门第 6 步变成
                     # `duplicate_request`，等于把「按各自闸门规则重新申请」改成「同回合
                     # 再也不许试」。只撤**占位**，别的类别（executed / expired /
                     # cancelled_before_exec / denied）一条都不动。
-                    entry = self._turn_ledger.get(fingerprint)
+                    entry = turn.ledger.get(fingerprint)
                     if entry is not None and entry.category == LEDGER_SHOWN:
-                        self._turn_ledger.pop(fingerprint, None)
+                        turn.ledger.pop(fingerprint, None)
                 elif category is not None:
-                    entry = self._turn_ledger.get(fingerprint)
+                    entry = turn.ledger.get(fingerprint)
                     if entry is None:
-                        self._turn_ledger[fingerprint] = LedgerEntry(
+                        turn.ledger[fingerprint] = LedgerEntry(
                             category, request_id or ("" if replayed_from is None else replayed_from)
                         )
                     else:
-                        self._turn_ledger[fingerprint] = LedgerEntry(category, entry.request_id)
+                        turn.ledger[fingerprint] = LedgerEntry(category, entry.request_id)
             self._release_slot_locked(owner_attempt_id)
             self._cond.notify_all()
 
@@ -2221,6 +2338,7 @@ class ExecCoordinator:
             request_id=record.request_id,
             session_id=record.session_id,
             turn_uid=record.turn_uid,
+            origin=record.origin,
             character=record.character,
             exit_code=credential.exit_code,
             duration_ms=credential.duration_ms,
@@ -2259,6 +2377,7 @@ class ExecCoordinator:
             request_id=record.request_id,
             session_id=record.session_id,
             turn_uid=record.turn_uid,
+            origin=record.origin,
             character=record.character,
             exit_code=None,
             duration_ms=0,
@@ -2304,6 +2423,7 @@ class ExecCoordinator:
             attempt_id="",
             session_id="",
             turn_uid="",
+            origin=audit_module.ORIGIN_NONE,
             character="",
             request_digest=None,
             exit_code=None,
@@ -2341,6 +2461,7 @@ class ExecCoordinator:
             attempt_id="",
             session_id="",
             turn_uid="",
+            origin=audit_module.ORIGIN_NONE,
             character="",
             request_digest=None,
         )
@@ -2401,12 +2522,20 @@ class _Context:
 
 def _envelope_kwargs(live: _Live | None) -> dict:
     if live is None:
-        return {"attempt_id": "", "request_id": None, "session_id": "", "turn_uid": "", "character": ""}
+        return {
+            "attempt_id": "",
+            "request_id": None,
+            "session_id": "",
+            "turn_uid": "",
+            "origin": audit_module.ORIGIN_NONE,
+            "character": "",
+        }
     return {
         "attempt_id": live.attempt_id,
         "request_id": live.request_id,
         "session_id": live.session_id,
         "turn_uid": live.turn_uid,
+        "origin": live.origin,
         "character": live.character,
     }
 
