@@ -1250,6 +1250,76 @@ def test_a_repeated_atomic_entry_never_settles_the_first_entry(
     assert not coord.is_busy()
 
 
+class _StaleAtomicRecheckPort(GatedPort):
+    """原子段第 2 步的重算先停住，放行后返回 stale 码；其余重算一律通过。
+
+    序号（0 基）：批准后的一次 = 0，原子段第 2 步 = 1，二次进入的重算 = 2。
+    只有序号能把「A 卡在锁外重算」这个窗口单独留出来。
+    """
+
+    stale_code = "stale_at_commit"
+
+    def verify(self, request):
+        index = len(self.verified)
+        self.verified.append(request.request_id)
+        if index == 1:
+            self.verify_entered.set()
+            assert self.verify_gate.wait(WAIT)
+            return self.stale_code
+        return None
+
+
+@pytest.mark.parametrize("stale_code", ["stale_at_commit", "session_closed", "policy_changed"])
+def test_a_failed_recheck_in_a_repeated_entry_never_settles_the_running_owner(
+    env_dirs, broker, hooks, stale_code
+):
+    """第四种重入组合：**重算失败**的二次进入不许抢终态、不许提前交还槽位。
+
+    与取消 / latch / 回合切换不同，这里的二次进入是在「授权还没被消费」时进的门：
+    第一次进入 A 卡在锁外重算上，第二次进入 B 消费授权、Resume、真进程跑起来，A 的
+    重算随后返回 stale。上一版 A 直接走 `_finish_denied` → `_claim_terminal` 成功，
+    于是 B 收尾时出口已被认领（**真实执行没有 `exec_end`**），槽位也在 B 还在跑时被
+    放走。归属判定与拒绝认领因此必须在同一把锁内一次决定（`_claim_denied`）。
+    """
+    config_dir, workspace = env_dirs
+    reached, release, unregister = _gate_hook(hooks.HOOK_BEFORE_WAIT)
+    port = _StaleAtomicRecheckPort(config_dir=config_dir, workspace_root=workspace)
+    port.stale_code = stale_code
+    port.verify_gate = threading.Event()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t1")
+    try:
+        thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+        request_id = _approve_when_asked(broker)
+        assert port.verify_entered.wait(WAIT), "第一次进入没有停在原子段的重算上"
+        live = _live_of(coord)
+        assert not live.consumed, "重算必须发生在消费授权之前"
+        second_thread, second_box = _second_commit(coord, live)
+        assert reached.wait(WAIT), "第二次进入没有真的跑起来"
+        assert coord.is_busy() and not live.terminal_claimed
+        port.verify_gate.set()  # A 的重算回来了：stale
+        thread.join(WAIT)
+        assert not thread.is_alive()
+        assert box["result"].status == "result_unknown", f"过期重算只许回占位结果：{box['result']}"
+        assert "already_consumed" in coord.anomalies()
+        assert coord.is_busy(), "过期重算不许提前交还正在执行的槽位"
+        assert terminal_rows_for(config_dir, request_id) == [], "过期重算不许抢走在途进入的终态"
+        release.set()
+        second_thread.join(WAIT)
+        assert not second_thread.is_alive()
+    finally:
+        port.verify_gate.set()
+        release.set()
+        unregister()
+
+    assert second_box["result"].status == "completed", second_box["result"]
+    rows = terminal_rows_for(config_dir, request_id)
+    assert len(rows) == 1 and rows[0]["event"] == "exec_end", "真实执行必须留下唯一一条 exec_end"
+    assert len(events_of(config_dir, "exec_end")) == 1
+    assert not coord.phases.exists(request_id), "收尾 ⑤/⑥ 必须走完"
+    assert not coord.is_busy()
+
+
 # --------------------------------------------------------------------------
 # T9b 的两个窗口：构造期的新输入、重算之后消费授权之前的新输入
 # --------------------------------------------------------------------------

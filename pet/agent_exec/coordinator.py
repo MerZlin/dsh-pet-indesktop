@@ -22,7 +22,9 @@
    （§2.3.7）。**①②③ 任一步失败或 ① 未证明完成 → 不写 ⑤、不删 ⑥**。
 5. **终态出口幂等**（§2.3.1 / T19）：``_finish_outcome`` / ``_finish_denied`` 先做一次
    **认领**（``_claim_terminal``），重入只记 ``exec_anomaly(already_terminal)``、**不写第二条
-   终态**。
+   终态**。**消费前的拒绝出口**（``_finish_denied``）另走 :meth:`ExecCoordinator._claim_denied`：
+   「授权是否已被消费 / 终态是否已被认领」与「认领本次拒绝」必须在**同一锁内**一次决定——
+   拒绝与消费互斥，否则锁外重算失败的进入会抢走在途进入的终态与槽位。
 6. **槽位按所有者释放**（T1）：``_Reservation`` 记 ``attempt_id``，只有它自己的终态路径能
    释放槽位——被 ``denied_busy`` 拒掉的第二个请求绝不能替别人交还单槽。
 7. **fail-closed**（§2.5.6）：审计/阶段记录写失败一律 latch + 零执行（含「已批准但
@@ -1192,11 +1194,13 @@ class ExecCoordinator:
         # 槽位；等第一次真的收尾时 `_claim_terminal` 已经认领过了——**`exec_end` 丢掉**，
         # 而槽位在任务还在跑的时候就被放走（单槽互斥失效）。
         # 授权已被消费 = 第一次进入正在或已经走完它的原子段，它拥有终态与收尾。
+        # 终态已被认领（`terminal_claimed` 而授权还没消费）= 另一个进入的重算/预算拒绝
+        # 已经锁内认领了出口，本进入同样不拥有它（详见 `_claim_denied`）。
         with self._lock:
-            if live.consumed:
+            if live.consumed or live.terminal_claimed:
                 # T19：二次进入原子段。**不写任何终态**（第一次进入的那条路径负责写），
-                # 只记 `already_consumed` 并返回既有结果/占位结果。
-                self._anomaly("already_consumed", live)
+                # 只记 `already_consumed` / `already_terminal` 并返回既有结果/占位结果。
+                self._anomaly("already_consumed" if live.consumed else "already_terminal", live)
                 return live.result or _in_progress_result(live)
             # ---- T11a：原子段入口的前置检查（零执行、授权未消费） ----
             blocked = None
@@ -1230,10 +1234,12 @@ class ExecCoordinator:
         # 授权不退还（§2.3.3 第 4 步）与「零执行」两条同时成立时，账本与用户看到的
         # 结论就互相矛盾。这一段就是 T11a 与 T9b 之间的最后一道闸。
         with self._lock:
-            if live.consumed:
-                # 与入口同一口径：另一个进入已经把授权消费掉了（并发二次进入），本线程
-                # 只回占位结果，**不写终态、不释放槽位**——收尾归它。
-                self._anomaly("already_consumed", live)
+            if live.consumed or live.terminal_claimed:
+                # 与入口同一口径：另一个进入已经把授权消费掉了（并发二次进入），或已经
+                # 锁内认领了拒绝终态，本线程只回占位结果，**不写终态、不释放槽位**——收尾
+                # 归它。`consumed` 与 `terminal_claimed` 在这里与 `_claim_denied` 共用同一
+                # 把锁，所以「认领拒绝」与「消费授权」不可能同时成立。
+                self._anomaly("already_consumed" if live.consumed else "already_terminal", live)
                 return live.result or _in_progress_result(live)
             intent = self._cancel_intents.get(live.request_id)
             if intent is not None:
@@ -1593,11 +1599,14 @@ class ExecCoordinator:
         给「把 code 当 status」这类笔误留门（本阶段真的犯过一次）。
 
         两条附带职责（都不是可选的）：
-        - **幂等**：先认领终态出口，重入只记 `already_terminal`（T19：不新增终态记录）；
+        - **幂等 + 归属**：拒绝是**消费前**的出口，所以认领走 `_claim_denied`——它在同一
+          把锁里同时回答「授权是否已被消费」「终态是否已被认领」并完成认领。授权已被
+          消费 = 另一个进入真在跑，本次拒绝只是过期观察：只回占位结果，不写终态、不处置
+          替身、不交还槽位（T19 / T11a）。
         - **替身目录处置**：走到这里的请求可能已经建过替身（T2 之后的每一条拒绝路径都是
           这样，包括 T9b 在 `build` 之后的窗口），拒绝不等于「可以留垃圾」。
         """
-        claimed = self._claim_terminal(live)
+        claimed = self._claim_denied(live)
         if claimed is not None:
             return claimed
         status = "denied"
@@ -1879,6 +1888,9 @@ class ExecCoordinator:
         （第二次 `exec_end` / `exec_denied` 就是这么来的）。重入只记
         `exec_anomaly(already_terminal)`。`live=None` 时没有可认领的对象（未建请求的
         拒绝路径），直接放行。
+
+        **只给已消费授权的收尾路径用**（`_finish_outcome`）；消费前的拒绝出口走
+        `_claim_denied`——那里要额外回答「授权是否已被消费」，两者不能共用。
         """
         if live is None:
             return None
@@ -1888,6 +1900,40 @@ class ExecCoordinator:
                 return None
             existing = live.result
         self._anomaly("already_terminal", live)
+        return existing if existing is not None else _in_progress_result(live)
+
+    def _claim_denied(self, live: _Live | None) -> ExecResult | None:
+        """**消费前拒绝出口**的归属决策 + 认领（§2.3.1 / T19 / T11a 的最后一道闸）。
+
+        拒绝与「消费授权」互斥，且这个互斥必须**在同一把锁里一次决定**：仅仅在调用
+        `_finish_denied` 之前再查一遍 `live.consumed` 不成立——两次检查之间仍然可以插入
+        一次消费。
+
+        上一版的缺陷正是这样：入口 A 过了 `consumed` 检查、在锁外 `_recheck` 上暂停；
+        入口 B 消费授权、Resume、真进程跑起来；A 的重算返回 `stale_at_commit` /
+        `session_closed` / `policy_changed`，直接走 `_finish_denied` → `_claim_terminal`
+        成功：**B 的终态被 A 抢走**（B 收尾时出口已被认领，真实执行没有 `exec_end`），
+        槽位也在 B 还在跑的时候被提前交还（单槽互斥失效）。
+
+        三种归属，全在锁内判定：
+
+        - 授权已被消费（`consumed`）= 另一个进入正在/已经走完原子段 → 本次拒绝只是过期
+          观察，**只回占位结果**，记 `already_consumed`；
+        - 终态已被认领（`terminal_claimed`）= 已经有出口在写（例如并发拒绝先到）→ 同样
+          只回占位/既有结果，记 `already_terminal`；
+        - 都没有 → 锁内置 `terminal_claimed`，本次调用拥有这条拒绝出口。
+
+        `live=None`（未建请求的拒绝路径）没有可归属的对象，直接放行。
+        """
+        if live is None:
+            return None
+        with self._lock:
+            if not live.consumed and not live.terminal_claimed:
+                live.terminal_claimed = True
+                return None
+            label = "already_consumed" if live.consumed else "already_terminal"
+            existing = live.result
+        self._anomaly(label, live)
         return existing if existing is not None else _in_progress_result(live)
 
     def _settle(
