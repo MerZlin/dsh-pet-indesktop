@@ -242,10 +242,12 @@ def test_p1_2_a_broken_quiet_read_stays_showable(qt_app, tmp_path, monkeypatch):
     def _boom():
         raise RuntimeError("读不到免打扰状态")
 
-    monkeypatch.setattr(quiet_mode, "shared_quiet_state", _boom)
-    config_dir, workspace = _dirs(tmp_path)
-    broker = exec_runtime_module._default_broker(_Config(config_dir, workspace))  # noqa: SLF001
-    assert broker.surface_available() is True
+    # 在本用例结束前恢复补丁，避免 autouse 的 quiet 清理夹具再次调用 _boom。
+    with monkeypatch.context() as patcher:
+        patcher.setattr(quiet_mode, "shared_quiet_state", _boom)
+        config_dir, workspace = _dirs(tmp_path)
+        broker = exec_runtime_module._default_broker(_Config(config_dir, workspace))  # noqa: SLF001
+        assert broker.surface_available() is True
 
 
 def test_p1_2_quiet_mode_denies_instead_of_popping_a_card(qt_app, tmp_path):
