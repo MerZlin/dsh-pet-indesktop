@@ -344,6 +344,10 @@ def test_pure_logic_modules_do_not_import_qt():
         # 是纯几何，度量对象同样注入——收缩逐级触发/逆序恢复这些规则要能在没有
         # 窗口、没有真实字体、没有屏幕的替身上直接验，就必须零 Qt。
         "island/segments.py", "sys_monitor.py", "island/layout.py",
+        # 4.5.0 B-2：模块声明装载器由 pet/features.py 在启动早期 import（任何可选
+        # 服务构造之前），所以它连间接拉进 Qt 都不允许——声明解析/入口存在性
+        # 检查都必须是纯 stdlib + 文件系统。
+        "module_manifest.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"

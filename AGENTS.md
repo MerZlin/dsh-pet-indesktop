@@ -139,6 +139,23 @@ seams (services are not constructed — gate before construction, not stop
 after — timers/threads/hotkeys/precaches stay off). Gating tests:
 `tests/test_feature_modules_gating.py`.
 
+**Per-package module manifests (4.5.0 B-2, `pet/module_manifest.py`).** A feature
+package may carry `<pkg>/module.toml` declaring id/name/category/batch/entry/deps/
+config keys (schema + rationale in `pet/module_manifest.py`). `features.load_declared`
+scans `pet/` and `features.merge_declared` composes the runtime table: `STATIC_FEATURES`
+stays the fallback layer, the ordering authority and the registration point for
+not-yet-migrated modules; a declared spec for an existing id **replaces it in place**
+and must match the static entry field-for-field (mismatch raises at import, never a
+warning); declared-only ids append at the end. `entry` is existence-checked, never
+imported — the loader runs before any optional service exists and must stay Qt-free
+(guarded in `tests/test_architecture.py`). `FEATURES` is still the single runtime
+truth, so `all_features`/`get`/`feature_for_action`/`resolve_dependencies` keep their
+signatures and semantics: this is not a new gate. Bundles need one `--add-data` line
+per manifest (onedir packs `.py` into PYZ, so manifests are absent otherwise and the
+static layer silently takes over); `tests/test_module_manifest.py` guards the schema,
+the static reconciliation and all three build scripts. Deliberately **not** a plugin
+surface: no external/plugin search path, permissions wait for agent v2.
+
 ## Change discipline
 
 - Preserve user changes in a dirty worktree and keep generated build output out
