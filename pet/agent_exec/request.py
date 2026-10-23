@@ -7,7 +7,9 @@
 不算不可变——所有序列字段一律 `tuple`、环境映射一律 `MappingProxyType`、
 参数快照一律 tuple-of-tuples、`exe_identity` 同样 tuple-of-pairs。构造即深冻结，
 构造之后再没有一条可达的可变容器，也不会在读取时回写缓存，因此请求可以作为
-「确认绑定的那一份快照」被提交临界区反复重算比对（§2.3.3 第 9b 步）。
+「确认绑定的那一份快照」被提交临界区反复重算比对（§2.3.3 第 9b 步）。嵌套位置
+**只收标量**（str/int/bool/float）：`list`/`dict` 这类容器直接拒——「先收下再复制」
+挡不住嵌套可变值（`dict` 的值、tuple 里的 list 都还是活的）。
 
 两个摘要分工不同，**不得混用**（§1.5）：
 
@@ -19,14 +21,53 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping
 
 from .policy import CapabilityTier, TierReason, digest
 from .schema import CWD_ROLES, OutputBudget
 
 __all__ = ["ExecutionRequest"]
+
+#: 允许出现在嵌套位置的值类型（§1.5「构造即深冻结」）：只有标量。
+#: 容器一律**拒**——阶段一的参数类型只有 `int` 与 `relpath`（→ str），`exe_identity`
+#: 的成员也只有 str/int；一个 list/dict 进来只能说明上游出错了，而「先收下再复制」
+#: 会让「不可变」变成一句形容词（嵌套容器照样能被改）。
+_NESTED_SCALARS = (str, int, bool, float)
+
+
+def _freeze_pairs(name: str, value, *, value_type: type | tuple) -> tuple[tuple[str, object], ...]:
+    """把「名 → 值」对序列冻成 tuple-of-tuples，并逐项校验键与值的类型。"""
+    pairs = []
+    for item in value:
+        pair = tuple(item)
+        if len(pair) != 2:
+            raise TypeError(f"{name} 的每一项必须是 (名, 值) 二元组")
+        key, item_value = pair
+        if type(key) is not str or not key:
+            raise TypeError(f"{name} 的名必须是 str")
+        if not isinstance(item_value, value_type):
+            raise TypeError(
+                f"{name}[{key}] 的值必须是 {getattr(value_type, '__name__', value_type)}，"
+                f"实际 {type(item_value).__name__}（嵌套容器不收，见 §1.5）"
+            )
+        pairs.append((key, item_value))
+    return tuple(pairs)
+
+
+def _freeze_env(value) -> Mapping[str, str]:
+    """环境映射：键值都必须是 str，并且拷贝一份（不是持有调用方的 dict）。"""
+    if not isinstance(value, Mapping):
+        raise TypeError("env_map 必须是映射")
+    frozen: dict[str, str] = {}
+    for key, item in value.items():
+        if type(key) is not str or not key:
+            raise TypeError("env_map 的键必须是 str")
+        if type(item) is not str:
+            raise TypeError(f"env_map[{key}] 的值必须是 str（实际 {type(item).__name__}）")
+        frozen[key] = item
+    return MappingProxyType(frozen)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,11 +140,16 @@ class ExecutionRequest:
         for reason in self.tier_reasons:
             if not isinstance(reason, TierReason):
                 raise TypeError("tier_reasons 只接受 TierReason")
-        object.__setattr__(self, "params", tuple(tuple(item) for item in self.params))
         object.__setattr__(self, "final_argv", tuple(self.final_argv))
-        object.__setattr__(self, "exe_identity", tuple(tuple(item) for item in self.exe_identity))
-        object.__setattr__(self, "content_digests", tuple(tuple(item) for item in self.content_digests))
-        object.__setattr__(self, "env_map", MappingProxyType(dict(self.env_map)))
+        # 深不可变（§1.5）：对序列逐项校验标量，嵌套容器一律拒（不是「先收下再复制」）。
+        object.__setattr__(self, "params", _freeze_pairs("params", self.params, value_type=_NESTED_SCALARS))
+        object.__setattr__(
+            self, "exe_identity", _freeze_pairs("exe_identity", self.exe_identity, value_type=_NESTED_SCALARS)
+        )
+        object.__setattr__(
+            self, "content_digests", _freeze_pairs("content_digests", self.content_digests, value_type=str)
+        )
+        object.__setattr__(self, "env_map", _freeze_env(self.env_map))
 
     # ---- 摘要 -------------------------------------------------------------
 

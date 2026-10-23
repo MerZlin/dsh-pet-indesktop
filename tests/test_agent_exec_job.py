@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import os
 import sys
 import time
 
@@ -45,6 +47,10 @@ def _kill(pid: int | None) -> None:
         process.wait(timeout=5)
     except (psutil.Error, OSError):
         pass
+
+
+def _handle_int(handle) -> int:
+    return int(handle.value) if hasattr(handle, "value") else int(handle)
 
 
 def _wait_until(predicate, timeout: float = 10.0, interval: float = 0.02) -> bool:
@@ -327,6 +333,62 @@ def test_close_is_idempotent_and_surfaces_failure():
     with pytest.raises(job.JobError) as info:
         created.active_processes()
     assert info.value.code == "job_close_failed"
+
+
+def test_low_create_file_invalid_handle_value_is_rejected():
+    """`CreateFileW` 的失败哨兵是指针宽度的 -1（不是 0）：必须被显式判掉。"""
+    invalid = ctypes.c_void_p(-1)
+    with patched_api("CreateFileW", lambda *args: invalid):
+        with pytest.raises(job.JobError) as info:
+            job._open_null_input()
+    assert info.value.code == "spawn"
+    assert job.INVALID_HANDLE_VALUE == ctypes.c_void_p(-1).value
+
+
+def test_low_pipe_available_reports_eof_and_bytes(tmp_path):
+    """读线程的非阻塞判活：有数据报字节数，写端全关报 EOF（不是 0、不是异常）。"""
+    created = job.JobObject.create()
+    process = _spawn(
+        _script(tmp_path, "peek.py", "import sys, time\nsys.stdout.write('ab')\nsys.stdout.flush()\ntime.sleep(60)\n")
+    )
+    try:
+        created.assign(process.process_handle)
+        process.resume()
+        assert _wait_until(lambda: job.pipe_available(process.stdout_fd) == 2), (
+            "有数据时必须报出可读字节数"
+        )
+        assert os.read(process.stdout_fd, 2) == b"ab"
+        assert job.pipe_available(process.stdout_fd) == 0, "空但写端仍开着：0，不是 EOF"
+        process.terminate_checked()  # 关掉写端那一侧
+        assert _wait_until(lambda: job.pipe_available(process.stdout_fd) is None), (
+            "写端全部关闭后必须是 EOF，而不是「暂时没有数据」"
+        )
+    finally:
+        _kill(process.pid)
+        process.close()
+        created.close_quietly()
+
+
+def test_m5_process_handle_close_failure_is_not_swallowed(tmp_path):
+    """J12 覆盖进程 / 线程 / Job 三种句柄：关进程句柄失败不许静默宣布已处置。"""
+    process = _spawn(_script(tmp_path, "silent3.py", "pass\n"))
+    api = job._api()
+    real_close = api.CloseHandle
+    doomed = process.process_handle
+
+    def close_that_fails_for_the_process(handle):
+        if _handle_int(handle) == doomed:
+            return 0
+        return real_close(handle)
+
+    try:
+        with patched_api("CloseHandle", close_that_fails_for_the_process):
+            with pytest.raises(job.JobError) as info:
+                process.close()
+        assert info.value.code == "job_close_failed"
+        assert "process_handle" in info.value.detail
+    finally:
+        _kill(process.pid)
 
 
 def test_token_is_not_elevated_in_this_test_session():

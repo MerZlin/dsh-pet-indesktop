@@ -148,6 +148,38 @@ def test_request_rejects_mutable_or_wrongly_typed_field_values():
         _request(dir_identity=1)
 
 
+def test_nested_mutable_values_are_refused_not_copied():
+    """嵌套容器一律拒（§1.5「构造即深冻结」）：复制顶层挡不住 tuple 里的 list / dict 的值。"""
+    with pytest.raises(TypeError):
+        _request(params=(("script", ["a.py"]),))
+    with pytest.raises(TypeError):
+        _request(params=(("limit", {"n": 1}),))
+    with pytest.raises(TypeError):
+        _request(exe_identity=(("real_path", [r"C:\python.exe"]),))
+    with pytest.raises(TypeError):
+        _request(content_digests=(("a.py", ["d" * 64]),))
+    with pytest.raises(TypeError):
+        _request(env_map={"HOME": ["x"]})
+    with pytest.raises(TypeError):
+        _request(env_map={1: "x"})
+    with pytest.raises(TypeError):
+        _request(params=(("script", "a.py", "extra"),))
+
+
+def test_nested_values_are_scalars_only():
+    """正向对照：标量值照常收下，并且源容器的后续改动不会漏进来。"""
+    nested = [("script", "a.py"), ("count", 3)]
+    identity = [("real_path", r"C:\python.exe")]
+    env = {"HOME": "C:\\home"}
+    request = _request(params=nested, exe_identity=tuple(identity), content_digests=(), env_map=env)
+    nested.append(("later", "x"))
+    identity.append(("sha256", "b" * 64))
+    env["HOME"] = "C:\\evil"
+    assert request.params == (("script", "a.py"), ("count", 3))
+    assert request.exe_identity == (("real_path", r"C:\python.exe"),)
+    assert request.env_map["HOME"] == "C:\\home"
+
+
 # --------------------------------------------------------------------------
 # 授权摘要 request_digest
 # --------------------------------------------------------------------------

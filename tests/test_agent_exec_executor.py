@@ -857,6 +857,29 @@ def test_decode_empty_stream():
     assert (decoded.text, decoded.total_bytes, decoded.binary) == ("", 0, False)
 
 
+def test_decode_legitimate_replacement_character_is_text():
+    """合法的 `U+FFFD`（`EF BF BD`）是正常文本，不是解码错误（分母/计数的口径）。"""
+    raw = "\ufffd".encode() * 10
+    decoded = executor.decode_stream(raw)
+    assert decoded.binary is False, "合法 U+FFFD 不许被算成不可解码字节"
+    assert decoded.text == "\ufffd" * 10
+
+
+def test_decode_ratio_uses_raw_byte_denominator_not_decoded_chars():
+    """§2.7.2 的分母是**原始字节数**：`中`×10 + 10 个非法字节 = 10/40 = 25% ≤ 30%。"""
+    raw = "中".encode() * 10 + b"\xff" * 10
+    decoded = executor.decode_stream(raw)
+    assert decoded.binary is False, "按解码后字符数算会把 25% 误读成 50%"
+    assert "中" in decoded.text
+    assert "\ufffd" in decoded.text
+
+
+def test_decode_over_ratio_is_binary():
+    good = "中".encode() * 6  # 18 字节合法
+    assert executor.decode_stream(good + b"\xff" * 7).binary is False, "7/25 = 28% 未过线"
+    assert executor.decode_stream(good + b"\xff" * 8).binary is True, "8/26 = 30.8% 过线"
+
+
 # --------------------------------------------------------------------------
 # 包级导入面：执行器不得被 `import pet.agent_exec` 顺带拉进来
 # --------------------------------------------------------------------------
@@ -879,3 +902,304 @@ def test_package_import_does_not_pull_in_the_executor():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+# --------------------------------------------------------------------------
+# H1：CreateProcessW 成功之后就没有「尽力而为」了——每条异常路径都必须证明进程退出
+# --------------------------------------------------------------------------
+
+
+def _capture_created_pid(observed: dict[str, int]):
+    """包一层 `CreateProcessW`，把真正建出来的 pid 记下来（用来在用例外观测存活）。"""
+    api = job._api()
+    real_create = api.CreateProcessW
+
+    def capture(*args):
+        result = real_create(*args)
+        if result:
+            observed["pid"] = int(args[-1]._obj.dwProcessId)
+        return result
+
+    return capture
+
+
+def test_h1_fd_takeover_failure_terminates_the_created_process(harness, monkeypatch):
+    """`open_osfhandle` 失败时不许只关句柄：挂起进程必须被终止并证明退出。
+
+    证据链：`CreateProcessW` 真的建出了进程（pid 有值）→ 结果报 `failed_to_start/spawn`
+    且 `job_clean` → 那个 pid 必须真的不存在（关 Job 此时无效：还没 Assign）。
+    """
+    observed: dict[str, int] = {}
+    dead_script = harness.script("h1.py", SLEEPY)
+    spec = harness.spec("h1-fd", (sys.executable, str(dead_script)))
+
+    def broken_read_fd(handle):
+        raise job.JobError("spawn", "injected open_osfhandle failure")
+
+    monkeypatch.setattr(job, "_read_fd", broken_read_fd)
+    with patched_api("CreateProcessW", _capture_created_pid(observed)):
+        handle = executor.start(spec)
+        outcome = handle.wait()
+
+    assert observed.get("pid"), "用例前提：CreateProcessW 必须真的建出了进程"
+    assert (outcome.status, outcome.code) == ("failed_to_start", "spawn")
+    assert outcome.job_clean is True, "终止 + 等待都成功才允许报干净"
+    assert not psutil.pid_exists(observed["pid"]), "挂起进程不许留成孤儿"
+
+
+def test_h1_second_fd_failure_closes_the_first_through_the_crt_only(harness, monkeypatch):
+    """第二个 fd 接管失败：已转交 CRT 的第一个 fd 不许再被 `CloseHandle` 释放一遍。"""
+    observed: dict[str, int] = {}
+    captured: dict[str, tuple[int, int]] = {}
+    closed_handles: list[int] = []
+    dead_script = harness.script("h1b.py", SLEEPY)
+    spec = harness.spec("h1-fd2", (sys.executable, str(dead_script)))
+    api = job._api()
+    real_read_fd = job._read_fd
+    real_close = api.CloseHandle
+
+    def flaky_read_fd(handle):
+        if "first" not in captured:
+            fd = real_read_fd(handle)
+            captured["first"] = (int(handle), fd)
+            return fd
+        raise job.JobError("spawn", "injected second fd failure")
+
+    def record_close(handle):
+        closed_handles.append(_handle_int(handle))
+        return real_close(handle)
+
+    monkeypatch.setattr(job, "_read_fd", flaky_read_fd)
+    with patched_api("CreateProcessW", _capture_created_pid(observed)), \
+            patched_api("CloseHandle", record_close):
+        handle = executor.start(spec)
+        outcome = handle.wait()
+
+    raw_first, fd_first = captured["first"]
+    assert (outcome.status, outcome.code) == ("failed_to_start", "spawn")
+    assert not psutil.pid_exists(observed["pid"])
+    assert raw_first not in closed_handles, "已转交 CRT 的句柄不许再被 CloseHandle（双重释放）"
+    with pytest.raises(OSError):
+        os.fstat(fd_first)  # fd 本身已经被收掉，且只收了一次
+
+
+def test_h1_terminate_failure_after_spawn_is_cleanup_failed_not_clean(harness, monkeypatch):
+    """fd 接管失败 + 终止验证也失败：终态必须是 `cleanup_failed/terminate_failed`。"""
+    observed: dict[str, int] = {}
+    dead_script = harness.script("h1c.py", SLEEPY)
+    spec = harness.spec("h1-fd3", (sys.executable, str(dead_script)))
+
+    def broken_read_fd(handle):
+        raise job.JobError("spawn", "injected open_osfhandle failure")
+
+    monkeypatch.setattr(job, "_read_fd", broken_read_fd)
+    with patched_api("CreateProcessW", _capture_created_pid(observed)), \
+            patched_api("TerminateProcess", lambda *args: 0):
+        handle = executor.start(spec)
+        outcome = handle.wait()
+
+    try:
+        assert (outcome.status, outcome.code) == ("cleanup_failed", "terminate_failed")
+        assert outcome.job_clean is False, "证明不了退出就不许报干净"
+        assert outcome.original_status == "failed_to_start"
+        assert outcome.original_code == "spawn"
+        # 反向断言：既然我们没能证明它退出，它此刻就应该真的还活着（用例自己负责收尾）。
+        assert psutil.pid_exists(observed["pid"])
+    finally:
+        _kill(observed.get("pid"))
+
+
+# --------------------------------------------------------------------------
+# H2：读线程建不起来 / 起不来时，已 Resume 的进程必须有清理与终态
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fail_at", [1, 2], ids=["first-thread", "second-thread"])
+def test_h2_reader_start_failure_settles_instead_of_raising(harness, monkeypatch, fail_at):
+    """`start()` 抛异常 → `wait()` 必须返回终态（不是抛出去），且进程真的没了。"""
+    calls = {"started": 0}
+    real_start = executor._StreamReader.start
+
+    def flaky_start(self):
+        calls["started"] += 1
+        if calls["started"] == fail_at:
+            raise RuntimeError("injected thread start failure")
+        return real_start(self)
+
+    monkeypatch.setattr(executor._StreamReader, "start", flaky_start)
+    script = harness.script("h2.py", SLEEPY)
+    handle = executor.start(harness.spec("h2-reader", (sys.executable, str(script)), timeout_s=30))
+    harness.track(handle.pid)
+    outcome = handle.wait()  # 不许抛
+
+    assert (outcome.status, outcome.code) == ("result_unknown", "internal_error")
+    assert "injected thread start failure" in outcome.detail
+    assert outcome.job_clean is True, "清理本身成功时必须报干净"
+    assert handle.phase == "finished"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "已 Resume 的进程必须被杀掉"
+
+
+def test_h2_second_order_failure_still_yields_a_terminal_outcome(harness, monkeypatch):
+    """收尾链自己崩掉（二次故障）：也要交出终态，并且不宣布干净。"""
+    def exploding_finish(self, stop, *, root_exited, detail=""):
+        raise RuntimeError("injected finish chain failure")
+
+    monkeypatch.setattr(executor.ExecutionHandle, "_finish", exploding_finish)
+    script = harness.script("h2b.py", SLEEPY)
+    handle = executor.start(harness.spec("h2-second-order", (sys.executable, str(script)), timeout_s=0.3))
+    harness.track(handle.pid)
+    try:
+        outcome = handle.wait()
+    finally:
+        _kill(handle.pid)
+
+    assert (outcome.status, outcome.code) == ("result_unknown", "internal_error")
+    assert outcome.job_clean is False, "收尾崩溃时证明不了干净，不许写 True"
+    assert "injected finish chain failure" in outcome.detail
+    assert handle.phase == "finished"
+
+
+# --------------------------------------------------------------------------
+# H3：TerminateJobObject 失败时清理仍然有界，Job 关闭路径仍然可达
+# --------------------------------------------------------------------------
+
+
+def test_h3_terminate_failure_still_returns_and_closes_the_job(harness, monkeypatch):
+    """`TerminateJobObject` 注入失败：结算必须在外部截止内返回，且 Job 句柄被关掉。
+
+    关不掉 Job 的话组内进程会活过整个函数（`KILL_ON_JOB_CLOSE` 是唯一兜底），
+    所以这条用例同时断言「Job 关了」与「进程没了」。子进程只睡 20s：这个用例在
+    修复前会卡在「关不动被挂起读占用的 fd」上，短寿命让变红时也是有限等待。
+    """
+    monkeypatch.setattr(job, "CLEANUP_LIMIT_S", 0.3)
+    script = harness.script("h3.py", "import time\ntime.sleep(20)\n")
+    handle = executor.start(harness.spec("h3-terminate", (sys.executable, str(script)), timeout_s=30))
+    harness.track(handle.pid)
+    job_object = handle._job
+    started = time.monotonic()
+    with patched_api("TerminateJobObject", lambda *args: 0):
+        handle.cancel()
+        outcome = handle.wait()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, f"清理失败也不许把结算挂死，实测 {elapsed:.1f}s"
+    assert (outcome.status, outcome.code) == ("cleanup_failed", "job_not_empty")
+    assert outcome.job_clean is False
+    assert job_object._handle is None, "Job 句柄的关闭路径必须仍然可达"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "关 Job 后 KILL_ON_JOB_CLOSE 必须杀到成员"
+
+
+# --------------------------------------------------------------------------
+# M1：输出「达到上限」即触发（不是满额后再去等下一块）
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_m1_output_reaching_the_limit_exactly_is_output_limit(harness, stream):
+    """单流写**恰好**上限字节然后阻塞：必须立刻判 `output_limit`，不许拖到超时。"""
+    limit = 262_144
+    script = harness.script(
+        f"exact_limit_{stream}.py",
+        f"""import sys, time
+sys.{stream}.buffer.write(b'x' * {limit})
+sys.{stream}.flush()
+time.sleep(60)
+""",
+    )
+    spec = harness.spec(
+        f"m1-exact-{stream}", (sys.executable, str(script)), timeout_s=30,
+        stdout_limit_bytes=limit, stderr_limit_bytes=limit,
+    )
+    handle = executor.start(spec)
+    harness.track(handle.pid)
+    started = time.monotonic()
+    outcome = handle.wait()
+    elapsed = time.monotonic() - started
+
+    assert (outcome.status, outcome.code) == ("output_limit", "output_limit")
+    gathered = outcome.out_bytes if stream == "stdout" else outcome.err_bytes
+    assert gathered == limit, f"{stream} 恰好写满上限必须被完整采集（实测 {gathered}）"
+    assert outcome.truncated is True
+    assert elapsed < 10, f"达到上限必须立刻判，实测 {elapsed:.1f}s"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid))
+
+
+def test_m1_output_just_below_the_limit_is_completed(harness):
+    """边界对照：上限 - 1 字节不算触限，进程自然退出 → `completed`。"""
+    limit = 262_144
+    script = harness.script(
+        "below_limit.py",
+        r"""import sys
+sys.stdout.buffer.write(b'x' * 262143)
+sys.stderr.buffer.write(b'y' * 262143)
+""",
+    )
+    outcome = executor.execute(
+        harness.spec("m1-below", (sys.executable, str(script)),
+                     timeout_s=30, stdout_limit_bytes=limit, stderr_limit_bytes=limit)
+    )
+    assert (outcome.status, outcome.code) == ("completed", "ok")
+    assert outcome.out_bytes == limit - 1
+    assert outcome.err_bytes == limit - 1
+    assert outcome.truncated is False
+
+
+# --------------------------------------------------------------------------
+# M2：单次 Job 查询失败不是清理失败（清理验证要照做）
+# --------------------------------------------------------------------------
+
+
+def test_m2_transient_query_failure_does_not_skip_cleanup_validation(harness):
+    api = job._api()
+    real_query = api.QueryInformationJobObject
+    calls = {"n": 0}
+
+    def flaky_query(*args):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return 0  # 第一次查询瞬时失败，之后恢复
+        return real_query(*args)
+
+    script = harness.script("m2.py", "pass\n")
+    handle = executor.start(harness.spec("m2-query", (sys.executable, str(script))))
+    with patched_api("QueryInformationJobObject", flaky_query):
+        outcome = handle.wait()
+
+    assert (outcome.status, outcome.code) == ("result_unknown", "internal_error"), (
+        "完成判定证不出来 → result_unknown（不是 cleanup_failed）"
+    )
+    assert outcome.job_clean is True, "一次瞬时失败不许把清理验证整段跳过"
+    assert calls["n"] >= 2, "清理阶段必须继续查询（重试预算 3 次 / 3s）"
+
+
+def test_m2_persistent_query_failure_is_still_job_query_failed(harness):
+    """反向对照：查询一直失败 → 证明不了清空，仍然 `cleanup_failed/job_query_failed`。"""
+    script = harness.script("m2b.py", SLEEPY)
+    handle = executor.start(harness.spec("m2-persist", (sys.executable, str(script)), timeout_s=0.3))
+    harness.track(handle.pid)
+    with patched_api("QueryInformationJobObject", lambda *args: 0):
+        outcome = handle.wait()
+    assert (outcome.status, outcome.code) == ("cleanup_failed", "job_query_failed")
+    assert outcome.job_clean is False
+
+
+# --------------------------------------------------------------------------
+# M3：执行时长在进入 cleaning 时冻结，清理时长单列
+# --------------------------------------------------------------------------
+
+
+def test_m3_duration_excludes_cleanup_and_cleanup_is_reported_separately(harness, monkeypatch):
+    def slow_empty(self, limit):
+        time.sleep(0.4)
+        return True
+
+    monkeypatch.setattr(executor.ExecutionHandle, "_wait_job_empty", slow_empty)
+    script = harness.script("m3.py", SLEEPY)
+    handle = executor.start(harness.spec("m3-duration", (sys.executable, str(script)), timeout_s=0.15))
+    harness.track(handle.pid)
+    outcome = handle.wait()
+
+    assert (outcome.status, outcome.code) == ("timeout", "timeout")
+    assert outcome.duration_ms < 300, f"执行时长必须停在进 cleaning 那一刻（实测 {outcome.duration_ms}ms）"
+    assert outcome.cleanup_ms >= 400, f"清理时长必须单列（实测 {outcome.cleanup_ms}ms）"
+

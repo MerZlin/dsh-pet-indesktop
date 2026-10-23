@@ -20,7 +20,7 @@
 | J11 `ActiveProcesses == 0` | §2.4.3 | `JobObject.active_processes()` |
 | J12 `CloseHandle` | §2.4.3 | `JobObject.close()` / `SuspendedProcess.close()` |
 
-四个「不许静默降级」的硬约束：
+六个「不许静默降级」的硬约束：
 
 1. **不用 `subprocess.Popen` 建进程**（§1.1）：`CreateProcessW` 必须带
    `CREATE_SUSPENDED` 才有「运行前已入组」的窗口。`subprocess` 只用来调纯函数
@@ -34,6 +34,12 @@
    （`job_create` / `job_config` / `spawn` / `job_assign` / `resume` /
    `terminate_failed` / `wait_failed` / `job_query_failed` / `job_close_failed`），
    由 `executor.py` 映射成 `(status, reason)`。任何一处「拿不准就继续」都是缺陷。
+5. **`CreateProcessW` 成功即确立所有权**（§2.4.3 J4b）：从那一刻起本函数的任何异常
+   路径都先 `TerminateProcess` + 有界 `WaitForSingleObject` **证明**进程退出，再关句柄；
+   只关句柄不终止进程会把一个挂起进程留成孤儿（关 Job 也无效——此时还没入组）。
+   清理这一步本身失败时，抛出的 `code` 是清理类的码，原原因落 `original_code`。
+6. **同一个句柄只有一条释放路径**：`open_osfhandle` 成功后读端句柄归 CRT，本模块不再
+   对原始句柄调 `CloseHandle`；`SuspendedProcess.close()` 的失败不吞（见其 docstring）。
 
 测试 seam：`_api()` 返回模块级 `WinDLL` 实例，测试直接给它的属性赋假实现即可注入
 失败（`ctypes` 的 `WinDLL` 查找走 `__getattr__`，实例属性优先）。产品代码里没有
@@ -51,12 +57,14 @@ from ctypes import wintypes
 __all__ = [
     "IS_WINDOWS",
     "CLEANUP_LIMIT_S",
+    "INVALID_HANDLE_VALUE",
     "JobError",
     "JobObject",
     "SuspendedProcess",
     "WAIT_FAILED",
     "WAIT_OBJECT_0",
     "WAIT_TIMEOUT",
+    "pipe_available",
     "platform_available",
     "spawn_suspended",
     "system_root",
@@ -89,6 +97,15 @@ WAIT_TIMEOUT = 0x00000102
 WAIT_FAILED = 0xFFFFFFFF
 STILL_ACTIVE = 259
 
+#: `CreateFileW` 的失败哨兵：**按指针宽度取 -1**（32 位是 `0xFFFFFFFF`，64 位是
+#: `0xFFFFFFFFFFFFFFFF`）。它不是 0，所以「真值判空」这种写法抓不到它。
+_POINTER_MASK = (1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1
+INVALID_HANDLE_VALUE = _POINTER_MASK
+
+#: 管道 peek 的「读端已无写端」错误码（所有写端关闭 = EOF，不是失败）。
+ERROR_BROKEN_PIPE = 109
+ERROR_PIPE_NOT_CONNECTED = 233
+
 GENERIC_READ = 0x80000000
 FILE_SHARE_READ = 0x00000001
 FILE_SHARE_WRITE = 0x00000002
@@ -98,12 +115,19 @@ TOKEN_ELEVATION_CLASS = 20
 
 
 class JobError(RuntimeError):
-    """内核层失败。`code` 是 §2.7.4 的原因码，调用方不得把它吞成成功。"""
+    """内核层失败。`code` 是 §2.7.4 的原因码，调用方不得把它吞成成功。
 
-    def __init__(self, code: str, detail: str = "") -> None:
+    `original_code` 只在「失败关闭本身又失败」时有值：正常路径是失败带 code 抛出，
+    但如果抛出的这一步还牵出更坏的消息（例如 `CreateProcessW` 已成功、进程却没能
+    证明退出），`code` 必须是清理类的码，被覆盖的原原因记在这里——调用方据此写
+    §2.7.4 的 `cleanup_failed` 行（原原因进 `original_*`），而不是把原原因丢掉。
+    """
+
+    def __init__(self, code: str, detail: str = "", *, original_code: str | None = None) -> None:
         super().__init__(f"{code}: {detail}" if detail else code)
         self.code = code
         self.detail = detail
+        self.original_code = original_code
 
 
 # ---- ctypes 结构体 ---------------------------------------------------------
@@ -275,6 +299,11 @@ def _api():
     ]
     kernel32.SetHandleInformation.restype = wintypes.BOOL
     kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+    kernel32.PeekNamedPipe.restype = wintypes.BOOL
+    kernel32.PeekNamedPipe.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+    ]
     kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
     kernel32.InitializeProcThreadAttributeList.argtypes = [
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t),
@@ -550,23 +579,66 @@ class SuspendedProcess:
 
     # ---- 释放 ------------------------------------------------------------
 
-    def close(self) -> None:
-        """关进程句柄、线程句柄与两个读端（幂等；失败不抛——已无补偿动作）。"""
+    def close(self, *, close_streams: bool = True) -> None:
+        """关进程句柄、线程句柄与两个读端（幂等）。
+
+        **失败不吞**：任一 `CloseHandle` 返回 0 都抛 `job_close_failed`（§2.4.3 J12 的
+        步骤列覆盖进程 / 线程 / Job 三种句柄）。已无补偿动作——但「没有补偿动作」不等于
+        「可以宣布资源已处置」，所以调用方必须把它记成 cleanup 降级（§2.7.4 的
+        `cleanup_failed` 行），不许静默当成干净。
+
+        `close_streams=False` 是给「读线程仍阻塞在这条管道上」的极端收尾用的：同一个
+        进程里对已被挂起读占用的同步管道句柄调 `CloseHandle` 会被拖住，宁可泄漏一个
+        读端也不把结算线程挂死（Job 的 `KILL_ON_JOB_CLOSE` 仍是兜底杀进程的路径）。
+        """
         if self._closed:
             return
         self._closed = True
-        if self.thread_handle is not None:
-            _syscall("CloseHandle", ctypes.c_void_p(self.thread_handle))
-            self.thread_handle = None
-        _syscall("CloseHandle", ctypes.c_void_p(self.process_handle))
+        failures: list[str] = []
+        for name in ("thread_handle", "process_handle"):
+            handle = getattr(self, name)
+            if handle is None:
+                continue
+            setattr(self, name, None)
+            if not _syscall("CloseHandle", ctypes.c_void_p(handle)):
+                failures.append(f"CloseHandle({name}) 返回 0（GetLastError={ctypes.get_last_error()}）")
         for attribute in ("stdout_fd", "stderr_fd"):
+            if not close_streams:
+                continue
             fd = getattr(self, attribute)
             setattr(self, attribute, -1)
             if fd is not None and fd >= 0:
                 try:
                     os.close(fd)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    failures.append(f"os.close({attribute}={fd}) 失败：{exc}")
+        if failures:
+            raise JobError("job_close_failed", "；".join(failures))
+
+
+def pipe_available(fd: int) -> int | None:
+    """这条管道当前可读的字节数；`None` 表示所有写端已关闭（EOF）。
+
+    读线程用它做**非阻塞**判活：`os.read` 只在确认有数据时才调，因此不存在
+    「读线程阻塞在内核里、清理期关不动 fd」的死锁形态（§2.4.2 的有界 join 靠这个成立）。
+    失败抛 `JobError("read")`——读不了不等于读到 EOF。
+    """
+    import msvcrt  # 仅 Windows（同 `_read_fd`）
+
+    try:
+        handle = msvcrt.get_osfhandle(fd)
+    except OSError as exc:
+        raise JobError("read", f"get_osfhandle({fd}) 失败：{exc}") from exc
+    available = wintypes.DWORD(0)
+    if _syscall(
+        "PeekNamedPipe",
+        ctypes.c_void_p(handle), None, 0, None, ctypes.byref(available), None,
+    ):
+        return int(available.value)
+    error = ctypes.get_last_error()
+    if error in (ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED):
+        return None
+    raise JobError("read", f"PeekNamedPipe 失败（GetLastError={error}）")
 
 
 def _create_pipe() -> tuple[int, int]:
@@ -598,7 +670,10 @@ def _open_null_input() -> int:
             ctypes.byref(attributes), OPEN_EXISTING, 0, None,
         )
     )
-    if not handle:
+    # `CreateFileW` 的失败哨兵是 INVALID_HANDLE_VALUE（指针宽度的 -1），不是 0：
+    # 只判「真值」会把这个 -1 当成合法句柄继续下去。按指针宽度掩码比较，兼容
+    # 内核层给出的无符号值与测试注入的有符号 -1 两种表示。
+    if handle is None or (handle & _POINTER_MASK) == INVALID_HANDLE_VALUE:
         raise JobError("spawn", f"CreateFileW(NUL) 失败（GetLastError={ctypes.get_last_error()}）")
     return handle
 
@@ -639,6 +714,7 @@ def spawn_suspended(
     null_input = None
     attribute_buffer = None
     process_info = _PROCESS_INFORMATION()
+    process: SuspendedProcess | None = None
     try:
         stdout_read, stdout_write = _create_pipe()
         stderr_read, stderr_write = _create_pipe()
@@ -695,24 +771,52 @@ def spawn_suspended(
         # 这两行是纵深防御：即便这里失败，本 spawner 也不会把它们漏给任何子进程。
         api.SetHandleInformation(ctypes.c_void_p(process_handle), HANDLE_FLAG_INHERIT, 0)
         api.SetHandleInformation(ctypes.c_void_p(thread_handle), HANDLE_FLAG_INHERIT, 0)
+        # **所有权从这一刻起确立**（§2.4.3 的失败关闭）：进程已经存在了，此后任何异常
+        # 路径都必须先证明它退出（J4b），而不只是把手里的句柄关掉——关句柄不终止进程。
         process = SuspendedProcess(
             pid=int(process_info.dwProcessId),
             process_handle=process_handle,
             thread_handle=thread_handle,
-            stdout_fd=_read_fd(stdout_read),
-            stderr_fd=_read_fd(stderr_read),
+            stdout_fd=-1,
+            stderr_fd=-1,
         )
+        # fd 接管：`open_osfhandle` 成功后句柄归 CRT，本函数不再持有原始句柄值
+        # （否则同一句柄被「fd 关闭」和「CloseHandle」双重释放）。接管失败时已经转交
+        # 出去的那个 fd 由 `process.close()` 走 `os.close` 收回。
+        process.stdout_fd = _read_fd(stdout_read)
+        stdout_read = None
+        process.stderr_fd = _read_fd(stderr_read)
+        stderr_read = None
         return process
-    except BaseException:
-        # 只关这里独有的句柄（读端、进程/线程句柄）；写端与 NUL 统一由 finally 关，
-        # 两处都关就是重复 CloseHandle（关了别人复用的句柄值）。
-        for handle in (process_info.hProcess, process_info.hThread):
-            value = _handle_value(handle)
-            if value:
-                _syscall("CloseHandle", ctypes.c_void_p(value))
+    except BaseException as exc:
+        # CreateProcessW 已成功 → 必须先终止并证明退出；这一步失败时 code 是清理类的
+        # 码（§2.7.4 的 cleanup_failed 行），原原因进 `original_code`。
+        cleanup_error: JobError | None = None
+        if process is not None:
+            try:
+                process.terminate_checked()  # J4b
+            except JobError as failed:
+                cleanup_error = failed
+            try:
+                process.close()
+            except JobError as failed:
+                cleanup_error = cleanup_error or failed
+        else:
+            # 还没建出进程（或建出来了但拿不到句柄）：这里只关本函数独有的句柄。
+            for handle in (process_info.hProcess, process_info.hThread):
+                value = _handle_value(handle)
+                if value:
+                    _syscall("CloseHandle", ctypes.c_void_p(value))
+        # 未转交给 CRT 的读端由这里关；已转交的（置 None）不再碰。
         for handle in (stdout_read, stderr_read):
             if handle:
                 _syscall("CloseHandle", ctypes.c_void_p(handle))
+        if cleanup_error is not None:
+            raise JobError(
+                cleanup_error.code,
+                f"{cleanup_error.detail}；原失败：{type(exc).__name__}: {exc}",
+                original_code="spawn" if not isinstance(exc, JobError) else exc.code,
+            ) from exc
         raise
     finally:
         # 父进程手里的写端与 NUL：CreateProcessW 返回后立刻关（成功失败都关，

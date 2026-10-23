@@ -72,8 +72,17 @@ PROBE_OUTPUT_LIMIT_BYTES = 4096
 
 #: 读线程 join 有界（§2.4.2）。
 READER_JOIN_LIMIT_S = 2.0
+#: 收停止信号后给读线程的收尾时间（它是**非阻塞**判活循环，正常 10ms 量级就退出）。
+READER_STOP_GRACE_S = 0.5
 #: 单次读取块 = §2.7.1 的「8 KiB 探测块」。
 READ_BLOCK = 8 * 1024
+#: 无数据时的判活间隔：读线程只在这个粒度上等，**绝不在内核里阻塞读**——否则清理期
+#: 关不掉 fd（同进程里 `CloseHandle` 会被挂起的同步读拖住，结算就再也回不来）。
+#: 实测（`.scratch/personal-agent/bench_steady_postfix.py`）：空转任务里每流约
+#: 65 次 `PeekNamedPipe`/s，本进程 CPU ≈ 1.1% 单核（对照：不轮询的观测循环 0.14%）；
+#: 换成 20ms 会让 `execute(python -c pass)` 的中位数从 47.0ms 掉到 61.7ms
+#: （EOF 检测被量化到间隔上），10ms 与 5ms 的中位数一样，所以取 10ms。
+READ_POLL_INTERVAL_S = 0.01
 #: Job 清空轮询间隔（只在 kill 之后用；不是任何断言的时序依据）。
 POLL_INTERVAL_S = 0.02
 
@@ -188,6 +197,9 @@ class ExecutionOutcome:
     `original_*` 只在 `cleanup_failed` 覆盖原终态时有值（§2.3.7：原原因进
     `original_stop_reason` / `original_exit_code`）。`stdout`/`stderr` 是**原始字节**
     （解码在 `decode_stream`，回传模型的截断在调用方）。
+
+    两个时长**分账**（§2.7.5）：`duration_ms` 是执行时长，进入 `cleaning` 即冻结；
+    `cleanup_ms` 是清理时长（≤10s 且占槽，不计入回合执行预算）。
     """
 
     request_id: str
@@ -199,6 +211,7 @@ class ExecutionOutcome:
     err_bytes: int
     truncated: bool
     duration_ms: int
+    cleanup_ms: int = 0
     stdout: bytes = b""
     stderr: bytes = b""
     stop: str = ""
@@ -226,6 +239,7 @@ def _make_outcome(
     code: str,
     exit_code: int | None,
     duration_ms: int,
+    cleanup_ms: int,
     stop: str,
     stdout: bytes = b"",
     stderr: bytes = b"",
@@ -247,6 +261,7 @@ def _make_outcome(
             err_bytes=len(stderr),
             truncated=truncated,
             duration_ms=duration_ms,
+            cleanup_ms=cleanup_ms,
             stdout=stdout,
             stderr=stderr,
             stop=stop,
@@ -266,6 +281,7 @@ def _make_outcome(
         err_bytes=len(stderr),
         truncated=truncated,
         duration_ms=duration_ms,
+        cleanup_ms=cleanup_ms,
         stdout=stdout,
         stderr=stderr,
         stop=stop,
@@ -282,8 +298,10 @@ def _make_outcome(
 class _StreamReader(threading.Thread):
     """一条输出流的读线程（§2.4.2 / §2.7.1）。
 
-    - 缓冲**有界**：最多存 `limit` 字节；读到超过上限的下一块即判定触限，通知执行器
-      杀进程（**不等待、不有界丢弃后继续跑**）。
+    - 缓冲**有界**：最多存 `limit` 字节；`len(buffer)` **达到**上限即判定触限，通知
+      执行器杀进程（**不等待下一块、不有界丢弃后继续跑**）。
+    - **不在内核里阻塞读**：先用 `job.pipe_available` 判活（非阻塞），确认有数据才
+      `os.read`。这条约束是清理有界的前提（见 `READ_POLL_INTERVAL_S`）。
     - 到 EOF / 触限 / 收停止信号即退出；异常先回调 `on_error`，**不静默退出**
       （否则「输出不完整」会被写成成功）。
     """
@@ -317,7 +335,14 @@ class _StreamReader(threading.Thread):
             while True:
                 if self._stopping.is_set():
                     return
-                chunk = os.read(self._fd, READ_BLOCK)
+                available = job_module.pipe_available(self._fd)
+                if available is None:
+                    self.eof = True
+                    return
+                if available == 0:
+                    self._stopping.wait(READ_POLL_INTERVAL_S)
+                    continue
+                chunk = os.read(self._fd, min(available, READ_BLOCK))
                 if not chunk:
                     self.eof = True
                     return
@@ -326,7 +351,9 @@ class _StreamReader(threading.Thread):
                     self._mark_overflow()
                     return
                 self.buffer.extend(chunk[:room])
-                if len(chunk) > room:
+                if len(self.buffer) >= self._limit:
+                    # 「达到上限」就触发（§2.7.1 的「到上限 → output_limit」）：
+                    # 满额后再去等下一块会让「恰好写满上限然后卡住」的进程拖到超时。
                     self._mark_overflow()
                     return
         except BaseException as exc:  # 读线程里任何异常都必须上报，不静默退出
@@ -436,6 +463,11 @@ class ExecutionHandle:
 
         幂等且**单飞**：第二个调用者等待第一个结算完，不重复跑收尾（重复收尾会对
         已关闭的句柄再关一次、把终态算两遍）。
+
+        从 Resume 成功起本方法**不抛异常**：`_run` 已经吞掉并收尾了一切意外（H2），
+        这里再兜一层只为「收尾链自己崩了」这种二次故障——那时照样交出
+        `result_unknown`（并把 `job_clean` 记成 False：崩掉的收尾证明不了干净），
+        因为「让调用方拿到异常」既不留终态、也无法让协调器记账。
         """
         with self._lock:
             if self._outcome is not None:
@@ -451,10 +483,20 @@ class ExecutionHandle:
                 return self._outcome
         try:
             outcome = self._run()
-        except BaseException:
-            # 结算线程自己崩了：让等待者醒来（它们会看到没有终态），不要永久阻塞。
-            self._settled.set()
-            raise
+        except BaseException as exc:  # noqa: BLE001 - 二次故障的兜底（见 docstring）
+            outcome = _make_outcome(
+                request_id=self._spec.request_id,
+                status="result_unknown",
+                reason="internal_error",
+                code="internal_error",
+                exit_code=None,
+                duration_ms=int((time.monotonic() - self._started) * 1000),
+                cleanup_ms=0,
+                stop="internal_error",
+                job_clean=False,
+                detail=f"收尾链异常：{type(exc).__name__}: {exc}",
+            )
+            self._request_stop("internal_error")
         finally:
             with self._lock:
                 self._waiting = False
@@ -467,12 +509,28 @@ class ExecutionHandle:
     # ---- 主循环 ------------------------------------------------------------
 
     def _run(self) -> ExecutionOutcome:
+        """观测 → 收尾。**从 Resume 成功起，本方法不向外抛异常**（H2）。
+
+        `_observe` 里任何未预期异常（读线程构造/启动失败、观测循环自己崩掉……）都必须
+        走同一条收尾链：杀 Job、等清空、收线程、关句柄，然后落 `result_unknown`
+        （§2.7.4：已 Resume 后的未预期异常）。「抛出去让调用方自己收」= 孤儿进程 + 无终态。
+        """
+        try:
+            return self._observe()
+        except BaseException as exc:  # noqa: BLE001 - 这条兜底就是缺陷的修复点
+            return self._finish(
+                "internal_error",
+                root_exited=False,
+                detail=f"{type(exc).__name__}: {exc}",
+            )
+
+    def _observe(self) -> ExecutionOutcome:
         self._start_readers()
         spec = self._spec
         deadline = self._started + spec.timeout_s
         root_exited = False
         stop: str | None = None
-        query_error: str | None = None
+        detail = ""
 
         while True:
             stop = self._current_stop()
@@ -491,6 +549,7 @@ class ExecutionHandle:
                 elif result != job_module.WAIT_TIMEOUT:
                     self._request_stop("internal_error")
                     stop = "internal_error"
+                    detail = f"WaitForSingleObject(根进程) 返回 {result:#x}"
                     break
                 continue
             # 根已退出 ≠ 完成：还要等两条管道 EOF（事件驱动）且 Job 里没有活进程。
@@ -500,51 +559,72 @@ class ExecutionHandle:
             try:
                 active = self._job.active_processes()
             except JobError as exc:
-                query_error = exc.code
+                # 单次查询失败**不是**清理失败：这里只说明「完成判定证不出来」，
+                # 清理阶段仍然照常做一遍（含它自己的重试预算），见 `_finish`。
                 self._request_stop("internal_error")
                 stop = "internal_error"
+                detail = f"Job 查询失败：{exc.detail or exc.code}"
                 break
             if active == 0:
                 stop = "exited"
                 break
             time.sleep(POLL_INTERVAL_S)
 
-        return self._finish(stop, root_exited=root_exited, query_error=query_error)
+        return self._finish(stop, root_exited=root_exited, detail=detail)
 
     # ---- 收尾 --------------------------------------------------------------
 
-    def _finish(self, stop: str, *, root_exited: bool, query_error: str | None) -> ExecutionOutcome:
+    def _finish(self, stop: str, *, root_exited: bool, detail: str = "") -> ExecutionOutcome:
         spec = self._spec
+        # 进入 cleaning：执行计时在这里冻结（§2.7.5：预算到进 cleaning 停止计）。
+        execution_ms = int((time.monotonic() - self._started) * 1000)
+        cleaning_started = time.monotonic()
         # 只有在「我们没杀它」的前提下退出码才是有意义的自然退出码。
         exit_code = self._process.exit_code() if root_exited else None
-        cleanup_failure: str | None = query_error
+        cleanup_failure: str | None = None
 
         if stop == "exited":
             pass  # 三条件已成立：Job 已空，无需再杀
         else:
-            self._job.terminate()  # J10：返回 0 也要继续等清空（不是结束）
-            if cleanup_failure is None:
-                try:
-                    if not self._wait_job_empty(job_module.CLEANUP_LIMIT_S):
-                        cleanup_failure = "job_not_empty"
-                except JobError as exc:
-                    # 查询预算耗尽 → 无法证明已清空（§2.4.2），落 cleanup_failed。
-                    cleanup_failure = exc.code
+            # J10：返回 0 也要继续等清空（不是结束）。terminate 本身不抛，仍包一层，
+            # 保证 `job.close()` 一定可达。
+            try:
+                self._job.terminate()
+            except JobError as exc:  # pragma: no cover - terminate 返回 bool
+                cleanup_failure = exc.code
+            try:
+                if not self._wait_job_empty(job_module.CLEANUP_LIMIT_S):
+                    cleanup_failure = cleanup_failure or "job_not_empty"
+            except JobError as exc:
+                # 查询预算耗尽 → 无法证明已清空（§2.4.2），落 cleanup_failed。
+                cleanup_failure = cleanup_failure or exc.code
 
-        self._stop_readers()
+        # 采集收尾有界、可取消（读线程是非阻塞判活循环，停信号 10ms 量级生效）。
+        # 顺序固定：先让读线程把管道读到 EOF（保住输出），再兜底送停信号。
+        # 任何一步都不许抛：Job 句柄的关闭路径必须仍然可达（H3）。
+        drain_budget = READER_STOP_GRACE_S if cleanup_failure is not None else READER_JOIN_LIMIT_S
+        streams_stuck = self._stop_readers(drain_budget)
         stdout = bytes(self._readers[0].buffer) if self._readers else b""
         stderr = bytes(self._readers[1].buffer) if len(self._readers) > 1 else b""
         truncated = any(reader.overflow for reader in self._readers)
         reader_error = next((reader.error for reader in self._readers if reader.error is not None), None)
+        if streams_stuck:
+            detail = f"{detail}；读线程未能在期限内退出：输出可能不完整".strip("；")
 
         try:
             self._job.close()  # J12
         except JobError as exc:
             cleanup_failure = cleanup_failure or exc.code
-        finally:
-            self._process.close()
+        if streams_stuck:
+            # Job 句柄关了之后组内成员已由 `KILL_ON_JOB_CLOSE` 杀掉 → 管道会走到 EOF，
+            # 再给读线程一次有界机会（有线程还活着时宁可泄漏一个读端，也不挂死结算）。
+            streams_stuck = self._join_readers(READER_STOP_GRACE_S)
+        try:
+            self._process.close(close_streams=not streams_stuck)
+        except JobError as exc:
+            cleanup_failure = cleanup_failure or exc.code
 
-        duration_ms = int((time.monotonic() - self._started) * 1000)
+        cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
         base_status, base_code = self._classify(stop, exit_code, reader_error)
 
         if cleanup_failure is not None:
@@ -554,13 +634,14 @@ class ExecutionHandle:
                 reason="cleanup_failed",
                 code=cleanup_failure,
                 exit_code=exit_code,
-                duration_ms=duration_ms,
+                duration_ms=execution_ms,
+                cleanup_ms=cleanup_ms,
                 stop=stop,
                 stdout=stdout,
                 stderr=stderr,
                 truncated=truncated,
                 job_clean=False,
-                detail=f"清理未证明完成（原终态 {base_status}/{base_code}）",
+                detail=f"清理未证明完成（原终态 {base_status}/{base_code}）{('：' + detail) if detail else ''}",
                 original=(base_status, base_code),
                 original_exit_code=exit_code,
             )
@@ -571,11 +652,13 @@ class ExecutionHandle:
             reason=self._reason_for(base_status),
             code=base_code,
             exit_code=exit_code,
-            duration_ms=duration_ms,
+            duration_ms=execution_ms,
+            cleanup_ms=cleanup_ms,
             stop=stop,
             stdout=stdout,
             stderr=stderr,
             truncated=truncated,
+            detail=detail,
         )
 
     @staticmethod
@@ -610,12 +693,18 @@ class ExecutionHandle:
     # ---- 读线程 ------------------------------------------------------------
 
     def _start_readers(self) -> None:
-        self._pending_readers = 2
-        limit_by_stream = (
+        """建并启动两条读线程。
+
+        半截状态（第一条起来了、第二条 `start()` 抛）必须能被收尾链正确处理：
+        `self._readers` 只收**已启动**的线程（未启动的线程不能 join），并且启动失败
+        的那条要把 `_pending_readers` 的计数还回去，否则 `_streams_done` 永远不成立。
+        """
+        targets = (
             ("stdout", self._process.stdout_fd, self._spec.stdout_limit_bytes),
             ("stderr", self._process.stderr_fd, self._spec.stderr_limit_bytes),
         )
-        for label, fd, limit in limit_by_stream:
+        self._pending_readers = len(targets)
+        for label, fd, limit in targets:
             reader = _StreamReader(
                 label=label,
                 fd=fd,
@@ -625,9 +714,12 @@ class ExecutionHandle:
                 stopping=self._stopping_readers,
                 finished=self._on_reader_finished,
             )
+            try:
+                reader.start()
+            except BaseException:
+                self._on_reader_finished()  # 这条永远不会 finish，把计数还回去
+                raise
             self._readers.append(reader)
-        for reader in self._readers:
-            reader.start()
 
     def _on_output_limit(self, label: str) -> None:
         self._request_stop("output_limit")
@@ -641,16 +733,33 @@ class ExecutionHandle:
             if self._pending_readers <= 0:
                 self._streams_done.set()
 
-    def _stop_readers(self) -> None:
-        """有界 join（≤2s）；超时就关 fd 把线程顶出来，然后不再等（§2.4.2）。"""
-        deadline = time.monotonic() + READER_JOIN_LIMIT_S
-        for reader in self._readers:
-            reader.join(max(0.0, deadline - time.monotonic()))
-        if any(reader.is_alive() for reader in self._readers):
+    def _join_readers(self, budget: float) -> bool:
+        """在 `budget` 内 join 全部读线程，返回「还有线程活着」。"""
+        deadline = time.monotonic() + budget
+        for reader in list(self._readers):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                reader.join(remaining)
+            except RuntimeError:  # pragma: no cover - 未启动的线程（本层不会收进列表）
+                pass
+        return any(reader.is_alive() for reader in self._readers)
+
+    def _stop_readers(self, drain_budget: float = READER_JOIN_LIMIT_S) -> bool:
+        """有界收线程（§2.4.2）。返回「仍有线程活着」。
+
+        两段式，顺序不能反：先给线程 `drain_budget` 时间去读到管道 EOF（保住输出），
+        再用停信号把它们顶出来。**不靠关 fd 来取消阻塞读**——同一个进程里对挂起的
+        同步管道读调 `CloseHandle` 会被拖住，那条路会把结算线程挂死（H3）。
+
+        清理已经失败（进程可能还活着、管道不会有 EOF）时调用方传一个更短的
+        `drain_budget`：此时等满 2s 也等不到任何东西，只会白占结算时间。
+        """
+        if self._join_readers(drain_budget):
             self._stopping_readers.set()
-            self._process.close()  # 关读端 → 读线程的 os.read 立刻报错退出
-            for reader in self._readers:
-                reader.join(0.2)
+            return self._join_readers(READER_STOP_GRACE_S)
+        return False
 
     def _wait_job_empty(self, limit_s: float) -> bool:
         """J11：在清理上限内等 `ActiveProcesses == 0`。
@@ -703,7 +812,19 @@ def start(spec: LaunchSpec) -> ExecutionHandle:
     except (JobError, env_module.EnvContractError) as exc:
         # 环境块在这里构造失败 = 请求本身有问题（阶段四在请求期就会拒），落 J4 的 spawn。
         code = exc.code if isinstance(exc, JobError) else "spawn"
-        job.close_quietly()
+        # `spawn_suspended` 已经证明了自己创建的进程退出（见其 docstring）；它自己那一步
+        # 失败时 `code` 是清理类的码、原原因在 `original_code` 里，这里照 §2.7.4 的
+        # cleanup 行落终态，不许把它降级成一句「启动失败、资源干净」。
+        original_code = getattr(exc, "original_code", None)
+        close_code = _close_job(job)
+        if original_code is not None or close_code is not None:
+            return _cleanup_failed_handle(
+                spec,
+                code=code if original_code is not None else close_code,
+                detail=str(exc),
+                started=started,
+                original=("failed_to_start", original_code or code),
+            )
         return _terminal_handle(spec, status="failed_to_start", code=code,
                                 detail=str(exc), started=started)
 
@@ -729,6 +850,46 @@ def execute(spec: LaunchSpec) -> ExecutionOutcome:
     return start(spec).wait()
 
 
+def _close_job(job: job_module.JobObject) -> str | None:
+    """关 Job 句柄，返回失败码（None = 关成功）。失败不当成「资源已处置」。"""
+    try:
+        job.close()
+    except JobError as exc:
+        return exc.code
+    return None
+
+
+def _cleanup_failed_handle(
+    spec: LaunchSpec,
+    *,
+    code: str,
+    detail: str,
+    started: float,
+    original: tuple[str, str],
+    exit_code: int | None = None,
+) -> ExecutionHandle:
+    """启动期清理失败的终态句柄（`cleanup_failed` 覆盖原终态，§2.7.4）。
+
+    启动期没有独立的 `cleaning` 阶段（目标代码从未运行），所以 `cleanup_ms` 记 0：
+    终止/关句柄的耗时落在 `duration_ms` 里（那是「启动到失败」的全部时间）。
+    """
+    outcome = _make_outcome(
+        request_id=spec.request_id,
+        status="cleanup_failed",
+        reason="cleanup_failed",
+        code=code,
+        exit_code=exit_code,
+        duration_ms=int((time.monotonic() - started) * 1000),
+        cleanup_ms=0,
+        stop="launch_failed",
+        job_clean=False,
+        detail=detail,
+        original=original,
+        original_exit_code=exit_code,
+    )
+    return ExecutionHandle(spec, outcome=outcome, started=started)
+
+
 def _terminal_handle(
     spec: LaunchSpec, *, status: str, code: str, detail: str, started: float,
 ) -> ExecutionHandle:
@@ -740,6 +901,7 @@ def _terminal_handle(
         code=code,
         exit_code=None,
         duration_ms=int((time.monotonic() - started) * 1000),
+        cleanup_ms=0,
         stop="launch_failed",
         detail=detail,
     )
@@ -761,7 +923,10 @@ def _abort_suspended(
 
     `TerminateProcess` 返回 0 或 `WaitForSingleObject` 不是 `WAIT_OBJECT_0` → 终态不是
     「启动失败」而是 `cleanup_failed/terminate_failed|wait_failed` + latch（不假装干净）。
+    句柄关闭失败同样是清理降级（§2.4.3 J12 覆盖进程 / 线程 / Job 三种句柄）。
     """
+    execution_ms = int((time.monotonic() - started) * 1000)
+    cleaning_started = time.monotonic()
     failure_code: str | None = None
     terminate_exit_code: int | None = None
     failure_detail = detail
@@ -770,13 +935,18 @@ def _abort_suspended(
     except JobError as exc:
         failure_code = exc.code
         failure_detail = exc.detail
-    process.close()
     try:
-        job.close()
+        process.close()
     except JobError as exc:
+        failure_detail = f"{failure_detail}；{exc.detail}" if failure_detail else exc.detail
         failure_code = failure_code or exc.code
+    close_code = _close_job(job)
+    if close_code is not None:
+        if failure_code is None:
+            failure_detail = f"CloseHandle(job) 失败：{close_code}"
+        failure_code = failure_code or close_code
 
-    duration_ms = int((time.monotonic() - started) * 1000)
+    cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
     if failure_code is not None:
         outcome = _make_outcome(
             request_id=spec.request_id,
@@ -784,7 +954,8 @@ def _abort_suspended(
             reason="cleanup_failed",
             code=failure_code,
             exit_code=terminate_exit_code,
-            duration_ms=duration_ms,
+            duration_ms=execution_ms,
+            cleanup_ms=cleanup_ms,
             stop="launch_failed",
             job_clean=False,
             detail=failure_detail,
@@ -798,7 +969,8 @@ def _abort_suspended(
             reason=_LAUNCH_REASON_BY_CODE.get(base_code, "launch_failed"),
             code=base_code,
             exit_code=terminate_exit_code,
-            duration_ms=duration_ms,
+            duration_ms=execution_ms,
+            cleanup_ms=cleanup_ms,
             stop="launch_failed",
             detail=failure_detail,
         )
@@ -917,6 +1089,17 @@ class DecodedOutput:
     binary: bool
 
 
+def _undecodable_byte_count(raw: bytes) -> int:
+    """真正解不出来的**字节数**（§2.7.2 的比例分母是原始字节，不是解码后的字符）。
+
+    `errors="surrogateescape"` 把每个非法字节映射成单独一个 `U+DC80..U+DCFF`，因此
+    统计这些代理字符就得到非法字节数；**合法的 `U+FFFD` 文本字符**（`EF BF BD`）是
+    正常解码结果，不会被算成解码错误（用 `text.count("\\ufffd")` 会把它误判成二进制）。
+    """
+    probe = raw.decode("utf-8", errors="surrogateescape")
+    return sum(1 for char in probe if "\udc80" <= char <= "\udcff")
+
+
 def decode_stream(raw: bytes) -> DecodedOutput:
     """§2.7.2：含 NUL 或不可解码字节比例 >30% → 标 `binary_output`，正文替换为占位。"""
     total = len(raw)
@@ -924,9 +1107,6 @@ def decode_stream(raw: bytes) -> DecodedOutput:
         return DecodedOutput(text="", total_bytes=0, binary=False)
     if b"\x00" in raw:
         return DecodedOutput(text=f"[binary {total} bytes]", total_bytes=total, binary=True)
-    text = raw.decode("utf-8", errors="replace")
-    if text:
-        bad = text.count("\ufffd")
-        if bad / len(text) > _BINARY_UNDECODABLE_RATIO:
-            return DecodedOutput(text=f"[binary {total} bytes]", total_bytes=total, binary=True)
-    return DecodedOutput(text=text, total_bytes=total, binary=False)
+    if _undecodable_byte_count(raw) / total > _BINARY_UNDECODABLE_RATIO:
+        return DecodedOutput(text=f"[binary {total} bytes]", total_bytes=total, binary=True)
+    return DecodedOutput(text=raw.decode("utf-8", errors="replace"), total_bytes=total, binary=False)
