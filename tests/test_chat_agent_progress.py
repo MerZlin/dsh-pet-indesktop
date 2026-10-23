@@ -45,13 +45,18 @@ class _FakeEndpoint:
                 body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', 0))).decode('utf-8'))
                 endpoint.requests.append(body)
                 kind, *rest = endpoint.responses.pop(0)
+                status = 200
                 if kind == 'json':
                     out = json.dumps({'choices': [{'message': rest[0]}]}, ensure_ascii=False).encode()
+                elif kind == 'http':
+                    # 错误响应：`('http', 500, '错误正文')` → `{"error": {"message": ...}}`
+                    status = int(rest[0])
+                    out = json.dumps({'error': {'message': rest[1]}}, ensure_ascii=False).encode()
                 else:
                     out = b''.join(
                         b'data: ' + json.dumps({'choices': [item]}, ensure_ascii=False).encode() + b'\n\n'
                         for item in rest[0]) + b'data: [DONE]\n\n'
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header('Content-Length', str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)
@@ -104,7 +109,7 @@ def workspace(tmp_path):
     return allowed
 
 
-def _agent_config(url, workspace, *, guard=(), memory_path=None):
+def _agent_config(url, workspace, *, guard=(), strict_guard=(), memory_path=None):
     runtime = at.AgentRuntime(
         fs_roots=(workspace,),
         memory_path=memory_path,
@@ -114,6 +119,9 @@ def _agent_config(url, workspace, *, guard=(), memory_path=None):
     config = ProviderConfig('t', base_url=url, model='m')
     config.web_search = WebSearchSettings(enabled=False)
     config.agent = runtime
+    # 人物卡走**严格**口径（姓名不做 4 字阈值）：与本回合 roleplay_scene 分开传，
+    # 见 `widgets.ChatWindow._send` 与 `providers.OpenAICompatibleProvider._tool_rounds`。
+    config.agent_status_guard_strict = tuple(strict_guard)
     return config
 
 
@@ -472,6 +480,42 @@ def test_a_target_is_checked_for_credentials_before_it_is_clipped():
             assert _LONG_GITHUB_PAT[:16] not in line, line
 
 
+def test_web_fetch_target_shows_the_host_never_the_url_userinfo():
+    """网页目标只留**主机名**：URL 里的用户名密码（userinfo）一个字都不许上屏/落盘。
+
+    旧实现用正则抠 `://` 之后的整段（authority），`https://alice:rosebud99@example.com/p`
+    于是把 `alice:rosebud99@example.com` 原样播报出去——start 事件在网络执行**之前**
+    发出，所以网络接受与否都不影响泄露，而且这行会随回答写进会话文件。
+    现在按 `urlsplit(...).hostname` 取主机名；含 userinfo 的候选整段留空（连主机名都不显示）。
+    """
+    cases = (
+        # (参数, 期望播报, 说明)
+        ('https://alice:rosebud99@example.com/page', '', '用户名+密码'),
+        ('https://alice@example.com/page', '', '只有用户名'),
+        ('alice:rosebud99@example.com/page', '', '缺 scheme 的 userinfo'),
+        ('https://example.com:8443/page?q=1', 'example.com', '端口与查询串都丢掉'),
+        ('https://[2001:db8::1]:8443/page', '2001:db8::1', 'IPv6 字面量'),
+        ('https://[2001:db8::1]/page', '2001:db8::1', 'IPv6 无端口'),
+        ('example.com/page?q=1', 'example.com', '缺 scheme'),
+        ('example.com', 'example.com', '只有主机名'),
+        ('https://example.com', 'example.com', '只有主机名带 scheme'),
+        ('', '', '空参数'),
+    )
+    for url, expected, why in cases:
+        got = ap.target_of('web_fetch', {'url': url})
+        assert got == expected, (why, url, got, expected)
+        for secret in ('rosebud99', 'alice', '@'):
+            assert secret not in got, (why, url, got)
+
+    # 走完整播报：authority/userinfo 不许出现在任何一行里
+    narrator = ap.ProgressNarrator()
+    for url, _expected, why in cases:
+        lines = narrator.narrate(ap.start_progress('web_fetch', {'url': url}))
+        lines += narrator.narrate(ap.result_progress('web_fetch', {'url': url}, ok=True))
+        for line in lines:
+            assert 'rosebud99' not in line and 'alice' not in line, (why, line)
+
+
 def test_normal_targets_still_show_up_after_the_credential_gate():
     """反证：凭据闸不许把正常目标一起吃掉（否则播报变成一串没有信息量的行）。"""
     assert ap.target_of('web_search', {'query': '明天天气 北京'}) == '明天天气 北京'
@@ -527,6 +571,90 @@ def test_guard_fragment_threshold_pins_the_false_kill_boundary():
     assert ap.validate_public_status('我刚在海底咖啡馆坐下', guard=(card,)) == ''
     # 整张卡就是一个 3 字短语时，整串比对仍然生效（旧口径）
     assert ap.validate_public_status('我刚擦了红桌子', guard=('红桌子',)) == ''
+
+
+def test_character_names_are_guarded_without_the_length_threshold():
+    """人物姓名与场景名词是**不同敏感度**：姓名不做 4 字阈值，场景保持阈值。
+
+    `roleplay_cast`（人物卡）里的名字通常就 2-3 个字（「李明」「王芳」）。走场景卡
+    那条 4 字阈值，播报只要说出「李明」就一路放行——真名上屏且随回答落盘。人物名误杀
+    的代价只是这一轮退回中性状态行，可接受；场景卡里的通用名词（「桌子」）误杀代价高，
+    所以两条规矩分开：`guard`（宽松，4 字阈值）与 `guard_strict`（严格，任何非空片段）。
+    """
+    cast = '李明，王芳'
+    # 严格口径：拆出来的每个非空片段都算命中
+    for line in ('李明在旁边看着', '我先问王芳', '李明、王芳都在', cast + '都在'):
+        assert ap.validate_public_status(line, guard_strict=(cast,)) == '', line
+    # 宽松口径（场景）对同一个 2 字姓名放行——这就是本条缺陷的形态，两种口径必须都留着
+    assert ap.validate_public_status('李明在旁边看着', guard=(cast,)) != '', (
+        '场景口径的 4 字阈值不该判 2 字姓名（它守的是「桌子」这类通用名词）')
+
+    # 场景口径照旧：通用名词不判越界（严格档只给人物卡用；场景走的是下面这条宽松档）
+    scene = '海底咖啡馆，窗边有红桌子'
+    assert ap.validate_public_status('我刚把桌子擦了', guard=(scene,)) != ''
+
+    # 两条口径同时给：任一命中即拒
+    assert ap.validate_public_status('王芳说好', guard=(scene,), guard_strict=(cast,)) == ''
+    assert ap.validate_public_status('我去海底咖啡馆', guard=(scene,),
+                                     guard_strict=(cast,)) == ''
+
+
+def test_roleplay_cast_reaches_the_provider_as_a_strict_guard(workspace):
+    """装配缝：人物卡以 `guard_strict` 交给 provider，播报里出现名字 → 弃用模型句子。"""
+    with _FakeEndpoint([
+        _tool_round('李明在旁边看着呢',
+                    _tool_call('c1', 'fs_list', {'path': str(workspace)})),
+        _no_tools(),
+        _answer('ok'),
+    ]) as ep:
+        out = _run(_agent_config(ep.url, workspace, strict_guard=('李明，王芳',)))
+    lines = _statuses(out)
+    assert not any('李明' in line for line in lines), lines
+    assert any('正在查看目录' in line for line in lines), '越界句子要回落到中性真实状态'
+
+    # 反证：场景卡里的通用名词不许被误杀（播报照旧用模型那句）
+    with _FakeEndpoint([
+        _tool_round('我先把桌子擦了',
+                    _tool_call('c1', 'fs_list', {'path': str(workspace)})),
+        _no_tools(),
+        _answer('ok'),
+    ]) as ep:
+        out = _run(_agent_config(ep.url, workspace, guard=('海底咖啡馆，窗边有红桌子',)))
+    assert any('我先把桌子擦了' in line for line in _statuses(out)), '场景名词被误杀了'
+
+
+def test_the_modern_chat_window_hands_the_cast_in_as_a_strict_guard(tmp_path, monkeypatch):
+    """装配点：真 `ChatWindow.send_message` 把人物卡交给严格档，场景卡留在宽松档。
+
+    这条守的是"接线断了但单测全绿"：`validate_public_status(guard_strict=...)` 自己
+    有测试，可如果发送路径不传，人物姓名照样上屏。所以直接跑真实发送路径，看
+    provider 拿到的两个参数。
+    """
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    config.data["roleplay_enabled"] = True
+    config.data["roleplay_scene"] = "海底咖啡馆，窗边有红桌子"
+    config.data["roleplay_cast"] = "李明，王芳"
+    window = ChatWindow(config, "shenshen")
+    captured: list = []
+    monkeypatch.setattr(window.service, "send",
+                        lambda messages, cfg, request_id=None: captured.append(cfg))
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert captured, "发送路径没有被走到"
+        sent_config = captured[0]
+        assert sent_config.agent is not None
+        assert sent_config.agent.status_guard == ("海底咖啡馆，窗边有红桌子", "李明，王芳"), (
+            "场景卡与人物卡仍然都进宽松档（不许因为新增严格档而丢掉旧的一档）")
+        assert sent_config.agent_status_guard_strict == ("李明，王芳",), (
+            "人物卡必须以严格档传给 provider")
+    finally:
+        window.close()
+        window.deleteLater()
 
 
 def test_aside_quota_keeps_inner_voice_from_becoming_a_cot_dump():
@@ -666,3 +794,49 @@ def _qapp():
     from PySide6.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+# ---------------------------------------------------------------- 8. 错误状态行
+
+def test_provider_error_text_never_reaches_activity_with_a_credential(workspace):
+    """服务端错误正文里的密钥不许进 status（那些行会随回答落盘）。
+
+    真实形态：planner 首个请求收到 500，`error.message` 回显了服务端看到的 API key；
+    首轮失败后降级直接回答。那条 status 行原来**绕过**播报凭据闸（它是 provider 直接
+    拼的字符串，没走 `ProgressNarrator`），于是密钥进了 `ChatMessage.activity` 并落盘。
+    失败本身必须照实说（不许静默吞掉），只是不带原文。
+    """
+    secret = 'sk-proj-' + 'Q7w8E9r0T1y2U3i4O5p6A7s8D9f0G1h2J3k4L5z6'
+    message = f'Incorrect API key provided: {secret}. You can find your API key at ...'
+    with _FakeEndpoint([
+        ('http', 500, message),
+        _answer('好的，我直接回答'),
+    ]) as ep:
+        out = _run(_agent_config(ep.url, workspace))
+    lines = _statuses(out)
+    assert lines, '失败必须留下可见的状态行'
+    joined = '\n'.join(lines)
+    assert secret not in joined, joined
+    assert 'sk-proj' not in joined, joined
+    assert 'Q7w8E9r0' not in joined, joined
+    # 失败这件事仍然看得见（不允许为了"安全"把失败吞成什么都没发生）
+    assert any(('不可用' in line or '失败' in line) for line in lines), lines
+    # 回答照常产出（降级成功），activity 里不含密钥
+    assert ''.join(item for item in out if isinstance(item, str)) == '好的，我直接回答'
+
+
+def test_error_detail_helper_scrubs_credentials_and_keeps_the_reason():
+    """`_safe_error_detail` 是 HTTP 错误正文的唯一入口：命中凭据 → 整段替换成安全摘要。"""
+    from pet.chat import providers
+
+    secret = 'sk-proj-' + 'Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2H1g0'
+    raw = json.dumps({'error': {'message': f'401 bad key {secret}'}})
+    detail = providers._safe_error_detail(raw)  # noqa: SLF001
+    assert secret not in detail and 'sk-proj' not in detail, detail
+    assert '凭据' in detail, f'安全摘要要说清为什么被隐去：{detail}'
+    # 干净的错误正文原样保留（用户要看得懂到底哪里错了）
+    clean = providers._safe_error_detail(json.dumps({'error': {'message': '模型不存在'}}))
+    assert clean == '模型不存在'
+    # 非 JSON 正文同样过闸
+    plain = providers._safe_error_detail(f'upstream said: {secret}')
+    assert secret not in plain and plain, plain

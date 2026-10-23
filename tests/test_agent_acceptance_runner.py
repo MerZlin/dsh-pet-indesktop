@@ -299,6 +299,28 @@ def test_the_acceptance_config_double_has_no_attribute_the_real_config_lacks(tmp
     assert fake.chat_settings().web_search.enabled is False, "验收里不挂联网工具"
 
 
+def test_the_acceptance_config_double_reads_chat_settings_like_the_real_config(tmp_path):
+    """同形守卫查不出的第二种偏差：同名方法的**语义**不同。
+
+    `_AcceptanceConfig.chat_settings()` 曾经自己写了一份解析（`ChatSettings.from_dict`
+    喂的是**整个** `self.data`），而真实 `Config.chat_settings()` 读 `data["chat"]`。
+    属性名一样、同形守卫全绿，但 `data["chat"]["web_search"]["enabled"]=True` 在替身里
+    永远读成"联网关闭"——验收里"联网工具没挂上"这类真实缺陷于是看不见。
+    """
+    from tests.scheduler_harness import config_double_reader_divergence
+
+    fake = scenarios_module._AcceptanceConfig(tmp_path / "fake",  # noqa: SLF001
+                                              chat_agent_write_enabled=False)
+    problems = config_double_reader_divergence(fake, tmp_path / "real")
+    assert problems == [], "验收替身与真实 Config 读出不同结果：" + "；".join(problems)
+
+    # 直接钉住两种状态：同一份 data 下开关两态都必须读对
+    for enabled in (True, False):
+        fake.data = {"chat": {"web_search": {"enabled": enabled}}}
+        assert fake.chat_settings().web_search.enabled is enabled, (
+            f"替身把 data['chat']['web_search']['enabled']={enabled} 读错了")
+
+
 def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
     """跑真实的 A-SCHED-04：真调度器 + 真工具面 → 真 `memory.json`。
 

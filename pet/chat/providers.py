@@ -121,7 +121,9 @@ class SSEParser:
             try: payload=json.loads(payload_text)
             except json.JSONDecodeError as exc: raise ProviderError('Provider 返回了无效 JSON') from exc
             if isinstance(payload,dict) and payload.get('error'):
-                err=payload['error']; msg=err.get('message','Provider 返回错误') if isinstance(err,dict) else str(err); raise ProviderError(str(msg))
+                err=payload['error']; msg=err.get('message','Provider 返回错误') if isinstance(err,dict) else err
+                # 流内错误正文同样是服务端回显：过凭据闸再上抛
+                raise ProviderError(agent_progress.safe_error_text(msg) or 'Provider 返回错误')
             choices=payload.get('choices',[]) if isinstance(payload,dict) else []
             if choices and isinstance(choices[0],dict):
                 delta=choices[0].get('delta',{}) or {}
@@ -364,7 +366,10 @@ class OpenAICompatibleProvider:
         try: data=json.loads(raw.decode('utf-8','replace'))
         except ValueError as exc: raise ProviderError('Provider 返回了无效 JSON') from exc
         if isinstance(data,dict) and data.get('error'):
-            err=data['error']; raise ProviderError(str(err.get('message','Provider 返回错误') if isinstance(err,dict) else err))
+            err=data['error']
+            msg=err.get('message','Provider 返回错误') if isinstance(err,dict) else err
+            # 200 里的 error 体同样是服务端回显：过凭据闸再上抛
+            raise ProviderError(agent_progress.safe_error_text(msg) or 'Provider 返回错误')
         try: return data['choices'][0]['message'] or {}
         except (KeyError,IndexError,TypeError) as exc: raise ProviderError('Provider 返回格式不符合 Chat Completions') from exc
 
@@ -388,7 +393,13 @@ class OpenAICompatibleProvider:
         dialogue=_recent_dialogue(messages)
         if not dialogue: return '',title
         runtime=getattr(config,'agent',None)
+        # 两档禁播片段：`status_guard`（场景卡，宽松 4 字阈值）与
+        # `status_guard_strict`（在场人物卡，姓名不做阈值）。哪一档给哪些字段由可信端
+        # 决定并显式传下来（`config.agent_status_guard_strict`），provider 不猜字段。
         status_guard=tuple(getattr(runtime,'status_guard',()) or ())
+        status_guard_strict=tuple(str(item) for item in
+                                  (getattr(config,'agent_status_guard_strict',()) or ())
+                                  if str(item or '').strip())
         narrator=agent_progress.narrator_for_config(config)
         prompt=(agent_tools.planner_prompt(registry) if agent_mode else _PLANNER_PROMPT).format(today=_today_text())
         planner=[{'role':'system','content':prompt},*dialogue]
@@ -404,7 +415,10 @@ class OpenAICompatibleProvider:
                 if cancel_event.is_set(): return '',title
                 if round_no==0:
                     label='工具调用' if agent_mode else '联网检索'
-                    yield StreamEvent('status',f'{label}不可用（{exc}），将直接回答')
+                    # 错误正文来自服务端，可能回显 API key：这一行进 activity 并随回答
+                    # 落盘，所以**必须过凭据闸**（`safe_error_text` 命中即整段替换）。
+                    # 失败本身照旧播报——不许为了安全把失败吞掉。
+                    yield StreamEvent('status',f'{label}不可用（{agent_progress.safe_error_text(exc)}），将直接回答')
                     return '',title
                 break
             calls=[c for c in (msg.get('tool_calls') or []) if isinstance(c,dict) and isinstance(c.get('function'),dict)][:_MAX_CALLS_PER_ROUND]
@@ -412,7 +426,7 @@ class OpenAICompatibleProvider:
             searched=True
             # 模型这一轮的人设播报：只在上一轮全部成功时才采用（失败必须失败）。
             voice='' if previous_failed else agent_progress.validate_public_status(
-                msg.get('content'),guard=status_guard)
+                msg.get('content'),guard=status_guard,guard_strict=status_guard_strict)
             previous_failed=False
             assistant={'role':'assistant','content':msg.get('content') or '','tool_calls':calls}
             if msg.get('reasoning_content'): assistant['reasoning_content']=msg['reasoning_content']
@@ -448,8 +462,16 @@ class OpenAICompatibleProvider:
         return '\n\n---\n\n'.join(notes),title
 
 def _safe_error_detail(raw):
+    """HTTP 错误正文 → 可播报的一句话（**过凭据闸**，命中整段替换成安全摘要）。
+
+    服务端会把请求内容回显进 `error.message`（包括它收到的 API key），而这句话会进
+    `StreamEvent('status')` → 气泡 activity → 随回答落盘。闸在
+    `agent_progress.safe_error_text`（与记忆闸同一个检测器），这里只是它的调用点。
+    """
+    text=' '.join(str(raw or '').split())
     try:
         data=json.loads(raw)
-        if isinstance(data,dict) and isinstance(data.get('error'),dict): return str(data['error'].get('message','Provider 请求失败'))
+        if isinstance(data,dict) and isinstance(data.get('error'),dict):
+            return agent_progress.safe_error_text(data['error'].get('message','Provider 请求失败'))
     except Exception: pass
-    return ' '.join(raw.split())[:300] or 'Provider 请求失败'
+    return agent_progress.safe_error_text(text)[:300] or 'Provider 请求失败'

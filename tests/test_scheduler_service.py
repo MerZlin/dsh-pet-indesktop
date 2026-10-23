@@ -385,6 +385,63 @@ def test_s16_tool_failure_is_visible_everywhere(qt_app, tmp_path):
     assert harness.delivery.total() >= 1, "失败必须有一条用户可见的气泡/暂存"
 
 
+def test_s16_arg_contract_failure_tells_the_user_how_to_fix_the_task(qt_app, tmp_path):
+    """参数契约被拒是可**自愈**的失败：文案要说清原因与动作，不是泛化的「工具报错」。
+
+    真实路径：任务定义的参数过时了（例如 `content: null` 这种类型错），执行前的契约
+    校验拒掉它。原来用户只看到「工具报错」，于是「恢复」按钮按多少次都不会好——必须
+    取消后重建任务。这条用例走真服务 + 真 `make_tool_runner` + 真 `fs_write`。
+    """
+    from pet.config import Config
+    from pet.scheduler import runtime as runtime_module
+
+    data = tmp_path / "cfg"
+    data.mkdir(parents=True, exist_ok=True)
+    workspace = data / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    config = Config(base=data)
+    config.data["chat_agent_write_enabled"] = True
+    config.data["chat_agent_write_root"] = str(workspace)
+
+    harness = Harness(data, tool_runner=runtime_module.make_tool_runner(config))
+    task = harness.add_task(
+        kind="at",
+        action=tool_action("fs_write", path="notes.txt", content=None),
+    )
+    planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
+    harness.clock.moment = planned + timedelta(seconds=2)
+    harness.service.replan_now()
+
+    ends = [record for record in _audit_events(harness.service)
+            if record.get("event") == "occurrence_end"]
+    assert (ends[-1]["status"], ends[-1]["code"]) == ("failed", "tool_error")
+    assert ends[-1].get("detail") == "tool_args_type", ends[-1]
+    assert not (workspace / "notes.txt").exists(), "类型不成立时一个字都不许落盘"
+
+    texts = list(harness.delivery.bubbles) + list(harness.delivery.defers)
+    joined = "\n".join(texts)
+    assert texts, "失败必须有一条用户可见的气泡/暂存"
+    assert "参数" in joined, f"文案要指出是参数契约的问题：{joined}"
+    assert "取消" in joined and "重新创建" in joined, (
+        f"这条失败只能靠取消后重建修好，文案要说清动作：{joined}")
+
+
+def test_s16_other_tool_failures_keep_the_plain_text(qt_app, tmp_path):
+    """反证：只有参数契约那两类给出"取消重建"，其它工具失败文案不被顺手改掉。"""
+    def _boom(name, args, *, character=""):
+        raise RuntimeError("网络炸了")
+
+    harness = Harness(tmp_path, tool_runner=_boom)
+    task = harness.add_task(kind="at", action=tool_action())
+    planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
+    harness.clock.moment = planned + timedelta(seconds=2)
+    harness.service.replan_now()
+
+    joined = "\n".join(harness.delivery.bubbles + harness.delivery.defers)
+    assert "工具报错" in joined, joined
+    assert "重新创建" not in joined, joined
+
+
 def test_s16_audit_write_failure_marks_record_failure(qt_app, tmp_path, monkeypatch):
     harness = Harness(tmp_path)
     task = harness.add_task(kind="at", action=notify_action())

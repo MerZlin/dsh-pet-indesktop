@@ -47,6 +47,14 @@ _ON_TIME_SLACK_S = model.MAX_REARM_MS // 1000
 #: 的空转（每拍一次 replan + 在场快照）。spec 只要求 ≤60s。
 _PENDING_REARM_S = 5
 
+#: `tool_error` 里**可自愈**的那两类：任务的参数定义过时了，重试/恢复都不会好。
+#: 文案要给动作（取消后重新创建），否则用户只会反复点「恢复」。原因码来自
+#: `pet.scheduler.runtime._args_contract_problem`，随 `ActionReport.detail` 到这里。
+TOOL_CONTRACT_TEXT = {
+    "tool_args_mismatch": "参数与工具契约对不上，这个任务的参数定义过时了，请取消后重新创建",
+    "tool_args_type": "参数类型与工具契约对不上，这个任务的参数定义过时了，请取消后重新创建",
+}
+
 
 @dataclass
 class PendingOccurrence:
@@ -657,7 +665,7 @@ class SchedulerService(QObject):
         if paused_reason:
             self._set_task_state(task_id, model.STATE_PAUSED, reason=paused_reason, now=now)
         if status in (engine.END_FAILED, engine.END_UNKNOWN):
-            self._note_failure(task, status, code)
+            self._note_failure(task, status, code, reason=detail)
 
     def _from_action(self, key: str, report) -> None:
         """动作结局的统一入口（可能来自 worker 线程：跨线程一律走 queued signal）。"""
@@ -1200,8 +1208,14 @@ class SchedulerService(QObject):
         if self._delivery is not None:
             self._delivery.defer(text)
 
-    def _note_failure(self, task, status: str, code: str) -> None:
-        """D17：失败必须看得见——一次气泡（可合并）+ 面板徽标（读数在 `badge_count`）。"""
+    def _note_failure(self, task, status: str, code: str, *, reason: str = "") -> None:
+        """D17：失败必须看得见——一次气泡（可合并）+ 面板徽标（读数在 `badge_count`）。
+
+        `reason` 是这次失败的**具体原因码**（`ActionReport.detail`）：`tool_error` 这一个
+        码涵盖了所有工具失败，但对"参数与工具契约不符"这类**可自愈**的失败，只说
+        「工具报错」等于没说——用户按「恢复」按多少次都不会好，必须取消后重建任务。
+        所以这两类原因码单独换成带动作的文案（见 :data:`TOOL_CONTRACT_TEXT`）。
+        """
         label = "结果未知" if status == engine.END_UNKNOWN else "失败"
         detail = {
             "tool_error": "工具报错",
@@ -1211,6 +1225,8 @@ class SchedulerService(QObject):
             "internal_error": "内部错误",
             "crash_after_dispatch": "上次退出时在执行中",
         }.get(code, code)
+        if code == "tool_error":
+            detail = TOOL_CONTRACT_TEXT.get(str(reason or ""), detail)
         text = f"⚠️ 定时任务「{task.get('title')}」{label}（{detail}）"
         if self._delivery is not None and not self._bubble(text):
             self._delivery.defer(text)
