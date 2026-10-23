@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import copy
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -308,6 +309,64 @@ def config_double_extra_attributes(fake, base_dir) -> list[str]:
         return {name for name in names if not name.startswith("__")}
 
     return sorted(_names(fake) - _names(Config(base=base_dir)))
+
+
+#: 配置替身必须与真实 `Config` 读出同样结果的读口（同名不等于同义）。
+_CONFIG_DOUBLE_READERS = ("get", "chat_settings")
+
+
+def config_double_reader_divergence(fake, base_dir) -> list[str]:
+    """替身与**真实** `Config` 在同一份配置数据上读出不同 → 差异描述（空表 = 一致）。
+
+    来历是同形守卫查不出的第二种偏差：`_AcceptanceConfig.chat_settings` 曾经自己写了
+    一份解析，读的是**整个** `self.data`，而真实 `Config.chat_settings()` 读
+    `self.data["chat"]`。名字一样、属性名一样，`config_double_extra_attributes` 全绿，
+    但给替身设 `data["chat"]["web_search"]["enabled"]=True` 时它照样读成"联网关闭"，
+    于是"联网工具没挂上"这类真实缺陷在验收里永远看不见。
+
+    判据是**行为**：把同一份 data 同时喂给两边，逐读口比结果。
+
+    用法：`assert config_double_reader_divergence(fake, base) == []`。
+    """
+    from pet.config import Config
+
+    states = (
+        {},
+        {"chat": {"web_search": {"enabled": False}}},
+        {"chat": {"web_search": {"enabled": True}}},
+        {"chat": {"web_search": {"enabled": True, "engine": "bing"}},
+         "chat_agent_write_enabled": True},
+    )
+    real = Config(base=base_dir)
+    problems: list[str] = []
+    for state in states:
+        fake.data = copy.deepcopy(state)
+        real.data = copy.deepcopy(state)
+        for name in _CONFIG_DOUBLE_READERS:
+            reader = getattr(fake, name)
+            try:
+                got = reader("probe_key", None) if name == "get" else reader()
+            except Exception as exc:  # noqa: BLE001 - 替身根本读不了也算偏差
+                problems.append(f"{name}({state!r}) 替身抛 {type(exc).__name__}")
+                continue
+            want_reader = getattr(real, name)
+            want = want_reader("probe_key", None) if name == "get" else want_reader()
+            if _config_value(got) != _config_value(want):
+                problems.append(
+                    f"{name}({state!r})：替身读出 {_config_value(got)!r}，"
+                    f"真 Config 读出 {_config_value(want)!r}")
+    return problems
+
+
+def _config_value(value):
+    """读口返回值归一成可比形态：`ChatSettings` 这类对象按 `to_dict` 比。"""
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return to_dict()
+        except TypeError:
+            return repr(value)
+    return value
 
 
 def tool_action(tool: str = "fs_read", **args) -> dict:

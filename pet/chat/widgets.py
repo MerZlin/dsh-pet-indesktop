@@ -2731,6 +2731,11 @@ class ChatWindow(QDialog):
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id,
             status_guard=(roleplay_scene, roleplay_cast))
+        # 人物卡与场景卡的**敏感度不同**：人物姓名通常 2-3 个字，走场景卡那条 4 字阈值
+        # 等于把真名放行；场景卡里全是「桌子」这类通用名词，不设阈值会误杀正常播报。
+        # 所以人物卡另走严格一档（任何非空片段都算命中）。`AgentRuntime` 是 frozen
+        # 且只管一档 guard，这里按每回合的装配口（与 `config.agent` 同一处）显式传下去。
+        config.agent_status_guard_strict = (roleplay_cast,)
         # 两条口径叠加而不是互相取代：锚点决定「本轮待答历史切到哪」（跨重试稳定），
         # 滚动摘要决定「其中哪几条已被摘要覆盖、不再重复发给模型」。
         history = uncovered_messages(pending_history, covered)

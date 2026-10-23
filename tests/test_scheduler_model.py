@@ -343,6 +343,26 @@ def test_illegal_character_ids_are_refused_at_creation():
     assert model.valid_character_id("x" * model.MAX_CHARACTER_ID_CHARS) is True
 
 
+def test_superscript_device_names_are_reserved_too():
+    """Windows 同样保留上标数字写法：`COM¹` / `LPT².txt` 也是设备名。
+
+    上标 `¹²³`（U+00B9/B2/B3）是 Unicode `No` 类别，既不是控制/格式字符也过得了
+    `_safe_component`，于是 `character="COM¹"` 创建成功、记忆目录落到设备名行为上。
+    判据按 NFKC 归一后比对，兼容形式（上标 / 全角）一起覆盖。
+    """
+    bad = ["COM¹", "COM²", "COM³", "com¹", "LPT¹", "LPT².txt", "lpt³",
+           "ＣＯＭ１", "ＣＯＮ"]  # 全角字母数字
+    for value in bad:
+        assert model.valid_character_id(value) is False, repr(value)
+        _task, code = model.build_task(_draft(character=value), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, repr(value)
+        assert model._is_reserved_device_name(value) is True, repr(value)  # noqa: SLF001
+
+    # 不能把普通字符一起判成设备名
+    for value in ("COM", "COM¹⁰", "LPT", "COM0", "⁴COM1", "shenshen"):
+        assert model._is_reserved_device_name(value) is False, repr(value)  # noqa: SLF001
+
+
 def test_character_ids_must_also_be_legal_windows_directory_names():
     """`_safe_component` 挡不住的 Windows 名字：保留设备名 / 尾点 / DEL / 格式字符。
 

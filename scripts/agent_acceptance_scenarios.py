@@ -339,7 +339,13 @@ class _AcceptanceConfig:
     而真实 `Config` 根本没有 `web_search`（联网设置挂在 `data["chat"]` 下，只经
     `chat_settings()` 取得）。替身比真货"更好用"，读到它的产品代码在生产环境里就永远
     拿到 None——同类缺陷在 `tests/test_scheduler_runtime.py` 的假 `_Config` 上真实发生过。
-    同形守卫：`tests/test_agent_acceptance_runner.py`。
+
+    **同名方法也不许自己写一份解析**：`chat_settings` 曾经是 `ChatSettings.from_dict(
+    self.data)`，喂的是**整个** data，而真实 `Config.chat_settings()` 读 `data["chat"]`。
+    属性名一样、同形守卫全绿，但 `data["chat"]["web_search"]["enabled"]=True` 在替身里
+    永远读成"联网关闭"——"联网工具没挂上"这类真实缺陷在验收里因此看不见。
+    所以读口一律**绑定真实实现**（下面 `get` / `chat_settings`），替身只提供存储与身份。
+    行为守卫：`tests/scheduler_harness.config_double_reader_divergence`。
     """
 
     def __init__(self, config_dir, **values) -> None:
@@ -349,14 +355,16 @@ class _AcceptanceConfig:
 
     #: `Config.get` 读的就是 `self.data`：直接绑定真实实现，替身不另写一份读逻辑。
     get = Config.get
-
-    def chat_settings(self):
-        """联网设置的真入口；验收场景不挂联网工具（等价于用户没开联网搜索）。"""
-        from pet.chat.models import ChatSettings
-
-        return ChatSettings.from_dict(self.data)
+    #: 联网设置的真入口：同样绑定真实实现（解析的是 `data["chat"]`）。
+    chat_settings = Config.chat_settings
 
     def set(self, key, value) -> None:
+        """只给用例造数据用；产品代码读配置一律走 `get` / `chat_settings`。
+
+        真实 `Config.set` 还带规范化与写盘（含主配置/槽位分流），这里刻意不要那份语义：
+        验收要的是"同一份 data 下的读行为一致"，不是写盘副作用。产品代码在验收路径上
+        从不调用 `set`（grep `config.set(` 为空）。
+        """
         self.data[str(key)] = value
 
 
