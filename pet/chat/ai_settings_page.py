@@ -161,6 +161,16 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_dream_manage_btn.setProperty("variant", "ghost")
         self.chat_memory_dream_manage_btn.clicked.connect(
             lambda: self._open_memory_manager(dream_tab=True))
+        # 依赖显隐（§13.1）：记忆注入总开关关掉时 dream 整组灰掉——记忆都不注入了，
+        # 整理没有意义（门控矩阵里手动入口也受 chat_memory_enabled 约束）。
+        self._dream_controls = (
+            self.chat_memory_dream_enabled,
+            self.chat_memory_dream_idle_hours,
+            self.chat_memory_dream_min_interval_hours,
+            self.chat_memory_dream_fact_archive_days,
+            self.chat_memory_dream_manage_btn,
+        )
+        self.chat_memory_enabled.toggled.connect(self._update_dream_enabled_state)
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
         # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
@@ -396,6 +406,7 @@ class _AiSettingsPage(QWidget):
         self._vision_override_rows = vision_rows[1:]
         self.vision_same.toggled.connect(self._update_vision_visibility)
         self._update_vision_visibility(self.vision_same.isChecked())
+        self._update_dream_enabled_state(self.chat_memory_enabled.isChecked())
         # 用户拨动系统通知开关才置脏；连接晚于构造期 setChecked，程序化赋值不置脏。
         self.system_notify_check.toggled.connect(self._on_system_notify_edited)
         self._test_row = self.findChild(SettingRow, "settingRow_connection_test")
@@ -513,6 +524,11 @@ class _AiSettingsPage(QWidget):
         card = self._reasoning_effort_row.parentWidget()
         if isinstance(card, SettingsCard):
             card.refresh_separators()
+
+    def _update_dream_enabled_state(self, memory_enabled: bool) -> None:
+        """记忆注入关掉时灰掉 dream 整组（依赖显隐，§13.1/E3）。"""
+        for control in getattr(self, "_dream_controls", ()):
+            control.setEnabled(bool(memory_enabled))
 
     def _update_vision_visibility(self, reuse_chat_model: bool) -> None:
         for row in self._vision_override_rows:

@@ -115,6 +115,30 @@ def test_e2_save_round_trip_and_reload(tmp_path, monkeypatch):
         page.deleteLater()
 
 
+# ---------------------------------------------------------------- E3 依赖显隐
+def test_e3_dream_rows_follow_memory_toggle(tmp_path, monkeypatch):
+    config, page = _page(tmp_path, monkeypatch)
+    try:
+        assert page.chat_memory_enabled.isChecked() is True
+        assert page.chat_memory_dream_idle_hours.isEnabled() is True
+        page.chat_memory_enabled.setChecked(False)
+        assert page.chat_memory_dream_enabled.isEnabled() is False
+        assert page.chat_memory_dream_idle_hours.isEnabled() is False
+        assert page.chat_memory_dream_min_interval_hours.isEnabled() is False
+        assert page.chat_memory_dream_fact_archive_days.isEnabled() is False
+        assert page.chat_memory_dream_manage_btn.isEnabled() is False
+        # 文案写明依赖
+        from pet.settings_widgets import SettingRow
+
+        row = page.findChild(SettingRow, "settingRow_chat_memory_dream_enabled")
+        assert row is not None
+        assert "依赖「记住用户的事」" in row.hint_label.text()
+        page.chat_memory_enabled.setChecked(True)
+        assert page.chat_memory_dream_enabled.isEnabled() is True
+    finally:
+        page.deleteLater()
+
+
 # ---------------------------------------------------------------- E4 预览不写盘
 def test_e4_preview_does_not_write(tmp_path, monkeypatch):
     _, dialog = _dialog(tmp_path, {"chat_memory_dream_enabled": False})
