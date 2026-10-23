@@ -910,6 +910,19 @@ class ChatMemory:
                         # 显式归档与 is_archived 的隐式口径必须同源（M3）。
                         if not manual and is_archived(found, moment):
                             found["hits"] = int(found.get("hits", 0) or 0) + 1
+                            # §11.2：fact 的**精确重申**（逐字相同）清软封存并刷新
+                            # 活跃时间——这是 dream 封存唯一可逆通道；只 +hits 会让
+                            # 一条被误封的事实永远停在封存态（用户明明又说了同一句）。
+                            # 只认逐字相等（不是 text_key、不是 0.6 相似）：那样会把
+                            # 「全角/半角差异」「同义改写」也当成复活，边界模糊。
+                            if layer_of(found) == "fact" and str(
+                                    found.get("text", "")) == text:
+                                found.pop("archived", None)
+                                found.pop("archived_at", None)
+                                found.pop("archived_reason", None)
+                                # 只刷 updated_at：``last_hit_at`` 的唯一含义是
+                                # "被真实召回"（P5），提炼重申不是召回。
+                                found["updated_at"] = now
                             changed = True
                             continue
                         found["hits"] = int(found.get("hits", 0) or 0) + 1
@@ -1358,7 +1371,7 @@ class ChatMemory:
         return _dream().decisions_of(self.load_decision_rows())
 
     def load_decision_rows(self) -> list[Any]:
-        """读裁决行（GC 与写入路径用；谓词用 ``load_decisions()``）。"""
+        """读裁决行（读路径用；**写路径用 ``_read_decision_rows_strict``**）。"""
         path = self._sidecar(DECISIONS_NAME)
         try:
             stat = path.stat()
@@ -1369,8 +1382,21 @@ class ChatMemory:
         cached = _cached_decision_rows(str(path), stamp)
         if cached is not None:
             return list(cached)
+        rows = self._read_decision_rows_strict()
+        _cache_decisions(str(path), stamp[0], stamp[1], rows)
+        return rows
+
+    def _read_decision_rows_strict(self) -> list[Any]:
+        """读裁决行**并绕开缓存**（锁内读改写用，§7.5.3 写入路径）。
+
+        写路径必须拿盘上的真值：mtime+size 缓存对"同一秒内同尺寸改写"没有分辨
+        能力，而这里读到的东西会被整份写回去，读旧了就是覆盖掉别人的裁决。
+        """
+        path = self._sidecar(DECISIONS_NAME)
         try:
             text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
         except OSError as exc:
             log.warning("记忆裁决读取失败: %s (%s)", path, exc)
             return []
@@ -1379,9 +1405,7 @@ class ChatMemory:
         except ValueError:
             log.warning("记忆裁决文件损坏，按空集合处理: %s", path)
             return []
-        rows = _dream().parse_decision_rows(raw)
-        _cache_decisions(str(path), stamp[0], stamp[1], rows)
-        return rows
+        return _dream().parse_decision_rows(raw)
 
     def record_decision(
         self,
@@ -1397,28 +1421,34 @@ class ChatMemory:
         原子写 + **追加一行 ``decision`` 审计**。``pair`` 必须带
         ``a`` / ``b`` / ``a_digest`` / ``b_digest``（GC 只能靠它们**证明**失效）。
         同 kind 同 key 已存在 → 不动（幂等，不刷新 ``at``、不改变位置）。
+
+        **读 → 幂等判断 → GC → 写全部在锁内**（含跨进程锁）：旧实现把读旧裁决与
+        GC 放在锁外，两个进程/实例各自"读到 A 写的旧集合"再各自覆盖写，后写者的
+        文件里就没有对方那条（裁决是用户意图，丢了等于用户白点一下）。
+        ``entries`` 快照（GC 档 A 的输入）仍在锁外读：它不是裁决文件，且这只是
+        "能证明失效"的依据——快照旧了只会少删、不会误删（§7.5.3 的失败方向）。
         """
         kind = str(kind or "").strip()
         key = str(key or "").strip()
         if kind not in ("dismissed", "ignored") or not key:
             return False
         moment = now or self._clock()
-        rows = self.load_decision_rows()
-        existing = [row for row in rows if row.kind == kind]
-        if any(row.key == key for row in existing):
-            return True                     # 幂等：不动盘、不再记审计
         module = _dream()
         row = module.decision_row(kind, key, pair=pair or {}, now=moment)
-        # 两个集合各自有界（dismissed / ignored 各 500）：GC 只看同一个 kind 的行
         trusted = self._trusted_entries_map()
-        kept, stats = module.gc_decisions([*existing, row], trusted)
-        payload = module.decisions_payload(
-            [item for item in rows if item.kind != kind] + kept)
         with self._lock:
             qlock = QLockFile(str(self._lock_file))
             if not self._try_file_lock(qlock):
                 return False
             try:
+                rows = self._read_decision_rows_strict()
+                existing = [item for item in rows if item.kind == kind]
+                if any(item.key == key for item in existing):
+                    return True             # 幂等：不动盘、不再记审计
+                # 两个集合各自有界（dismissed / ignored 各 500）：GC 只看同一个 kind 的行
+                kept, stats = module.gc_decisions([*existing, row], trusted)
+                payload = module.decisions_payload(
+                    [item for item in rows if item.kind != kind] + kept)
                 written = self._write_sidecar(DECISIONS_NAME, payload)
                 if written:
                     _invalidate_decision_cache(str(self._sidecar(DECISIONS_NAME)))
@@ -1472,6 +1502,12 @@ class ChatMemory:
         status ∈ ``{"ok", "missing_or_invalid", "unreadable"}``。**``FileNotFoundError``
         ⊂ ``OSError``，必须先判它**再兜 ``OSError``——一把抓会把"被占用"当成
         "缺失"、把 ``round`` 打回 1 并抹掉别人的 ``shown``（§9.1-10 a）。
+
+        ``ValueError`` 覆盖两层"读到字节但内容不合法"：``json.loads`` 的解析失败
+        **以及 ``read_text`` 的解码失败**（``UnicodeDecodeError ⊂ ValueError``）。
+        解码失败不走 ``OSError`` 分支是必须的：它属于"盘上没有可信内容可保"，
+        该按空账本提交；落进 ``unreadable`` 会把它错判成"被占用、放弃提交"，
+        于是坏字节永远留在盘上、轮次永远不推进。
         """
         module = _dream()
         try:
@@ -1482,6 +1518,10 @@ class ChatMemory:
             log.warning("记忆整理轮换账本读取失败（放弃本次提交）: %s (%s)",
                         self._sidecar(HINTS_NAME), exc)
             return "unreadable", module.HintRotation()
+        except ValueError as exc:
+            log.warning("记忆整理轮换账本不可解码，按内容不合法处理: %s (%s)",
+                        self._sidecar(HINTS_NAME), exc)
+            return "missing_or_invalid", module.HintRotation()
         try:
             raw = json.loads(text)
         except ValueError:
@@ -1505,8 +1545,11 @@ class ChatMemory:
             log.warning("记忆整理轮换账本被占用，本次不推进轮次（下一轮再提示同一批）")
             return False
         if status == "missing_or_invalid":
-            log.warning("记忆整理轮换账本缺失或内容不合法，按空账本重新计轮次: %s",
+            # 缺失 / 内容不合法 → **按空账本提交**（round 从 1 起），不只 warning：
+            # 盘上没有可保的历史，重建它才是这一轮该做的事（§9.1-10 三路之一）。
+            log.warning("记忆整理轮换账本缺失或内容不合法，按空账本提交（round 从 1 起）: %s",
                         self._sidecar(HINTS_NAME))
+            latest = module.HintRotation(round=0, shown={})
         round_no = int(latest.round) + 1
         after = latest.mark(list(keys), round_no=round_no)
         ok = self._write_sidecar(HINTS_NAME, module.rotation_payload(after))
@@ -1608,17 +1651,53 @@ class ChatMemory:
     ) -> list[dict[str, Any]]:
         """§10.2-S2 的现状校验：只保留**通过**的候选，并落成 state 行。
 
-        ``hint_status`` 判掉的对这一轮**不算提示过**（它们不会被记进轮换账本，
-        下一轮仍是最优先的那一批）。
+        判据只有一个 ``hint_current``（= S2 四条 + §7.4 资格）：展示（UI）、
+        提交（这里的 ``suggestions``）、记账（``_commit_rotation`` 的 key 集合）
+        三处共用它，所以"写进 state 的行"与"记进轮换账本的 key"**恒为同一组**
+        （§10.2-S4 ①）。被筛掉的对这一轮**不算提示过**（不记轮次，下一轮仍是最
+        优先的那一批）。
         """
         module = _dream()
         rows: list[dict[str, Any]] = []
         for hint in hints:
-            if module.hint_status(
+            if module.hint_current(
                     hint, entries_by_id, ignored=decisions.ignored) is not None:
                 continue
             rows.append(module.hint_state_row(hint))
         return rows
+
+    def current_suggestions(
+        self,
+        rows: "list[dict[str, Any]] | None" = None,
+        entries: "list[dict[str, Any]] | None" = None,
+        decisions: Any = None,
+    ) -> list[dict[str, Any]]:
+        """``state.suggestions`` 在**当前盘面**上的有效视图（展示与执行共用）。
+
+        参数可传调用方手上那份快照（UI 一次读取只读一遍盘，§13.3"同一快照"），
+        不传则现读。判据与提交时完全相同（``hint_current``），所以"用户点下去
+        执行"与"界面显示"看到的是同一组对——不会出现"显示着但点了报错"或
+        "点了却删掉已经改过内容的那条"。
+        """
+        module = _dream()
+        rows = [row for row in (rows or []) if isinstance(row, dict)]
+        if not rows:
+            return []
+        if entries is None:
+            entries = self._read_entries_strict() or []
+        if decisions is None:
+            decisions = self.load_decisions()
+        index = {str(entry.get("id")): entry for entry in entries
+                 if isinstance(entry, dict) and entry.get("id")}
+        valid: list[dict[str, Any]] = []
+        for row in rows:
+            hint = module.hint_from_row(row)
+            if hint is None:
+                continue
+            if module.hint_current(hint, index, ignored=decisions.ignored) is not None:
+                continue
+            valid.append(row)
+        return valid
 
     def _write_state(
         self,
@@ -1731,12 +1810,11 @@ class ChatMemory:
                         external_ok.append(op)
                     else:
                         skips.append((_op_label(op, module), "external", why))
-                # 3) 出口①：外部变化全挂 → noop（不写快照/不写盘/不写 state）
+                # 3) 出口①：外部变化全挂 → noop，**零写**（§9.1-3：不写快照、
+                #    不写 memory.json、不写 state）。审计也在这里不写：``_append_audit``
+                #    会 ``mkdir`` ``.dream/``，那等于"一次什么都没做的 run 顺手建了
+                #    一个带记忆摘要的旁路目录"（隐私边界，§9.1 末条 / 12.2）。
                 if not external_ok:
-                    self._append_audit_safe({
-                        "t": "abort", "run_id": run_id, "at": moment.isoformat(),
-                        "why": "noop", "plan_id": plan_id, "phase": "external",
-                    })
                     return module.DreamResult(
                         ok=False, reason="noop", before=len(entries),
                         after=len(entries), run_id=run_id, plan_id=plan_id,
@@ -1959,6 +2037,44 @@ class ChatMemory:
                 self._commit_rotation(
                     [row["key"] for row in suggestions], now=moment)
                 return "noop"
+            finally:
+                qlock.unlock()
+
+    def record_dream_failure(
+        self,
+        reason: str,
+        *,
+        now: datetime | None = None,
+        run_id: str = "",
+    ) -> bool:
+        """把一次失败计入 ``dream-state.json`` 的 ``failures``（§10.3）。
+
+        这是"连续失败 ≥3 次 → 退避 7 天"（§10.2 末条）**唯一的写入点**：不落盘
+        就等于退避分支永远读不到非零计数。只 bump 计数 + 记 ``last_failure_at`` /
+        原因，保留上一轮 state 的其余字段；**不碰 memory.json、不写轮换账本**。
+        已清空的库（``memory.json`` 不存在）不写——那会重建一个带摘要的
+        ``.dream/``（§10.2-S0 的隐私边界）。拿不到锁/写失败只返回 False。
+        """
+        moment = now or self._clock()
+        try:
+            if not self.path.is_file():
+                return False
+        except OSError:
+            return False
+        with self._lock:
+            qlock = QLockFile(str(self._lock_file))
+            if not self._try_file_lock(qlock):
+                return False
+            try:
+                previous = self.read_state()
+                payload = (dict(previous.raw)
+                           if isinstance(previous.raw, dict) else {})
+                payload["version"] = 1
+                payload["failures"] = int(previous.failures) + 1
+                payload["last_failure_at"] = moment.isoformat()
+                payload["last_failure_reason"] = str(reason or "")
+                payload["last_failure_run_id"] = str(run_id or "")
+                return self._write_sidecar(STATE_NAME, payload)
             finally:
                 qlock.unlock()
 

@@ -440,3 +440,160 @@ def test_dream_texts_are_distinct():
     assert "{per_layer}" in DREAM_TEXT_COVERAGE
     assert "{before}" in DREAM_TEXT_OVER_LIMIT
     assert memory_path.__name__ == "memory_path"
+
+
+# ---------------------------------------------------------------- 打回项回归（双路审查）
+def _patch_boxes(monkeypatch, sink: "list[str] | None" = None) -> list[str]:
+    """屏蔽模态框并收集文案（真实 QMessageBox 会阻塞事件循环）。"""
+    messages: list[str] = sink if sink is not None else []
+
+    def record(_parent, title, text, *args, **kwargs):
+        messages.append(str(text))
+
+    monkeypatch.setattr("pet.chat.ai_settings_page.QMessageBox.information", record)
+    monkeypatch.setattr("pet.chat.ai_settings_page.QMessageBox.warning", record)
+    monkeypatch.setattr("pet.chat.ai_settings_page.QMessageBox.question",
+                        lambda *args, **kwargs: __import__(
+                            "PySide6.QtWidgets", fromlist=["QMessageBox"]
+                        ).QMessageBox.StandardButton.Yes)
+    return messages
+
+
+def test_hint_only_preview_is_executable(tmp_path, monkeypatch):
+    """只有候选（没有 merge/archive）也必须能「执行」：它落 state 窗口 + 推进账本。"""
+    from PySide6.QtWidgets import QPushButton  # noqa: F401  (按钮由对话框创建)
+
+    mem, dialog = _dialog(tmp_path, {"chat_memory_enabled": True})
+    try:
+        _seed(mem, [_entry("a1", "我们下周三一起去看那个新上映的电影"),
+                    _entry("a2", "我们下周四一起去看那个新上映的电影")])
+        _patch_boxes(monkeypatch)
+        dialog.dream_preview_btn.click()
+        assert dialog._pending_plan is not None
+        assert len(dialog._pending_plan.hints) == 1
+        assert dialog.dream_execute_btn.isEnabled() is True
+        dialog.dream_execute_btn.click()
+        assert len(mem.read_state().suggestions) == 1
+    finally:
+        dialog.deleteLater()
+
+
+def test_execute_rechecks_inflight_gate(tmp_path, monkeypatch):
+    """执行前重查在飞门控：预览之后对话开始了 → 一个字节都不写。"""
+    mem, dialog = _dialog(tmp_path, {"chat_memory_enabled": True})
+    try:
+        _seed(mem, [_entry("a1", "同一句很长的重复内容甲", hits=3),
+                    _entry("a2", "同一句很长的重复内容甲 ", hits=1)])
+        messages = _patch_boxes(monkeypatch)
+        dialog._preview_dream()
+        assert dialog.dream_execute_btn.isEnabled() is True
+        monkeypatch.setattr("pet.chat.service.any_inflight", lambda: True)
+        before = mem.path.read_bytes()
+        dialog.dream_execute_btn.click()
+        assert mem.path.read_bytes() == before
+        assert messages                      # 必须说明"没做"，不是静默返回
+    finally:
+        dialog.deleteLater()
+
+
+def test_ignored_hint_row_disappears_immediately(tmp_path, monkeypatch):
+    """点「忽略」后该候选立刻从页签消失（展示按当前 ignored 过滤）。"""
+    from PySide6.QtWidgets import QPushButton
+
+    from pet.chat.memory_dream import run_once
+
+    mem, dialog = _dialog(tmp_path, {})
+    try:
+        _seed(mem, [_entry("a1", "我们下周三一起去看那个新上映的电影"),
+                    _entry("a2", "我们下周四一起去看那个新上映的电影")])
+        run_once(mem, config={}, now=NOW)
+        row = mem.read_state().suggestions[0]
+        dialog._reload_dream()
+        name = f"chat-memory-dream-merge-{row['key']}"
+        assert dialog.findChild(QPushButton, name) is not None
+        _patch_boxes(monkeypatch)
+        dialog._ignore_hint(dict(row))
+        assert mem.load_decisions().ignored
+        assert dialog.findChild(QPushButton, name) is None
+    finally:
+        dialog.deleteLater()
+
+
+def test_stale_hint_cannot_merge_changed_content(tmp_path, monkeypatch):
+    """展示后被改内容/改层 → 点「合并」必须拒绝，且盘上零改动。"""
+    from pet.chat.memory_dream import build_plan, hint_state_row
+
+    mem, dialog = _dialog(tmp_path, {})
+    try:
+        entries = [_entry("a1", "我们下周三一起去看那个新上映的电影"),
+                   _entry("a2", "我们下周四一起去看那个新上映的电影")]
+        _seed(mem, entries)
+        plan = build_plan(entries, now=NOW)
+        row = hint_state_row(plan.hints[0])
+        mem.touch_dream_state(plan, now=NOW)
+        dialog._reload_dream()
+        messages = _patch_boxes(monkeypatch)
+        changed = json.loads(json.dumps(entries))
+        changed[1]["text"] = "完全无关的另一个项目截止日期在周五"
+        changed[1]["layer"] = "user"
+        _seed(mem, changed)
+        before = mem.path.read_bytes()
+        dialog._merge_hint(dict(row))
+        assert [entry["text"] for entry in mem.load_raw()] == [
+            entry["text"] for entry in changed]
+        assert mem.path.read_bytes() == before
+        assert messages                      # 明确告知"记忆已变化"
+    finally:
+        dialog.deleteLater()
+
+
+def test_archived_fact_row_offers_restore(tmp_path):
+    """fact 的软封存同样要有「恢复」（旧实现只认 topic）。"""
+    from PySide6.QtWidgets import QPushButton
+
+    _, dialog = _dialog(tmp_path, {})
+    try:
+        _seed(dialog.memory, [_entry("f1", "我住在城东的老小区", archived=True)])
+        dialog._reload()
+        assert dialog.findChild(
+            QPushButton, "chat-memory-restore-f1") is not None
+    finally:
+        dialog.deleteLater()
+
+
+def test_coverage_copy_matches_scan_cap(tmp_path):
+    """覆盖文案里的条数取常量（50），不是写死的 40。"""
+    from pet.chat.memory_recall import PAIRWISE_SCAN_PER_LAYER
+
+    _, dialog = _dialog(tmp_path, {})
+    try:
+        entries = [
+            _entry(f"f{index:02d}", f"第{index}号条目内容各不相同",
+                   updated_at=(NOW - timedelta(minutes=index)).isoformat())
+            for index in range(78)
+        ]
+        _seed(dialog.memory, entries)
+        dialog._reload_dream()
+        coverage = _labels(dialog, "chat-memory-dream-coverage")
+        assert coverage and f"最近活跃的 {PAIRWISE_SCAN_PER_LAYER} 条" in coverage[0]
+        assert "事实 50/78" in coverage[0]
+    finally:
+        dialog.deleteLater()
+
+
+def test_clear_failure_reports_detail(tmp_path, monkeypatch):
+    """清空失败按 ``last_clear_detail`` 如实说（拿不到锁 / .dream/ 残留不混成一句）。"""
+    mem, dialog = _dialog(tmp_path, {})
+    try:
+        _seed(mem, [_entry("a1", "我住在城东的老小区")])
+        messages = _patch_boxes(monkeypatch)
+
+        def fake_clear():
+            mem.last_clear_detail = "整理记录未能完全删除（仍有文件被占用），撤销可能仍可用"
+            return False
+
+        monkeypatch.setattr(mem, "clear", fake_clear)
+        dialog._clear_all()
+        assert any("整理记录未能完全删除" in message for message in messages)
+    finally:
+        dialog.deleteLater()

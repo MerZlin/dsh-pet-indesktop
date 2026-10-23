@@ -477,17 +477,23 @@ def test_a20_one_id_only_in_one_merge():
 
 def test_a21_overlap_matrix():
     # 1) ArchiveOp 目标 = merge 的 loser / winner → 丢弃该 ArchiveOp
+    #    三个时间戳全给旧值：活跃时间口径是 max(last_hit_at, updated_at,
+    #    created_at)（§11.1.1），只把前两个写成旧值而 created_at 留在近期，
+    #    按 spec 就是"不算过期"——那正是 R2 要修的反例，不能拿来当封存样本。
     old = "2025-01-01T00:00:00+00:00"
     entries = [
-        _entry("a1", TEXTS["exact"][0], hits=3, updated_at=old, last_hit_at=old),
-        _entry("a2", TEXTS["exact"][1], hits=1, updated_at=old, last_hit_at=old),
+        _entry("a1", TEXTS["exact"][0], hits=3, updated_at=old,
+               created_at=old, last_hit_at=old),
+        _entry("a2", TEXTS["exact"][1], hits=1, updated_at=old,
+               created_at=old, last_hit_at=old),
     ]
     plan = _plan(entries)
     assert len(plan.merges) == 1
     assert plan.archives == []
     assert any(why == "overlap_merged" for _label, why in plan.skipped)
     # 2) 提示对含本轮封存目标 → 不出窗口
-    stale = _entry("f1", "我住在城东的老小区里", updated_at=old, last_hit_at=old)
+    stale = _entry("f1", "我住在城东的老小区里", updated_at=old,
+                   created_at=old, last_hit_at=old)
     near = _entry("f2", "我住在城东的老小区", updated_at=_LATE, last_hit_at=_LATE)
     assert should_hint_pair(stale, near) is True
     plan2 = _plan([stale, near])
@@ -656,6 +662,12 @@ def test_a27_fact_archive_predicate():
     # hits 不是门槛：hits=0 但昨天刚被召回 → 不封存
     recalled = at(130, last_hit_at=(NOW - timedelta(days=1)).isoformat(), hits=0)
     assert fact_should_archive(recalled, NOW) is False
+    # 活跃时间是三者**取最大**，不是"第一个可解析的"：last_hit_at 在 200 天前、
+    # updated_at 是今天的条目，真实活跃时间是今天（取第一个值会误封它）
+    reverse = _entry("f1", "我住在城东", created_at=_EARLY,
+                     updated_at=NOW.isoformat(),
+                     last_hit_at=(NOW - timedelta(days=200)).isoformat())
+    assert fact_should_archive(reverse, NOW) is False
     # 三个时间戳全缺 → 不封存（宁可留着）
     assert fact_should_archive({"id": "x", "text": "t", "layer": "fact",
                                 "source": "auto"}, NOW) is False

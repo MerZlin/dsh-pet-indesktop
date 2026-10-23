@@ -321,6 +321,36 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     assert recall([later.load()[0]], "token", turn_index=2).entries == ()
 
 
+def test_auto_apply_ops_exact_reassertion_revives_archived_fact(tmp_path):
+    """§11.2：fact 的**精确重申**（逐字相同）清软封存并刷新 updated_at。
+
+    只认逐字相等：同义改写（0.6）不得复活，归档 topic 仍只 +hits（硬归档）。
+    """
+    path = tmp_path / "memory.json"
+    mem = ChatMemory(path, clock=_clock())
+    fact, _ = mem.add("我住在城东的老小区", layer="fact")
+    assert mem.set_archived(fact["id"], True) is True
+    archived = mem.load()[0]
+    assert archived["archived"] is True and is_archived(archived) is True
+    # 逐字不等（多一个字）就不是"精确重申"：封存档位不变（同义改写最多 +hits）
+    mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区里"}], source="auto")
+    still = next(entry for entry in mem.load_raw() if entry["id"] == fact["id"])
+    assert still["archived"] is True
+    # 逐字重申 → 解封 + updated_at 刷新
+    assert mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区"}],
+                         source="auto") is True
+    revived = mem.load()[0]
+    assert "archived" not in revived
+    assert revived["updated_at"] != archived["updated_at"]
+    assert is_archived(revived) is False
+    # 归档 topic 仍不因自动重申复活（硬归档，§11.2 第二条）
+    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    assert mem.set_archived(topic["id"], True) is True
+    assert mem.apply_ops([{"op": "ADD", "text": "那个鉴权 bug 用 token"}],
+                         source="auto") is True
+    assert mem.load_grouped()["topic"][0]["archived"] is True
+
+
 def test_auto_apply_ops_can_still_forget_archived_topic(tmp_path):
     """M1：FORGET（删除）是允许的——用户/模型要求忘掉归档条目。"""
     path = tmp_path / "memory.json"

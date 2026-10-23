@@ -1561,3 +1561,196 @@ def test_b35_missing_ledger_is_not_an_error(tmp_path, monkeypatch):
     ledger = _hints(mem)
     assert ledger["round"] == 1
     assert set(ledger["shown"]) == {hint.key for hint in plan.hints}
+
+
+
+# ---------------------------------------------------------------- B36 展示期绑定与合并资格
+def test_b36_stale_display_digest_blocks_user_confirmed_merge(tmp_path):
+    """① 用户看到的那两行变了 → 不许拿旧候选合并（展示期 digest 进锁校验）。"""
+    from pet.chat.memory_dream import MergeOp, entry_ref
+
+    mem = ChatMemory(tmp_path / "memory.json")
+    left = _entry("a1", SIMILAR_A, hits=3)
+    right = _entry("a2", SIMILAR_B, hits=1)
+    _seed(mem, [left, right])
+    display = ((left["id"], text_digest(left["text"])),
+               (right["id"], text_digest(right["text"])))
+    # 展示之后内容被改（UI 在点击时会重读正文生成 expect，所以指纹永远对得上）
+    changed = _raw(mem)
+    changed[1]["text"] = "完全无关的另一句话内容"
+    changed[1]["layer"] = "user"
+    _seed(mem, changed)
+    before = mem.path.read_bytes()
+    op = MergeOp(winner="a1", losers=("a2",), origin="user_confirmed", score=0.9,
+                 pair_key="k1",
+                 expect=(entry_ref(changed[0]), entry_ref(changed[1])),
+                 hint_digests=display)
+    plan = _plan(changed)
+    plan.merges = [op]
+    plan.archives = []
+    plan.hints = []
+    result = mem.apply_dream(plan, run_id="r1", now=NOW)
+    assert result.reason == "noop"
+    assert result.skipped == {"text_changed": 1}
+    assert mem.path.read_bytes() == before
+
+
+def test_b36_user_confirmed_merge_requires_full_eligibility():
+    """② 存储层独立验资格：同层 / user 禁合并 / winner 合法性（表二 M23/M24/M2）。"""
+    from pet.chat.memory_dream import MergeOp, entry_ref, verify_semantic
+
+    def op(winner, loser, origin="user_confirmed"):
+        return MergeOp(winner=winner.get("id"), losers=(loser.get("id"),),
+                       origin=origin, score=1.0, pair_key="k",
+                       expect=(entry_ref(winner), entry_ref(loser)))
+
+    # 跨层永不合并（M24）
+    fact = _entry("a1", SIMILAR_A)
+    lesson = _entry("a2", SIMILAR_B, layer="lesson")
+    index = {entry["id"]: entry for entry in (fact, lesson)}
+    assert verify_semantic(op(fact, lesson), index) == "lesson"
+    # user 层永不合并（Q7/M23）
+    user_a = _entry("u1", SIMILAR_A, layer="user")
+    user_b = _entry("u2", SIMILAR_B, layer="user")
+    users = {entry["id"]: entry for entry in (user_a, user_b)}
+    assert verify_semantic(op(user_a, user_b), users) == "lesson"
+    # manual 数 ≥2（M11/M22）
+    manual_a = _entry("m1", SIMILAR_A, source="manual")
+    manual_b = _entry("m2", SIMILAR_B, source="manual")
+    manuals = {entry["id"]: entry for entry in (manual_a, manual_b)}
+    assert verify_semantic(op(manual_a, manual_b), manuals) == "manual"
+    # 异态时 winner 必须是活跃方（M2/M4/M13/M15）
+    sealed = _entry("s1", SIMILAR_A, archived=True)
+    active = _entry("s2", SIMILAR_B)
+    pair = {entry["id"]: entry for entry in (sealed, active)}
+    assert verify_semantic(op(sealed, active), pair) == "bad_winner"
+    assert verify_semantic(op(active, sealed), pair) is None
+    # lesson 层的**用户确认**合并是允许的（只有自动合并被层资格挡住，M12/M16）
+    lesson_a = _entry("l1", SIMILAR_A, layer="lesson")
+    lesson_b = _entry("l2", SIMILAR_B, layer="lesson")
+    lessons = {entry["id"]: entry for entry in (lesson_a, lesson_b)}
+    assert verify_semantic(op(lesson_a, lesson_b), lessons) is None
+    assert verify_semantic(op(lesson_a, lesson_b, origin="exact"), lessons) == "lesson"
+
+
+# ---------------------------------------------------------------- B37 裁决 RMW 加锁
+def test_b37_decision_rmw_never_loses_a_concurrent_row(tmp_path, monkeypatch):
+    """两个实例各写一条裁决：后写者必须基于锁内重读的结果，不覆盖对方。"""
+    mem_a = ChatMemory(tmp_path / "memory.json")
+    mem_b = ChatMemory(mem_a.path)
+    _seed(mem_a, [_entry("a1", EXACT_A), _entry("a2", EXACT_B)])
+    pair = {"a": "a1", "b": "a2",
+            "a_digest": text_digest(EXACT_A), "b_digest": text_digest(EXACT_B)}
+    a_read = threading.Event()
+    b_done = threading.Event()
+    original = mem_a._trusted_entries_map
+
+    def pause_a():
+        # A 拿到 entries 快照后停住 → B 完整跑完 → A 再进临界区
+        a_read.set()
+        assert b_done.wait(10)
+        return original()
+
+    monkeypatch.setattr(mem_a, "_trusted_entries_map", pause_a)
+    results = []
+    thread = threading.Thread(target=lambda: results.append(
+        mem_a.record_decision("ignored", "A", pair=pair, now=NOW)))
+    thread.start()
+    assert a_read.wait(10)
+    try:
+        results.append(mem_b.record_decision(
+            "dismissed", "B", pair=pair, now=NOW))
+    finally:
+        b_done.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert results == [True, True]
+    assert {row.key for row in mem_a.load_decision_rows()} == {"A", "B"}
+
+
+# ---------------------------------------------------------------- B38 出口①零写
+def test_b38_all_external_skips_write_no_sidecar(tmp_path):
+    """第一段全拒绝 → noop 且**一个旁路文件都不建**（审计会 mkdir，所以审计也不写）。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("a1", EXACT_A), _entry("a2", EXACT_B)])
+    plan = _plan(mem.load_raw())
+    changed = _raw(mem)
+    changed[0]["hits"] += 1
+    _seed(mem, changed)
+    before = mem.path.read_bytes()
+    result = mem.apply_dream(plan, run_id="r1", now=NOW)
+    assert result.reason == "noop"
+    assert result.skipped == {"fingerprint": 1}
+    assert mem.path.read_bytes() == before
+    assert not mem.dream_dir.exists()
+
+
+# ---------------------------------------------------------------- B39 失败计数 → 退避
+def test_b39_failures_accumulate_and_reach_backoff(tmp_path, monkeypatch):
+    """失败进 state.failures；连续 3 次后自动退避（7 天内不再跑），成功一轮清零。"""
+    from pet.chat.memory_dream import DreamResult, DreamSnapshot, should_run
+
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("a1", EXACT_A), _entry("a2", EXACT_B)])
+    original_apply = mem.apply_dream
+    monkeypatch.setattr(mem, "apply_dream", lambda *a, **k: DreamResult(
+        ok=False, reason="locked", run_id="r"))
+    for _ in range(3):
+        assert run_once(mem, config={}, now=NOW).ok is False
+    state = mem.read_state()
+    assert state.failures == 3
+    assert state.last_failure_at is not None
+    snapshot = DreamSnapshot(
+        system_idle_seconds=4 * 3600, effective_idle_seconds=4 * 3600,
+        inflight_chat=False, inflight_extract=False,
+        tick_gap_wall=300.0, tick_gap_mono=300.0, now_monotonic=1000.0)
+    config = {"chat_memory_dream_enabled": True, "chat_memory_enabled": True}
+    assert should_run(snapshot, state, config,
+                      now=NOW + timedelta(hours=1)) == (False, "backoff")
+    assert should_run(snapshot, state, config,
+                      now=NOW + timedelta(days=8))[0] is True
+    monkeypatch.setattr(mem, "apply_dream", original_apply)
+    assert run_once(mem, config={}, now=NOW).ok is True
+    assert mem.read_state().failures == 0
+
+
+# ---------------------------------------------------------------- B40 账本缺失/损坏
+def test_b40_undecodable_ledger_is_committed_as_empty(tmp_path):
+    """账本字节解不出来 → 当空账本**提交**（round 从 1 起），不是放弃提交。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, _candidate_entries(20))
+    plan = _plan(mem.load_raw())
+    mem.dream_dir.mkdir(parents=True, exist_ok=True)
+    (mem.dream_dir / "dream-hints.json").write_bytes(b"\xff\xfe\x00 not utf8")
+    assert mem.touch_dream_state(plan, now=NOW) == "noop"
+    ledger = _hints(mem)
+    assert ledger["round"] == 1
+    assert set(ledger["shown"]) == {hint.key for hint in plan.hints}
+
+
+def test_b40_empty_window_still_writes_empty_ledger(tmp_path):
+    """没有候选的 run 也要建 ``{round:1, shown:{}}``——"这一轮"照样提交过。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("a1", "我住在城东的老小区")])
+    plan = _plan(mem.load_raw())
+    assert plan.is_empty() and plan.hints == []
+    assert not (mem.dream_dir / "dream-hints.json").exists()
+    assert mem.touch_dream_state(plan, now=NOW) == "noop"
+    assert _hints(mem) == {"version": 1, "round": 1, "shown": {}}
+
+
+# ---------------------------------------------------------------- B41 过滤与记账同口径
+def test_b41_ineligible_pair_is_neither_shown_nor_marked(tmp_path):
+    """提交时被判为不合格的候选：不进 state.suggestions，也不进轮换账本。"""
+    mem = ChatMemory(tmp_path / "memory.json")
+    _seed(mem, [_entry("a1", SIMILAR_A), _entry("a2", SIMILAR_B)])
+    plan = _plan(mem.load_raw())
+    assert len(plan.hints) == 1
+    # 两条都被用户重钉一遍 → 两条 manual，不再构成候选（M11/M22）
+    assert mem.add(SIMILAR_A)[1] is False
+    assert mem.add(SIMILAR_B)[1] is False
+    assert mem.touch_dream_state(plan, now=NOW) == "noop"
+    assert _state(mem)["suggestions"] == []
+    ledger = _hints(mem)
+    assert ledger["round"] == 1
+    assert plan.hints[0].key not in ledger["shown"]

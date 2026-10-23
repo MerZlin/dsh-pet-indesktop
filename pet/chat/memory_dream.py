@@ -42,7 +42,7 @@ from .memory_recall import (
     LEN_RATIO_MIN,
     PAIRWISE_SCAN_PER_LAYER,
     _entry_keywords,
-    _entry_time,
+    _last_activity,
     _now,
     conflict_key,
     content_conflict,
@@ -97,8 +97,16 @@ TRANSIENT_REASONS = frozenset({
     "stale_id", "fingerprint", "activity_changed", "overlap_merged",
 })
 #: 永久原因（动作对象已经不需要再做）。
+#: ``text_changed`` = 展示期内容绑定失配（§7.4）：用户确认的那两行已经变了，
+#: ``conflict_key`` 随之失效，这一对不会以同一个 key 再次进窗口。
 PERMANENT_REASONS = frozenset({
     "manual", "lesson", "bad_winner", "no_id", "ignored", "cleared",
+    "text_changed",
+})
+#: 计入 ``state.failures`` 的失败原因（§10.3）：连续 ≥3 次 → 调度退避 7 天。
+#: ``noop`` / ``cleared`` / ``inflight_dream`` 都不是失败。
+FAILURE_REASONS = frozenset({
+    "locked", "read_failed", "snapshot_failed", "write_failed",
 })
 
 
@@ -125,6 +133,11 @@ class MergeOp:
     score: float
     pair_key: str
     expect: tuple[EntryRef, ...]
+    #: 展示期内容绑定（§7.4「预览确认绑定的是内容，不是计划对象」）：
+    #: ``((id, text_digest), ...)``，只在 ``origin="user_confirmed"`` 且动作由 UI
+    #: 构造时非空。第一段与第二段都要核：**用户看到的那两行**必须仍是盘上这两行，
+    #: 否则就是"拿旧候选删掉已改内容"（计划对象比内容长寿，只有 digest 能证明）。
+    hint_digests: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +307,8 @@ class DreamState:
     failures: int = 0
     remaining_merges: "int | None" = 0
     suggestions: tuple[dict[str, Any], ...] = ()
+    #: 最后一次失败的时间（退避的参照点之一，§10.2 末条）。
+    last_failure_at: "datetime | None" = None
     raw: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -340,7 +355,12 @@ def merged_from_of(entry: Mapping[str, Any]) -> list[str]:
 
 
 def entry_ref(entry: Mapping[str, Any]) -> EntryRef:
-    """条目的前提指纹（§7.2）。"""
+    """条目的前提指纹（§7.2）。
+
+    ``last_activity`` 走 ``_last_activity``（三者取 **max**，§11.1.1）：取"第一个
+    可解析值"会让 fact 的封存判定被最老的时间戳绑架——``last_hit_at`` 在 200 天
+    前、``updated_at`` 是今天的两条数据里，真实活跃时间是今天。
+    """
     return EntryRef(
         id=entry_id(entry),
         text_digest=text_digest(entry.get("text", "")),
@@ -349,7 +369,7 @@ def entry_ref(entry: Mapping[str, Any]) -> EntryRef:
         archived=explicit_archived(entry),
         hits=hits_of(entry),
         updated_at=str(entry.get("updated_at", "") or ""),
-        last_activity=_entry_time(entry, "last_hit_at", "updated_at", "created_at"),
+        last_activity=_last_activity(dict(entry)),
     )
 
 
@@ -513,7 +533,7 @@ def fact_should_archive(
         return False
     if explicit_archived(entry):
         return False
-    active = _entry_time(entry, "last_hit_at", "updated_at", "created_at")
+    active = _last_activity(dict(entry))
     if active <= 0:
         return False
     return (_now(now).timestamp() - active) / 86400.0 >= float(days)
@@ -629,7 +649,7 @@ def build_plan(
                 plan.skipped.append((f"archive:{current}", "overlap_merged"))
             continue
         if layer_of(entry) == "fact" and fact_should_archive(entry, moment, days=days):
-            active = _entry_time(entry, "last_hit_at", "updated_at", "created_at")
+            active = _last_activity(dict(entry))
             archives.append(ArchiveOp(
                 entry_id=current,
                 layer="fact",
@@ -638,7 +658,7 @@ def build_plan(
                 expect=entry_ref(entry),
             ))
         elif layer_of(entry) == "topic" and topic_should_archive(entry, moment):
-            active = _entry_time(entry, "last_hit_at", "updated_at", "created_at")
+            active = _last_activity(dict(entry))
             archives.append(ArchiveOp(
                 entry_id=current,
                 layer="topic",
@@ -727,6 +747,63 @@ def hint_status(
     return "rel_changed"
 
 
+def hint_from_row(row: Mapping[str, Any]) -> "HintPair | None":
+    """``state.suggestions`` 的一行 → ``HintPair``（缺字段/类型不对 → ``None``）。
+
+    只做"把磁盘形态还原成判定入参"，**不复制任何判定逻辑**：判定只有
+    ``hint_status`` / ``should_hint_pair`` 一份（§10.2-S2），展示、提交、记账
+    三处必须走同一条。
+    """
+    if not isinstance(row, dict):
+        return None
+    key = str(row.get("key", "") or "")
+    left = str(row.get("a", "") or "")
+    right = str(row.get("b", "") or "")
+    a_digest = str(row.get("a_digest", "") or "")
+    b_digest = str(row.get("b_digest", "") or "")
+    if not (key and left and right and a_digest and b_digest):
+        return None
+    layer = str(row.get("layer", "") or "")
+    try:
+        score = float(row.get("score", 0) or 0)
+    except (TypeError, ValueError):
+        score = 0.0
+    return HintPair(
+        key=key,
+        a=left,
+        b=right,
+        layer=layer if layer in LAYERS else "fact",
+        score=score,
+        a_digest=a_digest,
+        b_digest=b_digest,
+        text_a=str(row.get("text_a", "") or ""),
+        text_b=str(row.get("text_b", "") or ""),
+    )
+
+
+def hint_current(
+    hint: HintPair,
+    entries_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    ignored: frozenset[str] | set[str] = frozenset(),
+) -> "str | None":
+    """候选提示在**当前盘面**上的有效性（``None`` = 有效），原因码优先返回。
+
+    = §10.2-S2 的四条（``hint_status``）+ §7.4 的资格（``should_hint_pair``：
+    同层、层 ∈ {fact, topic, lesson}、manual 数 ≤1、归档方向、``ignored``）。
+    展示（UI）、提交（state 的 ``suggestions``）、记账（轮换账本）三处共用它：
+    口径一旦分叉就会出现"记了轮次但用户没看到"或"看到了但没记轮次"。
+    """
+    why = hint_status(hint, entries_by_id, ignored=ignored)
+    if why is not None:
+        return why
+    left = entries_by_id[hint.a]
+    right = entries_by_id[hint.b]
+    if not should_hint_pair(left, right, ignored=ignored):
+        return "ineligible"          # §7.4 资格（可造：归档方向/manual 数变了）
+    return None
+
+
 # ================================================================ 裁决 GC（§7.5.3）
 def gc_decisions(
     rows: Sequence[Decision],
@@ -780,6 +857,28 @@ def gc_decisions(
 
 
 # ================================================================ 事务纯步骤（§9.1/§9.2）
+def verify_hint_binding(
+    op: "MergeOp | ArchiveOp",
+    entries_by_id: Mapping[str, Mapping[str, Any]],
+) -> "str | None":
+    """展示期内容绑定：盘上这两行**还是不是用户看到的那两行**（§7.4 末条）。
+
+    两段都调它。它比的是 ``text_digest``（内容身份），不是 §9.2 禁止的"字段
+    指纹"——后者禁的是拿 ``hits`` / ``updated_at`` 这类会被前序动作合法改写的
+    字段当 skip 理由；文本从没有人合法改写过，所以这里在第一段、第二段给出的
+    结论必然一致（第二段重查一遍是"展示期前提"这一条自己的完整性，不是指纹）。
+    """
+    if not isinstance(op, MergeOp) or not op.hint_digests:
+        return None
+    for entry_id_, digest in op.hint_digests:
+        current = entries_by_id.get(entry_id_)
+        if current is None:
+            return "stale_id"
+        if text_digest(current.get("text", "")) != digest:
+            return "text_changed"
+    return None
+
+
 def verify_external(
     op: "MergeOp | ArchiveOp",
     entries_by_id: Mapping[str, Mapping[str, Any]],
@@ -790,7 +889,8 @@ def verify_external(
 
     ① 指纹：id 存在、``text_digest``、``layer``、``source``、显式 ``archived``、
     ``hits``、``updated_at``；``ArchiveOp`` 另加 ``last_activity``。
-    ② 用户裁决：``origin="user_confirmed"`` 的 ``MergeOp`` 的 ``pair_key ∈ ignored``。
+    ② 展示期内容绑定（``MergeOp.hint_digests``，UI 构造的合并才有）。
+    ③ 用户裁决：``origin="user_confirmed"`` 的 ``MergeOp`` 的 ``pair_key ∈ ignored``。
     """
     refs = op.expect if isinstance(op, MergeOp) else (op.expect,)
     for ref in refs:
@@ -805,9 +905,11 @@ def verify_external(
                 or str(current.get("updated_at", "") or "") != ref.updated_at):
             return "fingerprint"
         if isinstance(op, ArchiveOp):
-            if _entry_time(current, "last_hit_at", "updated_at", "created_at") != (
-                    ref.last_activity):
+            if _last_activity(dict(current)) != ref.last_activity:
                 return "activity_changed"
+    why = verify_hint_binding(op, entries_by_id)
+    if why is not None:
+        return why
     if isinstance(op, MergeOp) and op.origin == "user_confirmed":
         if op.pair_key in decisions.ignored:
             return "ignored"
@@ -822,12 +924,21 @@ def verify_semantic(
 
     **永不比较字段指纹**——前序动作对 ``hits`` / ``updated_at`` / ``last_hit_at``
     / ``keywords`` / ``merged_from`` 的合法改写不是 skip 理由。
+
+    ``MergeOp`` 在这里验**完整合并资格**（不只 manual 红线）：成员是否还齐、
+    manual 数/方向、**成员同层**、**user 层永不合并**（表二 M23）、层组的自动
+    合并限制（M12/M16），以及 **winner 合法性**（``pick_winner`` 是唯一裁决
+    源，§7.6-3）。存储层不能假设计划来自 ``build_plan``：``user_confirmed`` 的
+    合并由 UI 构造（§9.2 明写这是唯一可能带过期前提进锁内的动作）。
     """
     if isinstance(op, MergeOp):
         members = [entries_by_id[entry_id_] for entry_id_ in (op.winner, *op.losers)
                    if entry_id_ in entries_by_id]
         if len(members) != 1 + len(op.losers):
             return "overlap_merged"
+        why = verify_hint_binding(op, entries_by_id)
+        if why is not None:
+            return why
         if manual_count(members) >= 2:
             return "manual"
         if manual_count(members) == 1:
@@ -840,8 +951,16 @@ def verify_semantic(
             sealed = sealed_member(members)
             if sealed is not None and is_manual(sealed):
                 return "manual"
-        if op.origin == "exact" and layer_of(members[0]) not in ("fact", "topic"):
-            return "lesson"          # 自动合并只允许 fact/topic（层资格）
+        layers = {layer_of(entry) for entry in members}
+        if len(layers) != 1:
+            return "lesson"          # 跨层永不合并（M24）
+        layer = layers.pop()
+        if layer == "user":
+            return "lesson"          # Q7/M23：user 层永不合并
+        if op.origin == "exact" and layer not in ("fact", "topic"):
+            return "lesson"          # 自动合并只允许 fact/topic（M12/M16）
+        if pick_winner(members) != op.winner:
+            return "bad_winner"      # winner 不是表二给出的一方（M2/M4/M13/M15）
         return None
     current = entries_by_id.get(op.entry_id)
     if current is None:
@@ -1086,6 +1205,7 @@ def parse_state(raw: Any) -> DreamState:
         failures=int(raw.get("failures", 0) or 0),
         remaining_merges=remaining,
         suggestions=rows,
+        last_failure_at=_parse_iso(raw.get("last_failure_at")),
         raw=raw,
     )
 
@@ -1138,9 +1258,16 @@ def should_run(
         if elapsed < cooldown:
             return False, "cooldown"
     if state.failures >= 3:
-        # 连续失败 ≥3 次：间隔拉到 7 天（只记日志，不弹窗）
-        if state.last_scan_at is not None:
-            elapsed = (_now(now) - _now(state.last_scan_at)).total_seconds()
+        # 连续失败 ≥3 次：间隔拉到 7 天（只记日志，不弹窗）。参照点取"最后一次
+        # 成功扫描"与"最后一次失败"里更新的那个——只失败过、从没成功过的库，
+        # 参照点就只有 last_failure_at（否则这条退避永远等不到 last_scan_at）。
+        moment = _now(now)
+        reference = state.last_scan_at
+        if state.last_failure_at is not None and (
+                reference is None or state.last_failure_at > reference):
+            reference = state.last_failure_at
+        if reference is not None:
+            elapsed = (moment - _now(reference)).total_seconds()
             if elapsed < 7 * 86400.0:
                 return False, "backoff"
     return True, "ok"
@@ -1164,6 +1291,35 @@ def _chat_module_active() -> bool:
         return bool(_fa.is_active("chat"))
     except Exception:  # noqa: BLE001
         return True
+
+
+#: 进程级单飞槽（§6.3「同一时刻 ≤1 个 dream run」）。**必须是进程级而不是
+#: 调度器实例字段**：调度器、设置进程里的对话框、命令行入口各自持有
+#: ``ChatMemory``，实例字段挡不住"后台正在跑 + 用户又点了执行"——那会两次事务
+#: 并发读改写同一份记忆（锁能串行写入，但后一次的快照/撤销前提已经过期）。
+_RUN_GUARD = threading.Lock()
+_RUN_ACTIVE = False
+
+
+def begin_run() -> bool:
+    """占用进程级单飞槽；返回是否拿到（``False`` = 已有 run 在跑，本次不排队）。"""
+    global _RUN_ACTIVE
+    with _RUN_GUARD:
+        if _RUN_ACTIVE:
+            return False
+        _RUN_ACTIVE = True
+        return True
+
+
+def end_run() -> None:
+    global _RUN_ACTIVE
+    with _RUN_GUARD:
+        _RUN_ACTIVE = False
+
+
+def run_in_progress() -> bool:
+    with _RUN_GUARD:
+        return _RUN_ACTIVE
 
 
 class DreamScheduler:
@@ -1199,7 +1355,6 @@ class DreamScheduler:
         self._cond = threading.Condition()
         self._thread: "threading.Thread | None" = None
         self._stop = False
-        self._running = False
         self.last_reason = ""
         self._window_start = self._monotonic()
         self._last_tick_mono = self._monotonic()
@@ -1231,7 +1386,8 @@ class DreamScheduler:
 
     @property
     def running(self) -> bool:
-        return self._running
+        """本进程是否有 dream run 在跑（进程级单飞槽的视图）。"""
+        return run_in_progress()
 
     def request_run(self) -> bool:
         """叫醒调度循环立刻跑一轮（手动入口用；是否真跑仍由 ``should_run`` 判）。"""
@@ -1288,18 +1444,21 @@ class DreamScheduler:
         self.last_reason = reason
         if not should:
             return reason
-        if self._running:
-            # 进程级单飞：同一时刻 ≤1 个 dream run，后到的 tick 直接返回、不排队
-            return "inflight_dream"
         path = self._memory_path_of()
         if path is None:
             return "no_path"
-        self._running = True
+        if not begin_run():
+            # 进程级单飞：同一时刻 ≤1 个 dream run，后到的 tick 直接返回、不排队
+            return "inflight_dream"
         try:
-            self._run_once(path=path, now=now, trigger="idle")
+            result = self._run_once(path=path, now=now, trigger="idle")
         finally:
-            self._running = False
-        return "ok"
+            end_run()
+        # tick 的结果就是本轮 run 的结果（不再一律回 "ok"）：调度日志与
+        # ``last_reason`` 必须说真话，否则"失败"在外部完全不可见。
+        reason = str(getattr(result, "reason", "") or "ok")
+        self.last_reason = reason
+        return reason
 
     def _load_state(self) -> DreamState:
         path = self._memory_path_of()
@@ -1364,6 +1523,22 @@ def preview(memory: Any, *, config: Any, now: datetime) -> DreamPlan:
         decisions=memory.load_decisions(), rotation=memory.load_rotation())
 
 
+def _count_failure(memory: Any, result: DreamResult, *, now: datetime) -> DreamResult:
+    """把失败计入 ``state.failures``（§10.3 的"失败进 state.failures"）。
+
+    这是连续失败退避（§10.2 末条）**唯一的数据源**：不记就等于退避分支永远
+    不可达（``failures`` 恒 0）。计数失败不影响本次结果。
+    """
+    if result.ok or result.reason not in FAILURE_REASONS:
+        return result
+    try:
+        memory.record_dream_failure(
+            result.reason, now=now, run_id=result.run_id)
+    except Exception:  # noqa: BLE001 - 计数是旁路，绝不让整理路径因此失败
+        log.exception("记忆整理失败计数写入失败（结果照常）")
+    return result
+
+
 def apply_manual(
     memory: Any,
     plan: DreamPlan,
@@ -1374,16 +1549,25 @@ def apply_manual(
     """手动「执行」：走同一条事务（同一把锁、同一份两段校验、同一份审计）。
 
     空计划（只有候选）仍要落 state 与轮换账本，所以走 ``touch_dream_state``。
+    与自动 run 共用**进程级单飞槽**：后台正在跑时手动直接返回
+    ``inflight_dream``，不排队、不叠加（§6.3）。
     """
     run_id = str(run_id or new_run_id())
-    if plan.is_empty():
-        reason = memory.touch_dream_state(plan, now=now, run_id=run_id)
-        return DreamResult(
-            ok=False, reason=reason, remaining_merges=int(plan.remaining_merges),
-            run_id=run_id, plan_id=plan.plan_id(),
-            suggestions=[hint_state_row(hint) for hint in plan.hints],
-        )
-    return memory.apply_dream(plan, run_id=run_id, now=now, trigger="manual")
+    if not begin_run():
+        return DreamResult(ok=False, reason="inflight_dream", run_id=run_id,
+                           plan_id=plan.plan_id())
+    try:
+        if plan.is_empty():
+            reason = memory.touch_dream_state(plan, now=now, run_id=run_id)
+            return _count_failure(memory, DreamResult(
+                ok=False, reason=reason, remaining_merges=int(plan.remaining_merges),
+                run_id=run_id, plan_id=plan.plan_id(),
+                suggestions=[hint_state_row(hint) for hint in plan.hints],
+            ), now=now)
+        return _count_failure(memory, memory.apply_dream(
+            plan, run_id=run_id, now=now, trigger="manual"), now=now)
+    finally:
+        end_run()
 
 
 def run_once(
@@ -1403,7 +1587,8 @@ def run_once(
     run_id = str(run_id or new_run_id())
     raw = memory.load_raw()
     if raw is None:
-        return DreamResult(ok=False, reason="read_failed", run_id=run_id)
+        return _count_failure(
+            memory, DreamResult(ok=False, reason="read_failed", run_id=run_id), now=now)
     try:
         exists = memory.path.is_file()
     except OSError:
@@ -1416,29 +1601,34 @@ def run_once(
         list(raw), now=now, config=config, decisions=decisions, rotation=rotation)
     if plan.is_empty():
         reason = memory.touch_dream_state(plan, now=now, run_id=run_id)
-        return DreamResult(
+        return _count_failure(memory, DreamResult(
             ok=False, reason=reason, before=len(raw), after=len(raw),
             remaining_merges=int(plan.remaining_merges), run_id=run_id,
             plan_id=plan.plan_id(),
             suggestions=[hint_state_row(hint) for hint in plan.hints],
-        )
-    return memory.apply_dream(plan, run_id=run_id, now=now, trigger=trigger)
+        ), now=now)
+    return _count_failure(memory, memory.apply_dream(
+        plan, run_id=run_id, now=now, trigger=trigger), now=now)
 
 
 __all__ = [
     "ArchiveOp", "CONFLICT_HINT", "DISPLAY_CONFLICT_TOP", "Decision", "Decisions",
     "DreamPlan", "DreamResult", "DreamScheduler", "DreamSnapshot", "DreamState",
-    "EntryRef", "FACT_ARCHIVE_DAYS_DEFAULT", "GcStats", "HintPair", "HintRotation",
+    "EntryRef", "FACT_ARCHIVE_DAYS_DEFAULT", "FAILURE_REASONS", "GcStats",
+    "HintPair", "HintRotation",
     "INJECT_HINT_SELECTED_MAX", "MAX_DECISIONS", "MAX_HINTS_PER_RUN",
     "MAX_HINT_HISTORY", "MAX_MERGES_PER_RUN", "MERGED_FROM_CAP",
     "PAIRWISE_SCAN_PER_LAYER", "PERMANENT_REASONS", "SIMILAR_HINT_RATIO",
     "TRANSIENT_REASONS", "apply_archive", "apply_merge", "audit_event_line",
-    "build_plan", "decision_row", "decisions_of", "decisions_payload",
-    "entry_ref", "explicit_archived", "fact_should_archive", "fact_archive_days",
-    "gc_decisions", "hint_state_row", "hint_status", "is_manual", "keyword_set",
+    "begin_run", "build_plan", "decision_row", "decisions_of", "decisions_payload",
+    "end_run", "entry_ref", "explicit_archived", "fact_should_archive",
+    "fact_archive_days",
+    "gc_decisions", "hint_current", "hint_from_row", "hint_state_row",
+    "hint_status", "is_manual", "keyword_set",
     "manual_gate", "new_run_id", "parse_decision_rows", "parse_rotation",
     "parse_state", "preview",
-    "pick_winner", "rel", "remaining_for", "rotation_payload", "should_hint_pair",
-    "should_run", "topic_should_archive", "truncate_text", "verify_external",
+    "pick_winner", "rel", "remaining_for", "rotation_payload", "run_in_progress",
+    "should_hint_pair", "should_run", "topic_should_archive", "truncate_text",
+    "verify_external", "verify_hint_binding",
     "verify_semantic",
 ]
