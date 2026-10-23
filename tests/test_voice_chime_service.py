@@ -23,7 +23,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from pet.config import Config
-from pet.voice_chime import (
+from pet.voice.chime import (
     DEFAULT_PITCH,
     DEFAULT_RATE,
     DEFAULT_VOICE,
@@ -624,7 +624,7 @@ def test_settings_page_preview_writes_config_and_requests_preview(tmp_path):
 
 def test_settings_page_hint_matches_wired_voice_helper(tmp_path):
     """音色提示必须是真接线：文案承诺「内置 20+ 款音色」，下拉里就得真能选到。"""
-    from pet.voice_chime import VOICE_OPTIONS
+    from pet.voice.chime import VOICE_OPTIONS
     from pet.voice.chime_settings import VoiceChimeSettingsPage
 
     _qapp()
@@ -1976,7 +1976,7 @@ def test_chime_speaks_normally_on_a_plain_day(tmp_path, monkeypatch):
 
 
 def test_service_module_top_level_does_not_import_edge_tts():
-    """首次 import 一份 voice_chime_service：不得把 edge_tts 本体拉进 sys.modules。
+    """首次 import 一份 chime_service：不得把 edge_tts 本体拉进 sys.modules。
 
     在全新解释器里做（见 `_run_python`）：比原来"同进程 re-exec 模块文件"更严——
     没有任何先前状态，且断言不受同进程其它线程的懒加载影响。

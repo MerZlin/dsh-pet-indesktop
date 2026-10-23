@@ -430,7 +430,7 @@ def _merge_agent_link_data(raw: Any) -> dict:
 
 
 def _default_file_interpret_data() -> dict:
-    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret.py。"""
+    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret/__init__.py。"""
     return {
         # 拖文件后提供「解读」确认气泡；关闭则拖放只有吃动画，不询问
         "enabled": True,
@@ -761,7 +761,7 @@ def _clean_dynamic_island_data(value) -> dict:
 
 #: 灵动岛附加指标的合法 id（P1 三员 + P3 的 GPU + 游戏帧率的 FPS）。唯一来源是
 #: ``island_segments`` 的常量——这里再抄一份字面量迟早与段注册表漂移。第三方组件的 id **不在这里**：
-#: 它们来自由 ``pet/island_extension_host.py`` 读出的**声明清单**（见
+#: 它们来自由 ``pet/island/extension_host.py`` 读出的**声明清单**（见
 #: :func:`_clean_island_metrics`），那是主进程与设置进程读的同一份静态 metadata。
 _ISLAND_METRIC_IDS = frozenset({
     island_segments.NETWORK, island_segments.CPU, island_segments.MEM,
@@ -1240,7 +1240,7 @@ class Config:
             # 开着没在播时可能读到上一首），且只在 SMTC 没有在播会话时才生效。
             "foobar_lyrics_enabled": False,
             # foobar 窗口标题的 titleformat 串（「显示 → 默认用户界面 → 窗口标题」）。
-            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music_title.py）。出厂默认值随
+            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music/title.py）。出厂默认值随
             # 版本与主题变化，没有稳定契约，所以做成可配置而不是硬编码一份。
             "foobar_title_format": "",
             # 手动指定播放器路径 {播放器键（网易云/QQ音乐/酷狗/汽水）: exe 路径}：自动搜索找不到时的
@@ -1350,6 +1350,18 @@ class Config:
             # 工作区根唯一且与只读白名单分离；默认 桌面/肥鱼工作区。
             "chat_agent_write_enabled": False,
             "chat_agent_write_root": default_agent_write_root(),
+            # 对话自动压缩（滚动摘要，发送侧生效）：较早历史换成一段滚动摘要，
+            # 原文仍全量留在会话 JSON / UI。阈值按**未被摘要覆盖**的消息计。
+            "chat_auto_compact": True,  # 总开关；关 = 不调度、不注入旧摘要（已落盘 summary 保留）
+            "chat_compact_trigger_messages": 80,  # 未覆盖消息条数达到即触发（范围 20-500）
+            "chat_compact_trigger_chars": 24000,  # 未覆盖消息总字符数达到即触发（范围 4000-200000）
+            "chat_compact_keep_recent": 12,  # 尾部保留不摘要的最近消息条数（范围 4-100）
+            # dream 整理（SPEC-v2c-dream §13.1；Q1 定「首发默认关」：不让后台**自动**
+            # 改写用户数据默认发生，手动入口不受此键限制）
+            "chat_memory_dream_enabled": False,  # 空闲时自动整理记忆（合并重复/封存过时/提示矛盾）
+            "chat_memory_dream_idle_hours": 3,  # 离开多久算空闲（1–24；还要求无在飞任务）
+            "chat_memory_dream_min_interval_hours": 24,  # 两次自动整理的最小间隔（6–168）
+            "chat_memory_dream_fact_archive_days": 120,  # 多久没被用到的事实算过时（30–730，封存不删除）
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1645,6 +1657,14 @@ class Config:
             "chat_agent_fs_roots",
             "chat_agent_write_enabled",
             "chat_agent_write_root",
+            "chat_auto_compact",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
+            "chat_memory_dream_enabled",
+            "chat_memory_dream_idle_hours",
+            "chat_memory_dream_min_interval_hours",
+            "chat_memory_dream_fact_archive_days",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
@@ -2092,6 +2112,15 @@ class Config:
         self.data["idle_low_fps_threshold"] = _float_or_default(self.data.get("idle_low_fps_threshold"), 30.0, 1.0, 3600.0)
         # 上游 #60 系统通知开关：同规防字符串布尔误开（bool("false") is True）。
         self.data["system_notifications_enabled"] = _bool_or_default(self.data.get("system_notifications_enabled"), True)
+        # 对话自动压缩（滚动摘要）：布尔同规防字符串布尔误开；三个数值键按
+        # 【与 pet/chat/compaction.py 的区间常量一致】夹取，非法值回默认。
+        self.data["chat_auto_compact"] = _bool_or_default(self.data.get("chat_auto_compact"), True)
+        self.data["chat_compact_trigger_messages"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_messages"), 80.0, 20.0, 500.0))
+        self.data["chat_compact_trigger_chars"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_chars"), 24000.0, 4000.0, 200000.0))
+        self.data["chat_compact_keep_recent"] = int(_float_or_default(
+            self.data.get("chat_compact_keep_recent"), 12.0, 4.0, 100.0))
         # 待办提醒：开关同规防字符串布尔误开；提前量钳到 [0, 60] 分钟（0=不提前）。
         self.data["todo_reminder_enabled"] = _bool_or_default(self.data.get("todo_reminder_enabled"), True)
         self.data["todo_reminder_lead_minutes"] = int(_float_or_default(self.data.get("todo_reminder_lead_minutes"), 5.0, 0.0, 60.0))
@@ -2347,6 +2376,10 @@ class Config:
             "mem_min_size_mb",
             "character_profiles",
             "chat_always_on_top",
+            "chat_auto_compact",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
             "dynamic_island",
             "weather_enabled",
             "weather_city",

@@ -11,7 +11,7 @@
 **现象**：用户在 Edge/Chromium 里播 B 站视频，桌宠气泡显示「我在唱《<视频标题>》」、
 去歌词接口取词、还开了唱歌动画。
 
-**根因（实测，非推断）**：`pet/now_playing.py` 只读 SMTC 的 title/artist/album，
+**根因（实测，非推断）**：`pet/music/now_playing.py` 只读 SMTC 的 title/artist/album，
 只要"有标题 + `playback_status == PLAYING`"就当歌曲；而**浏览器把网页视频也上报成
 `MediaPlaybackType.MUSIC(1)`**——本机实测 Edge 与 Chromium（两个独立构建）播放
 B 站视频时 `info.playback_type` / `props.playback_type` 恒为 1，且 artist/album/
@@ -40,7 +40,7 @@ subtitle 全空、genres 为空，SMTC 里**没有任何字段**能把网页视�
 
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
-| `pet/now_playing.py` | +422 / −12 | ① `MEDIA_TYPE_*` 常量、`_MEDIA_TYPE_RANK` 分层表、`_BROWSER_APP_IDS` 否决表；② `normalized_app_id`（去空白/小写/去 `.exe`——实测同一机器上 `Chrome`/`MSEdge`/`cloudmusic.exe` 形状不统一）、`is_browser_session`（表外恒 False）；③ `_SessionSnapshot`（每会话**只读一次** `PlaybackInfo`，类型/状态/来源固化为一份，读取计数从 5 次降回 1 次）、`_read_media_type`/`_read_playback_status`（双兜底，读不到→Unknown/None）；④ `_source_allows_singing`（否决规则本体，唯一一份实现，选择器与动画门共用）+ `_SessionSnapshot.allows_singing`；⑤ **两个选择器语义隔离**：`_pick_playing_session` 保持 HEAD 原样（传输控制：切歌/暂停，不分层不否决），新增 `_pick_singing_session`（唱歌/歌词：**在可接受候选里**分层选，被否决会话在选择阶段出局）；⑥ `_read_async`/`get_now_playing` 新增 keyword-only `allow_browser`，无可接受候选即 `return None`；⑦ 会话探针 `song_session_accepted`/`refresh_session_probe_once`/`_probe_loop`/`_ensure_session_probe`/`reset_session_probe`（常驻后台线程，2s 一拍，缓存**逐会话事实表**，采样有界超时 3s，空闲 8s 自行退出） |
+| `pet/music/now_playing.py` | +422 / −12 | ① `MEDIA_TYPE_*` 常量、`_MEDIA_TYPE_RANK` 分层表、`_BROWSER_APP_IDS` 否决表；② `normalized_app_id`（去空白/小写/去 `.exe`——实测同一机器上 `Chrome`/`MSEdge`/`cloudmusic.exe` 形状不统一）、`is_browser_session`（表外恒 False）；③ `_SessionSnapshot`（每会话**只读一次** `PlaybackInfo`，类型/状态/来源固化为一份，读取计数从 5 次降回 1 次）、`_read_media_type`/`_read_playback_status`（双兜底，读不到→Unknown/None）；④ `_source_allows_singing`（否决规则本体，唯一一份实现，选择器与动画门共用）+ `_SessionSnapshot.allows_singing`；⑤ **两个选择器语义隔离**：`_pick_playing_session` 保持 HEAD 原样（传输控制：切歌/暂停，不分层不否决），新增 `_pick_singing_session`（唱歌/歌词：**在可接受候选里**分层选，被否决会话在选择阶段出局）；⑥ `_read_async`/`get_now_playing` 新增 keyword-only `allow_browser`，无可接受候选即 `return None`；⑦ 会话探针 `song_session_accepted`/`refresh_session_probe_once`/`_probe_loop`/`_ensure_session_probe`/`reset_session_probe`（常驻后台线程，2s 一拍，缓存**逐会话事实表**，采样有界超时 3s，空闲 8s 自行退出） |
 | `pet/music_detect.py` | +57 / −5 | 模块 docstring 改口径（原文"音乐、视频、游戏都会触发"→ 说明"峰值 + 当前会话未被否决"）；新增 `set_browser_media_enabled` / `browser_media_enabled`（宿主每拍推送的开关注入）与 `session_vetoed()`（只读 `now_playing` 缓存，不查 SMTC）；`is_music_playing` 峰值判定后叠加 `not session_vetoed()` |
 | `pet/window_alerts.py` | +26 / −0 | 新增 `_push_browser_media_setting(host, music_detect)`：宿主每拍按 cfg 把开关推给 `music_detect`（读配置的地方只有宿主；不另存一份会过期的副本）；`check_music_sing` 在门之前调用它，并补 docstring 说明"为什么这里**不**另加立即退出分支" |
 | `pet/music_lyric_controller.py` | +19 / −1 | 新增 `_browser_media_enabled()`（采样线程上读 cfg，脏值/缺失按关）；`_sample_loop` 把 `allow_browser=` 传给 `now_playing.get_now_playing`——否则开关在歌词链路是个摆设；模块 docstring 补"不是所有会话都是歌" |
@@ -235,7 +235,7 @@ $ git diff --check           → 干净
 ## 七、第二轮修正（6.1sol 审查，2026-10-06）
 
 审查提出的 6 条问题**全部先独立复现、再修**（复现脚本 `/tmp/repro_review.py`；
-传输控制另与 HEAD 基线对照跑，基线代码取自 `git show HEAD:pet/now_playing.py`）。
+传输控制另与 HEAD 基线对照跑，基线代码取自 `git show HEAD:pet/music/now_playing.py`）。
 结论：P1、P2-传输、P2-挂起、P2-往返、P2-平台 五条属实并已修；P2-线程约束属
 **测试盲区**（当前实现行为本身正确，但没有用例能拦住退化），已补 8 例并对全部
 8 项机制做了消融验证。

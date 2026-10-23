@@ -134,7 +134,7 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
 - **只 Windows**：`--add-data` 只写在 `scripts/build_onedir.ps1`，四个 Windows 变体
   （webm / webm-chat / gif / gif-chat）都带；`scripts/build_linux.sh` 与
   `scripts/build_macos.sh` 不加载也不捆它（`tests/test_presentmon_packaging.py` 钉住）。
-  非 Windows 平台上 `pet/game_fps.py` 整段按「不支持」呈现。
+  非 Windows 平台上 `pet/island/game_fps.py` 整段按「不支持」呈现。
 - **架构只有 x86-64**：上游 release 里 x64 与 ARM64 是两个资产，产品只支持 x64，
   构建门会校验 PE 头里的机器类型（ARM64 二进制混进来即中止）。没有也不要有 arm64 变体。
   **运行期也判架构**（`game_fps.platform_problem`：读 `PROCESSOR_ARCHITECTURE` /
@@ -145,9 +145,9 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
   2. **产物里**：`python scripts\verify_presentmon.py --path <app>\_internal\resources\presentmon\<exe>`
      再验一次——`--add-data` 在源目录缺失时一个错都不报，产物会静默少一个后端，而
      界面看不出来（那一段只按「缺少内置采集程序」呈现，功能永远不出数）。
-  判据只有一份，来自 `pet/game_fps.py` 的 `BACKEND_EXE_NAME` / `REQUIRED_SHA256`；
+  判据只有一份，来自 `pet/island/game_fps.py` 的 `BACKEND_EXE_NAME` / `REQUIRED_SHA256`；
   本目录、构建脚本与验证脚本都不再写第二份字面量。
-- **升级 PresentMon**：换 exe 后同时改 `pet/game_fps.py` 的 `BACKEND_EXE_NAME` /
+- **升级 PresentMon**：换 exe 后同时改 `pet/island/game_fps.py` 的 `BACKEND_EXE_NAME` /
   `REQUIRED_SHA256` / `SOURCE_TEXT`、本节的表格与 `THIRD_PARTY_NOTICES.md` 第 6 节。
   文件名自带版本号，就是为了不让「同名不同版」成为静默替换。
 - **手工取得（换机 / 升级时）**：`curl -L -o resources/presentmon/PresentMon-2.6.0-x64.exe <release 资产 URL>`，
@@ -342,7 +342,7 @@ E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeN
 （Windows 是 `--exclude-module keyring`，Linux/macOS 是 `excludes="pet.chat,keyring"`），
 收集参数 `--collect-all keyring` 只挂在 `*-chat` 分支里。这个组合是错的：
 
-- 语音报时设置页（`pet/voice_chime_settings.py`）**刻意不依赖 `pet.chat`**（历史事故：
+- 语音报时设置页（`pet/voice/chime_settings.py`）**刻意不依赖 `pet.chat`**（历史事故：
   设置页在打包版整体打不开），它在 chat / no-chat 两条链路上都注册；MiMo 与豆包这两个
   收费后端的 API Key 字段因此对所有变体都可见；
 - 凭据只走 `pet/tts_secrets`：钥匙串优先，写不进去就退化为**写它的那个进程**的内存；

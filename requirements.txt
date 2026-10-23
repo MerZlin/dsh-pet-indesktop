@@ -16,7 +16,7 @@ pywin32-ctypes>=0.2.0; platform_system == "Windows"
 certifi>=2024.0.0
 pycaw>=0.0.13; platform_system == "Windows"
 tzdata>=2024.1
-# 节日提醒（pet/festival_calendar.py）的农历与 24 节气换算。
+# 节日提醒（pet/festival/calendar.py）的农历与 24 节气换算。
 #
 # 许可证是硬约束：**不要换成流传更广的 lunardate / zhdate**。那两个都是
 # GPL-3.0-or-later（同源于 1988 年 Fung F. Lee / Ricky Yeung 的 GPLv2
@@ -25,7 +25,7 @@ tzdata>=2024.1
 # 分析可完整收集（无需 --collect-all）。其农历与节气日已实测校验。
 lunar-python>=1.4.8
 
-# 语音报时（pet/voice_chime_service.py）的在线 TTS：edge-tts 走微软免费在线
+# 语音报时（pet/voice/chime_service.py）的在线 TTS：edge-tts 走微软免费在线
 # 语音服务合成 mp3 后缓存播放。缺失时服务降级为仅气泡提示（不崩溃），但
 # 打包版用户无法自行 pip 安装——所以在此声明为运行时依赖，并在三个构建
 # 脚本里配 --collect-all edge_tts（它用 importlib.metadata 取版本、子模块
@@ -54,7 +54,7 @@ winrt-Windows.Storage.Streams>=3.0; platform_system == "Windows"
 winrt-Windows.Media>=3.0; platform_system == "Windows"
 
 # 歌词显示用它的「播放器进程在不在」判断来**避开 SMTC 的永久阻塞**
-# （见 pet/now_playing.py::player_process_running：进程不在就直接启动播放器、
+# （见 pet/music/now_playing.py::player_process_running：进程不在就直接启动播放器、
 # 不碰 WinRT）。缺失时该判断按设计放行（宁可多试一次也不误伤），但这恰恰
 # 意味着 SMTC 卡住的那条路照旧会走——所以它是**运行时依赖**，必须在这里声明、
 # 并在三个构建脚本里 collect，否则打包版拿不到它，「避开阻塞」等于没生效。

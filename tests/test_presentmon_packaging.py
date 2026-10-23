@@ -15,7 +15,7 @@
 3. **构建接线**：``build_onedir.ps1`` 在 PyInstaller 之前校验、把 ``resources\\presentmon``
    打成 ``--add-data``、并在**产物里**再验一次；``build_linux.sh`` / ``build_macos.sh``
    一个字节都不捆它（源码文本断言——行为测试看不到"有没有接上"）；
-4. **冻结布局契约**：``--add-data`` 的目标目录 == ``pet/game_fps.py`` 的
+4. **冻结布局契约**：``--add-data`` 的目标目录 == ``pet/island/game_fps.py`` 的
    ``BACKEND_RELATIVE_DIR``，且 ``sys._MEIPASS`` 指向那个布局时
    ``bundled_backend_path()`` 就解析到后端本体。
 

@@ -118,11 +118,23 @@ class ChatMessage:
 @dataclass
 class ChatSession:
     session_id: str; character_id: str; provider_id: str; system_prompt: str; messages: list[ChatMessage]=field(default_factory=list); created_at: str=field(default_factory=utc_now); updated_at: str=field(default_factory=utc_now); custom_title: str=''; pinned: bool=False
+    # 滚动摘要：{"text": str, "covered": [message_id, ...], "updated_at": iso}。
+    # 只影响发送侧（PromptBuilder 的 history/summary 注入），messages 原文不动。
+    summary: dict=field(default_factory=dict)
     @classmethod
     def create(cls,character_id,provider_id,system_prompt): return cls(uuid.uuid4().hex,character_id,provider_id,system_prompt)
-    def to_dict(self): return {'session_id':self.session_id,'character_id':self.character_id,'provider_id':self.provider_id,'system_prompt':self.system_prompt,'created_at':self.created_at,'updated_at':self.updated_at,'title':self.custom_title,'pinned':self.pinned,'messages':[m.to_dict() for m in self.messages]}
+    def to_dict(self):
+        d={'session_id':self.session_id,'character_id':self.character_id,'provider_id':self.provider_id,'system_prompt':self.system_prompt,'created_at':self.created_at,'updated_at':self.updated_at,'title':self.custom_title,'pinned':self.pinned,'messages':[m.to_dict() for m in self.messages]}
+        # 空摘要不落盘：旧库文件不会因为一次保存多出空 summary 对象。
+        if self.summary: d['summary']=self.summary
+        return d
     @classmethod
-    def from_dict(cls,raw): return cls(str(raw['session_id']),str(raw['character_id']),str(raw.get('provider_id','')),str(raw.get('system_prompt','')),[ChatMessage.from_dict(x) for x in raw.get('messages',[]) if isinstance(x,dict)],str(raw.get('created_at',utc_now())),str(raw.get('updated_at',utc_now())),str(raw.get('title',raw.get('custom_title',''))),bool(raw.get('pinned',False)))
+    def from_dict(cls,raw):
+        summary=raw.get('summary')
+        # 容错：无 summary / 不是对象 / covered 不是列表 → 空 dict，绝不抛。
+        # 合法形状原样保留（只做浅拷贝，避免调用方改到原始解析对象）。
+        summary=dict(summary) if isinstance(summary,dict) and isinstance(summary.get('covered'),list) else {}
+        return cls(str(raw['session_id']),str(raw['character_id']),str(raw.get('provider_id','')),str(raw.get('system_prompt','')),[ChatMessage.from_dict(x) for x in raw.get('messages',[]) if isinstance(x,dict)],str(raw.get('created_at',utc_now())),str(raw.get('updated_at',utc_now())),str(raw.get('title',raw.get('custom_title',''))),bool(raw.get('pinned',False)),summary)
 
     @property
     def title(self):

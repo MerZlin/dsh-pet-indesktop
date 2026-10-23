@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """语音报时：调度服务 + edge-tts 合成 + QtMultimedia 播放（GUI 线程）。
 
-架构（参考 pet/todo_reminder.py 与 pet/click_sound.py）：
+架构（参考 pet/todo/reminder.py 与 pet/click_sound.py）：
 - 模块顶层不 import Qt：QObject / QTimer / QtMultimedia 均在方法内惰性导入，
-  保证纯逻辑层（voice_chime.py）可在无 Qt 环境测试；
+  保证纯逻辑层（chime.py）可在无 Qt 环境测试；
 - VoiceChimeService 不继承 QObject，持有无主 QTimer，由 AppShell 持有引用
   保证生命周期（同 TodoReminderService）；
-- 报时调度 tick（20s）→ voice_chime.is_chime_minute 判定 + 槽位盖戳幂等；
+- 报时调度 tick（20s）→ chime.is_chime_minute 判定 + 槽位盖戳幂等；
 - 文本双轨：语音用中文口播文本（build_chime_sentence，同时作为合成输入与
   缓存键），气泡用阿拉伯数字文本（build_bubble_sentence），两者解耦；
 - 合成在后台线程跑 edge_tts（asyncio），完成后经 QObject 信号（queued）
@@ -95,7 +95,7 @@ from pathlib import Path
 
 from .. import tts, tts_secrets
 from ..tts_diagnostics import missing_dependency_hint
-from ..voice_chime import (
+from .chime import (
     build_bubble_sentence,
     build_chime_sentence,
     cache_key,
@@ -122,7 +122,7 @@ _UNLOCK_INTERVAL_MS = int(_UNLOCK_INTERVAL_S * 1000)
 #
 # 取值理由（不是拍脑袋）：
 # - 本机真实缓存目录 22 条报时音频实测 **1.42s ~ 7.73s**（均值 5.09s，ffmpeg 探针）；
-# - 合法文本上限 = 报时句（十余字）+ 单条台词 120 字（``voice_chime._MAX_CUSTOM_QUOTE_LEN``
+# - 合法文本上限 = 报时句（十余字）+ 单条台词 120 字（``chime._MAX_CUSTOM_QUOTE_LEN``
 #   截断），约 130 字；语速可调到 -100%（edge-tts 下限，约半速），按 ~5 字/秒折算
 #   **理论最坏 ≈ 52s**；
 # - 取 120s = 理论最坏的两倍以上，正常长段不会被误伤；同时把"永久判忙"的持续
@@ -267,7 +267,7 @@ def _sweep_orphan_temp_files(cache_dir: Path) -> None:
 class _TTSWorker(threading.Thread):
     """后台线程：按尝试链逐个合成，第一个成功的写盘并回调返回。
 
-    ``attempts`` 是本模块外的纯逻辑产物（``voice_chime.synth_attempts``），已排好
+    ``attempts`` 是本模块外的纯逻辑产物（``chime.synth_attempts``），已排好
     主/备顺序；``paths`` 与之等长——每个后端各自的缓存路径（扩展名由 provider 的
     合成计划给出：edge mp3、MiMo wav）。
 

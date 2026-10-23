@@ -7,7 +7,7 @@
 不占常驻内存。
 
 **用谁合成**：与「设置 → 语音报时 → 立即试听」同一条链路——``pet/tts`` 注册表里
-**当前配置的后端与音色**（``voice_chime.synth_attempts``）。于是"试听有声音"就等价于
+**当前配置的后端与音色**（``chime.synth_attempts``）。于是"试听有声音"就等价于
 "台词语音能生成"。这里曾经自建了一条直连本机 CosyVoice（127.0.0.1:9880）的路，与注册表
 完全脱钩：普通用户既没装那个服务、也得不到任何提示，表现就是"开关开了、没错误、一个
 文件都没有"（issue #305）。自建服务只剩一个可选覆盖：``DSH_PET_TTS_URL`` 指向它时先走，
@@ -21,7 +21,7 @@
 两种来源的身份是**分开**的，查找顺序「当前配置的产物 → 经典文本缓存」：
 
 - 注册表生成的音频按 ``text + provider.flavor(实际合成输入的 values)`` 命名（与
-  ``voice_chime`` 的报时缓存同一个 ``cache_key``）：换音色 / 语速 / 后端就换键，
+  ``chime`` 的报时缓存同一个 ``cache_key``）：换音色 / 语速 / 后端就换键，
   旧句子不会被当成"已缓存"，点击也不会命中另一把嗓子；
 - 外部产出脚本（``F:\\dsh\\tts\\build_self_talk_voice.py``）与自建服务覆盖模式没有
   flavor，仍按纯文本命中（``cache_path`` 的老算法），**不能**因升级作废；但它也
@@ -109,7 +109,7 @@ def cache_path_for(config_dir, text: str, attempt) -> Path:
     ``attempt`` 必须是解析过的那一份（provider + preflight 校正后的 values）：产物
     与文件身份同源，音色被自动回退时不至于把回退的声音挂在原音色名下。
     """
-    from ..voice_chime import cache_key
+    from .chime import cache_key
 
     key = cache_key(str(text).strip(), provider_id=attempt.provider, values=attempt.values)
     return Path(config_dir) / CACHE_DIR_NAME / f"{key}.{attempt.ext}"
@@ -303,7 +303,7 @@ def _temp_path(target: Path) -> Path:
     """同目录的唯一临时路径（``os.replace`` 只在同一文件系统内原子）。
 
     前缀用 ``.`` 而不是 ``<stem>.part``：查找侧按 ``<md5>.*`` 枚举，任何以文本哈希
-    开头的残片都会被误当缓存（voice_chime 的缓存按固定路径命中，才没有这个坑）。
+    开头的残片都会被误当缓存（chime 的缓存按固定路径命中，才没有这个坑）。
     """
     return target.with_name(f"{TEMP_PREFIX}{uuid.uuid4().hex[:12]}{target.suffix}")
 
@@ -349,7 +349,7 @@ def _flavor_attempts(config) -> tuple:
     这是"断网可用"这条产品承诺的一部分；顺带省掉每次点击的钥匙串读取。
     """
     from .. import tts
-    from ..voice_chime import normalize_chime_config, synth_attempts
+    from .chime import normalize_chime_config, synth_attempts
 
     out = []
     for attempt in synth_attempts(normalize_chime_config(config)):
@@ -370,7 +370,7 @@ def _attempts(config) -> tuple:
     这里在后台线程，提示只能进日志（不冒泡）。
     """
     from .. import tts, tts_secrets
-    from ..voice_chime import normalize_chime_config, synth_attempts
+    from .chime import normalize_chime_config, synth_attempts
 
     cfg = normalize_chime_config(config)
     secrets = {

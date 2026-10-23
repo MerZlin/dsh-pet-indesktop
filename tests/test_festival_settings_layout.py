@@ -326,7 +326,7 @@ def test_settings_module_keeps_the_technical_details():
 
     doc = festival_settings.__doc__ or ""
     assert "festival_reminder_speak" in doc, "配置键清单要留在模块文档里"
-    assert "festival_service" in doc, "与报时服务的让位机制要留在模块文档里"
+    assert "pet/festival/service.py" in doc, "与报时服务的让位机制要留在模块文档里"
     assert "modern_settings_dialog" in doc, "接线约定要留在模块文档里"
 
 

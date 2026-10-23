@@ -23,11 +23,27 @@
 `{"agent_link": {"dsh": ...}}`）；把一整棵字典当一档登记的（`chat`、
 `dynamic_island`）在旁注里指到 ENTRY-INVENTORY 的逐键小节——那种字典的子键有
 二十余个，逐个抄进本文件只会制造两份会漂移的真相。
+
+**声明层（4.5.0 B-2 注册机制雏形）**：模块契约不再只写在本文件的静态清单里——
+功能包可以自带 `<包>/module.toml`（schema 见 `pet/module_manifest.py`），装载器
+扫目录把它读成同一套 `FeatureSpec`。过渡期两层并存：
+
+- `STATIC_FEATURES` 是本文件里的静态清单，扮演**回退层 + 未迁移模块/核心能力
+  的登记面**（打包产物没带上 `module.toml` 时它就是全部）；
+- `DECLARED_FEATURES` 是磁盘上扫到的声明；`FEATURES` 是两者合成后的**运行期
+  唯一真源**（同 id 时取声明建出来的那份对象，字段必须与静态清单逐字段一致，
+  不一致在 import 期直接报错——两处都写、各说一套是最坏的过渡态）；
+- 对外查询面（`all_features` / `get` / `feature_for_action` /
+  `normalize_enabled` / `resolve_dependencies`）签名与语义都没变，仍然是读
+  `FEATURES`。全量迁移完成后静态清单会只剩核心/未迁移项，届时删这里即可。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable, NamedTuple
+
+from . import module_manifest
 
 # ---------------------------------------------------------------- 分组与批次
 #: 功能页的分组（顺序即 `all_features()` 组内排序的依据）。
@@ -99,19 +115,24 @@ class FeatureSpec:
 #: SPEC §3 的「每个模块都要有菜单/设置入口」在代码里有一处例外：文件解读的
 #: **唯一触发面是「把文件拖到桌宠身上」**——`pet/context_menus/` 全目录 grep 无
 #: `file_interpret`（ENTRY-INVENTORY §文件解读·菜单动作 = 无），拖放链接线在
-#: `pet/file_eater.py:262-320` 与 `pet/sprite_feeding.py:59-101`。
+#: `pet/file_interpret/eater.py:262-320` 与 `pet/sprite_feeding.py:59-101`。
 #:
 #: 把它登记成白名单而不是编一个假的动作 id：编出来的 id 在注册表里查不到，
 #: 门控会静默失效（菜单编辑器里也点不到），比空着更危险。
 MENU_LESS_FEATURES = frozenset({"file_interpret", "stream_capture", "cross_screen"})
 
 
-# ---------------------------------------------------------------- 模块清单
+# ---------------------------------------------------------------- 静态清单（回退层）
 # 证据格式：`文件:行号`，全部取自 ENTRY-INVENTORY.md（2026-10-21 调查）。
 # 行号会随代码漂移，所以这里只作为「从哪来的」的索引，不作为断言来源——
 # 唯一被测试钉住的是本文件内部的自洽性（id 唯一、依赖存在、硬依赖无环等）。
+#
+# 名字带 STATIC_ 是刻意的：这是**静态回退层**。运行期真源是下面合成出来的
+# `FEATURES`（= 本表 + 各包自带 module.toml 的声明）。已迁移的模块两处都写，
+# 一致性由 `load_declared` / `merge_declared` 在 import 期校验；声明层同时是
+# 排序的兜底——同 id 覆盖不改变本表的顺序，未迁移/新增的声明模块追加在末尾。
 
-FEATURES: dict[str, FeatureSpec] = {
+STATIC_FEATURES: dict[str, FeatureSpec] = {
     # ============================================================ 第一批：生活
     # 天气 weather —— ENTRY-INVENTORY §天气
     #   菜单：registry.py:394-405（weather / weather_cities）
@@ -131,7 +152,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "weather_city_list",
             "weather_city_codes",
         ),
-        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather.py:75-83）
+        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather/__init__.py:75-83）
         needs_paid=False,
         needs_external_process=False,
         batch=BATCH_FIRST,
@@ -140,7 +161,7 @@ FEATURES: dict[str, FeatureSpec] = {
     # 抽签 divination —— ENTRY-INVENTORY §抽签
     #   菜单：registry.py:389-391（divination_draw）
     #   配置：config.py:1313-1318（4 键；divination_state 是运行时状态，无设置行）
-    #   「念出来」经共用音频通道，网络在 voice 模块（divination_service.py:279-288），
+    #   「念出来」经共用音频通道，网络在 voice 模块（divination/service.py:279-288），
     #   所以本模块自己不计联网。
     "divination": FeatureSpec(
         id="divination",
@@ -306,7 +327,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "foobar_title_format",
             "music_player_paths",
         ),
-        needs_network=True,  # 取词三源并发（pet/music_lyric.py:772-775）
+        needs_network=True,  # 取词三源并发（pet/music/lyric.py）
         needs_paid=False,
         needs_external_process=True,  # 拉起外部播放器（shared.py:1237-1242）
         batch=BATCH_SECOND,
@@ -352,7 +373,7 @@ FEATURES: dict[str, FeatureSpec] = {
     # 文件解读 file_interpret —— ENTRY-INVENTORY §文件解读
     #   菜单：**无**（唯一入口是拖文件，见 MENU_LESS_FEATURES）
     #   配置：config.py:397-404（`file_interpret` 字典：enabled / progress_interval_seconds）
-    #   硬依赖 chat：它自建 ChatService（file_interpret.py:236-296），chat 缺失时
+    #   硬依赖 chat：它自建 ChatService（file_interpret/__init__.py:236-296），chat 缺失时
     #   只降级成一句气泡（:236-244）——所以模块层面是硬依赖，不是可选增强。
     "file_interpret": FeatureSpec(
         id="file_interpret",
@@ -448,7 +469,7 @@ FEATURES: dict[str, FeatureSpec] = {
     #         + config.py:1185（agent_cost_enabled）+ config.py:1204（pnpm_bin，与
     #         系统工具的 Harness 共用）
     #   needs_network：监视器本身只读本地，但消费统计线程会直接拉余额
-    #   （agent_link.py:5547-5579），所以记 True。
+    #   （agent_link/__init__.py:5547-5579），所以记 True。
     "agent_link": FeatureSpec(
         id="agent_link",
         name="Agent 联动",
@@ -478,7 +499,7 @@ FEATURES: dict[str, FeatureSpec] = {
         ),
         needs_network=True,
         needs_paid=False,
-        needs_external_process=True,  # 装桥走 pnpm 子进程（agent_link.py:2622-2711）
+        needs_external_process=True,  # 装桥走 pnpm 子进程（agent_link/__init__.py:2622-2711）
         batch=BATCH_THIRD,
         entry_names=("「Agent 联动」与状态气泡、「消费统计」",),
     ),
@@ -614,6 +635,140 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("「回收内存」「DeepSeek Harness」",),
     ),
 }
+
+
+# ---------------------------------------------------------------- 声明式装载（B-2）
+#: 包根目录：`<PACKAGE_ROOT>/<包>/module.toml` 是模块自带的声明。
+#: 只扫这一个根——「目录放进来就能跑」验证的是内置包的装载路径，**不**对外部
+#: 插件开放（没有插件目录、没有用户可写搜索路径；权限模型随 agent v2）。
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def _requirement_cycles(specs: dict[str, FeatureSpec]) -> list[tuple[str, ...]]:
+    """按 ``requires`` 找硬依赖环（DFS 三色），返回每条环的路径（首尾同 id）。
+
+    环在装载期就报错，理由和「依赖不存在的模块」一样：alpha 等 beta 启用、beta 等
+    alpha 启用，两者永远都不可用，而 ``resolve_dependencies`` 只会把它们都丢进
+    ``blocked``——用户在设置页看到两个互相满足不了的模块，却没有任何一处说为什么。
+
+    自环不在这里报：那份声明已经被判成「依赖了自己」，同一件事不换个措辞再说一遍。
+    环按最小 id 旋转做规范化，多条路径上的同一个环只报一次。
+    """
+    white, grey, black = 0, 1, 2
+    color = {feature_id: white for feature_id in specs}
+    stack: list[str] = []
+    cycles: list[tuple[str, ...]] = []
+    reported: set[tuple[str, ...]] = set()
+
+    def visit(feature_id: str) -> None:
+        color[feature_id] = grey
+        stack.append(feature_id)
+        for dep in specs[feature_id].requires:
+            if dep not in specs or dep == feature_id:
+                continue
+            if color[dep] == grey:
+                cycle = stack[stack.index(dep):]
+                pivot = cycle.index(min(cycle))
+                cycle = cycle[pivot:] + cycle[:pivot]
+                canonical = tuple(cycle + [cycle[0]])
+                if canonical not in reported:
+                    reported.add(canonical)
+                    cycles.append(canonical)
+            elif color[dep] == white:
+                visit(dep)
+        stack.pop()
+        color[feature_id] = black
+
+    for feature_id in specs:
+        if color[feature_id] == white:
+            visit(feature_id)
+    return cycles
+
+
+def load_declared(
+    static: dict[str, FeatureSpec], root: str | Path = PACKAGE_ROOT
+) -> tuple[tuple[module_manifest.ModuleManifest, ...], dict[str, FeatureSpec]]:
+    """扫包目录读声明，返回 ``(声明表, id → FeatureSpec)``；任何问题抛错。
+
+    装载期做五道检查（都在启动早期，任何可选服务构造之前）：
+
+    1. 形状（缺字段/未知键/类型不对）——`module_manifest.parse_manifest`；
+    2. 入口真实存在（文件级检查，绝不 import）；
+    3. 分组与批次在册（`CATEGORY_ORDER` / `BATCH_*`）；
+    4. 依赖指向真实模块（静态清单 ∪ 声明层，声明之间可以互相依赖）；
+    5. 硬依赖不成环（合成表上跑 DFS，见 :func:`_requirement_cycles`）。
+
+    与静态清单的**逐字段一致性**不在这里判，交给 :func:`merge_declared`——那是
+    合成时才知道的事（同 id 才需要一致）。
+    """
+    manifests = module_manifest.discover(root)
+    declared_ids = {manifest.id for manifest in manifests}
+    known = set(static) | declared_ids
+    problems: list[str] = []
+    specs: dict[str, FeatureSpec] = {}
+    for manifest in manifests:
+        origin = f"{manifest.id}（{manifest.path}）" if manifest.path else manifest.id
+        if manifest.category not in CATEGORY_ORDER:
+            problems.append(f"{origin}: 未登记的分组 {manifest.category!r}（见 CATEGORY_ORDER）")
+        if manifest.batch not in (BATCH_FIRST, BATCH_SECOND, BATCH_THIRD, BATCH_TOOLS):
+            problems.append(f"{origin}: 未知批次 {manifest.batch!r}（见 BATCH_*）")
+        for dep in manifest.requires + manifest.optional_deps:
+            if dep == manifest.id:
+                problems.append(f"{origin}: 依赖了自己")
+            elif dep not in known:
+                problems.append(f"{origin}: 依赖不存在的模块 {dep!r}")
+        specs[manifest.id] = module_manifest.spec_from_manifest(manifest)
+    for cycle in _requirement_cycles({**static, **specs}):
+        problems.append(
+            f"硬依赖成环：{' → '.join(cycle)}"
+            "（互相等对方启用的模块永远不可用，装载期就报错）"
+        )
+    if problems:
+        raise module_manifest.ModuleManifestError(Path(root), problems)
+    return manifests, specs
+
+
+def merge_declared(
+    static: dict[str, FeatureSpec],
+    declared: dict[str, FeatureSpec],
+    manifests: Iterable[module_manifest.ModuleManifest] = (),
+    root: str | Path = PACKAGE_ROOT,
+) -> dict[str, FeatureSpec]:
+    """合成运行期模块表：静态清单打底，声明层按 id 覆盖（新 id 追加在末尾）。
+
+    过渡期的核心判据：**同一模块两处都写时必须逐字段一致**，不一致直接抛错并
+    指名哪几个字段（`name: 静态 '天气' / 声明 '天汽'`）。理由不是洁癖——两处
+    都写、各说一套时，门控读的是合成表、功能页读的也是合成表，但排查的人会去
+    看静态清单，于是"代码明明写着要 chat"变成一个查不出来的悬案。
+
+    顺序语义：静态清单里已有的 id **原地覆盖**（`dict` 更新不改插入位置），
+    只在声明层出现的 id 追加在末尾——`all_features()` 的批次/分组稳定排序因此
+    不变，`MIGRATION_BASELINE`（写死的历史全集顺序）也不会被一次声明搅乱。
+    """
+    paths = {manifest.id: manifest.path for manifest in manifests if manifest.path}
+    problems: list[str] = []
+    merged = dict(static)
+    for feature_id, spec in declared.items():
+        base = static.get(feature_id)
+        if base is not None:
+            diffs = module_manifest.spec_differences(base, spec)
+            location = paths.get(feature_id, feature_id)
+            problems.extend(
+                f"{feature_id}（{location}）: 声明与静态清单不一致——{diff}" for diff in diffs
+            )
+        merged[feature_id] = spec
+    if problems:
+        raise module_manifest.ModuleManifestError(Path(root), problems)
+    return merged
+
+
+#: 磁盘上扫到的声明（打包产物没带 module.toml 时为空元组 → 纯静态清单）。
+MANIFESTS, DECLARED_FEATURES = load_declared(STATIC_FEATURES)
+
+#: 运行期模块表：静态回退层 + 声明层（两张表同 id 时内容必须一致，见上）。
+FEATURES: dict[str, FeatureSpec] = merge_declared(
+    STATIC_FEATURES, DECLARED_FEATURES, MANIFESTS
+)
 
 
 #: 迁移基线：老用户升级时继承的模块全集（**写死**，不随 `FEATURES` 增长）。
@@ -801,3 +956,31 @@ def resolve_dependencies(enabled: Iterable[str]) -> ResolvedFeatures:
 
     active = frozenset(feature_id for feature_id in requested if feature_id not in blocked)
     return ResolvedFeatures(active=active, blocked=blocked)
+
+
+def hard_dependency_closure(feature_id: str) -> tuple[str, ...]:
+    """该模块的硬依赖**传递闭包**（不含自身），广度优先、去重保序。
+
+    功能页「一并开启」勾的就是这一组：只补直接依赖会在链式依赖上留下一层
+    「刚勾的依赖自己也缺东西」的提示，用户得再点一次才知道；一次补齐才是
+    「点击即懂」。可选增强不在内（缺了只是少一块能力，见 `optional_deps`）。
+
+    未知 id 返回空元组（未知是常态：降级/再升级会让它回来，不该在这里报错）。
+    """
+    if feature_id not in FEATURES:
+        return ()
+    closure: list[str] = []
+    seen: set[str] = {feature_id}
+    queue = list(FEATURES[feature_id].requires)
+    while queue:
+        dep = queue.pop(0)
+        if dep in seen:
+            continue
+        seen.add(dep)
+        closure.append(dep)
+        # 清单自洽由 tests/test_features.py 的「依赖边指向真实模块」钉住；
+        # 这里仍按 .get 取值，避免手改清单期间把设置页一起打崩。
+        spec = FEATURES.get(dep)
+        if spec is not None:
+            queue.extend(spec.requires)
+    return tuple(closure)

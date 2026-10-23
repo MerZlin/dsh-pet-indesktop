@@ -1,0 +1,33 @@
+# 系统工具模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 没有以 id 命名的包：两半分别在 pet/memory_trim.py（纯逻辑、零 Qt 的回收内存）
+# 与 pet/harness_launcher.py（有状态的 Harness 拉起/停止）。entry 取有状态的
+# 服务半边；声明目录按 id 命名、里面只有本文件。pnpm_bin 唯一归 agent_link，
+# 这里只登记 mem_* 与 harness_* 四键。
+schema_version = 1
+
+[module]
+id = "system_tools"
+name = "系统工具"
+desc = "回收内存、启动或停止 DSH Harness 服务。"
+category = "系统"
+batch = 4
+entry = "pet.harness_launcher"
+
+search_aliases = ["系统工具", "回收内存", "内存", "harness", "dsh 服务", "memory"]
+requires = []
+optional_deps = []
+menu_action_ids = ["memory_trim", "harness"]
+config_keys = [
+    "mem_skip_foreground",
+    "mem_min_size_mb",
+    "harness_autostart",
+    "harness_launch_target",
+]
+needs_network = false
+needs_paid = false
+needs_external_process = true
+entry_names = ["「回收内存」「DeepSeek Harness」"]

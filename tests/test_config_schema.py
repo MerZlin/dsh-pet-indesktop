@@ -53,13 +53,21 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_agent_tools",
         "chat_agent_write_enabled",
         "chat_agent_write_root",
+        "chat_auto_compact",
         "chat_background",
         "chat_background_fill",
         "chat_background_opacity",
         "chat_bg_crops",
+        "chat_compact_keep_recent",
+        "chat_compact_trigger_chars",
+        "chat_compact_trigger_messages",
         "chat_follow_pet",
         "chat_memory_auto_extract",
         "chat_memory_extract_interval",
+        "chat_memory_dream_enabled",
+        "chat_memory_dream_fact_archive_days",
+        "chat_memory_dream_idle_hours",
+        "chat_memory_dream_min_interval_hours",
         "chat_memory_enabled",
         "chat_reply_voice_enabled",
         "chat_ui_style",
@@ -258,9 +266,15 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 白名单 164。
 # 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
 # 每宠键，默认关/空），白名单 162。
-# 2026-10-22 合并后白名单实测 174，键集合互不相交：base 166 + agent 分支 5（上两条）
-# + 4.4.0 场景扮演 3。上面各条历史注释里的数字是当时的说法（与探针实测有偏差），
-# 以本条实测为准。
+# 2026-10-22 加对话自动压缩 4 键（chat_auto_compact 默认 True /
+# chat_compact_trigger_messages 80 / chat_compact_trigger_chars 24000 /
+# chat_compact_keep_recent 12；发送侧滚动摘要），白名单 166。
+# 2026-10-23 加记忆整理 4 键（chat_memory_dream_enabled 默认 **False**：首发不让后台
+# 自动改写用户数据；idle_hours=3 / min_interval_hours=24 / fact_archive_days=120
+# 为其阈值），白名单 170（与上一批对话自动压缩 4 键叠加）。
+# 2026-10-23 两条分支（feat/agent-v1-screen × main 4.5.0 总装）合并后**探针实测 182**。
+# 上面各条是各分支在自己基线上的说法，基线不同、数字不可相加（agent 侧 174 的基线
+# 含 4.4.0 场景扮演 3，main 侧 170 的基线不含 agent 的 5 键），一律以本条实测为准。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

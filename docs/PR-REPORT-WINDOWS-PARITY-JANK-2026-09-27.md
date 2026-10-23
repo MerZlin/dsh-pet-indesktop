@@ -55,7 +55,7 @@
 ### 此前 19 项 WIP（本阶段未触碰，仅列出以免误判为漏改）
 
 `pet/frameseq_provision.py` +1005/−72、`pet/library.py` +205/−31、`pet/sprite_behavior.py` +471/−17、
-`pet/island_bridge.py` +41/−6、`pet/slot_manager.py` +17/−5、`tools/convert_frameseq.py` +8/−4；
+`pet/island/bridge.py` +41/−6、`pet/slot_manager.py` +17/−5、`tools/convert_frameseq.py` +8/−4；
 测试 `test_frameseq_provision.py` +1726/−87、`test_island_bridge_velocity.py` +305/−12、
 `test_frameseq_clip.py` +41/−3、`test_convert_frameseq.py` +9/−5、`test_overlay_instance_gate.py` +45/−4、
 `test_overlay_peripherals.py` +11/−19、`test_overlay_shell.py` +136/−2、`test_session_end_ffmpeg_guard.py` +52/−2，
@@ -243,7 +243,7 @@ B7a 壳接线（O1/O2/O4–O9/O12 + P2 调用方 + N1 壳侧一行）、B7b per-
 |---|---|---|---|
 | `pet/overlay_shell.py` | +1467 / −118 | 第一轮已记累计 +221 / −5（G1–G5 与更早 WIP 混在一起） | B1 仅 `attach_island` 函数体；B2 **仅 3 处**（`trigger_golden_spin`/`look_at_screen`/`_on_look_done`，+26 / −26，「其余函数一字未动」）；B7a 自述 **+269 净，仅缺口相关函数**；B7b 另改 per-slot 键集 / `_SpriteConfig` / `_SpritePetHost` / `_SpriteSelfTalkHost` / 气泡族 8 个 / self_talk host 5 个 / `switch_character` 族等。四批叠加 + 更早 WIP → **逐行归属未拆分**。 |
 | `pet/app.py` | +224 / −28 | 第一轮已记累计 +18 / −2（G1 attach 门与 issue #111 段 WIP 混在一起） | B3 报告自述「**+210 / −27，含本批前既有 WIP**」（`_OverlayChatHost`/`_chat_host`/`AppShell.tray` 属性/`_settings_owner_instance_id`/`_notify_settings_already_open` 等）；收尾小修在 `start()` 后加 `FileInterpretController(self._overlay_shell).offer`（`app.py:1914-1916`）。**不可按行拆分**。 |
-| `pet/island_bridge.py` | +107 / −17 | 更早 WIP **+41 / −6** | 本轮 B1：可选 `kinetic` 回调 + `_notify_kinetic()` + `_impulse_floor()`/`_MIN_MEMBER_MASS`。按两份报告累计差可估本轮 ≈ +66 / −11，但**不称精确定值**。 |
+| `pet/island/bridge.py` | +107 / −17 | 更早 WIP **+41 / −6** | 本轮 B1：可选 `kinetic` 回调 + `_notify_kinetic()` + `_impulse_floor()`/`_MIN_MEMBER_MASS`。按两份报告累计差可估本轮 ≈ +66 / −11，但**不称精确定值**。 |
 | `pet/sprite_behavior.py` | +772 / −29 | 更早 WIP **+471 / −17** | 本轮 B4：`sing_continue_provider`/`_continue_sing`、`_SpriteState` 的 click/turn 三件套 + `landing_pinned`、`_tail_done`/`_clear_tail`、`_warm_landing_idles`/`_unpin_landing_idles`/`_landing_idle_clips`/`_warm_clips`、`_facing_want`、`play_once` 守卫、`on_clip_finished`/`forget`/`_tick_sprite`/`_enter_*`/`_bind_with_gen`/`_play_animation_gap_step`/`_roll_next`。估算同上，**不称精确定值**。 |
 | `pet/sprite_sound.py` | +247 / −46 | 第一轮 G3/G3b 已改 **+79 / −31**（同一份报告 §二，非"更早 WIP"） | 本轮 B5（自述相对本批改前快照 **+82 / −20**：`_resolve_path` 分流 / 新增 `_candidates` / `_play` / `on_collision` / 新增 `_hit_floor`）+ B7b（`config_for`/`sprite_for_event`/`on_click(sprite)`/`on_collision(event, sprite)`/多槽候选缓存）+ 收尾小修（`_MIN_MEMBER_MASS`、`_hit_floor` 换算）。 |
 | `pet/sprite_bubble.py` | +165 / −6 | 第一轮 G2 +28 / −2 → G8 后累计 **+72 / −4**（§九已记） | 本轮 B6：位置监听对象改为跟随器自身（新增 `__call__`）、`_reposition_if_visible`/`follow_now`/`refresh_anchor`/`reflow`、`close` 改摘除 `self`；B7b：docstring 同步。 |
@@ -436,7 +436,7 @@ B7a 壳接线（O1/O2/O4–O9/O12 + P2 调用方 + N1 壳侧一行）、B7b per-
 | O1 | 帧路径 | `pet/frameseq_clip.py`、`pet/pet_sprite.py` |
 | O2 | 隐藏期轮询 / 穿透态缓存 / 会话过滤器窄读 | `pet/platform_win.py`、`pet/overlay_peripherals.py`、`pet/overlay_window.py`、`pet/session_watcher.py` |
 | O3+O4 | 逐只·整窗隐藏降载 + 锁屏/挂起降档 | `pet/tick_driver.py`、`pet/pet_sprite.py`、`pet/frameseq_clip.py`、`pet/webm_clip.py`、`pet/session_watcher.py`、`pet/overlay_shell.py` |
-| O5 | 后台常驻 | `pet/app.py`、`pet/multi_window_shared.py`、`pet/dsh_state.py` |
+| O5 | 后台常驻 | `pet/app.py`、`pet/multi_window_shared.py`、`pet/agent_link/dsh_state.py` |
 
 **未入选（计划原文登记，不在本阶段范围）**：跨宠帧共享 / 解码扇出（中风险，下一轮）、
 AC 下 T1 满速（用户拍板过，不动）、扩大 FrameSeq 覆盖 `random`（磁盘成本，需用户决定）、
@@ -523,7 +523,7 @@ WIP，禁 stash），故只列文件与函数」。改动文件与函数（照�
 |---|---|---|---|
 | `pet/app.py` | +43 / −1 | +267 / −29 | **混**：第二轮 B3 已记「+210/−27 含本批前既有 WIP」；不可按行拆分 |
 | `pet/multi_window_shared.py` | +13 / −1 | +13 / −1 | 否（该文件不在 §二/§十一 清单内） |
-| `pet/dsh_state.py` | +5 / −2（**纯注释**：类/模块 docstring 由「始终轻量运行」改写为「生命周期由 app 按 `agent_link.dsh` 掌握」） | +5 / −2 | 否 |
+| `pet/agent_link/dsh_state.py` | +5 / −2（**纯注释**：类/模块 docstring 由「始终轻量运行」改写为「生命周期由 app 按 `agent_link.dsh` 掌握」） | +5 / −2 | 否 |
 | `tests/test_background_service_gates.py` | **新增（未跟踪，258 行，9 例）** | — | 否 |
 | `tests/test_overlay_app_hosts.py` | +36（1 例） | 新增（未跟踪，359 行） | 本轮新增文件，B3 建、O5 加 1 例 |
 

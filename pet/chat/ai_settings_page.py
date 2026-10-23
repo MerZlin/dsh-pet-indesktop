@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QScrollArea,
     QSizePolicy,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -41,7 +42,8 @@ from ..settings_widgets import (
     SettingsCard,
 )
 from .memory import LAYERS, ChatMemory, layer_of, memory_path
-from .memory_recall import LAYER_LABELS, is_archived
+from .memory_dream import DISPLAY_CONFLICT_TOP
+from .memory_recall import LAYER_LABELS, PAIRWISE_SCAN_PER_LAYER, is_archived
 from .themes import CHAT_UI_STYLE_LABELS, CHAT_UI_VIEW_ASPECT, theme_names
 from .utils import _safe_emit
 
@@ -162,6 +164,40 @@ class _AiSettingsPage(QWidget):
         self.chat_agent_write_root = QLineEdit()
         self.chat_agent_write_root.setText(str(config.get("chat_agent_write_root", "") or ""))
         self.chat_agent_write_root.setPlaceholderText("默认：桌面/肥鱼工作区")
+        # 对话自动压缩（全局，默认开）：只改「发给模型的那一份」，会话原文不动。
+        self.chat_auto_compact = ToggleSwitch()
+        self.chat_auto_compact.setChecked(bool(config.get("chat_auto_compact", True)))
+        # dream 整理（SPEC-v2c-dream §13.1；Q1：首发默认**关**——不让后台自动改写
+        # 用户数据默认发生；手动入口不受这个开关限制，见 §6.5 的门控矩阵）。
+        self.chat_memory_dream_enabled = ToggleSwitch()
+        self.chat_memory_dream_enabled.setChecked(
+            bool(config.get("chat_memory_dream_enabled", False)))
+        self.chat_memory_dream_idle_hours = QSpinBox()
+        self.chat_memory_dream_idle_hours.setRange(1, 24)
+        self.chat_memory_dream_idle_hours.setValue(
+            int(config.get("chat_memory_dream_idle_hours", 3) or 3))
+        self.chat_memory_dream_min_interval_hours = QSpinBox()
+        self.chat_memory_dream_min_interval_hours.setRange(6, 168)
+        self.chat_memory_dream_min_interval_hours.setValue(
+            int(config.get("chat_memory_dream_min_interval_hours", 24) or 24))
+        self.chat_memory_dream_fact_archive_days = QSpinBox()
+        self.chat_memory_dream_fact_archive_days.setRange(30, 730)
+        self.chat_memory_dream_fact_archive_days.setValue(
+            int(config.get("chat_memory_dream_fact_archive_days", 120) or 120))
+        self.chat_memory_dream_manage_btn = QPushButton("立即整理…", self)
+        self.chat_memory_dream_manage_btn.setProperty("variant", "ghost")
+        self.chat_memory_dream_manage_btn.clicked.connect(
+            lambda: self._open_memory_manager(dream_tab=True))
+        # 依赖显隐（§13.1）：记忆注入总开关关掉时 dream 整组灰掉——记忆都不注入了，
+        # 整理没有意义（门控矩阵里手动入口也受 chat_memory_enabled 约束）。
+        self._dream_controls = (
+            self.chat_memory_dream_enabled,
+            self.chat_memory_dream_idle_hours,
+            self.chat_memory_dream_min_interval_hours,
+            self.chat_memory_dream_fact_archive_days,
+            self.chat_memory_dream_manage_btn,
+        )
+        self.chat_memory_enabled.toggled.connect(self._update_dream_enabled_state)
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
         # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
@@ -330,6 +366,15 @@ class _AiSettingsPage(QWidget):
                 self.chat_reply_voice,
             ),
         ], self))
+        root.addWidget(SettingsSection("对话历史", [
+            SettingRow(
+                "chat_auto_compact", "对话自动压缩",
+                "聊得久了，把较早的历史合并成一段前情提要再发给模型：聊天记录本身一字不少地"
+                "留在本机、照旧完整显示，只有发给模型的那一份变短，回复更快也更省。"
+                "默认开启；关闭后每次都发送完整历史。",
+                self.chat_auto_compact,
+            ),
+        ], self))
         root.addWidget(SettingsSection("记忆", [
             SettingRow(
                 "chat_memory_enabled", "记住用户的事",
@@ -356,6 +401,35 @@ class _AiSettingsPage(QWidget):
                 "按角色保存在本地（最多 100 条 / 4000 字），按四层分组；可单条改层、"
                 "删除、恢复已归档的话题，或一键清空全部四层。",
                 self.chat_memory_manage_btn,
+            ),
+            SettingRow(
+                "chat_memory_dream_enabled", "空闲时自动整理记忆",
+                "合并重复、封存过时、提示矛盾。默认关闭；关闭时仍可在记忆管理里"
+                "手动整理。不会改写你手动钉的记忆；空间不够时才会最后淘汰它们。"
+                "依赖「记住用户的事」。",
+                self.chat_memory_dream_enabled,
+            ),
+            SettingRow(
+                "chat_memory_dream_idle_hours", "离开多久之后算空闲",
+                "还要求没有正在进行的回复或提炼，才会自动整理；默认 3 小时。",
+                self.chat_memory_dream_idle_hours,
+            ),
+            SettingRow(
+                "chat_memory_dream_min_interval_hours", "两次自动整理的最小间隔",
+                "默认 24 小时；整理不改动任何内容时不会占用这个冷却。",
+                self.chat_memory_dream_min_interval_hours,
+            ),
+            SettingRow(
+                "chat_memory_dream_fact_archive_days", "多久没被用到的事实算过时",
+                "封存，不删除；再提到会恢复。按最近一次被召回或更新的时间算"
+                "（不是创建时间）。默认 120 天。",
+                self.chat_memory_dream_fact_archive_days,
+            ),
+            SettingRow(
+                "chat_memory_dream_manage", "整理记忆",
+                "打开记忆管理的「整理」页签：先看本轮的合并建议与疑似冲突，"
+                "确认后才写入；也可以撤销上一次整理。",
+                self.chat_memory_dream_manage_btn,
             ),
         ], self))
         root.addWidget(SettingsSection("工具（Agent）", [
@@ -413,6 +487,7 @@ class _AiSettingsPage(QWidget):
         self._vision_override_rows = vision_rows[1:]
         self.vision_same.toggled.connect(self._update_vision_visibility)
         self._update_vision_visibility(self.vision_same.isChecked())
+        self._update_dream_enabled_state(self.chat_memory_enabled.isChecked())
         # 用户拨动系统通知开关才置脏；连接晚于构造期 setChecked，程序化赋值不置脏。
         self.system_notify_check.toggled.connect(self._on_system_notify_edited)
         self._test_row = self.findChild(SettingRow, "settingRow_connection_test")
@@ -530,6 +605,11 @@ class _AiSettingsPage(QWidget):
         card = self._reasoning_effort_row.parentWidget()
         if isinstance(card, SettingsCard):
             card.refresh_separators()
+
+    def _update_dream_enabled_state(self, memory_enabled: bool) -> None:
+        """记忆注入关掉时灰掉 dream 整组（依赖显隐，§13.1/E3）。"""
+        for control in getattr(self, "_dream_controls", ()):
+            control.setEnabled(bool(memory_enabled))
 
     def _update_vision_visibility(self, reuse_chat_model: bool) -> None:
         for row in self._vision_override_rows:
@@ -905,6 +985,7 @@ class _AiSettingsPage(QWidget):
         if self._system_notify_dirty:
             self.config.set("system_notifications_enabled", self.system_notify_check.isChecked())
         self.config.set("chat_reply_voice_enabled", self.chat_reply_voice.isChecked())
+        self.config.set("chat_auto_compact", self.chat_auto_compact.isChecked())
         self.config.set("chat_memory_enabled", self.chat_memory_enabled.isChecked())
         self.config.set("chat_memory_auto_extract", self.chat_memory_auto_extract.isChecked())
         self.config.set("chat_memory_extract_interval", int(self.chat_memory_extract_interval.value()))
@@ -913,6 +994,12 @@ class _AiSettingsPage(QWidget):
         self.config.set("chat_agent_fs_roots", self.chat_agent_fs_roots.text().strip())
         self.config.set("chat_agent_write_enabled", self.chat_agent_write_enabled.isChecked())
         self.config.set("chat_agent_write_root", self.chat_agent_write_root.text().strip())
+        self.config.set("chat_memory_dream_enabled", self.chat_memory_dream_enabled.isChecked())
+        self.config.set("chat_memory_dream_idle_hours", int(self.chat_memory_dream_idle_hours.value()))
+        self.config.set("chat_memory_dream_min_interval_hours",
+                        int(self.chat_memory_dream_min_interval_hours.value()))
+        self.config.set("chat_memory_dream_fact_archive_days",
+                        int(self.chat_memory_dream_fact_archive_days.value()))
         self.config.set_chat_settings(self.settings)
 
     def _chat_memory(self) -> ChatMemory:
@@ -921,9 +1008,12 @@ class _AiSettingsPage(QWidget):
         character = str(self.config.get("character") or "")
         return ChatMemory(memory_path(self.config.dir, getattr(self.config, "instance_id", ""), character))
 
-    def _open_memory_manager(self):
+    def _open_memory_manager(self, *, dream_tab: bool = False):
         dialog = ChatMemoryDialog(self._chat_memory(), self)
+        dialog._config = self.config
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        if dream_tab:
+            dialog.tabs.setCurrentIndex(1)
         dialog.show()
         return dialog
 
@@ -1103,6 +1193,29 @@ class RoleplaySceneDialog(QDialog):
         return scene, cast
 
 
+#: 整理页签的三句「互不替代」的文案（SPEC-v2c-dream §13.3 / E11 / E12）。
+#: ① 没有发现冲突；② 本次只检查了 N/M 条；③ 本次未能检查（计算失败）。
+DREAM_TEXT_NO_CONFLICT = "没有发现冲突"
+DREAM_TEXT_SCAN_FAILED = "本次未能检查冲突（计算失败）"
+DREAM_TEXT_COVERAGE = "本次只检查了每层最近活跃的 {per_layer} 条（{detail}）"
+DREAM_TEXT_OVER_LIMIT = (
+    "上次整理（{when}）时记忆 {before} 条，超过上限 {max_entries}；那次没有删除任何条目")
+DREAM_TEXT_HINT_WINDOW_NOTE = "每轮整理会接着看下一批候选，处理过或忽略过的不再出现"
+DREAM_TEXT_MANUAL_NOTE = (
+    "整理想动你的手动记忆时只会合并进它自己或加提示，不会改写原文")
+#: 状态/按钮文案
+DREAM_TEXT_LAST_RUN = "上次整理：{when} · 合并 {merged} · 封存 {archived}（事实 {fact}/{topic}）"
+DREAM_TEXT_NEVER_RUN = "还没有整理过"
+DREAM_TEXT_UNFINISHED = "⚠ 上次整理未完成，盘上仍是整理前的内容"
+#: 手动路径的结果文案（与自动触发共用同一套事务，但说法必须不同）
+DREAM_TEXT_HINT_ONLY_DONE = "已更新建议合并候选（本轮 {count} 组），正文没有改动"
+DREAM_TEXT_STALE_HINT = "记忆已变化，这条候选不再适用，请重新整理后再试"
+DREAM_TEXT_BUSINESS_BUSY = "正在回复或正在提炼记忆，稍后再试"
+DREAM_BUTTON_PREVIEW = "立即整理…"
+DREAM_BUTTON_EXECUTE = "执行"
+DREAM_BUTTON_UNDO = "撤销上次整理"
+
+
 class ChatMemoryDialog(QDialog):
     """「记忆管理」对话框：四层分组 / 单条改层 / 删除 / 归档 topic 恢复 / 全部清空。
 
@@ -1116,12 +1229,29 @@ class ChatMemoryDialog(QDialog):
         self._rows: list[QWidget] = []  # 只数条目行（组标题不计），兼容旧测试口径
         self.setObjectName("chat-memory-dialog")
         self.setWindowTitle("记忆管理")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(480)
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 16)
         root.setSpacing(10)
 
-        self.scroll = QScrollArea(self)
+        # 两个页签：「记忆」（四层分组）与「整理」（dream 的预览/裁决/撤销）。
+        # 整理页签把「先算计划、再等用户确认、再执行」的顺序放在界面上，
+        # 自动调度默认关（Q1），所以这里是功能的可达入口（§6.5 门控矩阵）。
+        self.tabs = QTabWidget(self)
+        self.tabs.setObjectName("chat-memory-tabs")
+        memory_page = QWidget(self.tabs)
+        memory_layout = QVBoxLayout(memory_page)
+        memory_layout.setContentsMargins(0, 0, 0, 0)
+        memory_layout.setSpacing(8)
+        self.tabs.addTab(memory_page, "记忆")
+        self.dream_page = QWidget(self.tabs)
+        self.dream_layout = QVBoxLayout(self.dream_page)
+        self.dream_layout.setContentsMargins(0, 0, 0, 0)
+        self.dream_layout.setSpacing(8)
+        self.tabs.addTab(self.dream_page, "整理")
+        root.addWidget(self.tabs, 1)
+
+        self.scroll = QScrollArea(memory_page)
         self.scroll.setWidgetResizable(True)
         self.scroll.setMinimumHeight(180)
         self.scroll.setMaximumHeight(380)
@@ -1130,7 +1260,7 @@ class ChatMemoryDialog(QDialog):
         self.host_layout.setContentsMargins(0, 0, 0, 0)
         self.host_layout.setSpacing(6)
         self.scroll.setWidget(self.host)
-        root.addWidget(self.scroll, 1)
+        memory_layout.addWidget(self.scroll, 1)
 
         footer = QHBoxLayout()
         footer.setContentsMargins(0, 0, 0, 0)
@@ -1145,8 +1275,12 @@ class ChatMemoryDialog(QDialog):
         close_btn = QPushButton("关闭", self)
         close_btn.clicked.connect(self.accept)
         footer.addWidget(close_btn)
-        root.addLayout(footer)
+        memory_layout.addLayout(footer)
+        self._pending_plan = None
+        #: 配置来源（手动整理的阈值与门控用）；独立使用对话框时为空 dict。
+        self._config = None
         self._reload()
+        self._reload_dream()
 
     def _row_count(self) -> int:
         return len(self._rows)
@@ -1201,7 +1335,10 @@ class ChatMemoryDialog(QDialog):
             "color: rgba(128,128,128,0.9); font-size: 11px;"
             "border: 1px solid rgba(128,128,128,0.35); border-radius: 4px; padding: 0 4px;")
         layout.addWidget(source_badge, 0, Qt.AlignmentFlag.AlignTop)
-        archived = layer == "topic" and is_archived(entry, now)
+        # 已封存 = 显式 archived（含 dream 的 fact 软封存）或隐式超期的 topic；
+        # 判定只走 is_archived 这一处（旧写法 `layer == "topic" and …` 让被封存的
+        # fact 既没有「恢复」按钮、又留着改层下拉——封存的事实于是无从恢复）。
+        archived = is_archived(entry, now)
         text = QLabel(str(entry.get("text", "")), row)
         text.setWordWrap(True)
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1242,7 +1379,13 @@ class ChatMemoryDialog(QDialog):
         self._reload()
 
     def _restore_entry(self, entry_id: str) -> None:
-        if not self.memory.restore_topic(entry_id):
+        """恢复一条已封存的记忆（fact 软封存与 topic 归档同一入口）。
+
+        ``set_archived(False)`` 对所有层生效：清 ``archived`` 族并刷新
+        ``last_hit_at``/``updated_at``（§11.1.1 的活跃时间维护表——恢复即视为
+        "刚被用到"，避免下一轮立刻又被封）。
+        """
+        if not self.memory.set_archived(entry_id, False):
             QMessageBox.warning(self, "恢复失败", "记忆文件正被占用，请稍后再试。")
         self._reload()
 
@@ -1250,6 +1393,434 @@ class ChatMemoryDialog(QDialog):
         if not self.memory.remove(entry_id):
             QMessageBox.warning(self, "删除失败", "记忆文件正被占用，请稍后再试。")
         self._reload()
+
+    # ------------------------------------------------------------ 整理页签
+    def _dream_action_available(self) -> tuple[bool, str]:
+        """手动入口的门控（§6.5 矩阵）：只看记忆开关 / 模块 / 在飞，不看 dream 开关。"""
+        from .memory_dream import manual_gate
+
+        try:
+            from .service import any_inflight
+            inflight_chat = any_inflight()
+        except Exception:  # noqa: BLE001
+            inflight_chat = False
+        try:
+            from .memory_extract import is_extracting
+            inflight_extract = is_extracting(self.memory.path)
+        except Exception:  # noqa: BLE001
+            inflight_extract = False
+        config = getattr(self, "_config", None)
+        if config is None:
+            return True, ""
+        try:
+            return manual_gate(config, now=datetime.now().astimezone(),
+                               inflight_chat=inflight_chat,
+                               inflight_extract=inflight_extract)
+        except Exception:  # noqa: BLE001 - 门控不可用时不要挡住手动入口
+            return True, ""
+
+    def _clear_layout(self, layout) -> None:
+        """清空布局：**先摘掉父子关系**再 deleteLater。
+
+        ``deleteLater`` 只是排队销毁，旧控件在事件循环跑到之前仍留在 QObject 树上
+        ——``findChildren``/``count`` 会读到上一次重建的残留（重建后出现两份
+        「已封存（N）」）。``setParent(None)`` 立即断开，读数才与界面一致。
+        """
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+            else:
+                child = item.layout()
+                if child is not None:
+                    self._clear_layout(child)
+
+    def _scan(self):
+        """用**一次** entries 快照现算冲突（列表与覆盖统计必须同源，§13.3）。
+
+        返回 ``(scan, raw, decisions)``：``raw`` 是这次扫描用的那份原始盘面，调用
+        方必须用它渲染其余部分（候选状态校验、已封存计数）——同一个页签里再读
+        一次盘就会与冲突列表/already-封存数不同源。
+        """
+        from .memory_recall import detect_conflicts
+
+        raw = self.memory.load_raw() or []
+        decisions = self.memory.load_decisions()
+        return detect_conflicts(raw, dismissed=decisions.dismissed), raw, decisions
+
+    @staticmethod
+    def _coverage_text(coverage) -> str:
+        detail = "、".join(
+            f"{LAYER_LABELS.get(layer, layer)} {scanned}/{total}"
+            for layer, (scanned, total) in coverage.per_layer.items() if total)
+        return DREAM_TEXT_COVERAGE.format(
+            per_layer=PAIRWISE_SCAN_PER_LAYER, detail=detail)
+
+    def _reload_dream(self) -> None:
+        """重建「整理」页签：状态摘要 + 候选合并窗口 + 现算冲突 + 操作按钮。"""
+        layout = self.dream_layout
+        self._clear_layout(layout)
+        state = self.memory.read_state()
+        summary = QLabel(self._last_run_text(state), self.dream_page)
+        summary.setObjectName("chat-memory-dream-summary")
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+
+        condition = QLabel(
+            "下次条件：离开 3h 且没有在进行的对话；距上次 ≥24h", self.dream_page)
+        condition.setObjectName("chat-memory-dream-condition")
+        condition.setWordWrap(True)
+        condition.setStyleSheet("color: rgba(140,140,140,0.95); font-size: 11px;")
+        layout.addWidget(condition)
+
+        if state.raw.get("over_limit"):
+            over = state.raw["over_limit"]
+            history = QLabel(
+                DREAM_TEXT_OVER_LIMIT.format(
+                    when=str(over.get("at", ""))[:16].replace("T", " "),
+                    before=over.get("before", 0),
+                    max_entries=over.get("max_entries", 0)),
+                self.dream_page)
+            history.setObjectName("chat-memory-dream-over-limit")
+            history.setWordWrap(True)
+            layout.addWidget(history)
+
+        # 冲突：现算（列表 + 覆盖文案同源）；三句话互不替代
+        scan = None
+        scan_error = False
+        raw: list[dict] = []
+        decisions = None
+        try:
+            scan, raw, decisions = self._scan()
+        except Exception:  # noqa: BLE001 - 冲突只是显示层，算不出来不影响整理
+            scan_error = True
+            try:
+                raw = self.memory.load_raw() or []
+            except Exception:  # noqa: BLE001
+                raw = []
+        coverage_label = None
+        if scan_error:
+            coverage_label = QLabel(DREAM_TEXT_SCAN_FAILED, self.dream_page)
+            coverage_label.setObjectName("chat-memory-dream-scan-failed")
+        elif scan.coverage.truncated:
+            coverage_label = QLabel(self._coverage_text(scan.coverage), self.dream_page)
+            coverage_label.setObjectName("chat-memory-dream-coverage")
+        if coverage_label is not None:
+            coverage_label.setWordWrap(True)
+            layout.addWidget(coverage_label)
+
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        allowed, _reason = self._dream_action_available()
+        self.dream_preview_btn = QPushButton(DREAM_BUTTON_PREVIEW, self.dream_page)
+        self.dream_preview_btn.clicked.connect(self._preview_dream)
+        self.dream_preview_btn.setEnabled(allowed)
+        actions.addWidget(self.dream_preview_btn)
+        self.dream_execute_btn = QPushButton(DREAM_BUTTON_EXECUTE, self.dream_page)
+        self.dream_execute_btn.setEnabled(False)
+        self.dream_execute_btn.clicked.connect(self._execute_dream)
+        actions.addWidget(self.dream_execute_btn)
+        self.dream_undo_btn = QPushButton(DREAM_BUTTON_UNDO, self.dream_page)
+        self.dream_undo_btn.setProperty("variant", "ghost")
+        self.dream_undo_btn.setEnabled((self.memory.dream_dir / "pre-dream.json").exists())
+        self.dream_undo_btn.clicked.connect(self._undo_dream)
+        actions.addWidget(self.dream_undo_btn)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        self.dream_plan_label = QLabel("", self.dream_page)
+        self.dream_plan_label.setObjectName("chat-memory-dream-plan")
+        self.dream_plan_label.setWordWrap(True)
+        layout.addWidget(self.dream_plan_label)
+
+        entries = raw
+        by_id = {str(entry.get("id", "")): entry for entry in entries}
+
+        # 候选提示：state 里存的是**上一次 run 的窗口**，但显示前必须按当前盘面
+        # 再校验一遍（§10.2-S2 / §7.4 末条）——否则「点过忽略的建议还在」「已被
+        # 改过的候选还能点合并」。判据与提交时同一个 ``hint_current``。
+        suggestions = self.memory.current_suggestions(
+            list(state.suggestions), entries, decisions)
+        title = QLabel(f"建议合并（本轮 {len(suggestions)} 组）", self.dream_page)
+        title.setObjectName("chat-memory-dream-hints-title")
+        title.setStyleSheet("font-weight: 600; margin-top: 6px;")
+        layout.addWidget(title)
+        for row in suggestions:
+            layout.addWidget(self._hint_row(row))
+        note = QLabel(DREAM_TEXT_HINT_WINDOW_NOTE, self.dream_page)
+        note.setObjectName("chat-memory-dream-hints-note")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: rgba(140,140,140,0.95); font-size: 11px;")
+        layout.addWidget(note)
+
+        pairs = list(scan.pairs) if scan is not None and not scan_error else []
+        conflict_title = QLabel(
+            f"疑似冲突（{len(pairs)} 组）" if pairs else "疑似冲突", self.dream_page)
+        conflict_title.setObjectName("chat-memory-dream-conflicts-title")
+        conflict_title.setStyleSheet("font-weight: 600; margin-top: 6px;")
+        layout.addWidget(conflict_title)
+        shown = pairs[:DISPLAY_CONFLICT_TOP]
+        for pair in shown:
+            layout.addWidget(self._conflict_row(pair, by_id))
+        if len(pairs) > len(shown):
+            more = QLabel(f"还有 {len(pairs) - len(shown)} 组", self.dream_page)
+            more.setObjectName("chat-memory-dream-conflicts-more")
+            layout.addWidget(more)
+        truncated = scan is not None and not scan_error and scan.coverage.truncated
+        if not pairs and not scan_error and not truncated:
+            # 只有「扫描范围完整且结果为空」才允许说这句
+            none_label = QLabel(DREAM_TEXT_NO_CONFLICT, self.dream_page)
+            none_label.setObjectName("chat-memory-dream-no-conflict")
+            layout.addWidget(none_label)
+        manual_note = QLabel(DREAM_TEXT_MANUAL_NOTE, self.dream_page)
+        manual_note.setObjectName("chat-memory-dream-manual-note")
+        manual_note.setWordWrap(True)
+        manual_note.setStyleSheet("color: rgba(140,140,140,0.95); font-size: 11px;")
+        layout.addWidget(manual_note)
+        archived_count = sum(1 for entry in entries if is_archived(entry))
+        archived_note = QLabel(f"已封存（{archived_count}）—— 在「记忆」页签里可恢复",
+                               self.dream_page)
+        archived_note.setObjectName("chat-memory-dream-archived")
+        layout.addWidget(archived_note)
+        layout.addStretch(1)
+
+    def _last_run_text(self, state) -> str:
+        if state.last_run_at is None:
+            return DREAM_TEXT_NEVER_RUN
+        result = state.raw.get("last_result") or {}
+        committed = result.get("committed") or {}
+        when = state.last_run_at.strftime("%m-%d %H:%M")
+        return DREAM_TEXT_LAST_RUN.format(
+            when=when,
+            merged=committed.get("merge", 0),
+            archived=int(committed.get("archive_fact", 0))
+            + int(committed.get("archive_topic", 0)),
+            fact=committed.get("archive_fact", 0),
+            topic=committed.get("archive_topic", 0),
+        )
+
+    def _hint_row(self, row: dict) -> QWidget:
+        box = QWidget(self.dream_page)
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        text = QLabel(f"「{row.get('text_a', '')}」 / 「{row.get('text_b', '')}」", box)
+        text.setWordWrap(True)
+        layout.addWidget(text, 1)
+        score = QLabel(f"相似 {float(row.get('score', 0) or 0):.2f}", box)
+        score.setStyleSheet("color: rgba(140,140,140,0.95); font-size: 11px;")
+        layout.addWidget(score, 0)
+        merge_btn = QPushButton("合并", box)
+        merge_btn.setObjectName(f"chat-memory-dream-merge-{row.get('key', '')}")
+        merge_btn.clicked.connect(
+            lambda _checked=False, item=dict(row): self._merge_hint(item))
+        layout.addWidget(merge_btn)
+        ignore_btn = QPushButton("忽略", box)
+        ignore_btn.setObjectName(f"chat-memory-dream-ignore-{row.get('key', '')}")
+        ignore_btn.setProperty("variant", "ghost")
+        ignore_btn.clicked.connect(
+            lambda _checked=False, item=dict(row): self._ignore_hint(item))
+        layout.addWidget(ignore_btn)
+        return box
+
+    def _conflict_row(self, pair, by_id) -> QWidget:
+        box = QWidget(self.dream_page)
+        layout = QHBoxLayout(box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        left = by_id.get(pair.a, {})
+        right = by_id.get(pair.b, {})
+        text = QLabel(
+            f"⚠「{str(left.get('text', ''))[:40]}」 / "
+            f"「{str(right.get('text', ''))[:40]}」", box)
+        text.setWordWrap(True)
+        layout.addWidget(text, 1)
+        for label, keep, drop in (("保留左", pair.a, pair.b), ("保留右", pair.b, pair.a)):
+            button = QPushButton(label, box)
+            button.setObjectName(f"chat-memory-dream-keep-{keep}-{drop}")
+            button.setProperty("variant", "ghost")
+            button.clicked.connect(
+                lambda _checked=False, drop_id=drop: self._keep_side(drop_id))
+            layout.addWidget(button)
+        dismiss = QPushButton("都留着", box)
+        dismiss.setObjectName(f"chat-memory-dream-dismiss-{pair.key}")
+        dismiss.setProperty("variant", "ghost")
+        dismiss.clicked.connect(
+            lambda _checked=False, item=pair: self._dismiss_conflict(item, by_id))
+        layout.addWidget(dismiss)
+        return box
+
+    # ------------------------------------------------------------ 整理动作
+    def _preview_dream(self) -> None:
+        """dry-run：只算计划、显示计数，一个字节都不写（E4）。"""
+        from .memory_dream import preview
+
+        try:
+            plan = preview(self.memory, config=getattr(self, "_config", None) or {},
+                           now=datetime.now().astimezone())
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "整理失败", f"计算整理计划失败：{exc}")
+            return
+        self._pending_plan = plan
+        summary = plan.summary()
+        text = (f"计划 {len(plan.merges)} 项合并 · {len(plan.archives)} 项封存"
+                f"（本轮还有 {summary['hints']} 组合并建议）")
+        if plan.remaining_merges:
+            text += f"，另有 {plan.remaining_merges} 组留到下次"
+        self.dream_plan_label.setText(text)
+        # 只有候选（没有 merge/archive）也是一次**有效执行**：它落 state 里的本轮
+        # 候选窗口并推进轮换账本（§20.2 空计划路径）。旧实现按 is_empty() 禁用，
+        # 于是"库里只有候选"时手动整理永远走不通——预览又不写 state，候选列表
+        # 只读 state，用户点了两次仍然什么都看不到。
+        self.dream_execute_btn.setEnabled(not plan.is_empty() or bool(plan.hints))
+
+    def _execute_dream(self) -> None:
+        from .memory_dream import apply_manual
+
+        plan = self._pending_plan
+        if plan is None:
+            return
+        # 执行前**重新**过一遍手动门控（§6.5）：预览是几秒/几分钟前的事，
+        # 期间对话可能已经在飞（正在回复/正在提炼）——那时不该去读改写记忆。
+        allowed, reason = self._dream_action_available()
+        if not allowed:
+            detail = (DREAM_TEXT_BUSINESS_BUSY if reason in (
+                "inflight_chat", "inflight_extract") else f"原因：{reason}")
+            QMessageBox.warning(self, "整理未执行", detail)
+            return
+        result = apply_manual(self.memory, plan, now=datetime.now().astimezone())
+        skipped = sum(result.skipped.values())
+        if result.reason == "ok":
+            message = f"已整理：合并 {result.committed.get('merge', 0)} 项"
+            if skipped:
+                message += f"，因记忆在此期间被修改跳过 {skipped} 项"
+            QMessageBox.information(self, "整理完成", message)
+        elif result.reason == "inflight_dream":
+            QMessageBox.warning(self, "整理未执行", "正在整理记忆，请稍后再试。")
+        elif result.reason == "noop" and result.suggestions:
+            # 只有候选的那一轮：正文没变，但本轮窗口已经提交（不是"没有内容"）
+            QMessageBox.information(
+                self, "整理完成",
+                DREAM_TEXT_HINT_ONLY_DONE.format(count=len(result.suggestions)))
+        elif result.reason == "noop":
+            QMessageBox.information(self, "没有可整理的内容", "本次没有需要改动的内容。")
+        else:
+            QMessageBox.warning(self, "整理未完成",
+                                f"原因：{result.reason}；记忆文件可能正被占用。")
+        self._pending_plan = None
+        #: 配置来源（手动整理的阈值与门控用）；独立使用对话框时为空 dict。
+        self._config = None
+        self._reload()
+        self._reload_dream()
+
+    def _undo_dream(self) -> None:
+        result = self.memory.undo_dream()
+        status = result.get("status")
+        if status == "ok":
+            QMessageBox.information(self, "已撤销", "已恢复整理前的内容。")
+        elif status == "noop":
+            QMessageBox.information(self, "无需撤销", result.get("detail", ""))
+        elif status == "no_snapshot":
+            QMessageBox.information(self, "没有可撤销的整理", "当前没有整理快照。")
+        else:
+            QMessageBox.warning(self, "撤销被拒绝", result.get("detail", ""))
+        self._reload()
+        self._reload_dream()
+
+    def _merge_hint(self, row: dict) -> None:
+        """用户确认的合并：走同一条 apply_dream（origin=user_confirmed）。
+
+        三步都必须在**当前盘面**上重算，一条都不能省：
+        ① 候选行本身（``hint_current``：id 还在、digest 还对得上、没被忽略、
+           资格仍成立）；
+        ② 展示期 digest **随动作进锁**（``hint_digests``），存储层两段各核一次
+           ——从"用户看到"到"点下去"之间内容被改过，就不许拿旧候选删新内容；
+        ③ winner 按 §7.6-3 的同一规则现算（表二异态取活跃方）。
+
+        与「执行」同一个手动门控（§6.5）：候选行是页签渲染时算的，点下去时对话
+        可能已经在飞（正在回复 / 正在提炼），那时不该去读改写记忆。
+        """
+        from .memory_dream import (
+            MergeOp, apply_manual, build_plan, entry_ref, hint_current, hint_from_row,
+        )
+
+        allowed, reason = self._dream_action_available()
+        if not allowed:
+            detail = (DREAM_TEXT_BUSINESS_BUSY if reason in (
+                "inflight_chat", "inflight_extract") else f"原因：{reason}")
+            QMessageBox.warning(self, "合并未执行", detail)
+            return
+        raw = self.memory.load_raw() or []
+        index = {str(entry.get("id", "")): entry for entry in raw}
+        decisions = self.memory.load_decisions()
+        hint = hint_from_row(row)
+        if hint is None or hint_current(
+                hint, index, ignored=decisions.ignored) is not None:
+            QMessageBox.information(self, "记忆已变化", DREAM_TEXT_STALE_HINT)
+            self._reload_dream()
+            return
+        left = index[hint.a]
+        right = index[hint.b]
+        winner, loser = self._pick_hint_winner(left, right)
+        op = MergeOp(
+            winner=str(winner.get("id", "")),
+            losers=(str(loser.get("id", "")),),
+            origin="user_confirmed",
+            score=float(row.get("score", 0) or 0),
+            pair_key=str(row.get("key", "")),
+            expect=(entry_ref(left), entry_ref(right)),
+            hint_digests=((hint.a, hint.a_digest), (hint.b, hint.b_digest)),
+        )
+        plan = build_plan(raw, now=datetime.now().astimezone(),
+                          config=getattr(self, "_config", None) or {},
+                          decisions=decisions)
+        plan.merges = [op]
+        plan.archives = []
+        result = apply_manual(self.memory, plan, now=datetime.now().astimezone())
+        if result.reason != "ok":
+            # 成功不弹窗（单条动作，列表刷新本身就是反馈）；失败必须说清是
+            # "内容变了"还是别的（不允许静默什么都不做）
+            detail = DREAM_TEXT_STALE_HINT if result.skipped else f"原因：{result.reason}"
+            QMessageBox.warning(self, "合并未完成", detail)
+        self._reload()
+        self._reload_dream()
+
+    @staticmethod
+    def _pick_hint_winner(left: dict, right: dict) -> tuple[dict, dict]:
+        """候选对的 winner：归档态异态时取活跃方，否则 manual → hits → 更新。"""
+        from .memory_dream import pick_winner
+
+        chosen = pick_winner([left, right])
+        if chosen is None or str(left.get("id", "")) == chosen:
+            return left, right
+        return right, left
+
+    def _ignore_hint(self, row: dict) -> None:
+        pair = {"a": row.get("a", ""), "b": row.get("b", ""),
+                "a_digest": row.get("a_digest", ""), "b_digest": row.get("b_digest", "")}
+        self.memory.record_decision("ignored", str(row.get("key", "")), pair=pair)
+        self._reload_dream()
+
+    def _dismiss_conflict(self, pair, by_id) -> None:
+        from .memory_recall import text_digest
+
+        left = by_id.get(pair.a, {})
+        right = by_id.get(pair.b, {})
+        self.memory.record_decision(
+            "dismissed", pair.key,
+            pair={"a": pair.a, "b": pair.b,
+                  "a_digest": text_digest(left.get("text", "")),
+                  "b_digest": text_digest(right.get("text", ""))})
+        self._reload_dream()
+
+    def _keep_side(self, drop_id: str) -> None:
+        """「保留左/右」= 删掉另一条（走 remove，不写裁决，§7.5.3 末条）。"""
+        if not self.memory.remove(drop_id):
+            QMessageBox.warning(self, "删除失败", "记忆文件正被占用，请稍后再试。")
+        self._reload()
+        self._reload_dream()
 
     def _clear_all(self) -> None:
         entries = self.memory.load()
@@ -1266,6 +1837,10 @@ class ChatMemoryDialog(QDialog):
             return
         # clear() 返回本次是否真的清空：拿不到跨进程锁（主进程正在写）= 这次没清，
         # 必须如实提示，不能无条件报"已清空"（同 proactive_memory 设置页口径）。
+        # 失败原因分两种（拿不到锁 / .dream/ 残留），必须原样报出来——把它们混成
+        # 一句"文件正被占用"会让用户以为重试就行，而残留的那次重试也没用。
         if not self.memory.clear():
-            QMessageBox.warning(self, "记忆清空失败", "记忆文件正被占用，请稍后再试。")
+            detail = self.memory.last_clear_detail or "记忆文件正被占用，请稍后再试。"
+            QMessageBox.warning(self, "记忆清空失败", detail)
         self._reload()
+        self._reload_dream()

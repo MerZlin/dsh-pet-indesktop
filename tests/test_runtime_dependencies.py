@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """运行时依赖必须显式声明在 requirements.txt 里。
 
-背景（PR #134 的教训）：`pet/now_playing.py` 新引入 `import psutil` 做「播放器进程在不在」
+背景（PR #134 的教训）：`pet/music/now_playing.py` 新引入 `import psutil` 做「播放器进程在不在」
 判断，用来**绕开 SMTC 的永久阻塞**，但 psutil 没写进 requirements.txt。缺失时那段判断
 按设计放行（宁可多试一次也不误伤），于是 SMTC 挂住的老路照旧会走——修复在打包版里
 等于没生效，而 CI 里"碰巧装了 psutil"（PyInstaller/环境带进来的传递依赖），所以整套
@@ -129,7 +129,7 @@ def test_pet_third_party_imports_are_declared():
 def test_psutil_is_declared_for_player_probe():
     """psutil 专项保险：歌词显示靠它绕开 SMTC 的永久阻塞，缺了就白修（见模块 docstring）。"""
     assert "psutil" in _declared_requirement_names(), (
-        "psutil 必须留在 requirements.txt：pet/now_playing.py 用它判断播放器进程在不在，"
+        "psutil 必须留在 requirements.txt：pet/music/now_playing.py 用它判断播放器进程在不在，"
         "进程不在时直接启动播放器而**不碰 WinRT**；缺失时该判断放行，"
         "SMTC 卡住的老路会照旧走。"
     )

@@ -101,7 +101,7 @@ lrclib 里都没有，**只有 QQ 音乐有**，而本机 QQ 源**直连恒 HTTP
 
 | 文件 / 行为 | 为什么不动 |
 |---|---|
-| `pet/now_playing.py::_play_session_async`（调查报告 G2：`SodaMusic.exe` 匹配不上中文 app_id） | 启动入口「打开汽水音乐并播放」，与"歌词不显示"是**独立问题**，本轮明确不做 |
+| `pet/music/now_playing.py::_play_session_async`（调查报告 G2：`SodaMusic.exe` 匹配不上中文 app_id） | 启动入口「打开汽水音乐并播放」，与"歌词不显示"是**独立问题**，本轮明确不做 |
 | `pet/music_lyric.py::_name_matches`（G3：繁简字形） | 字形归一（`時/时`）同样独立；且当时 QQ 端点已不可达，该曲是否受字形影响无法复验 |
 | `pet/weather.py` 的 `use_proxy` 分流、`pet/updater.py`、edge-tts 代理 | **不全局改**其它 HTTP 出口；本改动只落在歌词模块内部 |
 | 代理绕过表（`proxy_bypass`） | 回退**尊重**系统代理绕过表：若用户把歌词源域名放进绕过名单，回退会退化成第二次直连（不报错，只是没效果）。刻意不改——那是用户的显式配置 |

@@ -38,7 +38,7 @@
 | `pet/window.py` | 实例化 `AgentLinkManager`；右键菜单 5 项开关；隐藏/恢复时 `pause()/resume()` |
 | `pet/settings_dialog.py` | 主动识屏设置组（含「清除陪伴记忆」按钮） |
 | `pet/vision.py` | 视觉链路 bytes 级重构 + 前台窗口信息 + 短期记忆注入 |
-| `pet/proactive.py` | 主动识屏 Watcher + 频控 + dry_run + 短期记忆 |
+| `pet/proactive/__init__.py` | 主动识屏 Watcher + 频控 + dry_run + 短期记忆 |
 | `tests/test_agent_link.py`（新增） | 10 个 Agent 联动测试 |
 | `tests/test_proactive.py` | 主动识屏全链路测试 |
 

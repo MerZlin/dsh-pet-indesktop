@@ -1246,12 +1246,14 @@ class PetInstance:
             store = SessionStore(self.config.dir, getattr(self.config, "instance_id", ""))
             # ``character`` 是每宠键：会话按角色隔离，读全局面会稳定拿到出厂默认
             # 角色，slot≠0 的宠聊天就串到默认角色的会话里。身份取本窗的配置视图
-            # （slot≠0 时是那只宠的路由视图），不另造读取口径。
+            # （legacy 拓扑下 PetInstance.config 就是 slot0 路由视图，也正是
+            # ``AppShell._identity_config()`` 在 legacy 分支返回的那一份），不另造
+            # 读取口径——本方法跑在 PetInstance 上，那个壳方法在这里根本不存在
+            # （v1-beta 复核：曾照抄 Shell 的取法，AttributeError 被下面的 except
+            # 吞掉，问答一条都没进会话）。
             character_id = str(self.config.get("character", catalog.DEFAULT_CHARACTER))
-            sessions = store.list(character_id)
-            if sessions:
-                session = sessions[0]
-            else:
+            session = store.latest(character_id)
+            if session is None:
                 settings = self.config.chat_settings()
                 session = store.create(
                     character_id,
@@ -1389,8 +1391,8 @@ class AppShell:
         self._notification_click_callback = None
         self._toast_windows: list[DesktopNotification] = []
         self.island = None
-        self.island_collision = None  # 果冻墙：岛的静态碰撞体（island_collision.py）
-        self.island_chat = None  # 岛对话气泡：桌宠隐藏时的交互面（island_chat.py）
+        self.island_collision = None  # 果冻墙：岛的静态碰撞体（pet/island/collision.py）
+        self.island_chat = None  # 岛对话气泡：桌宠隐藏时的交互面（pet/island/chat.py）
         self._spawned_pet_count = 0
         self._balance_busy = False
         # 静默余额查询（岛卡片展开）独立忙标志与节流时间戳；
@@ -1460,6 +1462,10 @@ class AppShell:
         # 即静默缺失（agent_link/主动识屏/全屏 watcher 无人承载）。
         #（位置在 _instances 就绪之后，共享 manager 构造期即遍历窗集合）。
         self._shared = None
+        #: dream 整理调度器（SPEC-v2c-dream §6.4）：`None` = 未装配（chat 未激活 /
+        #: 纯桌宠构建）。它只承载一个常驻 daemon 线程，退出时在
+        #: ``_flush_chat_memory_hits`` 同一处 stop。
+        self._dream_scheduler = None
         # 每窗容器：批5.1 单进程单窗仅一个；批5.2 spike 扩成多窗集合
         #（self.instance 指主窗 = instances[0]，兼容既有调用面）。
         self._instances: list[PetInstance] = []
@@ -1509,7 +1515,7 @@ class AppShell:
 
         self._shared = SharedSubsystems(self)  # 4.4b：常开化（T6）
         # 订阅 DSH 统一状态（单读方合并后由共享 Agent 联动管理器转发；收敛逻辑
-        # 是 pet/dsh_state.py 的纯函数，读方是 DshMonitor 自己）：
+        # 是 pet/agent_link/dsh_state.py 的纯函数，读方是 DshMonitor 自己）：
         # thinking/attention 注入与 offline 交互收口在管理器内部完成，这里只
         # 驱动灵动岛的 agent 活跃指示。
         # agent_link 模块未激活时共享容器不构造管理器（``_shared.agent_link``
@@ -1517,7 +1523,57 @@ class AppShell:
         shared_link = self._shared.agent_link
         if shared_link is not None:
             shared_link.dsh_state_changed.connect(self._on_dsh_state_changed)
+        self._start_dream_scheduler()
         _LIVE_SHELLS.add(self)
+
+    # ------------------------------------------------------------ dream 整理
+    def _start_dream_scheduler(self) -> "object | None":
+        """装配 dream 整理调度器（SPEC-v2c-dream §6.4）：一个常驻 daemon 线程。
+
+        门控在**构造之前**（AGENTS：inactive 模块的服务不构造）：chat 功能未激活
+        或本进程不启用聊天时不建调度器，也就没有线程、没有定时唤醒。
+        定时闸门（``chat_memory_dream_enabled``，默认**关**）在
+        ``should_run`` 内部判，所以默认配置下即使线程在，也不会自动改写用户数据。
+        """
+        if not getattr(self.instance, "enable_chat", False):
+            return None
+        try:
+            from . import feature_activation as _fa
+            from .chat import memory as chat_memory
+            from .chat import memory_dream as dream
+        except ImportError:            # 纯桌宠构建没有 chat 模块
+            return None
+        if not _fa.is_active("chat"):
+            return None
+        config = self.instance.config
+
+        def _memory_path():
+            character = str(config.get("character") or "")
+            return chat_memory.memory_path(
+                config.dir, getattr(config, "instance_id", ""), character)
+
+        def _run_once(*, path, now, trigger):
+            mem = chat_memory.ChatMemory(path)
+            return dream.run_once(mem, config=config, now=now, trigger=trigger)
+
+        def _any_inflight():
+            from .chat.service import any_inflight
+            return any_inflight()
+
+        def _is_extracting(path):
+            from .chat.memory_extract import is_extracting
+            return is_extracting(path)
+
+        scheduler = dream.DreamScheduler(
+            config=config,
+            memory_path_of=_memory_path,
+            run_once=_run_once,
+            any_inflight=_any_inflight,
+            is_extracting=_is_extracting,
+        )
+        self._dream_scheduler = scheduler
+        scheduler.start()
+        return scheduler
 
     def _mark_slot0_profile_unusable(self, migration) -> None:
         """slot0 档案不可用（单槽损坏）：**降级该槽**，不拖死整个应用（ops D2）。
@@ -3286,7 +3342,7 @@ class AppShell:
         self._release_chat_reply_reader()
         if self.voice_chime_service is not None:
             self.voice_chime_service.stop()
-        # 节日提醒同为进程级懒服务，退出必须一并停（理由同 voice_chime_service）。
+        # 节日提醒同为进程级懒服务，退出必须一并停（理由同 chime_service）。
         if self.festival_service is not None:
             self.festival_service.stop()
         # 退出收口：停掉本进程自拉起的 dsh web（父进程退出不带走 CREATE_NO_WINDOW
@@ -3336,7 +3392,20 @@ class AppShell:
         self._teardown_config_watcher()
 
     def _flush_chat_memory_hits(self) -> None:
-        """退出前冲刷对话记忆命中队列（L2）：带总超时，失败只记日志。"""
+        """退出前冲刷对话记忆命中队列（L2）：带总超时，失败只记日志。
+
+        dream 调度器挂在同一处收口（SPEC-v2c-dream §6.4 / M6）：``stop(timeout)``
+        是**等待上限**，不是「写必完成」的承诺——等待期内已进入事务的 run 会把那
+        一次原子写做完；超时后进程照常退出，最坏结果是「本次 run 未落盘」
+        （快照的 ``after_digest`` 与盘上不一致 ⟹ ``undo`` 报无需撤销，
+        ``state.last_run_at`` 不推进，下一次 run 重新来过）。
+        """
+        scheduler = getattr(self, "_dream_scheduler", None)
+        if scheduler is not None:
+            try:
+                scheduler.stop(timeout=2.0)
+            except Exception:
+                logging.exception("退出时停止记忆整理调度器失败")
         try:
             from .chat.memory import flush_pending_hits
         except ImportError:
@@ -3596,7 +3665,7 @@ class AppShell:
         enabled = bool(island_cfg.get("collision_enabled", True)) \
             if isinstance(island_cfg, dict) else True
         # 4.3：overlay 拓扑下旧果冻墙整体让路——墙已由 sprite 碰撞世界的
-        # 岛桥（pet/island_bridge.py，attach_island 接线）接管；旧 body 的
+        # 岛桥（pet/island/bridge.py，attach_island 接线）接管；旧 body 的
         # pets_provider 只认 PetWindow（overlay 无窗），且 on_geometry_changed
         # 是单槽，被它抢占后岛桥几何断更
         if getattr(self, "_overlay_shell", None) is not None:

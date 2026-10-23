@@ -64,6 +64,21 @@ _turn_count: dict[str, int] = {}
 #: 第 5 轮、前 4 轮被丢」的修复），到点合并成一份近期对话一起提炼。
 _pending_turns: dict[str, list[tuple[str, str]]] = {}
 _last_run_lock = threading.Lock()
+#: 提炼「在飞」标记（SPEC-v2c-dream §11.3 / H7）：现状只有轮次与限频表，线程起完
+#: 就没有痕迹，于是 ``_pending_turns`` 非空曾被当成「提炼在飞」的替代判据——那会
+#: 把「还有 1..N-1 轮待提」误判成「正在写」。dream 的空闲判定必须问真正在飞的
+#: 那一个，所以这里补一个显式标记（``_last_run_lock`` 保护）。
+_inflight: dict[str, bool] = {}
+
+
+def is_extracting(memory_path) -> bool:
+    """这个记忆文件是否正在被后台提炼线程读改写（dream 的互斥判据）。
+
+    互斥是**优化**不是正确性保证（正确性由锁内前提校验兜底），所以这里只回答
+    "现在有没有一个提炼线程在跑"，不引入等待语义。
+    """
+    with _last_run_lock:
+        return bool(_inflight.get(str(Path(memory_path))))
 
 #: 「每 N 轮回复提炼一次」的默认 N（共创者定稿 5：成本≈1/5，记忆延迟无感）
 DEFAULT_EXTRACT_EVERY_TURNS = 5
@@ -232,10 +247,16 @@ def schedule_extraction(
 
 def _run_safely(path: Path, turns: list[tuple[str, str]], provider, provider_config) -> None:
     """后台线程入口：提炼失败只写日志，异常绝不穿出线程。"""
+    key = str(path)
+    with _last_run_lock:
+        _inflight[key] = True
     try:
         _run(path, turns, provider, provider_config)
     except Exception:
         log.exception("记忆提炼失败（已静默）: %s", path)
+    finally:
+        with _last_run_lock:
+            _inflight.pop(key, None)
 
 
 def _dialogue_transcript(turns: list[tuple[str, str]]) -> str:

@@ -291,7 +291,14 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     path = tmp_path / "memory.json"
     stale_at = datetime.now().astimezone() - timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     old = ChatMemory(path, clock=lambda: stale_at)
-    topic, _ = old.add("那个鉴权 bug 用 token", layer="topic")
+    # P2（SPEC-v2c-dream §3）之后手动钉的 topic 不再因超期归档，所以这条用例的
+    # 样本必须用**自动来源**（apply_ops）造——被验证的语义（自动重申不得复活
+    # 隐式超期 topic）没有变化，变的只是样本来源。
+    assert old.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = old.load()[0]
+    assert topic["source"] == "auto"
     before = next(
         e for e in json.loads(path.read_text(encoding="utf-8"))["entries"]
         if e["id"] == topic["id"])
@@ -312,6 +319,36 @@ def test_auto_apply_ops_does_not_refresh_implicit_stale_topic(tmp_path):
     assert "archived" not in after
     assert is_archived(after) is True
     assert recall([later.load()[0]], "token", turn_index=2).entries == ()
+
+
+def test_auto_apply_ops_exact_reassertion_revives_archived_fact(tmp_path):
+    """§11.2：fact 的**精确重申**（逐字相同）清软封存并刷新 updated_at。
+
+    只认逐字相等：同义改写（0.6）不得复活，归档 topic 仍只 +hits（硬归档）。
+    """
+    path = tmp_path / "memory.json"
+    mem = ChatMemory(path, clock=_clock())
+    fact, _ = mem.add("我住在城东的老小区", layer="fact")
+    assert mem.set_archived(fact["id"], True) is True
+    archived = mem.load()[0]
+    assert archived["archived"] is True and is_archived(archived) is True
+    # 逐字不等（多一个字）就不是"精确重申"：封存档位不变（同义改写最多 +hits）
+    mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区里"}], source="auto")
+    still = next(entry for entry in mem.load_raw() if entry["id"] == fact["id"])
+    assert still["archived"] is True
+    # 逐字重申 → 解封 + updated_at 刷新
+    assert mem.apply_ops([{"op": "ADD", "text": "我住在城东的老小区"}],
+                         source="auto") is True
+    revived = mem.load()[0]
+    assert "archived" not in revived
+    assert revived["updated_at"] != archived["updated_at"]
+    assert is_archived(revived) is False
+    # 归档 topic 仍不因自动重申复活（硬归档，§11.2 第二条）
+    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    assert mem.set_archived(topic["id"], True) is True
+    assert mem.apply_ops([{"op": "ADD", "text": "那个鉴权 bug 用 token"}],
+                         source="auto") is True
+    assert mem.load_grouped()["topic"][0]["archived"] is True
 
 
 def test_auto_apply_ops_can_still_forget_archived_topic(tmp_path):
@@ -354,7 +391,11 @@ def test_auto_reaffirm_never_renews_topic_activity(tmp_path):
     path = tmp_path / "memory.json"
     state = {"now": datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)}
     mem = ChatMemory(path, clock=lambda: state["now"])
-    topic, _ = mem.add("那个鉴权 bug 用 token", layer="topic")
+    # P2 之后手动钉的 topic 永不归档，样本改用自动来源（语义不变，只换来源）。
+    assert mem.apply_ops(
+        [{"op": "ADD", "text": "那个鉴权 bug 用 token", "layer": "topic"}],
+        source="auto") is True
+    topic = mem.load()[0]
     created = topic["created_at"]
 
     for day in (13, 26, 39):
@@ -787,7 +828,10 @@ def test_memory_manager_groups_layers_changes_layer_and_restores_topic(tmp_path,
         path = memory_path(config.dir, "", str(config.get("character")))
         stale_at = datetime.now().astimezone() - timedelta(days=16)
         stale_mem = ChatMemory(path, clock=lambda: stale_at)
-        stale, _ = stale_mem.add("旧话题", layer="topic")
+        # P2 之后手动钉的 topic 不再自动归档，归档样本必须用自动来源造。
+        assert stale_mem.apply_ops(
+            [{"op": "ADD", "text": "旧话题", "layer": "topic"}], source="auto") is True
+        stale = stale_mem.load()[0]
         mem = ChatMemory(path)
         user, _ = mem.add("我不吃辣", layer="user")
         fact, _ = mem.add("周三有课", layer="fact")

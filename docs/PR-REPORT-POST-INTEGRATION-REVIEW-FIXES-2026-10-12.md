@@ -44,9 +44,9 @@ INDEX.md 以 main 为准重新登记五份新报告。
 
 | 文件 | 增删 | 改了什么 + 为什么 |
 |---|---|---|
-| `pet/dsh_state.py` | +241/−70 | X1（`_observe_start`：真实形状 user/message 只刷 LRU 不发号不覆盖）+ X2（白名单 `is_human_user_message`）+ F2（`_turn_tokens` 有界绑定表）+ F4（`_TURN_END_ERROR_REASONS` 分流 + error 收尾专属分支带 source、解本写者锁存） |
+| `pet/agent_link/dsh_state.py` | +241/−70 | X1（`_observe_start`：真实形状 user/message 只刷 LRU 不发号不覆盖）+ X2（白名单 `is_human_user_message`）+ F2（`_turn_tokens` 有界绑定表）+ F4（`_TURN_END_ERROR_REASONS` 分流 + error 收尾专属分支带 source、解本写者锁存） |
 | `pet/agent_link.py` | +74/−27 | F3（两条收敛信号带代次 + `_dsh_convergence_current` 统一闸，管理器出口签名不变）+ F4 呈现分支（`to_state == "error"` → `notify_dsh_state("error")`）+ 两处过时 docstring 同步 |
-| `pet/island_bridge.py` | +16/−2 | 岛墙豁免补回：`sync_geometry` 在停靠细条未悬停探出、几何动画中两种状态不设墙（对齐旧 `_wall_active`） |
+| `pet/island/bridge.py` | +16/−2 | 岛墙豁免补回：`sync_geometry` 在停靠细条未悬停探出、几何动画中两种状态不设墙（对齐旧 `_wall_active`） |
 | `pet/sprite_collision.py` | +26/−1 | 探头豁免：`_ignored_pairs` 合并宠-宠禁用 pair 与探头×静态成员 pair |
 | `pet/frameseq_clip.py` | +237/−31 | F1 退役协议：`_retire_lock`/`retire()`/`retired` 信号/`reap_retired_objects()`/`_on_worker_retired()`；close 清 `_img/_pm`；`_retired_workers` 有界 |
 | `pet/library.py` | +36/−4 | F1 库侧：`destroyed` 触发的钉表补排回收（切角色丢旧库路径） |

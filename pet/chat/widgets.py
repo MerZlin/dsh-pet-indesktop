@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .compaction import render_summary_block, schedule_compaction, uncovered_messages
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
@@ -572,19 +573,13 @@ class MessageBubble(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(10)
 
-        self.avatar = QLabel("你" if role == "user" else _initial(character_id))
-        self.avatar.setObjectName("bubble-avatar")
-        self.avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.avatar.setFixedSize(34, 34)
-        self.avatar.setProperty("role", role)
-        self.avatar.hide()
-
+        # 现代气泡不显示头像/署名（身份行是 classic 气泡的设计，见 legacy_widgets）：
+        # 这里只排正文面板。早期实现建了 bubble-avatar / bubble-meta 两个 QLabel
+        # 却从不入布局、也没有父控件——每个气泡留两个隐藏顶层窗，关窗后仍存活到
+        # 下次开窗，纯泄漏，已删除（4.4.1）。
         panel = QVBoxLayout()
         panel.setContentsMargins(0, 0, 0, 0)
         panel.setSpacing(5)
-        self.meta = QLabel("你" if role == "user" else "桌宠")
-        self.meta.setObjectName("bubble-meta")
-        self.meta.hide()
 
         self.surface = QFrame(self)
         self.surface.setObjectName("message-surface")
@@ -1258,6 +1253,10 @@ class SidebarScrim(QFrame):
 
 
 class ChatWindow(QDialog):
+    # 后台压缩完成 → GUI 线程刷新内存快照（信号跨线程自动排队）：
+    # (session_id, summary, 落盘后的 session.updated_at)。
+    compaction_applied = Signal(str, dict, str)
+
     def __init__(self, config, character_id: str, parent=None, pet_window=None, notifier=None, auth_callback=None):
         super().__init__(parent)
         self.config = config
@@ -1303,6 +1302,7 @@ class ChatWindow(QDialog):
         self.session = self._get_session()
         self.service = ChatService(parent=self)
         self.service.memory_extract_hook = self._schedule_memory_extract
+        self.compaction_applied.connect(self._on_compaction_applied)
         self.pet_link = PetChatLink(pet_window)
         self._bubble: MessageBubble | None = None
         self._bubbles: list[MessageBubble] = []
@@ -1445,8 +1445,9 @@ class ChatWindow(QDialog):
         self.move(best_position_near_pet(pet_rect, size, available, gap))
 
     def _get_session(self):
-        sessions = self.store.list(self.character_id)
-        return sessions[0] if sessions else self._new_session()
+        # 只整份加载最近一条（元信息排的序）：首开不再全量反序列化该角色所有会话。
+        session = self.store.latest(self.character_id)
+        return session if session is not None else self._new_session()
 
     def _new_session(self):
         session = self.store.create(
@@ -1825,8 +1826,6 @@ class ChatWindow(QDialog):
         except OSError:
             pass
         self._apply_header_avatar_style()
-        for bubble in self._bubbles:
-            self._apply_avatar_style(bubble.avatar, self.accent_color if bubble.role == "assistant" else "#2b75d6")
         self.update()
 
     def _set_background_surface_transparency(self, enabled: bool) -> None:
@@ -1885,9 +1884,6 @@ class ChatWindow(QDialog):
         if self._bg_theme is not None:
             painter.fillPath(clip, QColor(*chat_themes.scrim_rgba(self._bg_theme)))
         painter.end()
-
-    def _apply_avatar_style(self, label: QLabel, color: str) -> None:
-        label.setStyleSheet(f"background-color: {color}; color: #ffffff; border-radius: {label.width() // 2}px;")
 
     def _apply_header_avatar_style(self) -> None:
         self.avatar_label.setStyleSheet("background: transparent; border: none; padding: 0;")
@@ -2141,10 +2137,34 @@ class ChatWindow(QDialog):
         self._set_empty_state(not self._bubbles)
 
     def _refresh_sessions(self) -> None:
-        sessions = self.store.list(self.character_id)
+        # 侧边栏只读元信息（标题/时间/置顶）：不反序列化任何会话的消息体。
+        sessions = self.store.list_meta(self.character_id)
+        # 「会话身份变了」包含**列表为空**这一种：最后一条会话被外部删掉时列表是
+        # 空的，兜底会新建一条——那同样是一次身份变更。空列表兜底曾经绕过下面的
+        # 取消/重载/重置（新建分支直接赋 self.session、`reloaded` 留 None）：气泡
+        # 正文还是已删会话的、在飞请求不取消、旧回复最终写进新会话 id。
+        reloaded = None
         if not sessions:
-            self.session = self._new_session()
-            sessions = [self.session]
+            reloaded = self._new_session()
+            sessions = [reloaded]
+        def session_order(value):
+            try:
+                stamp = datetime.fromisoformat(value.updated_at).timestamp()
+            except (TypeError, ValueError):
+                stamp = 0.0
+            return (not bool(getattr(value, "pinned", False)), -stamp)
+
+        sessions.sort(key=session_order)
+        # 当前会话已不在列表里（被删/换角色）：先按**列表顺序**挑一条读得出来的
+        # 完整会话并走完整加载，高亮随后按 id 落到它那一行。列表按「置顶优先」
+        # 排序、latest() 只看 updated_at，各挑一条就会分叉（高亮停在置顶的旧会话，
+        # 实际加载更新的那条），所以兜底会话只能从列表行里挑。
+        if reloaded is None and not any(
+            meta.session_id == self.session.session_id for meta in sessions
+        ):
+            reloaded = self._fallback_session(sessions)
+        if reloaded is not None:
+            self.session = reloaded
         self.session_list.blockSignals(True)
         # QListWidget.clear() 不销毁 setItemWidget 挂上的行控件（viewport 子控件
         # 随每次刷新单调增长，实测泄漏）：先显式摘件再 deleteLater。
@@ -2155,14 +2175,6 @@ class ChatWindow(QDialog):
                 self.session_list.removeItemWidget(old_item)
                 old_widget.deleteLater()
         self.session_list.clear()
-        def session_order(value):
-            try:
-                stamp = datetime.fromisoformat(value.updated_at).timestamp()
-            except (TypeError, ValueError):
-                stamp = 0.0
-            return (not bool(getattr(value, "pinned", False)), -stamp)
-
-        sessions.sort(key=session_order)
         selected = -1
         first_session_row = -1
         current_group = None
@@ -2194,11 +2206,35 @@ class ChatWindow(QDialog):
                 selected = self.session_list.row(item)
         if selected < 0:
             selected = first_session_row
-            self.session = sessions[0]
         self.session_list.setCurrentRow(selected)
         self.session_list.blockSignals(False)
         self.title_label.setText(_short_title(self.session))
         self.session_list.setToolTip(f"当前会话：{self.session.session_id[:8]}")
+        if reloaded is not None:
+            # 切换（含空列表新建）必须是一次完整的会话加载：先取消在飞请求，再
+            # 重载气泡、重置打字机。只改高亮不重载时，界面高亮已经是新会话、
+            # 气泡却还是那条已被删掉的会话的内容；不取消则旧请求的回复还会写进
+            # 新会话（`_reset()` 清掉 `_active_request_id`，迟到的回调一律丢弃）。
+            if self.service.busy:
+                self._active_request_id = None
+                self.service.stop()
+            self._load()
+            self._reset()
+
+    def _fallback_session(self, sessions):
+        """列表里没有当前会话时，按列表顺序挑第一条读得出来的**完整**会话。
+
+        列表项是轻量元信息（没有消息体），兜底也必须重取完整对象。列表与磁盘之间
+        的并发删除可能让一条都读不出来：那时新建一条并插到列表头部，保证高亮有行
+        可落、气泡有会话可加载——高亮与实际加载的会话永远同源。
+        """
+        for meta in sessions:
+            session = self.store.load(meta.session_id, self.character_id)
+            if session is not None:
+                return session
+        session = self._new_session()
+        sessions.insert(0, session)
+        return session
 
     def _on_session_changed(self, index: int) -> None:
         if index < 0 or self._multi_select_mode:
@@ -2338,8 +2374,8 @@ class ChatWindow(QDialog):
             # 幻影消息防护（审查 DS-M6）：删除当前会话前先停打字机并丢弃
             # 未排空的输出——否则残活的逐字排空会把上轮回复写进新加载的会话
             self._reset()
-            remaining = self.store.list(self.character_id)
-            self.session = remaining[0] if remaining else self._new_session()
+            remaining = self.store.latest(self.character_id)
+            self.session = remaining if remaining is not None else self._new_session()
             self._load()
         self._multi_select_mode = False
         self._selected_session_ids.clear()
@@ -2467,6 +2503,15 @@ class ChatWindow(QDialog):
             user_text=user_text, reply_text=reply_text,
             provider=provider, provider_config=provider_config)
 
+    def _on_compaction_applied(self, session_id: str, summary: dict, session_updated_at: str) -> None:
+        """后台压缩已落盘：只在本窗仍显示同一会话时同步内存快照（无等待/无闪烁）。"""
+        if self.session is not None and self.session.session_id == session_id:
+            self.session.summary = dict(summary or {})
+            # 摘要写入也会推进 updated_at；同步它，避免下次 append 把这次写盘
+            # 误判成「外部新增消息」而多走一次整页重载。只在更新时前进。
+            if session_updated_at and str(session_updated_at) > str(self.session.updated_at):
+                self.session.updated_at = str(session_updated_at)
+
     def _memory_injection(self) -> MemoryPayload:
         """本轮注入快照；chat_memory_enabled 关 / 无记忆 → 空 payload。
 
@@ -2576,6 +2621,13 @@ class ChatWindow(QDialog):
         self._text = ""
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
+        # 发送侧滚动摘要：被 covered 覆盖的消息不再进 history；摘要段插在
+        # memory_text 之后、recall 之前。关掉 chat_auto_compact 时完全按旧行为
+        # （全量 history、不注入摘要），已落盘的 summary 保留不删。
+        auto_compact = bool(self.config.get("chat_auto_compact", True))
+        summary_data = self.session.summary if isinstance(self.session.summary, dict) else {}
+        summary_block = render_summary_block(summary_data.get("text")) if auto_compact else ""
+        covered = set(summary_data.get("covered") or ()) if summary_block else set()
         # 工具循环运行环境（chat_agent_* 全局键）：总开关关 → None，provider 侧零成本
         # v1-beta：本回合审计归属用用户消息的 message_id（request_id 在下面才生成，
         # 不能挪——见 :2535 的时序不变量注释）。
@@ -2592,12 +2644,16 @@ class ChatWindow(QDialog):
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id)
+        # 两条口径叠加而不是互相取代：锚点决定「本轮待答历史切到哪」（跨重试稳定），
+        # 滚动摘要决定「其中哪几条已被摘要覆盖、不再重复发给模型」。
+        history = uncovered_messages(pending_history, covered)
         messages = self.prompt_builder.build_messages(
             self.settings,
             self.character_id,
-            pending_history,
+            history,
             text,
             memory_payload=self._memory_injection(),
+            summary_text=summary_block,
             # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
             # 转发主配置，读不到这只宠的场景卡）。
             roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
@@ -2614,6 +2670,20 @@ class ChatWindow(QDialog):
         request_id = uuid.uuid4().hex
         self._active_request_id = request_id
         self.service.send(messages, config, request_id=request_id)
+        if auto_compact:
+            # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
+            schedule_compaction(
+                config=self.config,
+                store=self.store,
+                session_id=self.session.session_id,
+                character_id=self.character_id,
+                messages=self.session.messages[:-1],
+                covered_ids=covered,
+                prev_summary=str(summary_data.get("text") or ""),
+                provider=self.service.provider,
+                provider_config=config,
+                on_summary=self.compaction_applied.emit,
+            )
         self._bottom()
 
     def _focus_chat(self) -> None:

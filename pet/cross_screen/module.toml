@@ -1,0 +1,28 @@
+# 多屏跨屏模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# **没有代码模块**：全局键 allow_cross_screen 的进程快照落在 pet/overlay_shell.py
+# （构造期读一次，并与 feature_activation.is_active("cross_screen") 相与），
+# 跨屏能力由 pet/screen_host.py 消费，所以 entry 指向快照所在的 shell。
+# 同样无后台成本，藏的是设置行。menu_action_ids 刻意为空。
+schema_version = 1
+
+[module]
+id = "cross_screen"
+name = "多屏跨屏"
+desc = "允许桌宠被拖到其他显示器、在多个屏幕之间活动（重启后生效）。"
+category = "系统"
+batch = 4
+entry = "pet.overlay_shell"
+
+search_aliases = ["跨屏", "多屏", "副屏", "显示器", "多显示器", "cross screen"]
+requires = []
+optional_deps = []
+menu_action_ids = []
+config_keys = ["allow_cross_screen"]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["常规页「允许桌宠跨屏」"]

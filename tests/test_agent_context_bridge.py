@@ -781,7 +781,7 @@ def test_main_session_pick_follows_last_submit_across_drain(tmp_path, monkeypatc
             b_entered.set()
             assert release_b.wait(timeout=10.0), "B 的释放信号未到达"
         else:
-            a_writes.append(payload)
+            a_writes.append((path, payload))
             if len(a_writes) == 1:
                 a_entered.set()
                 assert release_a.wait(timeout=10.0), "A 的释放信号未到达"
@@ -810,7 +810,10 @@ def test_main_session_pick_follows_last_submit_across_drain(tmp_path, monkeypatc
         assert path_a.is_file() and path_b.is_file()
         assert ss._pending_activity_for_dir(store.root, store.root / "char") == []
         # 落盘顺序：A-v1 → B → A-v2，最后写的必须是 A（= 最后提交的那条）。
-        assert len(a_writes) == 2
+        # 写盘笔数按**会话文件**计：main 侧契约是「一次 save = 会话 + sidecar 一个
+        # 原子 work item」，一次保存落两个文件，sidecar 是同一份数据的派生物，
+        # 不算一次独立的会话写盘（照旧按文件数数会得到 4 而不是 2）。
+        assert len([p for p, _payload in a_writes if p.suffix != ".meta"]) == 2
         assert _main_session(store, "char", FILE_INTERPRET_TITLE_PREFIX).session_id \
             == a.session_id, "③ 全部落盘后按落盘顺序该选 A"
     finally:

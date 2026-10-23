@@ -2044,9 +2044,11 @@ class ModernSettingsDialog(QDialog):
                         True,
                     ),
                     ("对话窗口", appearance_rows),
+                    # 「对话历史」组：发送侧滚动摘要的开关（只改发给模型那一份，原文不动）。
+                    ("对话历史", claim("chat_auto_compact")),
                     # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
                     # include_ai=False 时 ai_page 不存在、这里整段不构造）。
-                    ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage")),
+                    ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage", "chat_memory_dream_enabled", "chat_memory_dream_idle_hours", "chat_memory_dream_min_interval_hours", "chat_memory_dream_fact_archive_days", "chat_memory_dream_manage")),
                     # 「工具（Agent）」组：随 chat 模块挂出（与「记忆」同一条门控）
                     (
                         "工具（Agent）",
@@ -2694,7 +2696,7 @@ class ModernSettingsDialog(QDialog):
         """
         if self.standalone:
             # 独立进程没有父级 AppShell：改走本地合成+播放通道（懒 import，
-            # 启动路径不加载 voice_chime_service/edge-tts）。
+            # 启动路径不加载 chime_service/edge-tts）。
             from .settings_standalone import preview_voice_chime
 
             preview_voice_chime(self, text)

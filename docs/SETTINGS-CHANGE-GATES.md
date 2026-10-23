@@ -83,6 +83,42 @@ recovery
 
 ## 变更记录
 
+### 2026-10-23 — 功能页门控体验完善（依赖说明 + 一键开启 + 模块级重置）
+
+本刀**不改任何持久设置、默认值、归属或保存语义**，只改「功能」页的交互与呈现
+（`pet/settings_features.py`）以及默认值标记系统的一条只读映射
+（`pet/settings_default_marks.py`）。老用户无感：默认启用集合、迁移基线、本次运行
+激活快照一律不动。
+
+| 项 | 本刀口径 |
+|---|---|
+| 依赖说明（被阻断方） | 勾了模块 A 但硬依赖 B 未开时，**A 的卡上**写「需要同时开启：「B」」——此前只在被依赖者卡下留一行「A 需要它才能用」，被阻断的那一方自己没有任何原因说明。原因行与按钮只在本卡真的被阻断时出现 |
+| 一键开启 | 同卡「一并开启」按钮把缺失的硬依赖（`features.hard_dependency_closure`，含传递闭包）勾进 pending 集——与「推荐套件 / 全部开启」同一条捷径语义：只改内存 pending，重启后生效，不写配置、不拦保存（blocked 模块运行时自然不可用，UI 不装没看见也不假装拦截） |
+| 依赖声明字段 | 清单里**已有** `FeatureSpec.requires`（硬依赖）与 `optional_deps`（可选增强），本刀不新增字段、不写解析器；只补一个纯函数取闭包 |
+| 模块级重置 | 每张卡加「重置此项设置」（`featureReset_<id>`）：只把**该模块拥有的设置行**改回默认值，不改变启用状态（启用与否是卡右边的开关） |
+| 重置的范围与默认值来源 | 范围 = `settings_default_marks` 的既有「行键 → 配置键」映射（`_ROW_DEFAULT_PATHS`，逐行标记与逐行「改回默认」的同一份）乘 `FEATURES` 的 `config_keys`；默认值仍**只有** `Config._initial_data` 一个来源。多模块都覆盖时取最具体的键（`hotkey_look_screen` 归视觉而不是整棵 `chat`），段数相同按清单声明顺序 |
+| 重置的落盘语义 | 与单项「改回默认」逐位一致：只改控件值，不碰 `Config`、不新增写回路径——即时生效型开关立刻写盘，其余随设置窗关闭的 `_write_config` 写回（用例钉住「重置不写配置、不落盘」） |
+| 入口可见性 | 模块停用（行未构造）或本构建没有它的行（no-chat 变体的 chat）时按钮收起；快捷启动（自绘列表编辑器）与视觉（快捷键控件）两模块没有任何「四类控件」行可重置，同样不给按钮——不给点了没反应的入口 |
+| 恢复 | 无需恢复路径：不新增键、不改默认值；重置失败的写盘仍是既有设置窗关闭闸门 |
+| 平台 / 变体 | 三端同建，无新平台分支；no-chat 变体的按钮收起由用例覆盖 |
+
+准出对应：
+
+1. **契约**：无新键、无默认值变化、无迁移；文案用模块名（用户词汇），不出现
+   「依赖 / requires / 模块 id」这类实现词（用例各钉一条）。
+2. **TDD**：`tests/test_settings_features.py` +10 例（本 B-3 两件合计：原因行文案与显隐、
+   一并开启补齐全部缺失项、未阻断的卡不显示、文案无实现词、每张有行可重置的卡都有入口、
+   行 → 模块归属表、只重置本模块的行（两个方向）、重置不写配置不落盘、重置后保存
+   round trip、no-chat 变体收起），`tests/test_features.py` +5 例（闭包传递/去重/
+   未知 id/闭包足以激活）。改动前的红证据：`features.hard_dependency_closure` 不存在
+   （5 例 AttributeError）、`FeatureCard.reset_button` 不存在（5 例 AttributeError）。
+3. **布局与可访问性**：无新增控件类型与 QSS（复用 `settingsCard` / `settingHint` 与
+   通用 `QPushButton`）；两个新按钮都有 `accessibleName` 带模块名，读屏能说清改的是
+   哪一张卡；原因行是可换行的 `settingHint` 小字，与既有「对应：」行同排版。
+4. **跨平台**：产品代码无新平台分支；真实 GUI 验收仅本机 Windows（offscreen 用例
+   覆盖行为，截图未重拍）。
+5. **视觉与文档**：本记录即变更记录。
+
 ### 2026-10-21 — 新增一级域「功能」（功能模块启用/停用卡片，staged 语义）
 
 本刀**新增 1 个一级能力域与 1 个持久设置的可见入口**（`feature_activation` 键与迁移
@@ -187,7 +223,7 @@ recovery
 | 项 | 本刀口径 |
 |---|---|
 | setting_id / 行键 | `todo_reminder_speak`（行键与配置键同名，`pet/config.py::Config._initial_data`） |
-| 归属 | 「自动化与联动」域 →「待办提醒」组第三行（排在总开关、提前量之后）。面板 `pet/todo_panel.py` **不复制控件**，底部深链文案补上「语音播报」 |
+| 归属 | 「自动化与联动」域 →「待办提醒」组第三行（排在总开关、提前量之后）。面板 `pet/todo/panel.py` **不复制控件**，底部深链文案补上「语音播报」 |
 | 标题 / 说明 | 「语音播报」/「到点时把提醒念出来；音色 / 语速 / 音量与「语音报时」共用同一套（设置 → 语音），本项只控制开与关。免打扰期间不出声，也不在结束后补播。」 |
 | default | `False`（**关**）。主动打扰型能力默认关，与 `voice_chime_enabled` / `festival_reminder_speak` 同口径；关着时用户可见行为与改动前逐字相同 |
 | 保存时机 / commit_policy | `immediate`（随设置窗关闭的既有 `_write_config` 写回，不新增写盘路径）；保存后 `AppShell._sync_chime_service()` 使音频通道路由即刻生效，无需重启 |
@@ -483,7 +519,7 @@ recovery
 5. **视觉与文档**：本记录即变更记录；`ONEDIR_PACKAGING.md`（后端随包与两道构建门）、
    `THIRD_PARTY_NOTICES.md` 第 6 节（MIT 许可随包）、`docs/INDEX.md` 与
    `docs/PR-REPORT-GAME-FPS-2026-10-11.md`（本次交付证据）同步；`CONTEXT.md`
-   无新概念需要登记（"Present 帧率"的口径写在 `pet/game_fps.py` 与设置页文案里）。
+   无新概念需要登记（"Present 帧率"的口径写在 `pet/island/game_fps.py` 与设置页文案里）。
 
 ### 2026-10-10 — 终审修复批：全局 reset 入口 / 开机自启权限 / 死开关退役
 
@@ -731,7 +767,7 @@ recovery
 | 新增键 | `divination_enabled`（默认 **开**）/ `divination_speak`（默认关）/ `divination_hint`（默认开）与运行时状态 `divination_state`（默认 `{}`；`{date, quote_id, drawn[≤48], hint_date}`）。**都是全新键**：老配置没有它们 → 取默认；出厂默认与「恢复全局默认」共用 `Config._initial_data()`，没有第二份真值。`divination_state` **没有设置行**——它是状态不是偏好，设置页不读也不写它 |
 | 三个开关为什么是**进程级**键 | 签是一天一支的进程级状态（不逐宠）：三个键都不在 `PER_SLOT_SETTING_KEYS`，子宠页改它们由设置进程的配置路由直写主配置（`settings_slot_config`），因此**不置灰**。由 `tests/test_settings_slot_config_route.py` 的 `main_only` 清单与"子宠页保存落主配置"用例钉住 |
 | 准入复核（新一级域不合格的三条理由） | ① 本文「准入记录」末段：新增一级能力域须"代表长期独立用户目标、预计包含**至少两个**稳定设置组"——【趣味】只有一个组、四行；② 同一能力域内的**同级任务**适合页内标签（既有先例：菜单域的 菜单编排/快捷启动/外观；互动域的 点击与音效/自言自语/天气）；③ 代价不对称——为在默认 800×560 里多塞第 11 个域，作者把侧栏布局间距与导航行距压到 0，**所有域**的点击目标与呼吸空间一起缩水 |
-| 归位落点 | 「互动」域 → 第四个页内标签「抽签」（`settings_interaction.TAB_KEYS/TAB_LABELS` 追加 `("divination","抽签")`）。判据是代码事实：抽签与「天气」同族——"用户主动拉一次、桌宠给一个结果"的互动面；且它的每日提示本来就挂在"点桌宠"这条交互路径上（`divination_hint_on_interaction`）。行与控件仍由 `pet/settings_divination.py` 构建（与 `settings_weather` 同口径），对话框只留一行保存委托 |
+| 归位落点 | 「互动」域 → 第四个页内标签「抽签」（`settings_interaction.TAB_KEYS/TAB_LABELS` 追加 `("divination","抽签")`）。判据是代码事实：抽签与「天气」同族——"用户主动拉一次、桌宠给一个结果"的互动面；且它的每日提示本来就挂在"点桌宠"这条交互路径上（`divination_hint_on_interaction`）。行与控件仍由 `pet/divination/settings.py` 构建（与 `settings_weather` 同口径），对话框只留一行保存委托 |
 | 侧栏间距撤回 | `modern_settings_dialog`：布局间距 **0→3**、导航行距 **0→1**；`settings_widgets.SETTINGS_DOMAIN_NAV` 删掉 `("趣味","play")`（回到 10 个域）；`SIDEBAR_ROW_HEIGHT` 上方那段"要从间距里挤"的注释随之删除。本机实测：800×560 下侧栏余量 **17px**、720×560 同样全落在视口内（探针 `.scratch/divination-pr290/probe_settings_layout.py`，真实 `windows` 插件） |
 | 文案去向 | 总开关关掉时那句去处提示 `设置 → 趣味 里打开` → `设置 → 互动 · 抽签 里打开`（用户照着去找，指向已不存在的域就是误导）；`config.py` / `settings_page_guide.py` 里同处注释一并归位；「试听今天的签」行说明里的 Markdown 星号 `**不改签号**` 去掉（Qt 里就是两个字形星号） |
 | 搜索 / 默认标记 | 三行行键与顶层配置键同名 → 走 `settings_default_marks` 的"同名回落"路径，进「已修改」标记覆盖面（按钮行「试听」不参与）；搜「抽签」「每日一签」「试听今天的签」都命中，且**自动切到抽签标签**（否则结果在视野外）。两组都有用例 |
@@ -747,7 +783,7 @@ recovery
    / `test_desktop_pet_features.py` 四处按**实际构造**断言（10 域 + 四标签）。失败路径不新增：
    总开关关掉时点击给一句去处提示且**不写状态**（用例 + 实机各一条）。
 2. **TDD**：本轮新增/改造 7 个测试文件（净 +249 / −14）。先红的证据：把
-   `pet/voice_chime_service.py` 换回 `HEAD` 版本后，旁路预合成的 3 条新用例**全部失败**
+   `pet/voice/chime_service.py` 换回 `HEAD` 版本后，旁路预合成的 3 条新用例**全部失败**
    （两条参数化 + 一条完成路径），恢复后全绿；IA 归位侧的四条新用例在改动前一条都不成立
    （没有「抽签」标签、侧栏间距是 0）。
 3. **布局与可访问性**：真实 `windows` 平台插件（非 offscreen）下六档实测——
@@ -762,5 +798,5 @@ recovery
 5. **视觉与文档**：本记录即变更记录；交付证据见
    [`PR-REPORT-DIVINATION-2026-10-17.md`](PR-REPORT-DIVINATION-2026-10-17.md)（逐文件说明 /
    离线性能实测 / 实机运行记录）并在 [`INDEX.md`](INDEX.md) 的「PR 报告存档」登记。
-   `CONTEXT.md` 无新概念需要登记（「每日一签」的口径写在 `pet/divination.py` 的模块
+   `CONTEXT.md` 无新概念需要登记（「每日一签」的口径写在 `pet/divination/__init__.py` 的模块
    docstring 与设置页文案里）。

@@ -45,7 +45,7 @@ class EventPayloadTooLarge(ValueError):
 
 #: 语义键（按小写比对）：这些字段的值承载**控制流、错误语义与身份**，不是内容。
 #: 取名依据是各消费端真实读取的字段（persona_template.UPSTREAM_FIELDS 的"上游记录
-#: 字段"清单、agent_event_normalizer、ModelAccessTracker、agent_link 的字段读取；
+#: 字段"清单、event_normalizer、ModelAccessTracker、agent_link 的字段读取；
 #: 卡住检测 / 行为模式检测 / 探索看门狗三个检测器已在 2026-10 减法中删除，不再是
 #: 本集合的取名依据）：
 #: - 判决/状态：ok/timeout/retryExhausted/failureType…——剪坏 ok 会让
@@ -53,7 +53,7 @@ class EventPayloadTooLarge(ValueError):
 #: - 错误码与消息：errorCode/errorMessage/errorText/code/failure…——
 #:   ModelAccessTracker.is_model_access 在这上面跑限流/超时正则；
 #:   `message` 同在错误消息的位置上：两个消费端（model_access_tracker 的
-#:   is_model_access、agent_event_normalizer 的 llm/retry 分支）在 `failure`
+#:   is_model_access、event_normalizer 的 llm/retry 分支）在 `failure`
 #:   不是 dict 时把整个 data 当 failure 用，读的就是**根级 message**。展示内容
 #:   走 text/content，不在这里；
 #: - 身份：sessionId/callId/requestId/rpcId/approvalId…——agent_link 用**字符串

@@ -2,10 +2,10 @@
 """设置页「音乐播放器路径」：控件创建 / 行装配 / 保存 / 后台自动检测。
 
 **为什么单独一个模块**：``modern_settings_dialog.py`` 的行数预算已无余量，
-本组控件与行全部在此构建（与 ``settings_file_interpret.py`` 同口径）。
+本组控件与行全部在此构建（与 ``pet/file_interpret/settings.py`` 同口径）。
 
 **为什么需要这个设置**：右键菜单「音乐 → 打开网易云/QQ音乐/酷狗/汽水给主人放歌」需要
-知道播放器装在哪。``pet/music_players.py`` 会先自动搜常见目录，但此前实测本机网易云在
+知道播放器装在哪。``pet/music/players.py`` 会先自动搜常见目录，但此前实测本机网易云在
 ``D:\\CloudMusic``、QQ音乐在 ``D:\\QQ音乐\\QQMusic``，都不在默认位置；搜不到时菜单项
 置灰，提示是「可在配置文件中手动指定路径」——在本次之前**没有任何 UI 能写这个键**
 （``music_players.clear_cache`` 的 docstring 一直登记着这个缺口）。
@@ -188,7 +188,7 @@ def foobar_lyrics_rows(dialog) -> list[SettingRow]:
     行文案里必须如实写清三条，否则用户会以为是"功能坏了"：
 
     1. **推荐路线**是给 foobar 装媒体控制组件（如 foo_mediacontrol）——那条路走现有
-       的系统媒体控制采样（机制见 ``pet/now_playing.py``），比窗口标题可靠得多；
+       的系统媒体控制采样（机制见 ``pet/music/now_playing.py``），比窗口标题可靠得多；
        本开关是给不想装组件的人用的替代路线。
     2. 窗口标题分辨不出播放状态：foobar 开着但没在播时，可能仍显示上一首。
     3. 只在没有其它播放器（系统媒体控制在播会话）时才生效，不会抢走正在听的那首歌。

@@ -1,0 +1,29 @@
+# 天气模块自带声明（4.5.0 B-2 注册机制雏形）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的静态清单并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+schema_version = 1
+
+[module]
+id = "weather"
+name = "天气"
+desc = "按城市查看实时天气，右键菜单里切换城市。"
+category = "生活"
+batch = 1
+entry = "pet.weather"
+
+search_aliases = ["天气", "天气预报", "气温", "城市", "weather", "forecast"]
+requires = []
+optional_deps = []
+menu_action_ids = ["weather", "weather_cities"]
+config_keys = [
+    "weather_enabled",
+    "weather_city",
+    "weather_city_list",
+    "weather_city_codes",
+]
+# 中国天气网检索/实况 + open-meteo 兜底（pet/weather/__init__.py）。
+needs_network = true
+needs_paid = false
+needs_external_process = false
+entry_names = ["「查看天气」「天气城市」"]

@@ -281,11 +281,11 @@ if (-not $SkipBuild) {
     # 程序本体随 Windows 包分发（resources\presentmon\，见下面的 --add-data）。
     # 缺件或换版时产品**不崩**——那一段按 unsupported 不占位、卡片写"缺少内置采集
     # 程序"，于是少打了后端的包在界面上看起来完全正常，只是这个功能永远不出数。
-    # 这里在 PyInstaller 起跑前按 pet\game_fps.py 的单一真相源（文件名 + SHA256）
+    # 这里在 PyInstaller 起跑前按 pet\island\game_fps.py 的单一真相源（文件名 + SHA256）
     # 再叠一条产品自己没做的架构校验（必须 x86-64：上游 x64 与 ARM64 是两个文件，
     # 混进 ARM 二进制的话在 ARM 机器上会得到一段永远采不到数的读数），非零即中止。
     # 非 Windows 平台（build_linux.sh / build_macos.sh）不加载也不捆这个后端：
-    # pet\game_fps.py 在那两个平台上整段按 unsupported 呈现。
+    # pet\island\game_fps.py 在那两个平台上整段按 unsupported 呈现。
     Write-Host "[presentmon] verifying bundled game-FPS capture backend..." -ForegroundColor Cyan
     python scripts\verify_presentmon.py
     if ($LASTEXITCODE -ne 0) { throw "verify_presentmon failed: $LASTEXITCODE" }
@@ -374,6 +374,10 @@ if (-not $SkipBuild) {
     # 漏掉这一行不会有任何报错（只有源文件不存在时 PyInstaller 才会挡下），因此由
     # tests/test_application_icon.py 的打包契约测试守着。见 docs\ONEDIR_PACKAGING.md
     # 「运行期应用图标」。
+    # 功能模块自带声明 module.toml 必须随包走：onedir 把 pet/ 的 .py 打进 PYZ，
+    # 磁盘上没有这些目录，漏掉 --add-data 的后果不是报错，而是产物里扫不到声明、
+    # 静默回退到 pet/features.py 的静态清单（行为一致，但声明层等于没跑）。
+    # 守卫：tests/test_module_manifest.py 逐份声明核对三端构建参数。
     python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
         --name $name `
         --distpath dist-onedir `
@@ -391,6 +395,22 @@ if (-not $SkipBuild) {
         --add-data "assets\big_blue_fat_fish;assets\big_blue_fat_fish" `
         --add-data "pet\persona_presets;pet\persona_presets" `
         --add-data "pet\menu_templates;pet\menu_templates" `
+        --add-data "pet\agent_link\module.toml;pet\agent_link" `
+        --add-data "pet\chat\module.toml;pet\chat" `
+        --add-data "pet\cross_screen\module.toml;pet\cross_screen" `
+        --add-data "pet\divination\module.toml;pet\divination" `
+        --add-data "pet\dynamic_island\module.toml;pet\dynamic_island" `
+        --add-data "pet\festival\module.toml;pet\festival" `
+        --add-data "pet\file_interpret\module.toml;pet\file_interpret" `
+        --add-data "pet\music\module.toml;pet\music" `
+        --add-data "pet\proactive\module.toml;pet\proactive" `
+        --add-data "pet\quick_launch\module.toml;pet\quick_launch" `
+        --add-data "pet\stream_capture\module.toml;pet\stream_capture" `
+        --add-data "pet\system_tools\module.toml;pet\system_tools" `
+        --add-data "pet\todo\module.toml;pet\todo" `
+        --add-data "pet\vision\module.toml;pet\vision" `
+        --add-data "pet\voice\module.toml;pet\voice" `
+        --add-data "pet\weather\module.toml;pet\weather" `
         @chatData `
         --add-data "assets\sounds;assets\sounds" `
         --add-data "assets\chat;assets\chat" `
@@ -621,9 +641,9 @@ function Wait-SmokeWindow {
 # 存在就拷"——源目录缺失时 PyInstaller 一个错都不报，产物里就没有这个后端，而产品
 # 界面看不出来（那一段按 unsupported 不占位）。所以在产物里按**同一份**判据再验一次
 # （文件名 / sha256 / x86-64），缺件、拷坏、被后续步骤删掉都在这里中止。
-# 文件名从 pet\game_fps.py 读，不在本脚本里写第二份字面量（换版本只需改产品常量）。
+# 文件名从 pet\island\game_fps.py 读，不在本脚本里写第二份字面量（换版本只需改产品常量）。
 $backendName = (& python -c "from pet.island import game_fps; print(game_fps.BACKEND_EXE_NAME)").Trim()
-if (-not $backendName) { throw "[presentmon] cannot resolve BACKEND_EXE_NAME from pet/game_fps.py" }
+if (-not $backendName) { throw "[presentmon] cannot resolve BACKEND_EXE_NAME from pet/island/game_fps.py" }
 $backendInBundle = Join-Path $appDir ("_internal\resources\presentmon\" + $backendName)
 Write-Host "[presentmon] verifying bundled backend in the built app..." -ForegroundColor Cyan
 python scripts\verify_presentmon.py --path $backendInBundle

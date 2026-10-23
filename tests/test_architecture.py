@@ -313,10 +313,11 @@ WINDOW_PY_LINE_BUDGET = 4671
 # chat/agent_timeline_dialog.py），本文件净 +1。只随实测校准。
 # 2026-10-22 上调到 2722：AI 域新增「场景扮演」组的一行 claim（roleplay_enabled /
 # roleplay_scene），行本体在 _AiSettingsPage。实测 2722。
-# 2026-10-22 合并校准到 2734：v1-beta（2688）与 4.4.0 场景扮演（2722）分属两条
-# 分支、各自合入时都绿，合并后叠加成 2734——时间线的 +1 落进场景扮演组那批行里，
-# 不是二者取大。红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2734  # 2026-10-22：时间线 + 场景扮演叠加后实测
+# 2026-10-23 合并校准到 2736（feat/agent-v1-screen × main 4.5.0 总装）：本文件
+# 净增 = v1-beta 的「记忆」同构入口与「工具（Agent）」组 12 行 + 4.5.0 的
+# 「对话历史」claim 与口径注释 2 行，两条分支各自合入时都绿，叠加后越线
+# （2722 → 2734 / 2724，合并实测 2736）。红线是组合性质，按合并后实测校准。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2736  # 2026-10-23：v1-beta + 4.5.0 claim 叠加后实测
 
 
 def _read(name: str) -> str:
@@ -353,6 +354,10 @@ def test_pure_logic_modules_do_not_import_qt():
         # 是纯几何，度量对象同样注入——收缩逐级触发/逆序恢复这些规则要能在没有
         # 窗口、没有真实字体、没有屏幕的替身上直接验，就必须零 Qt。
         "island/segments.py", "sys_monitor.py", "island/layout.py",
+        # 4.5.0 B-2：模块声明装载器由 pet/features.py 在启动早期 import（任何可选
+        # 服务构造之前），所以它连间接拉进 Qt 都不允许——声明解析/入口存在性
+        # 检查都必须是纯 stdlib + 文件系统。
+        "module_manifest.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"
