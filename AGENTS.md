@@ -148,16 +148,23 @@ field-identical) ↔ the code assembly points (each `menu_action_id` registered
 in `MENU_ACTIONS` **and** present as a default-layout action leaf; each
 `config_key` used as a string literal in non-declaration code — dotted keys
 count by root+leaf segment, since code reads them out of a dict; `entry` a real
-two-segment module), plus the reverse direction — every registered menu action
-is claimed by exactly one module or sits in the locked `CORE_MENU_ACTIONS`
-baseline, so a new module action can never stay ungated. Second, every feature
-id must have at least one real landing: an AST scan of `pet/` resolves
-`is_active` imports through their aliases (a same-named local helper does not
-count) and requires a literal-id call site per id — a dynamic argument is only
-accepted when it goes through `feature_for_action`, and a literal naming an
-unknown id is a silent no-op and therefore red. Only settings-page landings
-are not enough: a module without one outside `*settings*.py` must declare menu
-actions (whose projection is the gate). Adding a module to `FEATURES`
+two-segment module) — the reverse direction (every registered action is owned by
+exactly one module or pinned core) keeps its single baseline in
+`tests/test_feature_modules_gating.py` (`CORE_MENU_ACTION_IDS`) rather than a
+second copy here. Second, every feature id must have at least one real landing:
+an AST scan of `pet/` resolves `is_active` imports through their aliases (a
+same-named local helper does not count) and requires a literal-id call site per
+id — a dynamic argument is only accepted when it goes through
+`feature_for_action`, and a literal naming an unknown id is a silent no-op and
+therefore red. Settings-page landings alone are **not** enough: every module
+needs a call site of its own in a callback/assembly point (a `*settings*.py`
+hit does not satisfy it), because the menu projection is an indirect
+action→module filter and cannot stop stale layout nodes, stale nodes in a
+user-edited layout, or a direct/outside call. That is why `music`,
+`system_tools` and `quick_launch` carry an explicit callback gate
+(`_music_gated` in `context_menus/shared.py`, `_quick_launch_gated` in
+`context_menus/quick_launch.py`) whose builders return nothing and whose
+launchers refuse while the module is inactive. Adding a module to `FEATURES`
 immediately adds an instance to both guards.
 
 **Per-package module manifests (4.5.0 B-2, `pet/module_manifest.py`).** A feature

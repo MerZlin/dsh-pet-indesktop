@@ -17,10 +17,14 @@
 
 **二格：每 fid 至少一个门控落点。** 遍历 `pet/` 的 AST，按 import 别名解出
 「这行真的在调 `pet.feature_activation.is_active`」的调用点（注释/docstring 里
-的提及不算），要求每个 feature id 至少有一个字面量落点。落点按层分：``settings``
-（设置页投影）与 ``seam``（菜单/服务/窗口/外壳等执行接缝）。非字面量调用只放行
-「经 `feature_for_action` 反查模块」那一种（菜单投影），来路不明的变量正是拼错
-id 时门控静默失效的样子。
+的提及不算），要求每个 feature id 至少有一个字面量落点，且落点里有**执行接缝**
+那一种（``seam``：菜单/服务/窗口/外壳的回调或装配点），不能只有设置页投影
+（``settings``）。非字面量调用只放行「经 `feature_for_action` 反查模块」那一种
+（菜单投影），来路不明的变量正是拼错 id 时门控静默失效的样子。
+
+反向的「每条注册动作归属唯一、核心动作在锁定基线里」不在这里重复登记——单一
+基线在 `tests/test_feature_modules_gating.py::test_every_menu_action_is_owned_or_pinned_core`
+里，本文件只做「声明的动作 ↔ 注册表 ↔ 默认布局」这条正向对账。
 
 两个口径值得单独说，避免把守卫读成它没保证的事：
 
@@ -75,38 +79,6 @@ _ACTIVATION_MODULE = "pet.feature_activation"
 
 #: 默认布局模板里被当作「模块菜单落点」的节点类型。
 _TEMPLATE_ACTION = "action"
-
-#: 已登记的核心菜单动作（**锁定的覆盖基线**，AGENTS §15：覆盖基数必须先锁死，
-#: 再加断言）。这些动作不属于任何可停用模块，因此不受模块门控——登记在这里
-#: 而不是从注册表现算，就是为了让「新增了一条动作却忘了挂到模块上」当场红：
-#: 真值表从注册表推导的话，任何新动作都会自动变成「核心」，守卫就退化成恒真。
-#:
-#: 加一条**核心**动作 → 在这里补一行（刻意动作）；加一条**模块**动作 → 去
-#: 该模块的 `menu_action_ids`（features.py 静态清单 + module.toml 两处）。
-CORE_MENU_ACTIONS = frozenset({
-    "animations_hub",
-    "autostart",
-    "character",
-    "check_update",
-    "clear_spawned_pets",
-    "deepseek_web",
-    "drag_physics",
-    "edge_probe",
-    "github_project",
-    "golden_spin",
-    "hide_pet",
-    "modern_settings",
-    "no_move",
-    "ojingjing",
-    "on_top",
-    "playback_speed",
-    "quark_download",
-    "quiet_mode",
-    "quit",
-    "return_corner",
-    "size",
-    "spawn_pet",
-})
 
 
 # ---------------------------------------------------------------- 共享扫描（AST）
@@ -449,33 +421,6 @@ def test_menuless_modules_are_a_declared_whitelist():
     )
 
 
-def test_every_registered_menu_action_is_gated_or_core():
-    """反向：每条注册动作要么挂在某个模块上（受门控），要么在核心基线里。
-
-    漏挂的模块动作 = 模块停用后动作还在、点了没反应；漏登记的核心动作 = 有人
-    新增动作时被迫做一次显式决定（补基线或补模块）。
-    """
-    from pet.context_menus.registry import MENU_ACTIONS
-
-    claimed: dict[str, str] = {}
-    duplicates: list[str] = []
-    for spec in FEATURES.values():
-        for action_id in spec.menu_action_ids:
-            if action_id in claimed:
-                duplicates.append(f"{action_id}: {claimed[action_id]} 与 {spec.id} 都声明了")
-            claimed[action_id] = spec.id
-    assert duplicates == []
-    unclaimed = set(MENU_ACTIONS.ids) - set(claimed) - set(CORE_MENU_ACTIONS)
-    assert unclaimed == set(), (
-        f"注册表里这些动作既不属于任何模块、也不在核心基线里：{sorted(unclaimed)}"
-        "（模块动作挂 menu_action_ids；核心动作补 CORE_MENU_ACTIONS）"
-    )
-    stale = set(CORE_MENU_ACTIONS) & set(claimed)
-    assert stale == set(), f"核心基线里这些动作已经被模块认领了：{sorted(stale)}"
-    gone = set(CORE_MENU_ACTIONS) - set(MENU_ACTIONS.ids)
-    assert gone == set(), f"核心基线里这些动作已经不在注册表里：{sorted(gone)}"
-
-
 def test_default_layout_has_no_orphan_actions():
     """默认布局模板里的动作叶子全部是注册表里的动作（没有写错的节点）。"""
     from pet.context_menus.registry import MENU_ACTIONS
@@ -582,16 +527,18 @@ def test_dynamic_gate_calls_go_through_the_menu_projection():
 
 
 @pytest.mark.parametrize("feature_id", sorted(FEATURES))
-def test_gate_reaches_past_the_settings_projection(feature_id):
-    """除设置页投影外，模块至少有一条执行接缝或菜单投影的落点。
+def test_gate_reaches_a_real_execution_seam(feature_id):
+    """除设置页投影外，模块必须有一条**执行接缝**门控落点。
 
     只有设置层落点的模块，停用后只影响「设置页不显示」，运行期照旧——那不是
-    门控。菜单投影（`registry.available_ids` 按 `feature_for_action` 反查）算
-    一条真实门控：声明了菜单动作的模块，动作在模块停用时整体从可用集里消失。
+    门控。菜单投影虽然也会过滤右键条目，但它是「按动作反查」的间接过滤，挡不住
+    旧布局残留、用户编排里的陈旧节点与外部直调（`music` / `system_tools` /
+    `quick_launch` 的回调闸就是为这三条路径补的）。所以这里不再接受「有菜单动作
+    就算过」的豁免：每个模块都要有自己在回调/装配点的 `is_active` 判断。
     """
     seam_landings = [site for site in _landings_for(feature_id) if site.layer == "seam"]
-    if seam_landings:
-        return
-    assert FEATURES[feature_id].menu_action_ids, (
-        f"{feature_id}: 只有设置页投影落点，且没有菜单动作——停用后没有执行层拦截"
+    assert seam_landings, (
+        f"{feature_id}: 只有设置页投影落点，没有执行接缝门控落点"
+        f"（落点：{[str(site) for site in _landings_for(feature_id)]}）"
+        "——停用后旧布局残留/用户编排/外部直调仍能触发它"
     )
