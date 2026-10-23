@@ -445,11 +445,18 @@ def apply_end(
     planned_utc: str = "",
     hard: bool = False,
     ts_mono: float | None = None,
+    detail: str = "",
 ) -> tuple[dict, str]:
     """把一条 occurrence 终态写进运行态：计数、自动暂停、清在途表。返回 `(state, paused_reason)`。
 
     `paused_reason` 非空表示这条终态让任务自动暂停（`deny_streak` / `fail_streak` /
     `exec_disabled`）——调用方据此写 `task_paused` 事件并把任务定义改成 paused。
+
+    ``detail`` 是这次终态的**具体原因码**（`ActionReport.detail`：`tool_args_type` /
+    `tool_args_mismatch` / 异常类型名 / `hard` …）。状态码 `tool_error` 把所有工具失败
+    压成一个词，只留它的话，气泡错过之后（或重启之后）用户就只剩「工具报错」，而
+    「参数定义过时」这类失败**恢复没有用**、必须取消后重建任务。所以原因码落进
+    ``runtime["last_end"]["detail"]``，面板据此给可执行的文案。
     """
     new_state = copy.deepcopy(state) if isinstance(state, dict) else model.empty_state()
     runtime = model.task_runtime(new_state, task_id)
@@ -461,6 +468,9 @@ def apply_end(
         "code": str(code),
         "ts_wall": timeline.format_iso_utc(now),
         "planned_utc": str(planned_utc or ""),
+        # 向后兼容：老调用方不传 → 空串；老 state 里没有这个键 → `clean_runtime`
+        # 读侧补空串（见 `model.clean_runtime`）。
+        "detail": str(detail or ""),
     }
     paused_reason = ""
     if status in (END_DELIVERED, END_EXECUTED):

@@ -629,3 +629,100 @@ def test_p2_5_a_pending_confirmation_is_polled_at_five_seconds(qt_app, tmp_path)
     delay = harness.service.armed_delay_ms()
     assert delay >= 5000, f"在途确认期间不许 10Hz 空转（实测 {delay}ms）"
     assert delay <= model.MAX_REARM_MS
+
+
+def _contract_harness(data):
+    """真服务 + 真 `make_tool_runner` + 真 `fs_write`（参数过时的任务定义）。"""
+    from pet.config import Config
+    from pet.scheduler import runtime as runtime_module
+
+    data.mkdir(parents=True, exist_ok=True)
+    workspace = data / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    config = Config(base=data)
+    config.data["chat_agent_write_enabled"] = True
+    config.data["chat_agent_write_root"] = str(workspace)
+    return Harness(data, tool_runner=runtime_module.make_tool_runner(config)), workspace
+
+
+def test_the_panel_keeps_the_recoverable_reason_after_the_bubble_is_gone(qt_app, tmp_path):
+    """面板（不是气泡）也要说清「参数定义过时，请取消后重新创建」。
+
+    缺陷形态：契约错误发生后用户漏看了气泡，再打开任务面板 —— 面板固定输出
+    「工具报错」，而自动暂停的提示还劝他「点此恢复」，可恢复根本不解决问题
+    （参数没变）。原因码必须**落进 runtime state**，面板读它。
+    """
+    harness, _workspace = _contract_harness(tmp_path / "cfg")
+    task = harness.add_task(kind="every", schedule={"period_s": 300},
+                            action=tool_action("fs_write", path="notes.txt", content=None))
+    anchor = timeline.parse_iso_utc(task["schedule"]["anchor_utc"])
+    harness.clock.moment = anchor + timedelta(seconds=301)
+    harness.service.replan_now()
+
+    row = next(item for item in harness.service.snapshot() if item["task_id"] == task["task_id"])
+    assert row["last_end"]["detail"] == "tool_args_type", row["last_end"]
+    assert "上次：" in row["last_end_text"]
+    assert "重新创建" in row["last_end_text"], (
+        f'面板必须给出可执行的修复动作，而不是只说「工具报错」：{row["last_end_text"]}')
+
+    # 连续 5 次 → 自动暂停；暂停提示同样不许劝用户「恢复」（恢复解决不了参数问题）
+    for index in range(4):
+        harness.clock.moment = anchor + timedelta(seconds=301 + 300 * (index + 1))
+        harness.service.replan_now()
+    row = next(item for item in harness.service.snapshot() if item["task_id"] == task["task_id"])
+    assert row["state"] == model.STATE_PAUSED
+    assert row["paused_reason"] == "fail_streak"
+    assert "重新创建" in row["paused_text"], row["paused_text"]
+    assert "点此恢复" not in row["paused_text"], row["paused_text"]
+
+
+def test_the_reason_survives_a_restart(qt_app, tmp_path):
+    """重启应用（重新装配服务、从磁盘读 state）后原因码仍然读得出来。"""
+    data = tmp_path / "cfg"
+    first, _workspace = _contract_harness(data)
+    task = first.add_task(kind="at", action=tool_action("fs_write", path="notes.txt", content=None))
+    planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
+    first.clock.moment = planned + timedelta(seconds=2)
+    first.service.replan_now()
+    first.stop()
+
+    second, _same = _contract_harness(data)
+    try:
+        second.service.start()  # 启动入口：加载 → 恢复 → replan
+        rows = second.service.snapshot()
+        row = next(item for item in rows if item["task_id"] == task["task_id"])
+        assert row["last_end"]["detail"] == "tool_args_type", row["last_end"]
+        assert "重新创建" in row["last_end_text"], row["last_end_text"]
+    finally:
+        second.stop()
+
+
+def test_an_old_state_without_the_detail_field_still_loads(qt_app, tmp_path):
+    """升级前的 state 文件没有 `detail` 键：加载不炸、任务不被误判成损坏。"""
+    data = tmp_path / "cfg"
+    harness = Harness(data)
+    task = harness.add_task(kind="at", action=notify_action())
+    harness.service.runtime_of(task["task_id"])  # 建出这条任务的运行态，交给 stop 落盘
+    harness.service.replan_now()
+    harness.stop()
+
+    # 把落盘的 state 改回旧形态：删掉 last_end.detail（并造一条失败终态）
+    paths = harness.service.store_paths()
+    raw = json.loads(open(paths["state"], "r", encoding="utf-8").read())
+    runtime = raw["tasks"].setdefault(task["task_id"], model.new_runtime())
+    runtime["last_end"] = {"status": "failed", "code": "tool_error",
+                           "ts_wall": "", "planned_utc": ""}
+    open(paths["state"], "w", encoding="utf-8").write(json.dumps(raw, ensure_ascii=False))
+
+    reloaded = Harness(data)
+    try:
+        reloaded.service.start()
+        row = next(item for item in reloaded.service.snapshot()
+                   if item["task_id"] == task["task_id"])
+        assert row["last_end"]["status"] == "failed"
+        assert row["last_end"]["detail"] == ""
+        # 旧 state 里的失败原因未知：文案退回「工具报错」，不许编造重建指引
+        assert row["last_end_text"] == "上次：失败（工具报错）", row["last_end_text"]
+        assert row["state"] == model.STATE_ENABLED
+    finally:
+        reloaded.stop()

@@ -243,6 +243,95 @@ class ToolSpec:
                 'function': {'name': self.name, 'description': self.description,
                              'parameters': self.parameters}}
 
+    def args_problem(self, args, *, require_keys: bool = True) -> tuple[str, str]:
+        """按**自己的** `parameters` 核入参：`(原因码, 人话原因)`，契约成立则 `('', '')`。"""
+        return args_contract_problem(self, args, require_keys=require_keys)
+
+
+#: schema `type` → 判定函数。只认这几种；schema 声明了别的（枚举数组、`anyOf` 等）
+#: 就不按类型判，不猜。
+_SCHEMA_TYPE_CHECKS = {
+    'string': lambda value: isinstance(value, str),
+    'integer': lambda value: isinstance(value, int) and not isinstance(value, bool),
+    'number': lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+    'boolean': lambda value: isinstance(value, bool),
+    'array': lambda value: isinstance(value, list),
+    'object': lambda value: isinstance(value, dict),
+    'null': lambda value: value is None,
+}
+
+
+def _declared_types(prop) -> tuple[str, ...]:
+    """schema 里一个属性声明的类型（`type` 可以是单值或联合数组）。"""
+    if not isinstance(prop, dict):
+        return ()
+    declared = prop.get('type')
+    if isinstance(declared, str):
+        return (declared,)
+    if isinstance(declared, list):
+        return tuple(str(item) for item in declared if isinstance(item, str))
+    return ()
+
+
+def args_contract_problem(tool, args, *, require_keys: bool = True) -> tuple[str, str]:
+    """执行前的入参契约：对着工具**自己的** schema 核，返回 `(原因码, 人话原因)`。
+
+    为什么挂在注册表这个**共同入口**（`ToolRegistry.run_stream`）而不是某条执行
+    路径上：聊天侧（`providers._tool_rounds` → `run_stream`）与调度器
+    （`scheduler.runtime.make_tool_runner` → `registry.run` → `run_stream`）都从这里
+    过，任何只做在一条路上的守卫都会漏掉另一条——上一轮的参数契约只加在调度器的
+    runner 里，于是聊天路径上模型给 `fs_write` 传 `content: null` 时
+    `agent_write._text_arg` 把 `None` 折成空串：**备份旧文件 → 覆写为空 → 报成功**。
+
+    只判**值的类型**与（可选）**required 键是否在**，不判多余键：
+
+    - `None` 是唯一会被工具静默折成缺省值的类型（`_text_arg` 的 `None → ""`），
+      所以它是硬拦：显式 `content: ""` 是合法写空文件，`content: null` 必须拒。
+    - 其它类型不符（例如 `region` 给了 JSON 字符串写法）由工具自己处理——屏幕工具
+      明确接受 `"[1, 2, 30, 40]"` 这种形态，`_text_arg` 对非文本非 None 也自己报
+      `fs_invalid_argument`。全局硬拦会把这两种合法形态一起打死。
+    - 多出来的键不在这里拒（那是"任务定义的参数名过时"的问题，调度器的
+      `runtime._args_contract_problem` 按创建期语义核键集合；聊天侧只认模型给的
+      参数，多余键由工具按 schema 忽略）。
+    """
+    parameters = getattr(tool, 'parameters', None)
+    payload = args if isinstance(args, dict) else {}
+    if not isinstance(parameters, dict):
+        return '', ''
+    properties = parameters.get('properties')
+    properties = properties if isinstance(properties, dict) else {}
+    typed: list[str] = []
+    for key in sorted(payload, key=str):
+        if not isinstance(key, str):
+            continue
+        declared = _declared_types(properties.get(key))
+        checks = [_SCHEMA_TYPE_CHECKS[kind] for kind in declared
+                  if kind in _SCHEMA_TYPE_CHECKS]
+        if not checks:
+            continue  # 没声明类型（或声明了我们不认的形态）→ 不猜
+        value = payload[key]
+        if value is not None:
+            continue  # 非 None 的类型不符交给工具自己判（见 docstring 的第二条）
+        if any(check(value) for check in checks):
+            continue  # schema 自己声明了 null → 合法
+        typed.append(f'{key} 不能是 null（应为 {" / ".join(declared)}）')
+    missing: list[str] = []
+    if require_keys:
+        required = parameters.get('required')
+        if isinstance(required, (list, tuple)):
+            missing = sorted({str(key) for key in required
+                              if str(key) not in {str(item) for item in payload}})
+    if not typed and not missing:
+        return '', ''
+    name = str(getattr(tool, 'name', '') or '工具')
+    parts: list[str] = []
+    if missing:
+        parts.append('缺少 ' + '/'.join(missing))
+    if typed:
+        parts.append('类型不对 ' + '、'.join(typed))
+    return ('tool_args_type' if typed else 'tool_args_mismatch'), (
+        f'{name} 的参数与工具契约不符：{"，".join(parts)}')
+
 
 # ---------------------------------------------------------------- 审计
 
@@ -394,10 +483,18 @@ class ToolRegistry:
     """
 
     def __init__(self, tools, *, audit: AgentAuditLog | None = None,
-                 lesson_source: Callable[[], Any] | None = None):
+                 lesson_source: Callable[[], Any] | None = None,
+                 require_args_keys: bool = False):
         self._tools = {tool.name: tool for tool in tools}
         self._audit = audit
         self._lesson_source = lesson_source
+        #: 缺 `required` 键是否也在本层拒（`tool_args_mismatch`）。**聊天侧的派发
+        #: 装配点**（`build_registry`）打开：模型给的参数缺键时工具会按缺省值静默
+        #: 执行（`fs_write` 缺 `content` 就是写空文件）。调度器关着——它自己的
+        #: `runtime._args_contract_problem` 在 `registry.run` **之前**核键集合并给出
+        #: 更具体的原因码；通用的 `agent_registry` 也关着，否则 `fs_move` 这类工具
+        #: 自己更具体的 `fs_no_path` 会被换成泛化契约码。
+        self._require_args_keys = bool(require_args_keys)
         self._lessons: list | None = None
         self._static: tuple = ()
 
@@ -488,9 +585,21 @@ class ToolRegistry:
         """
         args_map = args if isinstance(args, dict) else {}
         started = time.perf_counter()
+        tool = self._tools.get(str(name or ''))
+        # 入参契约先于一切（含播报）：被拒的调用一个字节都没动，先播一句「正在写」
+        # 就是假话，而且这条路径上文件**真的会被清空**（见 `args_contract_problem`）。
+        problem, reason = (tool.args_problem(args_map, require_keys=self._require_args_keys)
+                           if tool is not None else ('', ''))
+        if problem:
+            body = wrap_untrusted(reason)
+            if self._audit is not None and getattr(tool, 'audit_mode', 'generic') == 'generic':
+                self._audit.record(name, audit_args_for(name, args_map), False, len(body),
+                                   0.0, code=problem)
+            yield result_progress(name, args_map, ok=False, code=problem)
+            yield ToolOutcome(body, False, (), problem)
+            return
         # 红线命中先于动作执行：求值失败也不许影响工具本身（返回空约束）。
         constraints, lesson_ids = self._action_constraints(name, args_map)
-        tool = self._tools.get(str(name or ''))
         # 播报先于执行：这一行在 handler 之前就交到消费端（流式渐进）。
         yield start_progress(name, args_map)
         if tool is None:
@@ -1134,7 +1243,11 @@ def build_registry(config) -> ToolRegistry | None:
     if not tools:
         return None
     audit = getattr(runtime, 'audit', None) if runtime is not None else None
-    return ToolRegistry(tools, audit=audit)
+    # 聊天侧真正的派发装配点（`providers._tool_rounds` 用它）：模型给的参数缺
+    # `required` 键时工具会按缺省值静默执行（`fs_write` 缺 `content` = 写空文件）。
+    # 放在这里而不是 `agent_registry`（通用装配，也被其它调用方与用例直接使用），
+    # 是为了不把工具自己更具体的原因码（`fs_no_path` 之类）换成泛化契约码。
+    return ToolRegistry(tools, audit=audit, require_args_keys=True)
 
 
 def build_agent_runtime(config, character_id, *, screen_access=None,

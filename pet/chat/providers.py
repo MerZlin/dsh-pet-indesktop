@@ -413,13 +413,20 @@ class OpenAICompatibleProvider:
             try: msg=self._complete_json(payload,config,response_holder)
             except ProviderError as exc:
                 if cancel_event.is_set(): return '',title
+                label='工具调用' if agent_mode else '联网检索'
                 if round_no==0:
-                    label='工具调用' if agent_mode else '联网检索'
                     # 错误正文来自服务端，可能回显 API key：这一行进 activity 并随回答
                     # 落盘，所以**必须过凭据闸**（`safe_error_text` 命中即整段替换）。
                     # 失败本身照旧播报——不许为了安全把失败吞掉。
                     yield StreamEvent('status',f'{label}不可用（{agent_progress.safe_error_text(exc)}），将直接回答')
                     return '',title
+                # 后续轮失败同样必须看得见（第四轮复审）：旧实现直接 `break`，于是
+                # 「第一轮工具成功 + 第二轮 planner 挂了」在界面上和「一切正常」没有
+                # 区别，用户以为资料是完整的。说清是哪一轮失败、以及接下来怎么答。
+                yield StreamEvent(
+                    'status',
+                    f'第 {round_no+1} 轮{label}失败'
+                    f'（{agent_progress.safe_error_text(exc)}），改用已有资料回答')
                 break
             calls=[c for c in (msg.get('tool_calls') or []) if isinstance(c,dict) and isinstance(c.get('function'),dict)][:_MAX_CALLS_PER_ROUND]
             if not calls: break
