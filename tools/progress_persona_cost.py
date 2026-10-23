@@ -13,8 +13,11 @@ from pet.chat import agent_tools as at
 
 print('VOICE_PROTOCOL chars:', len(at.VOICE_PROTOCOL))
 print('FEIDA_YU_STYLE chars:', len(ap.FEIDA_YU_STYLE))
-added = len(at.VOICE_PROTOCOL) + 1 + len(ap.FEIDA_YU_STYLE)
-print('added input chars per planner request (protocol + style card):', added)
+# 真正追加到 planner 提示词里的是这一整块（块前空行 + 协议段 + 块内换行 + 角色卡），
+# 所以增量 = 202 + 281 + 3，不是两块文本之和 483。
+voice_block = f'\n\n{at.VOICE_PROTOCOL}\n{ap.FEIDA_YU_STYLE}'
+added = len(voice_block)
+print('added input chars per planner request (voice block):', added)
 for rounds in (1, 2, 3, 5):
     print(f'  rounds={rounds}: {added * rounds} chars added input '
           f'(approx {int(added * rounds * 0.7)}-{added * rounds} tokens, CJK 0.7-1 token/char)')
@@ -60,3 +63,6 @@ registry = at.ToolRegistry(at._fs_tools(('C:/Users/me/Desktop',)) + at._memory_t
 prompt = at.planner_prompt(registry)
 print('planner_prompt chars:', len(prompt),
       '| style card inside:', ap.FEIDA_YU_STYLE in prompt)
+print('voice block inside prompt:', voice_block in prompt,
+      '| block chars:', len(voice_block),
+      '| prompt without block:', len(prompt.replace(voice_block, '', 1)))
