@@ -1,0 +1,1282 @@
+# -*- coding: utf-8 -*-
+"""定时任务服务：**一个 QTimer**、三条入口、派发编排、面板快照、撤回（SPEC v3 §2.3）。
+
+设计纪律（逐条对应 spec，违反任一条都是验收会红的地方）：
+
+1. **单 timer、动态重排**（§2.3.2）：`_timer` 是 `QTimer(singleShot)`；**没有任何启用中的
+   任务时不 `start()`**——空转期零唤醒（S3 断言 `isActive() is False`）。
+2. **`rearm()` 的下一个时刻严格大于 now**（§2.3.3）：到期点必须先在 `replan_now` 里被处置
+   并推进，然后才允许重排；否则 `delay_ms` 会被钳到 `MIN_ARM_MS`，变成每 100 ms 转一圈的
+   忙等。
+3. **in-memory 状态是唯一真值，落盘是它的快照**（§2.9.3）：单写者 = GUI 线程。
+4. **INV-3：先落盘盖戳再执行**（§2.9.2）：A3/A4 的盖戳 `fsync`，A1/A2 只原子替换。
+   盖戳失败 → 该 occurrence 零执行、记 `failed/state_write_failed`，且**下次 tick 不重试**
+   （内存里的盖戳保留，落盘的是"上一次成功的快照"）。
+5. **INV-2：一个 occurrence 恰一条终态**：`_pending` 里的条目被弹出即"已认领"，
+   重入只记 `scheduler_anomaly/already_terminal`。
+6. **失败显式回报**（D17）：`failed` / `outcome_unknown` / 自动暂停三处可见（气泡一次、
+   面板徽标与历史行、审计）。
+
+三条入口（§2.3.4）：启动（`start`）、挂起/恢复（`on_presence_change`）、以及每次任务集
+变化（创建/取消/暂停/恢复）；三者最后都汇到 `replan_now()` → `rearm()`。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
+
+from .. import window_alerts
+from . import actions as actions_module
+from . import audit, engine, model, policy, store, timeline
+
+__all__ = ["SchedulerService", "ServiceDelivery", "PendingOccurrence"]
+
+log = logging.getLogger(__name__)
+
+#: 正常 tick 的"准时容差"（秒）= 一次重排窗口：Qt 定时器永远不会零误差回调，
+#: 落在窗口内的到期点算准时；超出窗口的按 `catchup` 决定补不补（见 engine 的说明）。
+_ON_TIME_SLACK_S = model.MAX_REARM_MS // 1000
+
+
+@dataclass
+class PendingOccurrence:
+    """一个已派发、等结局的 occurrence（`_pending` 的值）。"""
+
+    task_id: str
+    key: str
+    planned_utc: str
+    kind: str
+    fsync: bool
+    started_mono: float
+    request_id: str = ""
+    late_s: int = 0
+    withdrawn: bool = False
+
+
+class ServiceDelivery:
+    """呈现与在场三源的**唯一取用口**（把 Qt/app 细节挡在服务之外，测试可整体替换）。
+
+    每个方法都是既有能力的一次薄转发，不新造语义：
+    `quiet` → `window_alerts.quiet_blocked`，`bubble` → 主窗 `show_bubble`，
+    `defer` → `window_alerts.defer_quiet`，`notify` → `app.system_notify`。
+    """
+
+    def __init__(self, app, presence) -> None:
+        self._app = app
+        self._presence = presence
+
+    # ---- 在场三源 + 呈现面 ------------------------------------------------
+
+    def presence(self) -> engine.Presence:
+        return self._presence()
+
+    # ---- 呈现 ------------------------------------------------------------
+
+    def bubble(self, text: str, *, duration_ms: int = 8000) -> bool:
+        app = self._app
+        win = getattr(app, "win", None)
+        if win is None or not callable(getattr(win, "show_bubble", None)):
+            return False
+        if not win.isVisible():
+            return False
+        try:
+            return bool(win.show_bubble(text, duration_ms=duration_ms))
+        except Exception:  # noqa: BLE001 - 呈现失败不许炸 tick
+            log.exception("定时任务气泡呈现失败")
+            return False
+
+    def defer(self, text: str) -> None:
+        try:
+            window_alerts.defer_quiet(text)
+        except Exception:  # noqa: BLE001
+            log.exception("定时任务进错过清单失败")
+
+    def notify(self, title: str, body: str) -> bool:
+        app = self._app
+        notify = getattr(app, "system_notify", None)
+        if not callable(notify):
+            return False
+        try:
+            notify(title, body, on_click=getattr(app, "open_scheduler_panel", None))
+            return True
+        except Exception:  # noqa: BLE001
+            log.exception("定时任务桌面通知失败")
+            return False
+
+    def notifications_enabled(self) -> bool:
+        config = getattr(self._app, "config", None)
+        try:
+            return bool(config.get("system_notifications_enabled", True))
+        except Exception:  # noqa: BLE001
+            return True
+
+
+class SchedulerService(QObject):
+    """调度器服务（AppShell 持有；全部逻辑跑在 GUI 线程）。"""
+
+    #: 动作结局从 worker 线程回到 GUI 线程的唯一通道（queued signal）。
+    action_finished = Signal(str, object)
+
+    def __init__(
+        self,
+        *,
+        config_dir,
+        instance_id: str = "",
+        store_override=None,
+        delivery=None,
+        presence_provider=None,
+        enabled_provider=None,
+        coordinator_provider=None,
+        tool_runner=None,
+        clock=None,
+        tz=None,
+        todo_source=None,
+        confirmed_by=None,
+        spawn=None,
+    ) -> None:
+        super().__init__()
+        self._store = store_override or store.SchedulerStore(config_dir, instance_id)
+        self._delivery = delivery
+        self._presence_provider = presence_provider
+        self._enabled_provider = enabled_provider
+        self._coordinator_provider = coordinator_provider
+        self._tool_runner = tool_runner
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._tz = tz
+        self._todo_source = todo_source
+        self._confirmed_by = confirmed_by
+        #: 动作层的线程工厂（测试注入同步执行；产品用短命 daemon 线程）。
+        self._spawn = spawn
+
+        self._tasks: list[dict] = []
+        self._state: dict = model.empty_state()
+        self._pending: dict[str, PendingOccurrence] = {}
+        self._withdrawn: set[str] = set()
+        self._degraded = False
+        self._suspended = False
+        self._armed_delay_ms = 0
+        self._tick_count = 0
+        self._started = False
+        self._bubbles_this_replan = 0
+        self._coalesced_bubbles = 0
+        self._last_missed: list[str] = []
+        self._turn_confirms: dict[str, int] = {}
+
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._on_tick)
+
+        self._notify = actions_module.NotifyAction(self._deliver_notify)
+        self._tool = actions_module.ToolAction(
+            self._run_tool, spawn=spawn or actions_module._spawn  # noqa: SLF001
+        )
+        self._exec = None
+        self.action_finished.connect(self._finish_occurrence, Qt.ConnectionType.QueuedConnection)
+
+    # ==================================================================
+    # 装配与生命周期
+    # ==================================================================
+
+    def _ensure_exec(self):
+        if self._exec is not None:
+            return self._exec
+        if self._coordinator_provider is None:
+            return None
+        try:
+            coordinator = self._coordinator_provider()
+        except Exception:  # noqa: BLE001 - 执行器装配失败 → A4 类动作记 tool_error
+            log.exception("取执行协调器失败（定时执行暂不可用）")
+            return None
+        if coordinator is None:
+            return None
+        self._exec = actions_module.ExecAction(
+            coordinator, spawn=self._spawn or actions_module._spawn  # noqa: SLF001
+        )
+        return self._exec
+
+    def start(self) -> None:
+        """启动入口：加载 → 恢复 → replan（补错过）→ rearm（§2.3.4 第一行）。"""
+        if self._started:
+            # 幂等：已经在跑就只补一次复算，绝不重跑恢复（那会把在途 occurrence
+            # 误记成 `outcome_unknown`）。
+            self.replan_now(catchup=True)
+            self.rearm()
+            return
+        self.reload()
+        self._recover()
+        self._started = True
+        self.replan_now(catchup=True)
+        self.rearm()
+
+    @property
+    def started(self) -> bool:
+        return self._started
+
+    def stop(self, *, cause: str = "app_exit") -> None:
+        self._timer.stop()
+        self._started = False
+        self.withdraw_pending(cause=cause)
+        try:
+            self._store.save_state(self._state, fsync=False)
+        except Exception:  # noqa: BLE001 - 退出路径不许抛
+            log.exception("定时任务状态在退出时落盘失败")
+
+    def reload(self) -> None:
+        """从磁盘重读任务定义与运行态（面板/对话侧共用的同一份真值）。"""
+        loaded = self._store.load_tasks()
+        tasks = list(loaded.value or ())
+        # 「文件不存在」= 全新安装（不是损坏）：只有真解析失败才进降级。
+        self._degraded = loaded.status == "corrupt"
+        self._tasks = tasks
+        state_loaded = self._store.load_state()
+        self._state = state_loaded.value or model.empty_state()
+        if state_loaded.corrupt and tasks:
+            # §2.2.4：state 损坏/被删 **不许**当成"从没跑过"（那会一次性补发一批）。
+            self._pause_all("state_corrupt")
+            self._audit(audit.EVENT_ANOMALY, code="state_corrupt",
+                        detail=str(state_loaded.status))
+        elif loaded.corrupt:
+            self._audit(audit.EVENT_ANOMALY, code="state_corrupt",
+                        detail="tasks_unreadable")
+
+    # ==================================================================
+    # 观测（面板 / 对话侧共用）
+    # ==================================================================
+
+    @property
+    def degraded(self) -> bool:
+        return self._degraded
+
+    @property
+    def timer(self) -> QTimer:
+        return self._timer
+
+    def tick_count(self) -> int:
+        return self._tick_count
+
+    def store_paths(self) -> dict:
+        return {
+            "tasks": self._store.tasks_path,
+            "state": self._store.state_path,
+            "audit": self._store.audit_path,
+        }
+
+    def tasks(self) -> list[dict]:
+        return [dict(task) for task in self._tasks]
+
+    def enabled_tasks(self) -> list[dict]:
+        return [task for task in self._tasks if task.get("state") == model.STATE_ENABLED]
+
+    def task_by_id(self, task_id: str) -> dict | None:
+        wanted = str(task_id or "")
+        return next(
+            (task for task in self._tasks if str(task.get("task_id")) == wanted), None
+        )
+
+    def runtime_of(self, task_id: str) -> dict:
+        return model.task_runtime(self._state, str(task_id))
+
+    def pending_keys(self) -> tuple[str, ...]:
+        return tuple(self._pending)
+
+    def snapshot(self, now: datetime | None = None) -> list[dict]:
+        """面板每行要能回答的四个问题（§2.8.5）都在这里。"""
+        moment = now or self._clock()
+        rows: list[dict] = []
+        for task in self._tasks:
+            if task.get("state") == model.STATE_CANCELLED:
+                # 取消是终态：不再出现在列表里（§4.2-S15 的"不再出现"断言）。
+                continue
+            task_id = str(task.get("task_id") or "")
+            runtime = self.runtime_of(task_id)
+            state = task.get("state")
+            rows.append(
+                {
+                    "task_id": task_id,
+                    "title": task.get("title") or "",
+                    "kind": task.get("kind") or "",
+                    "state": state,
+                    "human_schedule": timeline.human_schedule(task),
+                    "next_fire": (
+                        timeline.next_fire_local_text(task, moment, tz=self._tz)
+                        if state in (model.STATE_ENABLED, model.STATE_PAUSED)
+                        else "不再触发"
+                    ),
+                    "last_end": dict(runtime.get("last_end") or {}) or None,
+                    "last_end_text": _human_end(runtime.get("last_end")),
+                    "paused_reason": runtime.get("paused_reason") or "",
+                    "paused_text": _human_pause(runtime.get("paused_reason") or "", state),
+                    "row": policy.action_row(task.get("action")),
+                    "row_label": policy.row_label(policy.action_row(task.get("action"))),
+                    "action_text": policy.human_action(task.get("action")),
+                    "absent_policy": policy.absent_policy_label(task.get("action")),
+                    "deny_streak": int(runtime.get("deny_streak") or 0),
+                    "fail_streak": int(runtime.get("fail_streak") or 0),
+                    "badge": _row_badge(runtime),
+                }
+            )
+        rows.sort(key=lambda item: (item["state"] != model.STATE_ENABLED, item["title"]))
+        return rows
+
+    def history(self, task_id: str, limit: int = 20) -> list[dict]:
+        """某任务最近 `limit` 条审计记录（读不到就空列表：优雅降级，不报错）。"""
+        wanted = str(task_id or "")
+        records = self._store.read_audit_tail(limit=limit * 4)
+        out = [
+            record
+            for record in records
+            if wanted and str(record.get("task_id") or "") == wanted
+        ]
+        out.sort(key=lambda item: str(item.get("ts_wall") or ""), reverse=True)
+        return out[:limit]
+
+    def badge_count(self) -> int:
+        """宠物任务入口的角标（`failed` / `outcome_unknown` / 自动暂停，D17）。"""
+        count = 0
+        for task in self._tasks:
+            if task.get("state") == model.STATE_CANCELLED:
+                continue
+            runtime = self.runtime_of(str(task.get("task_id") or ""))
+            if _row_badge(runtime):
+                count += 1
+        return count
+
+    # ==================================================================
+    # 三条入口
+    # ==================================================================
+
+    def _now(self) -> datetime:
+        moment = self._clock()
+        return moment if moment.tzinfo is not None else moment.astimezone()
+
+    def _presence(self) -> engine.Presence:
+        if self._presence_provider is None:
+            return engine.presence_snapshot(suspended=self._suspended)
+        try:
+            presence = self._presence_provider()
+        except Exception:  # noqa: BLE001 - 判定失败按"有人"（保守方向留给动作行）
+            log.exception("在场判定失败，按在场处理")
+            return engine.presence_snapshot(suspended=self._suspended)
+        if self._suspended and not getattr(presence, "suspended", False):
+            # 挂起状态由本服务自己记（`on_presence_change` 的唯一真值），provider 只给
+            # 另外两源与呈现面——两处各记一份就会有一处忘记更新。
+            return engine.presence_snapshot(
+                quiet=getattr(presence, "quiet", False),
+                suspended=True,
+                idle_s=getattr(presence, "idle_s", 0.0),
+                surface=getattr(presence, "surface", True),
+                idle_cap_s=getattr(presence, "idle_cap_s", model.PRESENCE_IDLE_S),
+            )
+        return presence
+
+    def attach_todo_source(self, source) -> bool:
+        """接管待办 tick（§2.10）。`source.active` 为假 → 不接管（旧 30s 表继续跑）。"""
+        if source is None or not bool(getattr(source, "active", False)):
+            return False
+        precheck = getattr(source, "precheck", None)
+        if callable(precheck) and not precheck():
+            return False
+        self._todo_source = source
+        migrate = getattr(source, "migrate", None)
+        if callable(migrate):
+            try:
+                migrate(now=self._now().astimezone().replace(tzinfo=None))
+            except Exception:  # noqa: BLE001 - 迁移失败 → 回退（宁可停在旧行为）
+                log.exception("待办盖戳迁移失败，回退为独立 30s tick")
+                fall_back = getattr(source, "fall_back", None)
+                if callable(fall_back):
+                    fall_back("migration_failed")
+                self._todo_source = None
+                return False
+        return True
+
+    def on_enabled_changed(self, enabled: bool) -> None:
+        """总开关变化（面板/配置变更）：开 → 起表补一次；关 → 撤在途确认并停表。"""
+        if bool(enabled):
+            if not self._started:
+                # 面板里第一次勾上开关：走完整启动（加载 → 恢复 → 补错过 → 重排）。
+                self.start()
+                return
+            self.replan_now(catchup=True)
+            self.rearm()
+            return
+        self.withdraw_pending(cause="absent")
+        self._timer.stop()
+        self._armed_delay_ms = 0
+
+    def on_presence_change(self, active: bool, reason: str = "") -> None:
+        """挂起/锁屏/恢复（§2.3.4 第二、三行；`session_watcher` 的回调是注入面）。"""
+        self._suspended = bool(active)
+        if active:
+            # 挂起期间：不派发任何新动作、撤回在途确认、停表（避免恢复瞬间堆积 tick）。
+            self.withdraw_pending(cause="absent")
+            self._timer.stop()
+            return
+        self.replan_now(catchup=True)
+        self.rearm()
+
+    def _on_tick(self) -> None:
+        self._tick_count += 1
+        # 先看在场：确认等待中丢了在场要主动撤回（§2.6.3），而不是等 60s 过期。
+        if self._pending:
+            presence = self._presence()
+            if not policy.presence_present(presence):
+                self.withdraw_pending(cause="absent")
+        self.replan_now(catchup=False)
+        self.rearm()
+
+    # ==================================================================
+    # replan
+    # ==================================================================
+
+    def replan_now(self, *, catchup: bool = False) -> None:
+        """按"现在"重算全部到期 occurrence，并逐条派发/收尾（§2.3.5）。"""
+        now = self._now()
+        enabled = self._is_enabled()
+        presence = self._presence()
+        result = engine.replan(
+            self._tasks,
+            self._state,
+            now,
+            presence,
+            grace_s=model.MISSED_GRACE_S,
+            tz=self._tz,
+            enabled=enabled,
+            catchup_slack_s=0 if catchup else _ON_TIME_SLACK_S,
+        )
+        self._state = result.state
+        self._bubbles_this_replan = 0
+        self._coalesced_bubbles = 0
+        self._last_missed = []
+        for label, task_id in result.anomalies:
+            self._audit(audit.EVENT_ANOMALY, code=label, task_id=task_id)
+        if self._todo_source is not None:
+            try:
+                self._todo_source.tick(now)
+            except Exception:  # noqa: BLE001 - todo 数据源失败不许影响调度
+                log.exception("待办数据源 tick 失败")
+        for decision in result.decisions:
+            task = self.task_by_id(decision.task_id)
+            if task is None:
+                continue
+            if decision.is_dispatch:
+                self._dispatch_occurrence(task, decision, now)
+            else:
+                self._close_occurrence(task, decision, now)
+        for task_id in result.finished:
+            self._set_task_state(task_id, model.STATE_FINISHED, reason="", now=now)
+        self._flush_bubbles()
+
+    def _row_of(self, task) -> str:
+        return policy.action_row(task.get("action") if isinstance(task, dict) else None)
+
+    def _dispatch_occurrence(self, task, decision, now: datetime) -> None:
+        task_id = str(task.get("task_id") or "")
+        runtime = model.task_runtime(self._state, task_id)
+        row = self._row_of(task)
+        fsync = row in (policy.ROW_TOOL_WRITE, policy.ROW_EXEC)
+        runtime.setdefault("dispatched", []).append(
+            {
+                "key": decision.key,
+                "planned_utc": decision.planned_utc,
+                "kind": decision.dispatch,
+                "request_id": "",
+            }
+        )
+        self._audit(
+            audit.EVENT_OCCURRENCE_DUE,
+            task_id=task_id,
+            occurrence_key=decision.key,
+            occurrence_utc_iso=decision.planned_utc,
+            character=str(task.get("character") or ""),
+            planned_utc=decision.planned_utc,
+            late_s=int(decision.late_s),
+        )
+        if not self._store.save_state(self._state, fsync=fsync):
+            # INV-3：盖戳落盘失败 → **不执行**（内存里保留盖戳，下一次 tick 不重试）。
+            runtime["dispatched"] = [
+                item for item in runtime.get("dispatched") or [] if item.get("key") != decision.key
+            ]
+            self._record_end(
+                task,
+                decision.key,
+                decision.planned_utc,
+                engine.END_FAILED,
+                "state_write_failed",
+                fsync=fsync,
+                now=now,
+                detail="dispatch_stamp_failed",
+            )
+            return
+        self._pending[decision.key] = PendingOccurrence(
+            task_id=task_id,
+            key=decision.key,
+            planned_utc=decision.planned_utc,
+            kind=decision.dispatch,
+            fsync=fsync,
+            started_mono=time.monotonic(),
+            late_s=int(decision.late_s),
+        )
+        self._audit(
+            audit.EVENT_OCCURRENCE_DISPATCHED,
+            task_id=task_id,
+            occurrence_key=decision.key,
+            occurrence_utc_iso=decision.planned_utc,
+            character=str(task.get("character") or ""),
+            dispatch_kind=decision.dispatch,
+            request_id=None,
+        )
+        on_done = lambda report: self._from_action(decision.key, report)  # noqa: E731
+        try:
+            if decision.dispatch == engine.DECISION_DISPATCH_NOTIFY:
+                self._notify.dispatch(task, decision, on_done=on_done)
+            elif decision.dispatch == engine.DECISION_DISPATCH_TOOL:
+                self._tool.dispatch(task, decision, on_done=on_done)
+            else:
+                action = self._ensure_exec()
+                if action is None:
+                    on_done(
+                        actions_module.ActionReport(
+                            engine.END_FAILED, "exec_failed", detail="exec_unavailable"
+                        )
+                    )
+                else:
+                    action.dispatch(task, decision, on_done=on_done)
+        except Exception:  # noqa: BLE001 - 派发异常按内部错误收尾
+            log.exception("定时任务派发失败")
+            self._finish_occurrence(
+                decision.key,
+                actions_module.ActionReport(engine.END_FAILED, "internal_error"),
+            )
+
+    def _close_occurrence(self, task, decision, now: datetime) -> None:
+        """结局当场已定（错过的/被跳过的）——写终态、审计、计数，必要时进错过清单。"""
+        row = self._row_of(task)
+        fsync = row in (policy.ROW_TOOL_WRITE, policy.ROW_EXEC)
+        self._audit(
+            audit.EVENT_OCCURRENCE_DUE,
+            task_id=str(task.get("task_id") or ""),
+            occurrence_key=decision.key,
+            occurrence_utc_iso=decision.planned_utc,
+            character=str(task.get("character") or ""),
+            planned_utc=decision.planned_utc,
+            late_s=int(decision.late_s),
+        )
+        self._record_end(
+            task,
+            decision.key,
+            decision.planned_utc,
+            decision.status or engine.END_SKIPPED,
+            decision.code or "internal_error",
+            fsync=fsync,
+            now=now,
+            detail=decision.detail,
+            exec_status="",
+            exec_code="",
+        )
+        if decision.code in (
+            "beyond_grace",
+            "superseded_by_newer",
+            "absent",
+            "no_surface",
+            "egress_not_allowed",
+            "busy",
+        ):
+            self._note_missed(task, decision)
+
+    def _record_end(
+        self,
+        task,
+        key: str,
+        planned_utc: str,
+        status: str,
+        code: str,
+        *,
+        fsync: bool,
+        now: datetime,
+        detail: str = "",
+        duration_ms: int | None = None,
+        request_id: str = "",
+        exec_status: str = "",
+        exec_code: str = "",
+        condition_result=None,
+        hard: bool = False,
+    ) -> None:
+        """写一条 occurrence 终态（**唯一出口**，INV-2）：state → 审计 → 计数 → 暂停。"""
+        task_id = str(task.get("task_id") or "")
+        self._pending.pop(key, None)
+        self._withdrawn.discard(key)
+        self._state, paused_reason = engine.apply_end(
+            self._state,
+            task_id=task_id,
+            key=key,
+            status=status,
+            code=code,
+            now=now,
+            planned_utc=planned_utc,
+            hard=hard,
+        )
+        if not self._store.save_state(self._state, fsync=fsync):
+            # 结局写不出去：置 fail_streak 并在面板标"记录失败"（§2.8.2 写失败策略）。
+            runtime = model.task_runtime(self._state, task_id)
+            runtime["fail_streak"] = int(runtime.get("fail_streak") or 0) + 1
+        ok = self._audit(
+            audit.EVENT_OCCURRENCE_END,
+            task_id=task_id,
+            occurrence_key=key,
+            occurrence_utc_iso=planned_utc,
+            character=str(task.get("character") or ""),
+            status=status,
+            code=code,
+            duration_ms=duration_ms,
+            request_id=request_id or None,
+            exec_status=exec_status or None,
+            exec_code=exec_code or None,
+            condition_result=condition_result,
+            planned_utc=planned_utc,
+            detail=detail or None,
+        )
+        if not ok:
+            runtime = model.task_runtime(self._state, task_id)
+            runtime["fail_streak"] = int(runtime.get("fail_streak") or 0) + 1
+        if paused_reason:
+            self._set_task_state(task_id, model.STATE_PAUSED, reason=paused_reason, now=now)
+        if status in (engine.END_FAILED, engine.END_UNKNOWN):
+            self._note_failure(task, status, code)
+
+    def _from_action(self, key: str, report) -> None:
+        """动作结局的统一入口（可能来自 worker 线程：跨线程一律走 queued signal）。"""
+        app_thread = QThread.currentThread()
+        if app_thread is not self.thread():
+            self.action_finished.emit(str(key), report)
+            return
+        self._finish_occurrence(str(key), report)
+
+    def _finish_occurrence(self, key: str, report) -> None:
+        pending = self._pending.get(key)
+        if pending is None:
+            # 已被撤回/已收尾：只记诊断，不写第二条终态（INV-2 / S9）。
+            self._audit(audit.EVENT_ANOMALY, code="already_terminal")
+            return
+        task = self.task_by_id(pending.task_id)
+        if task is None:
+            self._record_end(
+                {"task_id": pending.task_id},
+                key,
+                pending.planned_utc,
+                engine.END_FAILED,
+                "internal_error",
+                fsync=pending.fsync,
+                now=self._now(),
+                detail="task_missing",
+            )
+            return
+        report = report if isinstance(report, actions_module.ActionReport) else None
+        if report is None:
+            report = actions_module.ActionReport(engine.END_FAILED, "internal_error")
+        status, code = report.status, report.code
+        condition_result = None
+        condition = task.get("condition")
+        if status in (engine.END_EXECUTED, engine.END_FAILED) and isinstance(condition, dict):
+            passed = engine.condition_passes(condition, report.view)
+            condition_result = "pass" if passed else "false"
+            if passed is False and status == engine.END_EXECUTED:
+                status, code = engine.END_SKIPPED, "condition_false"
+        duration_ms = int(max(0.0, (time.monotonic() - pending.started_mono) * 1000.0))
+        request_id = report.request_id or pending.request_id
+        pending.request_id = request_id
+        if request_id:
+            for entry in model.task_runtime(self._state, pending.task_id).get("dispatched") or []:
+                if entry.get("key") == key:
+                    entry["request_id"] = request_id
+        self._record_end(
+            task,
+            key,
+            pending.planned_utc,
+            status,
+            code,
+            fsync=pending.fsync,
+            now=self._now(),
+            detail=report.detail,
+            duration_ms=duration_ms,
+            request_id=request_id,
+            exec_status=report.exec_status,
+            exec_code=report.exec_code,
+            condition_result=condition_result,
+            hard=report.detail == "hard",
+        )
+
+    # ==================================================================
+    # 撤回（§2.6.3 / §2.11-V3）
+    # ==================================================================
+
+    def withdraw_pending(self, *, cause: str, task_id: str = "") -> int:
+        """撤回在途确认。`cause` ∈ {`absent`, `task_cancelled`, `app_exit`}。
+
+        只对 `exec` 类在途请求有意义（A1/A2 是瞬时动作，没有"在途确认"）。撤回用 v2 的
+        `request_cancel`，终态码仍是 v2 的 `denied/cancelled_before_start`；occurrence 侧
+        按撤回原因归并成 `denied/withdrawn_absent` 或 `denied/withdrawn_task_cancelled`。
+        """
+        if cause not in ("absent", "task_cancelled", "app_exit"):
+            raise ValueError(f"未知的撤回原因：{cause!r}")
+        code = "withdrawn_task_cancelled" if cause == "task_cancelled" else "withdrawn_absent"
+        action = self._ensure_exec()
+        withdrawn = 0
+        for key, pending in list(self._pending.items()):
+            if pending.kind != engine.DECISION_DISPATCH_EXEC:
+                continue
+            if task_id and pending.task_id != str(task_id):
+                continue
+            request_id = pending.request_id or (action.pending_request_id(key) if action else "")
+            if action is not None and request_id:
+                action.cancel(request_id, "cancelled")
+            task = self.task_by_id(pending.task_id) or {"task_id": pending.task_id}
+            self._audit(
+                audit.EVENT_OCCURRENCE_WITHDRAWN,
+                task_id=pending.task_id,
+                occurrence_key=key,
+                occurrence_utc_iso=pending.planned_utc,
+                character=str(task.get("character") or ""),
+                cause=cause,
+            )
+            self._withdrawn.add(key)
+            self._pending.pop(key, None)
+            self._record_end(
+                task,
+                key,
+                pending.planned_utc,
+                engine.END_DENIED,
+                code,
+                fsync=pending.fsync,
+                now=self._now(),
+                request_id=request_id,
+            )
+            withdrawn += 1
+        return withdrawn
+
+    # ==================================================================
+    # 任务集变更（面板 / 对话侧共用同一份真值）
+    # ==================================================================
+
+    def _save_tasks(self) -> bool:
+        return self._store.save_tasks(self._tasks)
+
+    def _set_task_state(self, task_id: str, state: str, *, reason: str, now: datetime) -> bool:
+        task = self.task_by_id(task_id)
+        if task is None:
+            return False
+        previous = task.get("state")
+        if previous == state:
+            return True
+        task["state"] = state
+        runtime = model.task_runtime(self._state, task_id)
+        if state == model.STATE_PAUSED:
+            runtime["paused_reason"] = str(reason or "user")
+        elif state in (model.STATE_ENABLED, model.STATE_FINISHED):
+            runtime["paused_reason"] = ""
+        if not self._save_tasks():
+            task["state"] = previous
+            return False
+        if state == model.STATE_PAUSED:
+            self._audit(audit.EVENT_TASK_PAUSED, task_id=task_id, reason=str(reason or "user"))
+        elif state == model.STATE_ENABLED and previous == model.STATE_PAUSED:
+            self._audit(audit.EVENT_TASK_RESUMED, task_id=task_id, reason="user")
+        self._store.save_state(self._state, fsync=False)
+        return True
+
+    def pause_task(self, task_id: str, *, reason: str = "user") -> bool:
+        if self._set_task_state(task_id, model.STATE_PAUSED, reason=reason, now=self._now()):
+            self.rearm()
+            return True
+        return False
+
+    def resume_task(self, task_id: str) -> bool:
+        runtime = model.task_runtime(self._state, str(task_id))
+        runtime["deny_streak"] = 0
+        runtime["fail_streak"] = 0
+        if self._set_task_state(task_id, model.STATE_ENABLED, reason="user", now=self._now()):
+            self.replan_now(catchup=True)
+            self.rearm()
+            return True
+        return False
+
+    def cancel_task(self, task_id: str) -> bool:
+        """取消一个任务（终态，不可恢复）：撤回它在途的确认、置 cancelled、重排。"""
+        task = self.task_by_id(task_id)
+        if task is None:
+            return False
+        self.withdraw_pending(cause="task_cancelled", task_id=task_id)
+        previous = task.get("state")
+        if previous == model.STATE_CANCELLED:
+            return True
+        task["state"] = model.STATE_CANCELLED
+        if not self._save_tasks():
+            task["state"] = previous
+            return False
+        self._audit(
+            audit.EVENT_TASK_CANCELLED, task_id=str(task_id), state_from=str(previous or "")
+        )
+        self.rearm()
+        return True
+
+    def pause_all(self, *, reason: str = "user") -> int:
+        count = 0
+        for task in list(self._tasks):
+            if task.get("state") == model.STATE_ENABLED:
+                if self._set_task_state(
+                    str(task.get("task_id")), model.STATE_PAUSED, reason=reason, now=self._now()
+                ):
+                    count += 1
+        self.rearm()
+        return count
+
+    def _pause_all(self, reason: str) -> None:
+        for task in self._tasks:
+            if task.get("state") == model.STATE_ENABLED:
+                task["state"] = model.STATE_PAUSED
+                model.task_runtime(self._state, str(task.get("task_id")))["paused_reason"] = reason
+        self._save_tasks()
+        self._store.save_state(self._state, fsync=False)
+
+    def match_task_prefix(self, prefix: str) -> tuple[list[dict], str]:
+        """按 `task_id` 前缀找任务：唯一命中 / `not_found` / `ambiguous_id`。"""
+        body = str(prefix or "").strip().lower()
+        candidates = [
+            task
+            for task in self._tasks
+            if task.get("state") != model.STATE_CANCELLED
+            and str(task.get("task_id") or "").lower().startswith(body)
+        ]
+        if not body:
+            return [], model.REJECT_NOT_FOUND
+        if not candidates:
+            return [], model.REJECT_NOT_FOUND
+        if len(candidates) > 1:
+            exact = [
+                task for task in candidates if str(task.get("task_id") or "").lower() == body
+            ]
+            if len(exact) == 1:
+                return exact, ""
+            return candidates, model.REJECT_AMBIGUOUS_ID
+        return candidates, ""
+
+    # ==================================================================
+    # 创建（§2.7.2 四步）
+    # ==================================================================
+
+    def _confirm_budget_left(self, turn: str) -> bool:
+        used = int(self._turn_confirms.get(str(turn or ""), 0))
+        return used < model.MAX_SCHEDULE_CONFIRMS_PER_TURN
+
+    def _note_confirm(self, turn: str) -> None:
+        key = str(turn or "")
+        self._turn_confirms[key] = int(self._turn_confirms.get(key, 0)) + 1
+        if len(self._turn_confirms) > 32:
+            for stale in list(self._turn_confirms)[:-16]:
+                self._turn_confirms.pop(stale, None)
+
+    def create_task(self, draft, *, turn: str = "") -> tuple[dict | None, str]:
+        """`schedule_create` 的可信端实现；返回 `(task, code)`（`code==""` 表示成功）。"""
+        now = self._now()
+        if not self._is_enabled():
+            return None, model.REJECT_DENIED_DISABLED
+        if not self._confirm_budget_left(turn):
+            return None, model.REJECT_LIMIT_EXCEEDED
+        task, code = model.build_task(
+            draft,
+            now=now,
+            existing=self._tasks,
+            created_from_turn=turn,
+            tz=self._tz,
+        )
+        if code:
+            return None, code
+        presence = self._presence()
+        if not presence.surface:
+            return None, model.REJECT_NO_SURFACE
+        card = self.build_card(task, now=now)
+        decision = self._ask_creation(card)
+        if decision == "no_surface":
+            return None, model.REJECT_NO_SURFACE
+        if decision != "allow":
+            # 拒绝与超时都是零落盘（§2.7.2：超时视为拒绝，不自动创建）。
+            return None, model.REJECT_DENIED_BY_USER
+        self._note_confirm(turn)
+        self._tasks.append(task)
+        if not self._save_tasks():
+            self._tasks = [item for item in self._tasks if item.get("task_id") != task["task_id"]]
+            return None, model.REJECT_STORE_BLOCKED
+        # 状态文件在建第一条任务时就落一份空态：这样"tasks 存在但 state 缺失"只可能是
+        # 真的被删（§2.2.4 按损坏处理），而不是全新安装 —— 否则第一次重启就会把刚建的
+        # 任务全部按"状态损坏"暂停，那是把 fail-closed 用错了地方。
+        self._store.save_state(self._state, fsync=False)
+        next3 = [timeline.format_iso_utc(item) for item in timeline.next_fires(task, now, 3, tz=self._tz)]
+        self._audit(
+            audit.EVENT_TASK_CREATED,
+            task_id=str(task["task_id"]),
+            character=str(task.get("character") or ""),
+            kind=str(task.get("kind") or ""),
+            action_class=str((task.get("action") or {}).get("class") or ""),
+            effective_tier=policy.effective_tier(task.get("action")),
+            silent_eligible=policy.is_silent_eligible(task.get("action")),
+            catchup=str(task.get("catchup") or ""),
+            human_schedule=timeline.human_schedule(task),
+            next3_utc=next3,
+            # 卡证据：确认人永远是**用户**（v3 没有任何预授权/代理确认的形态）。
+            confirmed_by="user",
+        )
+        self.rearm()
+        return task, ""
+
+    def build_card(self, task, *, now: datetime | None = None) -> dict:
+        """确认卡的数据（§2.7.3 的字段全集，全部由程序生成/复算）。"""
+        moment = now or self._now()
+        action = task.get("action") or {}
+        fires = timeline.next_fires(task, moment, 3, tz=self._tz)
+        local = [item.astimezone(self._tz or timeline.local_zone()) for item in fires]
+        row = policy.action_row(action)
+        params = action.get("params") or action.get("args") or {}
+        return {
+            "title": str(task.get("title") or ""),
+            "human_schedule": timeline.human_schedule(task),
+            "next": [f"{_weekday(item)} {item.strftime('%Y-%m-%d %H:%M')}" for item in local],
+            "timezone": str((self._tz or timeline.local_zone()) or ""),
+            "action": policy.human_action(action),
+            "params": {str(key): _param_text(value) for key, value in dict(params).items() if key != "text"},
+            "condition": _condition_text(task.get("condition")),
+            "tier": policy.row_label(row),
+            "absent_policy": policy.absent_policy_label(action),
+            "egress": bool(task.get("allow_absent_egress")),
+            "catchup": str(task.get("catchup") or ""),
+            "character": str(task.get("character") or ""),
+            "timeout_s": model.SCHEDULE_CONFIRM_TIMEOUT_S,
+        }
+
+    def _ask_creation(self, card: dict) -> str:
+        asker = self._confirmed_by
+        if hasattr(asker, "confirm"):
+            asker = asker.confirm
+        if not callable(asker):
+            # 没有确认面 = 不能创建（fail-closed：绝不"没人点也建"）。
+            return "no_surface"
+        try:
+            return str(asker(card))
+        except Exception:  # noqa: BLE001 - 确认面异常按拒绝处理（fail-closed）
+            log.exception("创建确认卡异常")
+            return "deny"
+
+    # ==================================================================
+    # 重排（§2.3.3）
+    # ==================================================================
+
+    def rearm(self) -> None:
+        """按最早的下一个计划时刻重排单次 timer；没有候选就停表（零唤醒）。"""
+        if self._suspended or self._degraded:
+            self._timer.stop()
+            self._armed_delay_ms = 0
+            return
+        now = self._now()
+        candidates: list[datetime] = []
+        if self._is_enabled():
+            for task in self.enabled_tasks():
+                runtime = model.task_runtime(self._state, str(task.get("task_id") or ""))
+                nxt = timeline.next_planned_after(
+                    task,
+                    now,
+                    last_planned_utc=runtime.get("last_planned_utc") or "",
+                    tz=self._tz,
+                )
+                if nxt is not None:
+                    candidates.append(nxt)
+        if self._pending:
+            # 在途确认期间保持 ≤60s 一拍：撤回要靠它发现"人走了"（§2.6.3）。
+            candidates.append(now)
+        if not candidates:
+            self._timer.stop()
+            self._armed_delay_ms = 0
+            return
+        delay_ms = int((min(candidates) - timeline.as_utc(now)).total_seconds() * 1000)
+        delay_ms = max(model.MIN_ARM_MS, min(model.MAX_REARM_MS, delay_ms))
+        self._armed_delay_ms = delay_ms
+        self._timer.start(delay_ms)
+
+    def armed_delay_ms(self) -> int:
+        return self._armed_delay_ms
+
+    # ==================================================================
+    # 待办数据源（§2.10：单一内核，待办只是数据源）
+    # ==================================================================
+
+    def _todo_runtime(self) -> dict:
+        return model.task_runtime(self._state, "__todo__")
+
+    def todo_seen(self, key: str) -> bool:
+        return str(key) in (self._todo_runtime().get("fired") or ())
+
+    def todo_stamp(self, key: str) -> None:
+        model.remember_fired(self._todo_runtime(), str(key))
+        self._store.save_state(self._state, fsync=False)
+
+    def todo_seed(self, keys) -> None:
+        runtime = self._todo_runtime()
+        for key in keys or ():
+            model.remember_fired(runtime, str(key))
+        self._store.save_state(self._state, fsync=True)
+
+    # ==================================================================
+    # 崩溃恢复（§2.8.4，启动时一次，顺序固定）
+    # ==================================================================
+
+    def _recover(self) -> None:
+        now = self._now()
+        for task in self._tasks:
+            runtime = model.task_runtime(self._state, str(task.get("task_id") or ""))
+            entries = list(runtime.get("dispatched") or [])
+            if not entries:
+                continue
+            last_end = runtime.get("last_end") or {}
+            for entry in entries:
+                already = str(last_end.get("planned_utc") or "") == str(entry.get("planned_utc") or "")
+                if already:
+                    continue
+                self._audit(
+                    audit.EVENT_OCCURRENCE_END,
+                    task_id=str(task.get("task_id") or ""),
+                    occurrence_key=str(entry.get("key") or ""),
+                    occurrence_utc_iso=str(entry.get("planned_utc") or ""),
+                    character=str(task.get("character") or ""),
+                    status=engine.END_UNKNOWN,
+                    code="crash_after_dispatch",
+                    request_id=str(entry.get("request_id") or "") or None,
+                    planned_utc=str(entry.get("planned_utc") or "") or None,
+                )
+                self._state, paused = engine.apply_end(
+                    self._state,
+                    task_id=str(task.get("task_id") or ""),
+                    key=str(entry.get("key") or ""),
+                    status=engine.END_UNKNOWN,
+                    code="crash_after_dispatch",
+                    now=now,
+                    planned_utc=str(entry.get("planned_utc") or ""),
+                )
+                if paused:
+                    self._set_task_state(
+                        str(task.get("task_id")), model.STATE_PAUSED, reason=paused, now=now
+                    )
+            model.task_runtime(self._state, str(task.get("task_id") or ""))["dispatched"] = []
+        self._store.save_state(self._state, fsync=False)
+
+    # ==================================================================
+    # 呈现
+    # ==================================================================
+
+    def _deliver_notify(self, task, decision) -> actions_module.ActionReport:
+        text = _notify_text(task, decision)
+        delivery = self._delivery
+        if delivery is None:
+            return actions_module.ActionReport(engine.END_DELIVERED, "ok")
+        presence = self._presence()
+        if not policy.presence_present(presence):
+            delivery.defer(text)
+            self._coalesced_bubbles += 1
+            return actions_module.ActionReport(engine.END_DELIVERED, "ok")
+        if self._bubble(text):
+            return actions_module.ActionReport(engine.END_DELIVERED, "ok")
+        if delivery.notifications_enabled() and delivery.notify("定时任务", text):
+            return actions_module.ActionReport(engine.END_DELIVERED, "ok")
+        delivery.defer(text)
+        self._coalesced_bubbles += 1
+        return actions_module.ActionReport(engine.END_DELIVERED, "ok")
+
+    def _bubble(self, text: str) -> bool:
+        if self._bubbles_this_replan >= model.MAX_BUBBLES_PER_REPLAN:
+            self._coalesced_bubbles += 1
+            return True
+        delivery = self._delivery
+        if delivery is None:
+            return False
+        if delivery.bubble(text):
+            self._bubbles_this_replan += 1
+            return True
+        return False
+
+    def _flush_bubbles(self) -> None:
+        if not self._coalesced_bubbles:
+            return
+        count = self._coalesced_bubbles
+        self._coalesced_bubbles = 0
+        text = f"还有 {count} 条定时提醒（已合并）"
+        if self._bubbles_this_replan < model.MAX_BUBBLES_PER_REPLAN:
+            self._bubble(text)
+        else:
+            if self._delivery is not None:
+                self._delivery.defer(text)
+
+    def _note_missed(self, task, decision) -> None:
+        label = {
+            "beyond_grace": "错过了",
+            "superseded_by_newer": "被更新的一次取代",
+            "absent": "你不在，跳过了",
+            "no_surface": "没有可显示的窗口，跳过了",
+            "egress_not_allowed": "无人时不允许联网，跳过了",
+            "busy": "执行器正忙，跳过这一次",
+        }.get(decision.code, decision.code)
+        text = f"⏰ 定时任务「{task.get('title')}」（{label}）"
+        self._last_missed.append(text)
+        if self._delivery is not None:
+            self._delivery.defer(text)
+
+    def _note_failure(self, task, status: str, code: str) -> None:
+        """D17：失败必须看得见——一次气泡（可合并）+ 面板徽标（读数在 `badge_count`）。"""
+        label = "结果未知" if status == engine.END_UNKNOWN else "失败"
+        detail = {
+            "tool_error": "工具报错",
+            "exec_failed": "执行失败",
+            "state_write_failed": "状态没能保存，这次没执行",
+            "presentation_failed": "呈现失败",
+            "internal_error": "内部错误",
+            "crash_after_dispatch": "上次退出时在执行中",
+        }.get(code, code)
+        text = f"⚠️ 定时任务「{task.get('title')}」{label}（{detail}）"
+        if self._delivery is not None and not self._bubble(text):
+            self._delivery.defer(text)
+
+    # ==================================================================
+    # 内部：状态与审计
+    # ==================================================================
+
+    def _is_enabled(self) -> bool:
+        if self._enabled_provider is None:
+            return True
+        try:
+            return bool(self._enabled_provider())
+        except Exception:  # noqa: BLE001 - 开关读不到按"关"处理（保守方向）
+            return False
+
+    def _run_tool(self, name: str, args: dict):
+        if self._tool_runner is None:
+            return False, "tool_unavailable", ""
+        return self._tool_runner(name, args)
+
+    def _audit(self, event: str, *, task_id: str = "", **fields) -> bool:
+        try:
+            record = audit.build_event(
+                event,
+                task_id=task_id,
+                occurrence_key=fields.pop("occurrence_key", ""),
+                occurrence_utc_iso=fields.pop("occurrence_utc_iso", ""),
+                character=fields.pop("character", ""),
+                status=fields.pop("status", ""),
+                code=fields.pop("code", ""),
+                ts_wall=self._now(),
+                ts_mono=time.monotonic(),
+                **fields,
+            )
+        except audit.AuditSchemaError:
+            log.exception("定时任务审计事件不合规（已拒绝写入）：%s", event)
+            return False
+        return self._store.append_audit(audit.encode(record))
+
+
+# ---------------------------------------------------------------- 纯展示辅助
+
+_WEEKDAYS = "一二三四五六日"
+
+
+def _weekday(moment: datetime) -> str:
+    return f"周{_WEEKDAYS[moment.weekday()]}"
+
+
+def _param_text(value) -> str:
+    if isinstance(value, str):
+        return value if len(value) <= 120 else value[:120] + "…"
+    return str(value)
+
+
+def _condition_text(condition) -> str:
+    if not isinstance(condition, dict):
+        return "无条件"
+    kind = condition.get("type") or model.CONDITION_ALWAYS
+    params = condition.get("params") or {}
+    if kind == model.CONDITION_ALWAYS:
+        return "无条件"
+    if kind == model.CONDITION_STATUS_IN:
+        return "结局属于：" + "、".join(str(item) for item in params.get("status") or ())
+    if kind == model.CONDITION_OUTPUT_CONTAINS:
+        return f"结果包含：{params.get('text')!r}"
+    return f"{params.get('field')} {params.get('op')} {params.get('value')}"
+
+
+def _notify_text(task, decision) -> str:
+    title = str(task.get("title") or "定时提醒")
+    text = f"⏰ {title}"
+    late_s = int(getattr(decision, "late_s", 0) or 0)
+    if late_s > 60:
+        planned = timeline.parse_iso_utc(getattr(decision, "planned_utc", ""))
+        if planned is not None:
+            local = planned.astimezone(timeline.local_zone())
+            text += f"（原定 {local.strftime('%H:%M')}，延迟 {late_s // 60} 分钟）"
+    return text
+
+
+def _human_end(last_end) -> str:
+    if not isinstance(last_end, dict) or not last_end.get("status"):
+        return "还没有执行过"
+    status = str(last_end.get("status") or "")
+    code = str(last_end.get("code") or "")
+    mapping = {
+        ("delivered", "ok"): "上次：已提醒",
+        ("executed", "ok"): "上次：执行成功",
+        ("skipped", "condition_false"): "上次：条件不满足，没有报告",
+        ("skipped", "absent"): "上次：你不在，跳过了",
+        ("skipped", "no_surface"): "上次：没有窗口，跳过了",
+        ("skipped", "egress_not_allowed"): "上次：无人时不允许联网，跳过了",
+        ("skipped", "busy"): "上次：执行器正忙，跳过",
+        ("skipped", "paused"): "上次：任务已暂停",
+        ("skipped", "scheduler_disabled"): "上次：定时任务未开启",
+        ("denied", "denied_by_user"): "上次：你拒绝了",
+        ("denied", "expired"): "上次：确认框没人应答，已过期",
+        ("denied", "withdrawn_absent"): "上次：你离开了，已撤回",
+        ("denied", "withdrawn_task_cancelled"): "上次：任务被取消，已撤回",
+        ("denied", "denied_exec_disabled"): "上次：执行功能已被禁用",
+        ("failed", "tool_error"): "上次：失败（工具报错）",
+        ("failed", "exec_failed"): "上次：失败（执行失败）",
+        ("failed", "state_write_failed"): "上次：失败（状态没能保存）",
+        ("failed", "presentation_failed"): "上次：失败（呈现失败）",
+        ("failed", "internal_error"): "上次：失败（内部错误）",
+        ("missed", "beyond_grace"): "上次：当时应用没在运行，错过了",
+        ("missed", "superseded_by_newer"): "上次：被更新的一次取代",
+        ("outcome_unknown", "crash_after_dispatch"): "上次：结果未知（退出时正在执行）",
+    }
+    return mapping.get((status, code), f"上次：{status}/{code}")
+
+
+def _human_pause(reason: str, state: str) -> str:
+    if state != model.STATE_PAUSED:
+        return ""
+    return {
+        "deny_streak": f"连续 {model.DENY_STREAK_PAUSE} 次被拒绝，已暂停（点此恢复）",
+        "fail_streak": f"连续 {model.FAIL_STREAK_PAUSE} 次失败，已暂停（点此恢复）",
+        "exec_disabled": "执行功能被禁用，已暂停（重启并重新启用后恢复）",
+        "state_corrupt": "状态文件损坏，已暂停，请检查",
+        "user": "已手动暂停（点此恢复）",
+    }.get(reason or "user", "已暂停")
+
+
+def _row_badge(runtime) -> str:
+    """面板/宠物入口的角标（`failed` / `outcome_unknown` / 自动暂停，D17）。"""
+    last_end = runtime.get("last_end") or {}
+    status = str(last_end.get("status") or "")
+    if status in (engine.END_FAILED, engine.END_UNKNOWN):
+        return "!"
+    if int(runtime.get("fail_streak") or 0) > 0:
+        # 「记录失败」（结局写不出去）也必须在面板上看得见（§2.8.2 写失败策略 / D17）。
+        return "!"
+    if str(runtime.get("paused_reason") or "") in ("deny_streak", "fail_streak", "state_corrupt"):
+        return "!"
+    return ""

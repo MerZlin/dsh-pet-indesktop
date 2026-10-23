@@ -366,6 +366,52 @@ def test_pure_logic_modules_do_not_import_qt():
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"
 
 
+# Personal Agent v3（pet/scheduler/，2026-10-23）：纯逻辑层零 Qt，且整条调度代码路径
+# 不 import 任何 provider/模型模块（SPEC §2.12 末行 + §4.3-6）。
+SCHEDULER_PURE_MODULES = (
+    "model.py",
+    "timeline.py",
+    "policy.py",
+    "engine.py",
+    "audit.py",
+    "store.py",
+    "todo_adapter.py",
+)
+SCHEDULER_PROVIDER_MARKERS = ("providers", "edge_tts", "openai", "anthropic", "aiohttp", "requests")
+
+
+def _offender_text(offenders) -> str:
+    return chr(10).join(offenders)
+
+
+def test_scheduler_pure_layers_are_qt_free():
+    """调度器的判定层不许碰 Qt：所有时间/在场/结局判定都要能无窗口复算。"""
+    package = PET_DIR / "scheduler"
+    assert package.is_dir(), "pet/scheduler/ 缺失（v3 定时任务调度器的产物）"
+    names = {path.name for path in sorted(package.glob("*.py"))}
+    assert names >= {"__init__.py", *SCHEDULER_PURE_MODULES}
+    offenders = []
+    for name in SCHEDULER_PURE_MODULES:
+        path = package / name
+        assert path.is_file(), f"pet/scheduler/{name} 缺失"
+        for lineno, stripped in _import_lines(path):
+            for banned in ("PySide6", "PyQt"):
+                if re.search(rf"{re.escape(banned)}", stripped):
+                    offenders.append(f"scheduler/{name}:{lineno}: {stripped}")
+    assert not offenders, "scheduler 纯逻辑层引入了 Qt 依赖：" + _offender_text(offenders)
+
+
+def test_scheduler_never_imports_model_providers():
+    """INV-5 / §2.12：调度器不调用任何模型、不联网——代码路径里不许出现 provider 模块。"""
+    offenders = []
+    for path in sorted((PET_DIR / "scheduler").glob("*.py")):
+        for lineno, stripped in _import_lines(path):
+            for marker in SCHEDULER_PROVIDER_MARKERS:
+                if re.search(rf"{re.escape(marker)}", stripped):
+                    offenders.append(f"scheduler/{path.name}:{lineno}: {stripped}")
+    assert not offenders, "调度器引入了模型/网络依赖：" + _offender_text(offenders)
+
+
 def test_decode_fanout_does_not_depend_on_window_or_player():
     src = _read("decode_fanout.py")
     for banned in ("pet.window", "pet.webm_clip", "from .window", "from .webm_clip",

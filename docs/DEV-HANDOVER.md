@@ -110,7 +110,7 @@ D:\dsh-pet\
 |---|---|
 | `pet/__main__.py` | 入口，构造 `PetApp` 并进入 Qt 事件循环 |
 | `pet/app.py` | `PetInstance`（单窗装配）+ `AppShell`（进程级：托盘、多窗共享、配置、生命周期）。4.5.0 C 线第一刀后，**各服务的装配族已按服务搬到 `pet/services/`**（见下一行），本文件只剩 `start` / `aboutToQuit` 的启停顺序与分段释放；菜单回调 `trigger_voice_chime_now` / `toggle_voice_chime` 仍在这里 |
-| `pet/services/*.py` | 服务装配族（每服务一个模块，`AppShell` 的基类就是注册表）：`todo.py` / `festival.py` / `voice.py`（进程级音频通道 + 回复朗读 + 台词语音）/ `divination.py` / `dream.py`。判据（模块闸 ∧ 行为键）、构造点、启停与释放都在这几个文件里 |
+| `pet/services/*.py` | 服务装配族（每服务一个模块，`AppShell` 的基类就是注册表）：`todo.py` / `festival.py` / `voice.py`（进程级音频通道 + 回复朗读 + 台词语音）/ `divination.py` / `dream.py` / `scheduler.py`（v3 定时任务内核 + 待办 tick 接管）。判据（模块闸 ∧ 行为键）、构造点、启停与释放都在这几个文件里 |
 | `pet/window.py` | `PetWindow` 组合根：透明窗口、鼠标穿透、拖拽、动画切换、气泡位、碰撞钩子。**新功能优先拆控制器，不要往这里塞**（见第三章） |
 | `pet/config.py` | `Config` 类：默认值 dict、`reload()` 白名单、迁移、`set/get/save`。语音报时 11 键默认值在 693-703 行，reload 白名单在 913-923 行 |
 | `pet/modern_settings_dialog.py` | 现代设置主对话框：域导航（`_rebuild_domain_navigation`，1591 行起）、`SettingRow` 收集机制、`_write_config` 写回（2133 行起）。控件库/AI 设置页/菜单编辑器/主题 QSS 已拆出 |

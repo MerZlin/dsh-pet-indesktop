@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""`schedule_create` / `schedule_list` / `schedule_cancel` / `schedule_pause` / `schedule_resume`
+（SPEC v3 §2.7）。
+
+五条纪律，逐条落在本模块：
+
+1. **模型侧解析、可信端只收结构化 schema**（D13）：这里不认"明天下午三点"，只认
+   `at` 的 ISO8601、`after` 的秒数、`every` 的周期/锚点。解析错的东西会在确认卡上
+   当场暴露（用户拒绝即可），而不是在到点时失败。
+2. **创建与取消必过确定性确认卡**（D12）；暂停/恢复**不需要**卡（可逆、只减少执行）。
+3. **定时回合不许创建任务**（§2.7.5-1）：`origin=scheduler` → `origin_forbidden`。
+   否则"读一个网页 → 创建新任务 → 未来执行"就成了一条自繁殖通道。
+4. **`schedule_cancel` 只认具体 id**：没有 `cancel_all`（注入诱发"取消所有"的破坏面是
+   全部持久意图）。
+5. **拒绝族零落盘、零弹卡、不扣确认预算**（§2.7.4），提示语简短可行动、不承诺重试。
+"""
+
+from __future__ import annotations
+
+from ..chat.agent_tools import ToolOutcome, ToolSpec
+from . import model, policy, timeline
+
+__all__ = [
+    "CREATE_TOOL",
+    "LIST_TOOL",
+    "CANCEL_TOOL",
+    "PAUSE_TOOL",
+    "RESUME_TOOL",
+    "TOOL_NAMES",
+    "hint_for",
+    "scheduler_tools",
+]
+
+CREATE_TOOL = "schedule_create"
+LIST_TOOL = "schedule_list"
+CANCEL_TOOL = "schedule_cancel"
+PAUSE_TOOL = "schedule_pause"
+RESUME_TOOL = "schedule_resume"
+TOOL_NAMES = (CREATE_TOOL, LIST_TOOL, CANCEL_TOOL, PAUSE_TOOL, RESUME_TOOL)
+
+#: §2.7.4 的提示语（对模型，简短、可行动；**不许**出现"稍后自动重试"这类承诺）。
+_HINTS = {
+    model.REJECT_DENIED_DISABLED: "定时任务未开启，请在任务面板开启后再试。",
+    model.REJECT_SCHEMA_INVALID: "任务格式不合法：请按 schema 重新提交。",
+    model.REJECT_LIMIT_EXCEEDED: (
+        f"任务数已达上限 {model.MAX_TASKS}（周期任务上限 {model.MAX_PERIODIC}）。请先取消不用的任务。"
+    ),
+    model.REJECT_TIME_IN_PAST: f"这个时刻已经过去（或太近）。请给一个至少 {model.MIN_LEAD_S} 秒后的时间。",
+    model.REJECT_PERIOD_TOO_SHORT: "周期任务最短 5 分钟、最长 7 天。",
+    model.REJECT_CONDITION_INVALID: "该条件不能用于这种动作。",
+    model.REJECT_UNKNOWN_RECIPE: "没有这个配方，可用配方见设置页的执行器列表。",
+    model.REJECT_NO_SURFACE: "现在没有可显示确认的窗口。",
+    model.REJECT_DENIED_BY_USER: "用户取消了这次操作。",
+    model.REJECT_NOT_FOUND: "没找到这个任务。",
+    model.REJECT_AMBIGUOUS_ID: "有多个任务匹配，请说得更具体。",
+    model.REJECT_ORIGIN_FORBIDDEN: "定时任务不能在自动触发里创建。",
+    model.REJECT_STORE_BLOCKED: "任务没能保存到磁盘，请检查磁盘空间/权限。",
+}
+
+
+def hint_for(code: str) -> str:
+    return _HINTS.get(str(code or ""), "操作没有完成。")
+
+
+def _draft_from_args(args: dict) -> dict:
+    """把工具参数原样当 draft（`task_id` 由可信端生成；模型给了就忽略并记 anomaly）。"""
+    body = dict(args or {})
+    body.pop("task_id", None)
+    return body
+
+
+def _format_task_line(row: dict) -> str:
+    """`schedule_list` 的一行（读 `SchedulerService.snapshot()` 的行字典）。"""
+    return (
+        f"- {str(row.get('task_id') or '')[:8]} 「{str(row.get('title') or '')[:40]}」 "
+        f"{row.get('human_schedule')} · {row.get('action_text')} "
+        f"· {row.get('row_label')} · 状态={row.get('state')} · 下次={row.get('next_fire')}"
+    )
+
+
+def scheduler_tools(
+    *,
+    service_provider,
+    turn_uid: str = "",
+    turn_origin: str = "user",
+    origin_of=None,
+    confirm_provider=None,
+) -> list[ToolSpec]:
+    """构造五条 `schedule_*` 工具（装配层在调度器可用时挂载）。
+
+    `service_provider()` 返回当前的 :class:`pet.scheduler.service.SchedulerService`
+    （不存在 → `denied_scheduler_disabled`）；`confirm_provider()` 返回创建/取消的
+    确认面（有 `.confirm(card)`，返回 `allow`/`deny`/`expired`/`no_surface`）。
+    """
+
+    def _service():
+        return service_provider() if callable(service_provider) else service_provider
+
+    def _origin() -> str:
+        if callable(origin_of):
+            try:
+                resolved = origin_of(turn_uid)
+            except Exception:  # noqa: BLE001 - 解析失败按给定来源（保守方向在下面）
+                resolved = None
+            if resolved:
+                return str(resolved)
+        return str(turn_origin or "user")
+
+    def _forbidden() -> ToolOutcome | None:
+        if _origin() == "scheduler":
+            return ToolOutcome(hint_for(model.REJECT_ORIGIN_FORBIDDEN), False,
+                               code=model.REJECT_ORIGIN_FORBIDDEN)
+        return None
+
+    # ---- schedule_create -------------------------------------------------
+
+    def create(args: dict) -> ToolOutcome:
+        blocked = _forbidden()
+        if blocked is not None:
+            return blocked
+        service = _service()
+        if service is None:
+            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
+                               code=model.REJECT_DENIED_DISABLED)
+        task, code = service.create_task(_draft_from_args(args), turn=turn_uid)
+        if code:
+            return ToolOutcome(hint_for(code), False, code=code)
+        now = service._now()  # noqa: SLF001 - 同一份时钟，避免"卡上/返回里"两套时间
+        fires = timeline.next_fires(task, now, 3)
+        local = [item.astimezone(timeline.local_zone()).strftime("%m-%d %H:%M") for item in fires]
+        text = (
+            f"已创建定时任务「{task.get('title')}」（id={str(task.get('task_id'))[:8]}）。"
+            f"计划：{timeline.human_schedule(task)}。未来 3 次：{'、'.join(local) or '无'}。"
+        )
+        return ToolOutcome(text, True, code="")
+
+    # ---- schedule_list ---------------------------------------------------
+
+    def list_tasks(args: dict) -> ToolOutcome:
+        blocked = _forbidden()
+        if blocked is not None:
+            return blocked
+        service = _service()
+        if service is None:
+            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
+                               code=model.REJECT_DENIED_DISABLED)
+        rows = service.snapshot()
+        if not rows:
+            return ToolOutcome("当前没有任何定时任务。", True)
+        lines = [_format_task_line(row) for row in rows]
+        return ToolOutcome("定时任务（共 %d 条）：\n" % len(rows) + "\n".join(lines), True)
+
+    # ---- schedule_cancel -------------------------------------------------
+
+    def cancel(args: dict) -> ToolOutcome:
+        blocked = _forbidden()
+        if blocked is not None:
+            return blocked
+        service = _service()
+        if service is None:
+            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
+                               code=model.REJECT_DENIED_DISABLED)
+        prefix = str((args or {}).get("task_id_prefix") or "")
+        matches, code = service.match_task_prefix(prefix)
+        if code:
+            return ToolOutcome(hint_for(code), False, code=code)
+        task = matches[0]
+        card = {
+            "kind": "cancel",
+            "title": str(task.get("title") or ""),
+            "human_schedule": timeline.human_schedule(task),
+            "action": policy.human_action(task.get("action")),
+            "timeout_s": model.SCHEDULE_CONFIRM_TIMEOUT_S,
+        }
+        confirmer = confirm_provider() if callable(confirm_provider) else confirm_provider
+        decision = _ask(confirmer, card)
+        if decision == "no_surface":
+            return ToolOutcome(hint_for(model.REJECT_NO_SURFACE), False,
+                               code=model.REJECT_NO_SURFACE)
+        if decision != "allow":
+            return ToolOutcome(hint_for(model.REJECT_DENIED_BY_USER), False,
+                               code=model.REJECT_DENIED_BY_USER)
+        if not service.cancel_task(str(task.get("task_id"))):
+            return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
+                               code=model.REJECT_STORE_BLOCKED)
+        return ToolOutcome(f"已取消「{task.get('title')}」。", True)
+
+    # ---- schedule_pause / schedule_resume --------------------------------
+
+    def pause(args: dict) -> ToolOutcome:
+        blocked = _forbidden()
+        if blocked is not None:
+            return blocked
+        service = _service()
+        if service is None:
+            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
+                               code=model.REJECT_DENIED_DISABLED)
+        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
+        if code:
+            return ToolOutcome(hint_for(code), False, code=code)
+        task = matches[0]
+        if not service.pause_task(str(task.get("task_id"))):
+            return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
+                               code=model.REJECT_STORE_BLOCKED)
+        return ToolOutcome(f"已暂停「{task.get('title')}」。", True)
+
+    def resume(args: dict) -> ToolOutcome:
+        blocked = _forbidden()
+        if blocked is not None:
+            return blocked
+        service = _service()
+        if service is None:
+            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
+                               code=model.REJECT_DENIED_DISABLED)
+        matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
+        if code:
+            return ToolOutcome(hint_for(code), False, code=code)
+        task = matches[0]
+        if not service.resume_task(str(task.get("task_id"))):
+            return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
+                               code=model.REJECT_STORE_BLOCKED)
+        return ToolOutcome(f"已恢复「{task.get('title')}」。", True)
+
+    schedule_schema = {
+        "type": "object",
+        "description": (
+            "触发计划。kind=at 用 {at_utc: ISO8601 Z}；kind=after 用 {delay_s: 秒}；"
+            "kind=every 用 {period_s: 秒}（300..604800）或 {anchor_local_hhmm: 'HH:MM', days: 'daily' 或 [1..7]}。"
+        ),
+        "additionalProperties": True,
+    }
+    action_schema = {
+        "type": "object",
+        "description": (
+            "动作。class=notify 用 {text}；class=tool 用 {tool, args}（只读工具如 fs_read/web_search，"
+            "或 L1 写工具）；class=exec 用 {recipe_id, params}（执行配方，每次到点都会弹确认）。"
+        ),
+        "additionalProperties": True,
+    }
+    return [
+        ToolSpec(
+            name=CREATE_TOOL,
+            description=(
+                "创建一个定时任务。时间是**结构化**的（不认自然语言）：一次性给 ISO8601 时刻，"
+                "或给延迟秒数，或给周期。创建前用户会看到一张确认卡，用户点创建才生效。"
+                f"限制：最多 {model.MAX_TASKS} 条（周期任务最多 {model.MAX_PERIODIC} 条）。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": f"任务标题（≤{model.MAX_TITLE_CHARS} 字符纯文本）"},
+                    "kind": {"type": "string", "enum": list(timeline.KINDS)},
+                    "schedule": schedule_schema,
+                    "action": action_schema,
+                    "condition": {"type": "object", "description": "可选：always / status_in / output_contains / value_threshold"},
+                    "delivery": {"type": "object", "description": "可选：{channel, coalesce}"},
+                    "allow_absent_egress": {"type": "boolean", "description": "无人时是否允许联网（默认否）"},
+                    "character": {"type": "string", "description": "提醒呈现目标角色 id"},
+                },
+                "required": ["title", "kind", "schedule", "action"],
+            },
+            handler=create,
+            audit_mode="none",
+        ),
+        ToolSpec(
+            name=LIST_TOOL,
+            description="列出全部定时任务与下次触发时刻（只读，不需要确认）。",
+            parameters={"type": "object", "properties": {}, "required": []},
+            handler=list_tasks,
+            audit_mode="none",
+        ),
+        ToolSpec(
+            name=CANCEL_TOOL,
+            description="取消一个定时任务（不可恢复）。需要给出任务 id 的前缀，且必须唯一命中。",
+            parameters={
+                "type": "object",
+                "properties": {"task_id_prefix": {"type": "string"}},
+                "required": ["task_id_prefix"],
+            },
+            handler=cancel,
+            audit_mode="none",
+        ),
+        ToolSpec(
+            name=PAUSE_TOOL,
+            description="暂停一个定时任务（可逆，不影响已安排的其他任务）。",
+            parameters={
+                "type": "object",
+                "properties": {"task_id_prefix": {"type": "string"}},
+                "required": ["task_id_prefix"],
+            },
+            handler=pause,
+            audit_mode="none",
+        ),
+        ToolSpec(
+            name=RESUME_TOOL,
+            description="恢复一个被暂停的定时任务。",
+            parameters={
+                "type": "object",
+                "properties": {"task_id_prefix": {"type": "string"}},
+                "required": ["task_id_prefix"],
+            },
+            handler=resume,
+            audit_mode="none",
+        ),
+    ]
+
+
+def _ask(confirmer, card: dict) -> str:
+    if confirmer is None:
+        return "no_surface"
+    asker = getattr(confirmer, "confirm", confirmer)
+    if not callable(asker):
+        return "no_surface"
+    try:
+        return str(asker(card))
+    except Exception:  # noqa: BLE001 - 确认面异常按拒绝（fail-closed）
+        return "deny"

@@ -90,6 +90,7 @@ ACTION_LABELS = {
     "check_update": "检查更新", "github_project": "GitHub 项目页",
     "quark_download": "夸克网盘下载", "agent_link": "Agent 联动",
     "proactive_screen": "主动识屏", "todo_panel": "待办提醒",
+    "scheduler_panel": "定时任务",
     "quiet_mode": "免打扰",
     "weather": "查看天气", "weather_cities": "天气城市",
     "network_info": "网络信息",
@@ -119,7 +120,7 @@ ACTION_ICONS = {
     "memory_trim": "clear",
     "deepseek_web": "web", "check_update": "update", "github_project": "web",
     "quark_download": "download", "agent_link": "automation",
-    "proactive_screen": "screen", "todo_panel": "todo",
+    "proactive_screen": "screen", "todo_panel": "todo", "scheduler_panel": "automation",
     "quiet_mode": "pause",
     "weather": "weather", "weather_cities": "weather",
     "network_info": "web",
@@ -207,6 +208,13 @@ def _build_settings(menu, pet):
 
 def _build_todo_panel(menu, pet):
     return add_action(menu, "待办提醒", "todo", pet.on_open_todo_panel, close_on_trigger=True)
+
+
+def _build_scheduler_panel(menu, pet):
+    """「定时任务」：进程级面板（开关/暂停/取消都在那一个面上，D15 不进设置页）。"""
+    return add_action(
+        menu, "定时任务", "automation", pet.on_open_scheduler_panel, close_on_trigger=True
+    )
 
 
 def _build_voice_chime_now(menu, pet):
@@ -381,6 +389,9 @@ class MenuActionRegistry:
             ),
             "todo_panel": MenuActionSpec(
                 _build_todo_panel, _callback_available("on_open_todo_panel")
+            ),
+            "scheduler_panel": MenuActionSpec(
+                _build_scheduler_panel, _callback_available("on_open_scheduler_panel")
             ),
             "voice_chime_now": MenuActionSpec(
                 _build_voice_chime_now, _callback_available("on_voice_chime_now")

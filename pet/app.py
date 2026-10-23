@@ -58,6 +58,7 @@ from .decode_fanout import DecodeFanoutHub
 from .services.divination import DivinationAssembly
 from .services.dream import DreamAssembly
 from .services.festival import FestivalAssembly
+from .services.scheduler import SchedulerAssembly
 from .services.todo import TodoAssembly
 from .services.voice import VoiceAssembly
 from .persona_phrases import PhrasePicker
@@ -636,6 +637,7 @@ class PetInstance:
         win.on_settings_reset = self._slot_wrap(
             lambda: self.shell.apply_settings_reset(self))
         win.on_open_todo_panel = self._slot_wrap(self.shell.open_todo_panel)
+        win.on_open_scheduler_panel = self._slot_wrap(self.shell.open_scheduler_panel)
         # 网络信息（issue #172）：右键菜单入口 → 进程级弹窗（overlay 侧由
         # SpriteMenuFacade.on_network_info 走同一方法）。
         win.on_network_info = self._slot_wrap(self.shell.open_network_info)
@@ -1349,7 +1351,8 @@ class PetInstance:
         self.shell._on_window_exit_requested(self)
 
 
-class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly, VoiceAssembly):
+class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAssembly,
+              TodoAssembly, VoiceAssembly):
     """进程级外壳 —— 托盘、灵动岛、dock 菜单、更新、余额、系统通知、碰撞会话、broker。
 
     批5.1（纯重构）拆自原 PetApp 的「进程级」半边，行为逐位不变；批5.2
@@ -1427,6 +1430,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
         # 进程级提醒/朗读/驻留服务族的装配（4.5.0 C 线第一刀）：槽声明、判据
         # 与启停全在 pet/services/<服务>.py，这里只按拆分前的顺序点名装配。
         TodoAssembly.assemble_todo(self)
+        SchedulerAssembly.assemble_scheduler(self)
         VoiceAssembly.assemble_voice(self)
         FestivalAssembly.assemble_festival(self)
         # 4.4b：`experimental_single_process_spawn` 键删除——进程内多窗从
@@ -1754,6 +1758,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
         self._apply_balance_timer()
         # Phase 1/2：设置保存后按配置同步可选服务（todo 懒启停）与动画预热
         self._sync_todo_service()
+        self._sync_scheduler_service()
         self._sync_chime_service()
         self._sync_festival_service()
         # 抽签的预合成也随配置收敛：音色/语速一变，缓存键就变了，必须重合。
@@ -2317,6 +2322,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
         self.instance._apply_spawn_offset()
         self._apply_balance_timer()
         self._sync_todo_service()
+        self._sync_scheduler_service()
         # 先同步节日服务：报时服务在 start() 里会立刻 tick 一次，那一刻就需要能问到
         # "本分钟是否让位"。顺序反了会出现"报时先响、节日后响"从而两者都出声。
         self._sync_festival_service()
@@ -2505,6 +2511,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
         try:
             self._session_watcher = install_session_watcher(
                 app=self.app, on_session_end=self._on_session_end,
+                on_suspend_change=self._on_suspend_changed,
             )
         except Exception:
             logging.exception("安装会话结束探测器失败")
@@ -2869,6 +2876,13 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
         #（关掉后迟到的 queued 回调提交会被明确拒绝）。
         if self.todo_service is not None:
             self.todo_service.stop()
+        # 定时任务调度器同为进程级懒服务：退出必须停（无主 QTimer 的 timeout 连接从 Qt
+        # C++ 侧强引用住整个对象图，理由同 todo_service），并撤回在途确认（T10c 同口径）。
+        if getattr(self, "scheduler_service", None) is not None:
+            try:
+                self.scheduler_service.stop(cause="app_exit")
+            except Exception:
+                logging.exception("退出时停止定时任务调度器失败")
         # 语音报时同为进程级懒服务，退出必须一并停：其无主 QTimer 的 timeout
         # 连接从 Qt C++ 侧强引用住整个对象图（理由同 todo_service，见
         # _shutdown_live_for_tests 注释）；不停则退出期仍在跑 20s tick，且
@@ -4443,6 +4457,43 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, TodoAssembly
 
     def _todo_panel_finished(self, _result: int) -> None:
         self.todo_panel = None
+
+    # ------------------------------------------------------------ 定时任务面板（v3）
+    def open_scheduler_panel(self) -> None:
+        """打开定时任务面板（非模态单例；开关/暂停/取消都在这一个面上）。
+
+        面板打开本身**不**把调度器"跑起来"：`scheduler_enabled=False` 时它只显示空列表与
+        诚实边界（"应用不在运行时不会触发"），用户勾上开关才真正启动内核。
+        """
+        from .scheduler.panel import SchedulerPanel
+
+        service = self._ensure_scheduler_service()
+        if service is None:
+            logging.warning("定时任务面板：调度器不可用（配置目录缺失），忽略打开请求")
+            return
+        if self.scheduler_panel is None:
+            parent = self.win
+            dialog = SchedulerPanel(
+                service,
+                config=self.config,
+                parent=parent if isinstance(parent, QWidget) else None,
+            )
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dialog.finished.connect(self._scheduler_panel_finished)
+            self.scheduler_panel = dialog
+        elif hasattr(self.scheduler_panel, "refresh"):
+            self.scheduler_panel.refresh()
+        inst = self.instance
+        if inst is not None:
+            inst._present_dialog(self.scheduler_panel)
+        else:
+            self.scheduler_panel.show()
+
+    def _scheduler_panel_finished(self, _result: int) -> None:
+        self.scheduler_panel = None
+        # 面板关掉后若总开关仍关着，顺手释放服务对象（零常驻 timer）。
+        if not self._scheduler_wanted():
+            self._sync_scheduler_service()
 
     def open_network_info(self) -> None:
         """打开「网络信息」弹窗（非模态单例；数据只在打开时取一次，不轮询）。"""

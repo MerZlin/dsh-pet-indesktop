@@ -13,6 +13,7 @@
 | ``voice.py`` | ``VoiceChimeService``（进程级音频通道）+ ``ChatReplyReader`` + 台词语音 | ``voice`` ∧ 六个使用者之一 |
 | ``divination.py`` | ``DivinationService`` | ``divination`` ∧ ``normalize_divination_config()["enabled"]`` |
 | ``dream.py`` | ``DreamScheduler``（chat 驻留线程） | ``chat`` ∧ 本进程启用聊天 |
+| ``scheduler.py`` | ``SchedulerService``（Personal Agent v3 定时任务内核）+ 待办 tick 接管 | ``scheduler_enabled``（D15 默认关，开关在任务面板） |
 
 **为什么是基类而不是参数化的装配对象**：这些装配体读的是同一个宿主上的状态
 （``self.config`` / ``self._instances`` / ``self._overlay_shell``），而且彼此之间有
@@ -21,9 +22,14 @@
 事实，而调用链一个字节都不用动。把依赖改成显式参数（``self`` → ``shell``）是下一
 刀，届时才能连调用点一起搬走——那会改调用面，不属于本刀。
 
-**装配钩子各自独立命名**（``assemble_todo`` / ``assemble_voice`` /
-``assemble_festival`` / ``assemble_dream``）：多个基类共用同一个方法名会互相遮蔽，
-调用点也读不出装的是谁。
+**装配钩子各自独立命名**（``assemble_todo`` / ``assemble_scheduler`` /
+``assemble_voice`` / ``assemble_festival`` / ``assemble_dream``）：多个基类共用同一个
+方法名会互相遮蔽，调用点也读不出装的是谁。
+
+**scheduler 是第二刀（合流产物）**：Personal Agent v3 从 C 线之前切出，以旧内联形态
+在 ``app.py`` 里加了整套调度器服务；合流时按同一口径落进 ``scheduler.py``，不复活
+内联形态。它的判据是 ``scheduler_enabled``（不进功能模块激活集），装配钩子插在
+``assemble_todo`` 之后——调度器要接管待办 tick，待办服务必须先建好。
 
 **未解耦清单（留给下一刀）**：
 

@@ -7788,6 +7788,20 @@ class OverlayShell(QObject):
                 self._resume_warm_all()
         except Exception:
             logging.debug("overlay: 锁屏/挂起预热成对切换失败", exc_info=True)
+        # Personal Agent v3 §2.3.4：两种拓扑都要拿到同一个回调。overlay 壳已经接了
+        # 会话事件，直接转发给进程内那唯一一个调度器（同进程、不经信号）。
+        service = None
+        try:
+            from .scheduler.runtime import peek_service
+
+            service = peek_service()
+        except Exception:  # noqa: BLE001 - 调度器模块不可用时这里必须是 no-op
+            service = None
+        if service is not None:
+            try:
+                service.on_presence_change(bool(active), str(reason or ""))
+            except Exception:
+                logging.debug("overlay: 转发定时任务在场变化失败", exc_info=True)
 
     def _on_session_end(self) -> None:
         """会话结束（关机/注销）：停止本路径全部 ffmpeg reader。

@@ -155,6 +155,9 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "rx",
         "ry",
         "scale",
+        # 2026-10-23 Personal Agent v3 定时任务调度器：默认关（D15 主动打扰型能力），
+        # 开关在任务面板而不是设置页。
+        "scheduler_enabled",
         "screen_name",
         "self_talk_bubble_style",
         "self_talk_duration_seconds",
@@ -278,6 +281,8 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 含 4.4.0 场景扮演 3，main 侧 170 的基线不含 agent 的 5 键），一律以本条实测为准。
 # 2026-10-24 加受控执行 1 键（chat_agent_exec 执行功能总开关，默认 False，依赖
 # chat_agent_tools；非 NULL 接受键），白名单 183（182 + 1，合并后实测）。
+# 2026-10-24 加定时任务 1 键（scheduler_enabled 调度器总开关，默认 False，D15；
+# 非 NULL 接受键），白名单 184（183 + 1）。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -313,6 +318,8 @@ def test_defaults_snapshot_matches_current(tmp_path):
 MUST_DEFAULT_OFF = {
     "chat_agent_exec": False,
     "chat_agent_write_enabled": False,
+    # v3 定时任务（spec D15）：无人值守执行放大了误伤，默认关是产品裁决。
+    "scheduler_enabled": False,
 }
 
 

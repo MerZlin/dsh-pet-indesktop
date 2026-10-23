@@ -421,8 +421,13 @@ def test_build_registry_adds_agent_tools_after_web_tools(tmp_path):
     config = _provider_config(web_enabled=True)
     config.agent = at.AgentRuntime(fs_roots=(tmp_path,), memory_path=tmp_path / 'memory.json')
     registry = at.build_registry(config)
+    # schedule_* 五个工具**调度器关着也挂**（Personal Agent v3 §2.7.4）：不挂的话模型
+    # 只会撞「未知工具」，用户拿不到「定时任务未开启，请在任务面板开启」这条可行动的
+    # 提示。开关状态由工具自己回原因码，注册表这一层不做门。
     assert registry.names == ('web_search', 'web_fetch', 'fs_read', 'fs_list',
-                              'memory_remember', 'memory_forget')
+                              'memory_remember', 'memory_forget',
+                              'schedule_create', 'schedule_list', 'schedule_cancel',
+                              'schedule_pause', 'schedule_resume')
 
 
 def test_max_rounds_clamped_to_hard_cap():
