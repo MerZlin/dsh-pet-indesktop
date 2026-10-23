@@ -145,6 +145,7 @@
 
 ## PR 报告存档
 
+- [Personal Agent v3 定时任务调度器（2026-10-23）](PR-REPORT-AGENT-V3-SCHEDULER-2026-10-23.md)：`pet/scheduler/` 单 QTimer 调度内核（at/after/every + 四类动作 + occurrence 幂等 + 错过只补最新），把待办提醒并入同一内核（回退开关 + 断言零改动），创建/取消必过确定性确认卡，默认关闭；含 §2.12 九项资源实测与 22 条结局码的封闭集合。**先例**：① 时间语义要一次算清（墙钟管到期、单调钟只管时长；`next_planned_after` 严格 > now，否则重排被钳到 100ms 变成忙等）；② 静默只给 L0 只读，L1+ 无人在场**不建请求**（提交后靠 `denied_no_surface` 拒会白占槽位并污染归因）；③ 幂等只靠 `state` 盖戳（审计可轮转，拿它当判据等于用「查不到」证明「没做过」）；④ 测试收尾必须**确定性销毁** QObject（QTimer 随循环 GC 析构会让后续用例在 Qt 里 access violation）。改定时任务、动 `pet/todo/reminder.py` 的 tick、或排查「到点没响/重复响」时必读。
 - [跨屏过缝通行与落点吸附（2026-10-22）](PR-REPORT-CROSS-SCREEN-CORRIDOR-2026-10-22.md)：跨屏移动语义从 band 收窄改为「通行域=并集（含空洞）、静止域=各屏、四处收口吸附」，含侧墙低速截止、两轮 k3 盲审记录与先红后绿证据；改跨屏拖拽/抛掷物理、写 `_clamp_rects` 多矩形域、动 `snap_to_nearest_screen` 或排查「宠物停在看不见的地方」时必读。**先例**：① 语义改动要逐个收口点查吸附（落地/原地放下/落岛/弹弓取消，漏一个就是把宠钉死在空洞）；② `__init__` 里 set_pos 先于字段初始化，钳制条件必须 getattr 兜底；③ 覆盖判定用并集（QRegion）而非中心点，否则半身悬空漏判。
 - [macOS 多屏与 Dock 修复（2026-10-21）](PR-REPORT-MACOS-DESKTOP-2026-10-21.md)：Mac 双屏每屏一窗、设置进程启动即 Accessory，含用户副屏可见及单 Dock 图标确认、75 秒焦点观察、构建安装与测试证据；改 Mac 拓扑或 Dock 启动策略时查阅；多个 Spaces 的后续修复见下一项。
 - [macOS 多屏 Spaces 可见性（2026-10-21）](PR-REPORT-MACOS-SPACES-2026-10-21.md)：合成窗加入所有 Spaces，并在窗口重建后重放；包含原生策略读回、构建安装与用户跨屏/切换桌面验收；修改 Mac 合成窗 Spaces 策略或排查切换桌面后宠物消失时查阅。

@@ -782,7 +782,44 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
             character=getattr(runtime, 'character_id', ''),
             progress=getattr(runtime, 'exec_progress', None),
         ))
+    tools.extend(_scheduler_tools(coordinator, getattr(runtime, 'turn_uid', '')))
     return ToolRegistry(tools, audit=audit if audit is not None else getattr(runtime, 'audit', None))
+
+
+def _scheduler_tools(coordinator, turn_uid: str):
+    """Personal Agent v3：`schedule_*` 工具面（调度器关着时也挂，返回明确原因码）。
+
+    **关着也挂**是刻意的：不挂的话模型只会撞「未知工具」，用户得不到「定时任务未开启，
+    请在任务面板开启后再试」这条可行动的提示（§2.7.4 的拒绝族）。
+    """
+    try:
+        from ..scheduler.runtime import peek_service
+        from ..scheduler.tools import scheduler_tools
+    except Exception:  # noqa: BLE001 - 调度器模块缺失/损坏时对话路径照常
+        return []
+    origin_of = getattr(coordinator, 'origin_of', None) if coordinator is not None else None
+    try:
+        return scheduler_tools(
+            service_provider=peek_service,
+            turn_uid=str(turn_uid or ''),
+            origin_of=origin_of,
+            confirm_provider=_scheduler_confirmer,
+        )
+    except Exception:  # noqa: BLE001
+        log.exception('定时任务工具装配失败（本次不提供 schedule_*）')
+        return []
+
+
+def _scheduler_confirmer():
+    """创建/取消确认面（在 GUI 线程建窗、调用线程等决定）。取不到 → `no_surface`。"""
+    service = None
+    try:
+        from ..scheduler.runtime import peek_service
+
+        service = peek_service()
+    except Exception:  # noqa: BLE001
+        service = None
+    return getattr(service, "_confirmed_by", None) if service is not None else None
 
 
 def web_only(registry: ToolRegistry) -> bool:

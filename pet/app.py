@@ -634,6 +634,7 @@ class PetInstance:
         win.on_settings_reset = self._slot_wrap(
             lambda: self.shell.apply_settings_reset(self))
         win.on_open_todo_panel = self._slot_wrap(self.shell.open_todo_panel)
+        win.on_open_scheduler_panel = self._slot_wrap(self.shell.open_scheduler_panel)
         # 网络信息（issue #172）：右键菜单入口 → 进程级弹窗（overlay 侧由
         # SpriteMenuFacade.on_network_info 走同一方法）。
         win.on_network_info = self._slot_wrap(self.shell.open_network_info)
@@ -1421,11 +1422,17 @@ class AppShell:
         # 角色热切换重建窗口后无需重绑（PR72 上游版挂 PetApp；本分支归 AppShell）。
         self.todo_service = None
         self.todo_panel = None
+        # Personal Agent v3 定时任务调度器：进程级单例（多窗共用一个内核、一个 QTimer）。
+        # 默认关闭（D15）：关着时不构造服务、不建 timer、零唤醒；开关在任务面板里。
+        self.scheduler_service = None
+        self.scheduler_panel = None
         # 网络信息弹窗（issue #172）：进程级单例、非模态。数据只在打开时取一次
         # （后台线程），故不需要常驻服务；窗口销毁即置空。
         self.network_info_dialog = None
         if self._todo_wanted():
             self._ensure_todo_service()
+        if self._scheduler_wanted():
+            self._ensure_scheduler_service()
         # 语音报时：进程级单例（多窗共用调度器）。默认关闭（2026-09-19 起，
         # 主动打扰型功能改由用户显式开启）→ 启动不创建；开启后跑 20s tick，
         # 设置关闭后 stop 并释放。edge-tts 合成在后台线程，
@@ -1802,6 +1809,111 @@ class AppShell:
             # 面板持有 app 引用并动态读取 todo_service；面板还开着时保留对象。
             if getattr(self, "todo_panel", None) is None:
                 self.todo_service = None
+    # ------------------------------------------------------------ 功能门控（定时任务 v3）
+    def _scheduler_wanted(self) -> bool:
+        """要不要有调度器对象（D15：默认关；开关在任务面板里，不在设置页）。"""
+        return bool(self.config.get("scheduler_enabled", False))
+
+    def _ensure_scheduler_service(self):
+        """懒创建调度器（进程级单例；关着时不构造、不建 QTimer、零唤醒）。"""
+        if getattr(self, "scheduler_service", None) is None:
+            from .scheduler import runtime as scheduler_runtime
+
+            service = scheduler_runtime.build_service(self)
+            if service is not None:
+                self.scheduler_service = service
+                scheduler_runtime.set_service(service)
+        return getattr(self, "scheduler_service", None)
+
+    def _sync_scheduler_service(self) -> None:
+        """按配置启停调度器；关闭且无面板打开时释放对象并交还待办 tick。"""
+        if self._scheduler_wanted():
+            service = self._ensure_scheduler_service()
+            if service is None:
+                return
+            if not service.started:
+                service.start()
+            else:
+                service.replan_now(catchup=True)
+                service.rearm()
+            self._attach_pending_todo_source()
+        elif getattr(self, "scheduler_service", None) is not None:
+            service = self.scheduler_service
+            try:
+                service.stop(cause="app_exit")
+            except Exception:
+                logging.exception("停止定时任务调度器失败")
+            self._release_todo_source()
+            if getattr(self, "scheduler_panel", None) is None:
+                from .scheduler import runtime as scheduler_runtime
+
+                scheduler_runtime.clear_service()
+                self.scheduler_service = None
+
+    def attach_todo_tick_source(self, todo_service) -> bool:
+        """调度器接管待办 tick（v3 D1 单一内核）。返回 True = 别再起本服务 30s 表。
+
+        判定只依赖"调度器被要求运行"这一个事实：接管失败的兜底在
+        `_attach_pending_todo_source` 里（会重新把 30s 表起回来，宁可停在旧行为）。
+        """
+        if not self._scheduler_wanted():
+            return False
+        from .scheduler.todo_adapter import owns_todo_tick
+
+        if not owns_todo_tick():
+            return False
+        self._pending_todo_source = todo_service
+        service = getattr(self, "scheduler_service", None)
+        if service is not None and service.started:
+            self._attach_pending_todo_source()
+        return True
+
+    def _attach_pending_todo_source(self) -> None:
+        todo_service = getattr(self, "_pending_todo_source", None)
+        service = getattr(self, "scheduler_service", None)
+        if todo_service is None or service is None:
+            return
+        from .scheduler.todo_adapter import TodoSource
+
+        try:
+            source = TodoSource(
+                todo_service,
+                scheduler=service,
+                items_path=todo_service.store_path(),
+            )
+            if service.attach_todo_source(source):
+                return
+        except Exception:
+            logging.exception("待办接入调度器失败，回退为独立 30s tick")
+        # 兜底：停在旧行为（比"两套都不跑"安全）。
+        fallback = getattr(todo_service, "start_own_tick", None)
+        if callable(fallback):
+            fallback()
+        self._pending_todo_source = None
+
+    def _release_todo_source(self) -> None:
+        """调度器停下时把待办 tick 交还给它自己（否则提醒会静默停掉）。"""
+        todo_service = getattr(self, "_pending_todo_source", None)
+        if todo_service is not None:
+            fallback = getattr(todo_service, "start_own_tick", None)
+            if callable(fallback):
+                fallback()
+            self._pending_todo_source = None
+
+    def _on_suspend_changed(self, active: bool, reason: str = "") -> None:
+        """锁屏/挂起/恢复（`session_watcher` 的回调是注入面，§2.3.4）。
+
+        legacy 拓扑走本方法；overlay 拓扑由 `OverlayShell._on_suspend_changed` 转发到
+        同一个服务实例（同一进程，直接调用不经信号）。
+        """
+        service = getattr(self, "scheduler_service", None)
+        if service is None:
+            return
+        try:
+            service.on_presence_change(bool(active), str(reason or ""))
+        except Exception:
+            logging.exception("定时任务在场变化处理失败")
+
 
     # ------------------------------------------------------------ 功能门控（语音报时）
     def _festival_speak_wanted(self) -> bool:
@@ -2218,6 +2330,7 @@ class AppShell:
         self._apply_balance_timer()
         # Phase 1/2：设置保存后按配置同步可选服务（todo 懒启停）与动画预热
         self._sync_todo_service()
+        self._sync_scheduler_service()
         self._sync_chime_service()
         self._sync_festival_service()
         # 抽签的预合成也随配置收敛：音色/语速一变，缓存键就变了，必须重合。
@@ -2781,6 +2894,7 @@ class AppShell:
         self.instance._apply_spawn_offset()
         self._apply_balance_timer()
         self._sync_todo_service()
+        self._sync_scheduler_service()
         # 先同步节日服务：报时服务在 start() 里会立刻 tick 一次，那一刻就需要能问到
         # "本分钟是否让位"。顺序反了会出现"报时先响、节日后响"从而两者都出声。
         self._sync_festival_service()
@@ -2969,6 +3083,7 @@ class AppShell:
         try:
             self._session_watcher = install_session_watcher(
                 app=self.app, on_session_end=self._on_session_end,
+                on_suspend_change=self._on_suspend_changed,
             )
         except Exception:
             logging.exception("安装会话结束探测器失败")
@@ -3333,6 +3448,13 @@ class AppShell:
         #（关掉后迟到的 queued 回调提交会被明确拒绝）。
         if self.todo_service is not None:
             self.todo_service.stop()
+        # 定时任务调度器同为进程级懒服务：退出必须停（无主 QTimer 的 timeout 连接从 Qt
+        # C++ 侧强引用住整个对象图，理由同 todo_service），并撤回在途确认（T10c 同口径）。
+        if getattr(self, "scheduler_service", None) is not None:
+            try:
+                self.scheduler_service.stop(cause="app_exit")
+            except Exception:
+                logging.exception("退出时停止定时任务调度器失败")
         # 语音报时同为进程级懒服务，退出必须一并停：其无主 QTimer 的 timeout
         # 连接从 Qt C++ 侧强引用住整个对象图（理由同 todo_service，见
         # _shutdown_live_for_tests 注释）；不停则退出期仍在跑 20s tick，且
@@ -4907,6 +5029,43 @@ class AppShell:
 
     def _todo_panel_finished(self, _result: int) -> None:
         self.todo_panel = None
+
+    # ------------------------------------------------------------ 定时任务面板（v3）
+    def open_scheduler_panel(self) -> None:
+        """打开定时任务面板（非模态单例；开关/暂停/取消都在这一个面上）。
+
+        面板打开本身**不**把调度器"跑起来"：`scheduler_enabled=False` 时它只显示空列表与
+        诚实边界（"应用不在运行时不会触发"），用户勾上开关才真正启动内核。
+        """
+        from .scheduler.panel import SchedulerPanel
+
+        service = self._ensure_scheduler_service()
+        if service is None:
+            logging.warning("定时任务面板：调度器不可用（配置目录缺失），忽略打开请求")
+            return
+        if self.scheduler_panel is None:
+            parent = self.win
+            dialog = SchedulerPanel(
+                service,
+                config=self.config,
+                parent=parent if isinstance(parent, QWidget) else None,
+            )
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+            dialog.finished.connect(self._scheduler_panel_finished)
+            self.scheduler_panel = dialog
+        elif hasattr(self.scheduler_panel, "refresh"):
+            self.scheduler_panel.refresh()
+        inst = self.instance
+        if inst is not None:
+            inst._present_dialog(self.scheduler_panel)
+        else:
+            self.scheduler_panel.show()
+
+    def _scheduler_panel_finished(self, _result: int) -> None:
+        self.scheduler_panel = None
+        # 面板关掉后若总开关仍关着，顺手释放服务对象（零常驻 timer）。
+        if not self._scheduler_wanted():
+            self._sync_scheduler_service()
 
     def open_network_info(self) -> None:
         """打开「网络信息」弹窗（非模态单例；数据只在打开时取一次，不轮询）。"""

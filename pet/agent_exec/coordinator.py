@@ -684,6 +684,22 @@ class ExecCoordinator:
         with self._lock:
             return self._slot is not None
 
+    def in_flight_of_origin(self, origin: str) -> tuple[tuple[str, str, str], ...]:
+        """按**来源**取在途请求的 `(request_id, state, turn_uid)` 快照（只读）。
+
+        定时任务（v3 §2.11-V3）需要在"确认等待中"就能拿到 `request_id` 才能撤回：
+        `submit()` 要到终态才返回，等它回来已经晚了。这里返回的是**观测**，不改变任何
+        状态，也不写审计；调用方按自己的 `turn_uid` 精确挑那一条，不按"最新一条"猜
+        （猜错就是把别人的确认框撤掉）。表外来源 → `ValueError`（与 `turn_uid_of` 同规）。
+        """
+        with self._lock:
+            self._turn_state_of(origin)
+            return tuple(
+                (request_id, live.state, live.turn_uid)
+                for request_id, live in self._live.items()
+                if live.origin == origin and live.state != TERMINAL
+            )
+
     def in_flight(self) -> tuple[tuple[str, str], ...]:
         """在途请求的 `(request_id, state)` 快照（只读）。
 

@@ -338,10 +338,28 @@ class TodoReminderService:
         self.apply_config()
         # 启动即推进一次：登录自启等场景下宽限窗内的提醒不必等首个 30s tick
         self._on_tick()
+        # Personal Agent v3 §2.10-D1：调度器在场时由它驱动本服务的 tick（单一内核），
+        # 本服务不再自己跑 30s 表。接入失败/被回退时**保留旧行为**逐位不变。
+        attach = getattr(self._app, "attach_todo_tick_source", None)
+        if callable(attach):
+            try:
+                if attach(self):
+                    return
+            except Exception:
+                logger.exception("待办接入调度器失败（回退为独立 30s tick）")
         self._timer.start()
 
     def stop(self) -> None:
         self._timer.stop()
+
+    def start_own_tick(self) -> None:
+        """回退路径：起本服务自己的 30s 表（调度器接管失败/被关闭时用）。
+
+        v3 D1 的接管是单向的：调度器在场时本服务不跑表；它停下时必须有人把表交还回来，
+        否则提醒会静默停掉——"没人 tick"是比"两套都跑"更糟的失效模式。
+        """
+        if not self._timer.isActive():
+            self._timer.start()
 
     def apply_config(self) -> None:
         """重读偏好与条目（设置保存、面板保存后调用）。"""

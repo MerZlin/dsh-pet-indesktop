@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""v3 数据模型与策略层用例（§2.1 schema、§2.5 静默白名单、§2.9 常量）。
+
+两条漂移守卫值得单独说明：
+
+1. **工具能力表必须与工具层同源**：`policy.TOOL_CAPABILITIES` 是"工具 → 分级/外发"的
+   唯一落点（v0.5 的工具没有 tier 声明）。这里断言表里每个名字都真的出现在对应工具
+   装配模块的源码里——工具改名/删除时这张表不许悄悄留在原地。
+2. **文案纪律**（B2）：面板/卡片/拒绝提示都不许暗示"训练过的任务会被自动批准"。
+"""
+
+from __future__ import annotations
+
+import inspect
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from pet.chat import agent_screen, agent_tools, agent_write
+from pet.scheduler import engine, model, policy, timeline
+
+UTC = timezone.utc
+NOW = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
+
+
+# ---------------------------------------------------------------- 策略层
+
+def test_tool_capability_table_matches_the_tool_layers():
+    sources = "\n".join(
+        inspect.getsource(module) for module in (agent_tools, agent_write, agent_screen)
+    )
+    for name in policy.TOOL_CAPABILITIES:
+        assert f"'{name}'" in sources or f'"{name}"' in sources, (
+            f"TOOL_CAPABILITIES 里的 {name} 已经不在工具层源码里了（改名/删除后必须同步）"
+        )
+
+
+def test_silent_eligibility_matrix():
+    assert policy.is_silent_eligible({"class": "notify", "text": "喝水"}) is True
+    assert policy.is_silent_eligible({"class": "tool", "tool": "fs_read", "args": {}}) is True
+    assert policy.is_silent_eligible({"class": "tool", "tool": "web_search", "args": {}}) is True
+    assert policy.is_silent_eligible(
+        {"class": "tool", "tool": "fs_write", "args": {"path": "a", "text": "b"}}
+    ) is False
+    assert policy.is_silent_eligible(
+        {"class": "tool", "tool": "memory_remember", "args": {"text": "x"}}
+    ) is False
+    assert policy.is_silent_eligible({"class": "exec", "recipe_id": "py_version"}) is False
+    assert policy.is_silent_eligible(None) is False
+
+
+def test_action_rows_and_catchup_defaults():
+    notify = {"class": "notify", "text": "x"}
+    read = {"class": "tool", "tool": "fs_read", "args": {}}
+    write = {"class": "tool", "tool": "fs_write", "args": {"path": "a", "text": "b"}}
+    execution = {"class": "exec", "recipe_id": "py_version", "params": {}}
+    assert policy.action_row(notify) == policy.ROW_NOTIFY
+    assert policy.action_row(read) == policy.ROW_TOOL_READ
+    assert policy.action_row(write) == policy.ROW_TOOL_WRITE
+    assert policy.action_row(execution) == policy.ROW_EXEC
+    assert policy.catchup_default(notify) == policy.CATCHUP_ONCE_WITHIN_GRACE
+    assert policy.catchup_default(read) == policy.CATCHUP_ONCE_WITHIN_GRACE
+    assert policy.catchup_default(write) == policy.CATCHUP_NONE
+    assert policy.catchup_default(execution) == policy.CATCHUP_NONE
+
+
+def test_effective_tier_comes_from_the_v2_tables():
+    assert policy.effective_tier({"class": "tool", "tool": "fs_read", "args": {}}) == 0
+    assert policy.effective_tier(
+        {"class": "tool", "tool": "fs_write", "args": {"path": "a", "text": "b"}}
+    ) == 1
+    assert policy.effective_tier({"class": "exec", "recipe_id": "py_version", "params": {}}) == 2
+    assert policy.effective_tier({"class": "exec", "recipe_id": "git_status", "params": {}}) == 3
+    assert policy.effective_tier({"class": "exec", "recipe_id": "no_such", "params": {}}) is None
+    assert policy.effective_tier({"class": "tool", "tool": "exec_shell", "args": {}}) is None
+
+
+def test_label_discipline_never_promises_auto_approval():
+    texts = [
+        policy.row_label(row)
+        for row in (policy.ROW_NOTIFY, policy.ROW_TOOL_READ, policy.ROW_TOOL_WRITE, policy.ROW_EXEC)
+    ]
+    texts.append(policy.absent_policy_label({"class": "exec", "recipe_id": "py_version"}))
+    for text in texts:
+        for banned in ("自动批准", "以后都", "无需确认", "已授权"):
+            assert banned not in text, f"分级文案不许出现 {banned}"
+    assert "每次都会弹确认" in policy.row_label(policy.ROW_EXEC)
+
+
+def test_presence_rules_use_the_injected_idle_cap():
+    assert policy.presence_present(engine.presence_snapshot()) is True
+    assert policy.presence_present(engine.presence_snapshot(idle_s=100)) is True
+    assert policy.presence_present(engine.presence_snapshot(idle_s=model.PRESENCE_IDLE_S)) is False
+    assert policy.presence_present(engine.presence_snapshot(quiet=True)) is False
+    assert policy.presence_present(engine.presence_snapshot(suspended=True)) is False
+
+
+# ---------------------------------------------------------------- 模型层
+
+def _draft(**overrides) -> dict:
+    draft = {
+        "title": "开会",
+        "kind": "at",
+        "schedule": {"at_utc": timeline.format_iso_utc(NOW + timedelta(minutes=10))},
+        "action": {"class": "notify", "text": "该开会了"},
+        "character": "0",
+    }
+    draft.update(overrides)
+    return draft
+
+
+def test_build_task_round_trip_has_every_documented_field():
+    task, code = model.build_task(_draft(), now=NOW)
+    assert code == ""
+    assert set(task) == model.TASK_FIELDS
+    assert task["state"] == model.STATE_ENABLED
+    assert task["v"] == model.TASK_SCHEMA_VERSION
+    assert task["catchup"] == policy.CATCHUP_ONCE_WITHIN_GRACE
+    assert task["condition"] == {"type": "always", "params": {}}
+    assert task["delivery"] == {"channel": "bubble", "coalesce": True}
+
+
+def test_task_id_is_always_generated_by_the_trusted_side():
+    first, _ = model.build_task(_draft(task_id="model-id"), now=NOW)
+    second, _ = model.build_task(_draft(task_id="model-id"), now=NOW)
+    assert first["task_id"] != "model-id"
+    assert first["task_id"] != second["task_id"]
+
+
+def test_after_is_converted_to_an_absolute_instant():
+    task, code = model.build_task(
+        _draft(kind="after", schedule={"delay_s": 600}), now=NOW
+    )
+    assert code == ""
+    planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
+    assert planned == NOW + timedelta(seconds=600), "after 必须换算成绝对瞬时落盘"
+
+
+def test_every_period_and_anchor_shapes():
+    period_task, code = model.build_task(
+        _draft(kind="every", schedule={"period_s": 300}), now=NOW
+    )
+    assert code == ""
+    assert period_task["schedule"]["period_s"] == 300
+    assert period_task["schedule"]["anchor_utc"] == timeline.format_iso_utc(NOW)
+
+    anchor_task, code = model.build_task(
+        _draft(kind="every", schedule={"anchor_local_hhmm": "09:00", "days": [1, 3]}),
+        now=NOW,
+    )
+    assert code == ""
+    assert anchor_task["schedule"]["days"] == [1, 3]
+    assert anchor_task["catchup"] == policy.CATCHUP_ONCE_WITHIN_GRACE
+
+
+def test_side_effect_actions_cannot_opt_into_catchup():
+    task, code = model.build_task(
+        _draft(
+            action={"class": "exec", "recipe_id": "py_version", "params": {}},
+            catchup="once_within_grace",
+        ),
+        now=NOW,
+    )
+    assert code == model.REJECT_SCHEMA_INVALID
+
+
+def test_egress_grant_only_makes_sense_for_egress_tools():
+    task, code = model.build_task(_draft(allow_absent_egress=True), now=NOW)
+    assert code == model.REJECT_SCHEMA_INVALID
+    task, code = model.build_task(
+        _draft(
+            action={"class": "tool", "tool": "web_search", "args": {"query": "x"}},
+            allow_absent_egress=True,
+        ),
+        now=NOW,
+    )
+    assert code == ""
+
+
+def test_action_schema_rejects_free_form_commands():
+    for action in (
+        {"class": "tool", "tool": "fs_read", "args": {"path": "a", "cwd": "/"}},
+        {"class": "tool", "tool": "fs_read", "args": {"path": "a", "env": {}}},
+        {"class": "tool", "tool": "fs_read", "args": {"path": "../../etc/passwd"}},
+        {"class": "exec", "recipe_id": "py_run_file", "params": {"relpath": "a.py", "argv": ["-c"]}},
+        {"class": "notify", "text": "x", "command": "rm -rf /"},
+    ):
+        _task, code = model.build_task(_draft(action=action), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, action
+
+
+def test_state_cleaning_round_trip_and_corruption():
+    state = model.empty_state()
+    runtime = model.task_runtime(state, "t1")
+    runtime["fired"] = [f"k{index}" for index in range(80)]
+    runtime["deny_streak"] = 2
+    runtime["last_end"] = {"status": "failed", "code": "tool_error", "ts_wall": "", "planned_utc": ""}
+    cleaned = model.clean_state(state)
+    assert len(cleaned["tasks"]["t1"]["fired"]) == model.MAX_OCCURRENCE_RECORDS
+    assert cleaned["tasks"]["t1"]["deny_streak"] == 2
+    assert cleaned["tasks"]["t1"]["last_end"]["status"] == "failed"
+    assert model.clean_state({"tasks": "nope"}) is None
+    assert model.clean_state("nope") is None
+
+
+def test_fired_ring_keeps_the_newest_records():
+    runtime = model.new_runtime()
+    for index in range(model.MAX_OCCURRENCE_RECORDS + 3):
+        model.remember_fired(runtime, f"k{index}")
+    assert len(runtime["fired"]) == model.MAX_OCCURRENCE_RECORDS
+    assert runtime["fired"][-1] == f"k{model.MAX_OCCURRENCE_RECORDS + 2}"
+    assert "k0" not in runtime["fired"]
+
+
+def test_limits_are_code_constants_not_config_keys():
+    """D16：这些上限/时长全部写死在代码里（配置键只有 `scheduler_enabled` 一个）。"""
+    assert model.MAX_TASKS == 50
+    assert model.MAX_PERIODIC == 20
+    assert model.MIN_PERIOD_S == 300
+    assert model.MAX_PERIOD_S == 7 * 86400
+    assert model.MIN_LEAD_S == 30
+    assert model.MISSED_GRACE_S == 1800
+    assert model.PRESENCE_IDLE_S == 300
+    assert model.MAX_REARM_MS == 60000
+    assert model.MIN_ARM_MS == 100
+    assert model.DENY_STREAK_PAUSE == 2
+    assert model.FAIL_STREAK_PAUSE == 5
+    assert model.MAX_OCCURRENCE_RECORDS == 50
+    assert model.MAX_SCHEDULE_CONFIRMS_PER_TURN == 3
+    assert model.SCHEDULE_CONFIRM_TIMEOUT_S == 40
+    assert model.MAX_BUBBLES_PER_REPLAN == 1
+    from pet import config as config_mod
+
+    source = inspect.getsource(config_mod.Config._initial_data)
+    assert '"scheduler_enabled": False' in source

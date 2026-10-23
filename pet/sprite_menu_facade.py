@@ -429,6 +429,11 @@ class SpriteMenuFacade:
         return _first_callable(self._hosts(), ("open_todo_panel",))
 
     @property
+    def on_open_scheduler_panel(self):
+        """「定时任务」：``AppShell.open_scheduler_panel``（进程级面板，与哪只宠无关）。"""
+        return _first_callable(self._hosts(), ("open_scheduler_panel",))
+
+    @property
     def on_network_info(self):
         """「网络信息」：``AppShell.open_network_info``（进程级弹窗，与窗口版同一方法）。
 

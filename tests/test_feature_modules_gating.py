@@ -2310,6 +2310,10 @@ CORE_MENU_ACTION_IDS = frozenset({
     "deepseek_web", "drag_physics", "edge_probe", "github_project", "golden_spin",
     "hide_pet", "modern_settings", "no_move", "ojingjing", "on_top", "playback_speed",
     "quark_download", "quiet_mode", "quit", "return_corner", "size", "spawn_pet",
+    # 2026-10-23 定时任务（Personal Agent v3，D15）：它的开关是 `scheduler_enabled`
+    # 与任务面板本身，**不进**功能模块激活集（激活集是一次性迁移的模块清单，加进去会
+    # 让新装用户连入口都看不到、也就永远打不开这个开关）。入口因此按核心能力登记。
+    "scheduler_panel",
 })
 
 

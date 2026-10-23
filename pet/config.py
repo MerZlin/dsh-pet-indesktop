@@ -1324,6 +1324,9 @@ class Config:
             # 待办语音播报：复用语音报时服务的音频通道（音色/语速/音调/音量同报时），
             # 故不新增独立的语音参数键。默认关闭（主动打扰型能力）。
             "todo_reminder_speak": False,  # 待办提醒是否语音播报
+            # Personal Agent v3 定时任务调度器：默认关闭（D15，主动打扰型能力，
+            # 2026-09-19 起由用户显式开启；开关在任务面板而不是设置页）。
+            "scheduler_enabled": False,
             # 语音报时（edge-tts 在线 TTS + 台词/歌词每天整套换新、日内顺序轮换）
             "voice_chime_enabled": False,  # 语音报时总开关（默认关闭：主动打扰型功能，用户显式开启）
             "voice_chime_schedule": "hourly",  # hourly / every_30 / every_15 / every_5 / every_minute / custom
@@ -1651,6 +1654,7 @@ class Config:
             "todo_reminder_enabled",
             "todo_reminder_lead_minutes",
             "todo_reminder_speak",
+            "scheduler_enabled",
             "voice_chime_enabled",
             "chat_reply_voice_enabled",
             "chat_memory_enabled",
@@ -2130,6 +2134,9 @@ class Config:
         self.data["todo_reminder_enabled"] = _bool_or_default(self.data.get("todo_reminder_enabled"), True)
         self.data["todo_reminder_lead_minutes"] = int(_float_or_default(self.data.get("todo_reminder_lead_minutes"), 5.0, 0.0, 60.0))
         self.data["todo_reminder_speak"] = _bool_or_default(self.data.get("todo_reminder_speak"), False)
+        # 定时任务调度器：同族布尔归一（手写 "false" 不许被误开）。
+        self.data["scheduler_enabled"] = _bool_or_default(
+            self.data.get("scheduler_enabled"), False)
         # Personal Agent v0.5：写开关走同族布尔归一（防手写 "false" 被误开）；
         # 工作区根只收非空字符串，脏值/空串回落默认根。系统目录的拒绝与回落
         # 在装配时由 agent_write.resolve_workspace_root 做（config 不 import chat）。
@@ -2367,6 +2374,7 @@ class Config:
             "todo_reminder_enabled",
             "todo_reminder_lead_minutes",
             "todo_reminder_speak",
+            "scheduler_enabled",
             "quiet_minutes_default",
             "quiet_also_on_fullscreen",
             "music_sing_enabled",

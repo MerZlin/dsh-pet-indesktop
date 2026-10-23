@@ -1,0 +1,594 @@
+# -*- coding: utf-8 -*-
+"""定时任务的数据模型：schema 校验、上限校验、运行态形状（SPEC v3 §2.1 / §2.9）。
+
+**零 Qt、纯函数、零 I/O**：本模块只回答"这份 draft 能不能变成任务"以及"运行态长什么样"。
+最大/最小常量全部写死在代码里（D16：预算与上限是代码常量，不做配置键——可调等于没有）。
+
+`task` 一经落盘不可变（D2）：`state`（enabled/paused/cancelled/finished）是唯一可变字段；
+运行期计数（`last_planned_utc` / `fired[]` / `deny_streak` / `fail_streak` /
+`dispatched[]`）不属于 task，写在 `scheduler-state` 里。
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+import uuid
+from datetime import datetime, timedelta
+
+from . import policy, timeline
+
+__all__ = [
+    "CATCHUP_VALUES",
+    "CONDITION_TYPES",
+    "DENY_STREAK_PAUSE",
+    "FAIL_STREAK_PAUSE",
+    "MAX_OCCURRENCE_RECORDS",
+    "MAX_PERIOD_S",
+    "MAX_PERIODIC",
+    "MAX_REARM_MS",
+    "MAX_SCHEDULE_CONFIRMS_PER_TURN",
+    "CLOCK_BACKWARD_TOLERANCE_S",
+    "MAX_TASKS",
+    "MAX_TITLE_CHARS",
+    "MIN_ARM_MS",
+    "MIN_LEAD_S",
+    "MIN_PERIOD_S",
+    "MISSED_GRACE_S",
+    "PRESENCE_IDLE_S",
+    "REJECT_CODES",
+    "REJECT_SCHEMA_INVALID",
+    "SCHEDULE_CONFIRM_TIMEOUT_S",
+    "SESSION_ID",
+    "STATE_CANCELLED",
+    "STATE_ENABLED",
+    "STATE_FINISHED",
+    "STATE_PAUSED",
+    "TASK_STATES",
+    "TASK_FIELDS",
+    "build_task",
+    "clean_state",
+    "clean_title",
+    "empty_state",
+    "new_runtime",
+    "task_runtime",
+]
+
+# ---------------------------------------------------------------- 上限与时间常量（D16）
+
+MAX_TASKS = 50
+MAX_PERIODIC = 20
+MIN_PERIOD_S = 300
+MAX_PERIOD_S = 7 * 86400
+MIN_LEAD_S = 30
+MISSED_GRACE_S = 1800
+#: 回拨容忍（§2.2.2-3）：`now` 比上次见到的墙钟还早超过它 → 记 clock_backward，
+#: 不重算历史、不重发已盖戳的 occurrence。
+CLOCK_BACKWARD_TOLERANCE_S = 120
+PRESENCE_IDLE_S = 300
+MAX_REARM_MS = 60_000
+MIN_ARM_MS = 100
+DENY_STREAK_PAUSE = 2
+FAIL_STREAK_PAUSE = 5
+MAX_OCCURRENCE_RECORDS = 50
+MAX_SCHEDULE_CONFIRMS_PER_TURN = 3
+SCHEDULE_CONFIRM_TIMEOUT_S = 40
+MAX_BUBBLES_PER_REPLAN = 1
+
+MAX_TITLE_CHARS = 80
+MAX_NOTIFY_TEXT_CHARS = 200
+MAX_CONDITION_TEXT_CHARS = 200
+MAX_CHARACTER_ID = 128
+
+#: 「系统会话」的常量 session_id（D11：不建对话线程、不进会话列表、不写聊天消息）。
+SESSION_ID = "scheduler"
+
+TASK_SCHEMA_VERSION = 1
+STATE_SCHEMA_VERSION = 1
+
+STATE_ENABLED = "enabled"
+STATE_PAUSED = "paused"
+STATE_CANCELLED = "cancelled"
+STATE_FINISHED = "finished"
+TASK_STATES = (STATE_ENABLED, STATE_PAUSED, STATE_CANCELLED, STATE_FINISHED)
+
+CONDITION_ALWAYS = "always"
+CONDITION_STATUS_IN = "status_in"
+CONDITION_OUTPUT_CONTAINS = "output_contains"
+CONDITION_VALUE_THRESHOLD = "value_threshold"
+CONDITION_TYPES = (
+    CONDITION_ALWAYS,
+    CONDITION_STATUS_IN,
+    CONDITION_OUTPUT_CONTAINS,
+    CONDITION_VALUE_THRESHOLD,
+)
+CATCHUP_VALUES = (policy.CATCHUP_ONCE_WITHIN_GRACE, policy.CATCHUP_NONE)
+
+#: task 的字段全集（多字段 = `schema_invalid`：不许夹带私有字段）。
+TASK_FIELDS = frozenset(
+    {
+        "v",
+        "task_id",
+        "title",
+        "kind",
+        "schedule",
+        "action",
+        "condition",
+        "delivery",
+        "catchup",
+        "allow_absent_egress",
+        "character",
+        "created_at_utc",
+        "created_from_turn",
+        "state",
+    }
+)
+
+#: draft 允许模型提交的字段（`task_id` 由可信端产生：模型给了也只是被忽略 + 记 anomaly）。
+DRAFT_FIELDS = frozenset(
+    {
+        "title",
+        "kind",
+        "schedule",
+        "action",
+        "condition",
+        "delivery",
+        "catchup",
+        "allow_absent_egress",
+        "character",
+    }
+)
+
+REJECT_SCHEMA_INVALID = "schema_invalid"
+REJECT_LIMIT_EXCEEDED = "limit_exceeded"
+REJECT_TIME_IN_PAST = "time_in_past"
+REJECT_PERIOD_TOO_SHORT = "period_too_short"
+REJECT_CONDITION_INVALID = "condition_invalid"
+REJECT_UNKNOWN_RECIPE = "unknown_recipe"
+REJECT_NO_SURFACE = "no_surface"
+REJECT_DENIED_BY_USER = "denied_by_user"
+REJECT_NOT_FOUND = "not_found"
+REJECT_AMBIGUOUS_ID = "ambiguous_id"
+REJECT_ORIGIN_FORBIDDEN = "origin_forbidden"
+REJECT_STORE_BLOCKED = "store_blocked"
+REJECT_DENIED_DISABLED = "denied_scheduler_disabled"
+
+#: 拒绝族全清单（§2.7.4；封闭集合，测试逐条钉住）。
+REJECT_CODES = (
+    REJECT_DENIED_DISABLED,
+    REJECT_SCHEMA_INVALID,
+    REJECT_LIMIT_EXCEEDED,
+    REJECT_TIME_IN_PAST,
+    REJECT_PERIOD_TOO_SHORT,
+    REJECT_CONDITION_INVALID,
+    REJECT_UNKNOWN_RECIPE,
+    REJECT_NO_SURFACE,
+    REJECT_DENIED_BY_USER,
+    REJECT_NOT_FOUND,
+    REJECT_AMBIGUOUS_ID,
+    REJECT_ORIGIN_FORBIDDEN,
+    REJECT_STORE_BLOCKED,
+)
+
+_ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")
+
+
+def clean_title(text) -> str:
+    """纯文本清洗（同 v2 §1.7 纪律）：去控制字符/双向字符，长度截断。
+
+    不做"看起来像命令就拒绝"这类启发式——标题只是数据区，不参与任何执行决策。
+    """
+    body = "" if text is None else str(text)
+    out: list[str] = []
+    for char in body:
+        if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Cn"):
+            continue
+        out.append(char)
+    cleaned = " ".join("".join(out).split())
+    return cleaned[:MAX_TITLE_CHARS]
+
+
+def _reject(code: str) -> tuple[None, str]:
+    return None, code
+
+
+def _validate_action(action) -> str | None:
+    if not isinstance(action, dict):
+        return REJECT_SCHEMA_INVALID
+    cls = action.get("class")
+    if cls == policy.ACTION_NOTIFY:
+        if set(action) - {"class", "text"}:
+            return REJECT_SCHEMA_INVALID
+        text = action.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return REJECT_SCHEMA_INVALID
+        if len(text) > MAX_NOTIFY_TEXT_CHARS or any(
+            unicodedata.category(char) in ("Cc", "Cf", "Cs") for char in text
+        ):
+            return REJECT_SCHEMA_INVALID
+        return None
+    if cls == policy.ACTION_TOOL:
+        if set(action) - {"class", "tool", "args"}:
+            return REJECT_SCHEMA_INVALID
+        capability = policy.tool_capability(action.get("tool"))
+        if capability is None:
+            return REJECT_SCHEMA_INVALID
+        args = action.get("args", {})
+        if not isinstance(args, dict):
+            return REJECT_SCHEMA_INVALID
+        if any(not isinstance(key, str) or not key for key in args):
+            return REJECT_SCHEMA_INVALID
+        if capability.keys and not set(capability.keys) <= set(args):
+            return REJECT_SCHEMA_INVALID
+        for value in args.values():
+            if isinstance(value, str):
+                if len(value) > 4000:
+                    return REJECT_SCHEMA_INVALID
+                # 绝对路径一律拒：动作参数只能是工作区相对路径（v2 §2.6.6 同口径）。
+                if _ABSOLUTE_PATH_RE.match(value.strip()):
+                    return REJECT_SCHEMA_INVALID
+                if ".." in value.replace("\\", "/").split("/"):
+                    return REJECT_SCHEMA_INVALID
+            elif isinstance(value, (int, float, bool)) or value is None:
+                continue
+            else:
+                return REJECT_SCHEMA_INVALID
+        # 禁止出现的东西（§2.1.1 末条）：自由命令/环境覆盖/工作目录覆盖。
+        if set(args) & {"env", "cwd", "command", "cmd", "argv", "shell", "script"}:
+            return REJECT_SCHEMA_INVALID
+        return None
+    if cls == policy.ACTION_EXEC:
+        if set(action) - {"class", "recipe_id", "params"}:
+            return REJECT_SCHEMA_INVALID
+        recipe_id = action.get("recipe_id")
+        if not isinstance(recipe_id, str) or not recipe_id:
+            return REJECT_SCHEMA_INVALID
+        from ..agent_exec.recipes import RECIPES
+
+        recipe = next((item for item in RECIPES if item.recipe_id == recipe_id), None)
+        if recipe is None:
+            return REJECT_UNKNOWN_RECIPE
+        params = action.get("params", {})
+        if not isinstance(params, dict):
+            return REJECT_SCHEMA_INVALID
+        specs = {spec.name: spec for spec in recipe.params}
+        if set(params) - set(specs):
+            return REJECT_SCHEMA_INVALID
+        for name, spec in specs.items():
+            if name not in params:
+                if spec.required:
+                    return REJECT_SCHEMA_INVALID
+                continue
+            value = params[name]
+            if spec.kind == "int":
+                if isinstance(value, bool) or not isinstance(value, int):
+                    return REJECT_SCHEMA_INVALID
+                if spec.minimum is not None and value < spec.minimum:
+                    return REJECT_SCHEMA_INVALID
+                if spec.maximum is not None and value > spec.maximum:
+                    return REJECT_SCHEMA_INVALID
+            elif spec.kind == "relpath":
+                if not isinstance(value, str) or not value:
+                    return REJECT_SCHEMA_INVALID
+                if _ABSOLUTE_PATH_RE.match(value.strip()):
+                    return REJECT_SCHEMA_INVALID
+                if ".." in value.replace("\\", "/").split("/"):
+                    return REJECT_SCHEMA_INVALID
+            elif spec.kind == "enum":
+                if not isinstance(value, str) or value not in spec.choices:
+                    return REJECT_SCHEMA_INVALID
+            else:
+                return REJECT_SCHEMA_INVALID
+        return None
+    return REJECT_SCHEMA_INVALID
+
+
+def _validate_condition(condition, action) -> str | None:
+    if condition is None:
+        return None
+    if not isinstance(condition, dict):
+        return REJECT_CONDITION_INVALID
+    if set(condition) - {"type", "params"}:
+        return REJECT_CONDITION_INVALID
+    kind = condition.get("type", CONDITION_ALWAYS)
+    params = condition.get("params", {})
+    if kind not in CONDITION_TYPES:
+        return REJECT_CONDITION_INVALID
+    if not isinstance(params, dict):
+        return REJECT_CONDITION_INVALID
+    row = policy.action_row(action)
+    if kind == CONDITION_ALWAYS:
+        return None if not params else REJECT_CONDITION_INVALID
+    if kind == CONDITION_STATUS_IN:
+        if row not in (policy.ROW_TOOL_READ, policy.ROW_TOOL_WRITE, policy.ROW_EXEC):
+            return REJECT_CONDITION_INVALID
+        statuses = params.get("status")
+        if not isinstance(statuses, (list, tuple)) or not statuses:
+            return REJECT_CONDITION_INVALID
+        if any(not isinstance(item, str) or not item for item in statuses):
+            return REJECT_CONDITION_INVALID
+        return None if set(params) <= {"status"} else REJECT_CONDITION_INVALID
+    if kind == CONDITION_OUTPUT_CONTAINS:
+        if row not in (policy.ROW_TOOL_READ, policy.ROW_TOOL_WRITE):
+            return REJECT_CONDITION_INVALID
+        text = params.get("text")
+        if not isinstance(text, str) or not text:
+            return REJECT_CONDITION_INVALID
+        if len(text) > MAX_CONDITION_TEXT_CHARS:
+            return REJECT_CONDITION_INVALID
+        if not isinstance(params.get("case_sensitive", False), bool):
+            return REJECT_CONDITION_INVALID
+        return None if set(params) <= {"text", "case_sensitive"} else REJECT_CONDITION_INVALID
+    # value_threshold
+    if row not in (policy.ROW_TOOL_READ, policy.ROW_TOOL_WRITE, policy.ROW_EXEC):
+        return REJECT_CONDITION_INVALID
+    if params.get("field") not in ("exit_code", "float"):
+        return REJECT_CONDITION_INVALID
+    if params.get("op") not in (">", ">=", "<", "<="):
+        return REJECT_CONDITION_INVALID
+    value = params.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return REJECT_CONDITION_INVALID
+    return None if set(params) <= {"field", "op", "value"} else REJECT_CONDITION_INVALID
+
+
+def _validate_schedule(kind, schedule, now: datetime, tz) -> tuple[dict | None, str]:
+    if not isinstance(schedule, dict):
+        return None, REJECT_SCHEMA_INVALID
+    if kind == timeline.KIND_AT:
+        if set(schedule) - {"at_utc", "at_local"}:
+            return None, REJECT_SCHEMA_INVALID
+        planned = timeline.parse_iso_utc(schedule.get("at_utc"))
+        if planned is None:
+            return None, REJECT_SCHEMA_INVALID
+        if planned < timeline.as_utc(now) + timedelta(seconds=MIN_LEAD_S):
+            return None, REJECT_TIME_IN_PAST
+        return {"at_utc": timeline.format_iso_utc(planned),
+                "at_local": str(schedule.get("at_local") or "")[:64]}, ""
+    if kind == timeline.KIND_AFTER:
+        if set(schedule) - {"delay_s", "at_local"}:
+            return None, REJECT_SCHEMA_INVALID
+        delay = schedule.get("delay_s")
+        if isinstance(delay, bool) or not isinstance(delay, int):
+            return None, REJECT_SCHEMA_INVALID
+        if delay < MIN_LEAD_S:
+            return None, REJECT_TIME_IN_PAST
+        planned = timeline.as_utc(now) + timedelta(seconds=delay)
+        return {"at_utc": timeline.format_iso_utc(planned),
+                "at_local": str(schedule.get("at_local") or "")[:64]}, ""
+    if kind != timeline.KIND_EVERY:
+        return None, REJECT_SCHEMA_INVALID
+    if "period_s" in schedule:
+        if set(schedule) - {"period_s"}:
+            return None, REJECT_SCHEMA_INVALID
+        period = schedule.get("period_s")
+        if isinstance(period, bool) or not isinstance(period, int):
+            return None, REJECT_SCHEMA_INVALID
+        if period < MIN_PERIOD_S or period > MAX_PERIOD_S:
+            return None, REJECT_PERIOD_TOO_SHORT
+        return {"period_s": period, "anchor_utc": timeline.format_iso_utc(now)}, ""
+    if "anchor_local_hhmm" not in schedule:
+        return None, REJECT_SCHEMA_INVALID
+    if set(schedule) - {"anchor_local_hhmm", "days"}:
+        return None, REJECT_SCHEMA_INVALID
+    if timeline.parse_hhmm(schedule.get("anchor_local_hhmm")) is None:
+        return None, REJECT_SCHEMA_INVALID
+    days = schedule.get("days", "daily")
+    if days == "daily":
+        cleaned_days = "daily"
+    elif isinstance(days, (list, tuple)) and days:
+        try:
+            cleaned = sorted({int(item) for item in days})
+        except (TypeError, ValueError):
+            return None, REJECT_SCHEMA_INVALID
+        if any(item < 1 or item > 7 for item in cleaned):
+            return None, REJECT_SCHEMA_INVALID
+        cleaned_days = cleaned
+    else:
+        return None, REJECT_SCHEMA_INVALID
+    return {"anchor_local_hhmm": schedule["anchor_local_hhmm"], "days": cleaned_days}, ""
+
+
+def _validate_delivery(delivery) -> tuple[dict, str]:
+    if delivery is None:
+        return {"channel": "bubble", "coalesce": True}, ""
+    if not isinstance(delivery, dict) or set(delivery) - {"channel", "coalesce"}:
+        return {}, REJECT_SCHEMA_INVALID
+    channel = delivery.get("channel", "bubble")
+    if channel not in ("bubble", "system_notify", "panel"):
+        return {}, REJECT_SCHEMA_INVALID
+    coalesce = delivery.get("coalesce", True)
+    if not isinstance(coalesce, bool):
+        return {}, REJECT_SCHEMA_INVALID
+    return {"channel": channel, "coalesce": coalesce}, ""
+
+
+def build_task(
+    draft,
+    *,
+    now: datetime,
+    existing: "list[dict] | tuple[dict, ...]" = (),
+    task_id: str | None = None,
+    created_from_turn: str = "",
+    tz=None,
+) -> tuple[dict | None, str]:
+    """把模型提交的 draft 变成一条可落盘的 task；返回 `(task, code)`。
+
+    `code == ""` 表示通过；否则是 §2.7.4 的拒绝族之一（**零落盘、零弹卡**）。
+    `task_id` 由可信端产生（`uuid4().hex`），模型提交的同名字段被忽略——调用方据
+    `draft` 里是否含 `task_id` 记一条 `scheduler_anomaly/id_ignored`。
+    """
+    tz = tz or timeline.local_zone()
+    if not isinstance(draft, dict):
+        return _reject(REJECT_SCHEMA_INVALID)
+    if set(draft) - DRAFT_FIELDS - {"task_id"}:
+        return _reject(REJECT_SCHEMA_INVALID)
+    title = clean_title(draft.get("title"))
+    if not title:
+        return _reject(REJECT_SCHEMA_INVALID)
+    kind = draft.get("kind")
+    if kind not in timeline.KINDS:
+        return _reject(REJECT_SCHEMA_INVALID)
+    schedule, code = _validate_schedule(kind, draft.get("schedule"), now, tz)
+    if code:
+        return _reject(code)
+    action = draft.get("action")
+    code = _validate_action(action)
+    if code:
+        return _reject(code)
+    condition = draft.get("condition")
+    code = _validate_condition(condition, action)
+    if code:
+        return _reject(code)
+    delivery, code = _validate_delivery(draft.get("delivery"))
+    if code:
+        return _reject(code)
+    allow_egress = draft.get("allow_absent_egress", False)
+    if not isinstance(allow_egress, bool):
+        return _reject(REJECT_SCHEMA_INVALID)
+    if allow_egress and not policy.requires_egress_grant(action):
+        return _reject(REJECT_SCHEMA_INVALID)
+    character = str(draft.get("character", "0") or "0")
+    if not character.isdigit() or int(character) > MAX_CHARACTER_ID:
+        return _reject(REJECT_SCHEMA_INVALID)
+    active = [task for task in existing if isinstance(task, dict)]
+    active = [task for task in active if task.get("state") != STATE_CANCELLED]
+    if len(active) >= MAX_TASKS:
+        return _reject(REJECT_LIMIT_EXCEEDED)
+    periodic = [task for task in active if task.get("kind") == timeline.KIND_EVERY]
+    if kind == timeline.KIND_EVERY and len(periodic) >= MAX_PERIODIC:
+        return _reject(REJECT_LIMIT_EXCEEDED)
+    # catchup 由动作类决定（§2.4）：副作用类不接受用户覆盖成 once_within_grace。
+    requested = draft.get("catchup")
+    default = policy.catchup_default(action)
+    if requested in (None, ""):
+        catchup = default
+    elif requested == default or (requested == policy.CATCHUP_NONE):
+        catchup = default if default == policy.CATCHUP_NONE else requested
+    else:
+        return _reject(REJECT_SCHEMA_INVALID)
+    task = {
+        "v": TASK_SCHEMA_VERSION,
+        "task_id": str(task_id or uuid.uuid4().hex),
+        "title": title,
+        "kind": kind,
+        "schedule": schedule,
+        "action": dict(action),
+        "condition": dict(condition or {"type": CONDITION_ALWAYS, "params": {}}),
+        "delivery": delivery,
+        "catchup": catchup,
+        "allow_absent_egress": bool(allow_egress),
+        "character": character,
+        "created_at_utc": timeline.format_iso_utc(now),
+        "created_from_turn": str(created_from_turn or "")[:64],
+        "state": STATE_ENABLED,
+    }
+    return task, ""
+
+
+# ---------------------------------------------------------------- 运行态
+
+def new_runtime() -> dict:
+    return {
+        "last_planned_utc": "",
+        "fired": [],
+        "deny_streak": 0,
+        "fail_streak": 0,
+        "paused_reason": "",
+        "dispatched": [],
+        "last_end": None,
+    }
+
+
+def empty_state() -> dict:
+    return {"version": STATE_SCHEMA_VERSION, "tasks": {}, "last_seen_wall": ""}
+
+
+def clean_runtime(raw) -> dict:
+    runtime = new_runtime()
+    if not isinstance(raw, dict):
+        return runtime
+    last = raw.get("last_planned_utc")
+    if isinstance(last, str) and timeline.parse_iso_utc(last) is not None:
+        runtime["last_planned_utc"] = timeline.format_iso_utc(timeline.parse_iso_utc(last))
+    fired = raw.get("fired")
+    if isinstance(fired, list):
+        keys = [str(item) for item in fired if isinstance(item, str) and item][-MAX_OCCURRENCE_RECORDS:]
+        runtime["fired"] = keys
+    for name in ("deny_streak", "fail_streak"):
+        try:
+            runtime[name] = max(0, int(raw.get(name, 0) or 0))
+        except (TypeError, ValueError):
+            runtime[name] = 0
+    reason = raw.get("paused_reason")
+    runtime["paused_reason"] = str(reason) if isinstance(reason, str) else ""
+    dispatched = raw.get("dispatched")
+    entries = []
+    if isinstance(dispatched, list):
+        for item in dispatched[:MAX_OCCURRENCE_RECORDS]:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("key")
+            planned = item.get("planned_utc")
+            if not isinstance(key, str) or not key:
+                continue
+            if not isinstance(planned, str) or timeline.parse_iso_utc(planned) is None:
+                continue
+            entries.append(
+                {
+                    "key": key,
+                    "planned_utc": timeline.format_iso_utc(timeline.parse_iso_utc(planned)),
+                    "kind": str(item.get("kind") or ""),
+                    "request_id": str(item.get("request_id") or ""),
+                }
+            )
+    runtime["dispatched"] = entries
+    last_end = raw.get("last_end")
+    if isinstance(last_end, dict) and isinstance(last_end.get("status"), str):
+        runtime["last_end"] = {
+            "status": str(last_end.get("status")),
+            "code": str(last_end.get("code") or ""),
+            "ts_wall": str(last_end.get("ts_wall") or ""),
+            "planned_utc": str(last_end.get("planned_utc") or ""),
+        }
+    return runtime
+
+
+def clean_state(raw) -> dict | None:
+    """解析态的清洗；结构不可辨认 → ``None``（= 损坏，按 §2.2.4 全部转 paused）。"""
+    if not isinstance(raw, dict):
+        return None
+    tasks = raw.get("tasks")
+    if not isinstance(tasks, dict):
+        return None
+    state = empty_state()
+    seen = raw.get("last_seen_wall")
+    if isinstance(seen, str) and timeline.parse_iso_utc(seen) is not None:
+        state["last_seen_wall"] = timeline.format_iso_utc(timeline.parse_iso_utc(seen))
+    for task_id, runtime in tasks.items():
+        name = str(task_id or "").strip()
+        if not name:
+            continue
+        state["tasks"][name] = clean_runtime(runtime)
+    return state
+
+
+def task_runtime(state, task_id: str) -> dict:
+    """取（必要时就地创建）某任务的运行态。"""
+    tasks = state.setdefault("tasks", {})
+    runtime = tasks.get(task_id)
+    if not isinstance(runtime, dict):
+        runtime = new_runtime()
+        tasks[task_id] = runtime
+    return runtime
+
+
+def remember_fired(runtime: dict, key: str) -> None:
+    """盖戳（环形 `MAX_OCCURRENCE_RECORDS`，表满淘汰最旧）。"""
+    fired = runtime.setdefault("fired", [])
+    if key in fired:
+        return
+    fired.append(key)
+    overflow = len(fired) - MAX_OCCURRENCE_RECORDS
+    if overflow > 0:
+        del fired[:overflow]
