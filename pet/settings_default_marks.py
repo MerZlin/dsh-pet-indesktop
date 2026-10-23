@@ -41,6 +41,7 @@ from .settings_widgets import ModernSelect, SettingRow, ToggleSwitch
 #: 表示控件与配置不同量纲（配置存 0~1、控件按百分比显示）。
 _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "file_interpret_enabled": "file_interpret.enabled",
+    "file_interpret_sync_digest": "file_interpret.sync_digest_to_chat",
     # 主动识屏（嵌套 dict；preset 会在保存时按数值自动落为 custom）
     "proactive_enabled": "proactive_screen.enabled",
     "proactive_dry_run": "proactive_screen.dry_run",

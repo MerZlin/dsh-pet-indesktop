@@ -48,6 +48,11 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "character_aliases",
         "character_profiles",
         "chat_always_on_top",
+        "chat_agent_fs_roots",
+        "chat_agent_tool_rounds",
+        "chat_agent_tools",
+        "chat_agent_write_enabled",
+        "chat_agent_write_root",
         "chat_auto_compact",
         "chat_background",
         "chat_background_fill",
@@ -253,6 +258,12 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 静默提炼，关 = 只保留手动钉；非 NULL 接受键），白名单 158。
 # 2026-10-21 加提炼频率 1 键（chat_memory_extract_interval，默认 5=每 5 轮提炼
 # 一次；共创者定稿的 token 成本闸），白名单 159。
+# 2026-10-21 加 Personal Agent v0 3 键（chat_agent_tools 总开关默认 True /
+# chat_agent_tool_rounds 工具循环轮数默认 5 / chat_agent_fs_roots 本地只读白名单
+# 追加目录默认空；三者都是 chat 模块内子开关，非 NULL 接受键），白名单 162。
+# 2026-10-21 加 Personal Agent v0.5 2 键（chat_agent_write_enabled 写能力默认 False /
+# chat_agent_write_root 唯一工作区根默认 桌面/肥鱼工作区；同样是非 NULL 接受键），
+# 白名单 164。
 # 2026-10-22 加场景扮演 3 键（roleplay_enabled / roleplay_scene / roleplay_cast；
 # 每宠键，默认关/空），白名单 162。
 # 2026-10-22 加对话自动压缩 4 键（chat_auto_compact 默认 True /
@@ -261,6 +272,9 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 2026-10-23 加记忆整理 4 键（chat_memory_dream_enabled 默认 **False**：首发不让后台
 # 自动改写用户数据；idle_hours=3 / min_interval_hours=24 / fact_archive_days=120
 # 为其阈值），白名单 170（与上一批对话自动压缩 4 键叠加）。
+# 2026-10-23 两条分支（feat/agent-v1-screen × main 4.5.0 总装）合并后**探针实测 182**。
+# 上面各条是各分支在自己基线上的说法，基线不同、数字不可相加（agent 侧 174 的基线
+# 含 4.4.0 场景扮演 3，main 侧 170 的基线不含 agent 的 5 键），一律以本条实测为准。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -1082,3 +1096,22 @@ def test_dirty_value_scan_covers_every_config_key(tmp_path):
             except Exception as exc:  # noqa: BLE001 - 探针要把任何异常都记下来
                 failures.append(f"{key}={label}: {type(exc).__name__}: {exc}")
     assert failures == [], "脏值不得阻断 Config() 构造：\n" + "\n".join(failures)
+
+
+def test_file_interpret_sync_digest_default_and_normalization(tmp_path):
+    """V1B-1.4：`file_interpret.sync_digest_to_chat` 默认 True，脏值归一成布尔。"""
+    cfg = Config(base=tmp_path)
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is True
+
+    cfg.set("file_interpret", {"sync_digest_to_chat": "off"})
+    assert cfg.get("file_interpret")["sync_digest_to_chat"] is False
+    cfg.save()
+
+    cfg2 = Config(base=tmp_path)
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is False
+
+    raw = json.loads(cfg2.path.read_text(encoding="utf-8"))
+    raw["file_interpret"].pop("sync_digest_to_chat", None)
+    cfg2.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    cfg2.reload()
+    assert cfg2.get("file_interpret")["sync_digest_to_chat"] is True

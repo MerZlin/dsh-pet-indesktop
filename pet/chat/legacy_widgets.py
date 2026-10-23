@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
+from .agent_tools import build_agent_runtime
 from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
@@ -295,6 +296,10 @@ class ChatWindow(QDialog):
         self.character_id = str(character_id)
         self._system_notifier = notifier
         self._auth_callback = auth_callback
+        # 屏幕感知：与 modern 窗口共用 widgets.QtScreenAccess（GUI marshal 抓屏）。
+        from .widgets import QtScreenAccess
+
+        self._screen_access = QtScreenAccess(self)
         self.setObjectName("chat-window")
         self.setWindowTitle("AI 对话")
         # 窗口级图标主题：浅色表面用深灰轮廓图标（rename 按钮等），
@@ -332,6 +337,8 @@ class ChatWindow(QDialog):
         self._text = ""
         self._active_request_id: str | None = None
         self._last_user_text = ""
+        #: 本轮待答用户消息的 message_id（提示词边界/审计 turn 的固定锚点）
+        self._turn_user_id = ""
         self.accent_color = _DEFAULT_ACCENT
         self._base_accent = _DEFAULT_ACCENT
         self._bg_pixmap = None
@@ -1026,11 +1033,16 @@ class ChatWindow(QDialog):
         self._refresh_sessions()
         self._reset()
 
-    def append_look_sync(self, user_text: str, reply: str) -> None:
+    def append_look_sync(self, user_text: str, reply: str) -> bool:
         """「看看屏幕」的问答同步进当前会话，之后可在聊天历史里回看。
-        正在生成回答时不插入，避免与在飞请求的流式输出交错。"""
+
+        正在生成回答时不插入（避免与在飞请求的流式输出交错），返回 False——调用方
+        必须自行落盘兜底。"""
         if self.service.busy:
-            return
+            logging.getLogger(__name__).warning(
+                "对话正在生成，本次同步未插入当前会话（%s），由调用方落盘兜底",
+                self.session.session_id)
+            return False
         synced, absorbed = self.store.append_messages(
             self.session, [ChatMessage("user", user_text), ChatMessage("assistant", reply)]
         )
@@ -1044,6 +1056,7 @@ class ChatWindow(QDialog):
             self._load()
             self._refresh_sessions()
             self._bottom()
+        return True
 
     def refresh_settings(self) -> None:
         self.settings = self.config.chat_settings()
@@ -1087,11 +1100,10 @@ class ChatWindow(QDialog):
             return
         self.input.clear()
         # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」
-        synced, absorbed = self.store.append_message(
-            self.session, ChatMessage("user", text)
-        )
+        message = ChatMessage("user", text)
+        synced, absorbed = self.store.append_message(self.session, message)
         if synced is None:
-            self.session.messages.append(ChatMessage("user", text))
+            self.session.messages.append(message)
         else:
             self.session = synced
             if absorbed:
@@ -1099,6 +1111,9 @@ class ChatWindow(QDialog):
                 self._refresh_sessions()
         self._add("user", text)
         self._last_user_text = text
+        # 本轮待答用户消息的锚点：重试用它（不是「本次吸收条数」）定位提示词边界
+        # 与审计 turn，跨多次重试不变（与 widgets.py 同款，复核 R2 P2）。
+        self._turn_user_id = message.message_id
         self._begin_generation(text)
 
     def _chat_memory(self) -> ChatMemory:
@@ -1172,18 +1187,50 @@ class ChatWindow(QDialog):
         self._remove_bubble(self._bubble)
         self._begin_generation(text)
 
+    def _turn_user_index(self) -> int | None:
+        """本轮待答用户消息在 ``self.session.messages`` 里的下标（无则 ``None``）。
+
+        与 widgets.py 同款：锚点 ``_turn_user_id`` 跨重试不变，不用「本次吸收条数」
+        回推（复核 R2 P2：第二次重试 absorbed=0 时会把外部摘要当成待答消息）。
+        锚点找不到时退回「最后一条用户消息」，一条用户消息都没有则返回 ``None``；
+        这条兜底与修复前的旧兜底（按吸收条数回退一位、不区分角色）**不同口径**，
+        详见 widgets.py 同方法的说明（复核 R3 P2）。
+        """
+        messages = self.session.messages
+        if self._turn_user_id:
+            for index in range(len(messages) - 1, -1, -1):
+                if messages[index].message_id == self._turn_user_id:
+                    return index
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].role == "user":
+                return index
+        return None
+
     def _begin_generation(self, text: str) -> None:
+        # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
+        # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
+        # 保存前先吸收外部追加，别让旧内存快照覆盖 busy 期间落盘的写入（复核 F2）。
+        _saved, absorbed = self.store.save_absorbing(self.session)
+        if absorbed:
+            self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
         self._bubble = self._add("assistant", "")
         self._bubble.set_state("streaming")
         self._bubble.retry_requested.connect(self.retry_last)
         self._text = ""
-        # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
-        # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
-        self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
+        # 工具循环运行环境（chat_agent_* 全局键）：与 widgets.py 同款接线
+        # v1-beta：审计归属用用户消息的 message_id；request_id 仍在下面生成。
+        # 与 widgets.py 同款：待答用户消息用固定锚点定位，跨重试不变。
+        anchor_index = self._turn_user_index()
+        pending_history = self.session.messages[:anchor_index]
+        turn_id = (self.session.messages[anchor_index].message_id
+                   if anchor_index is not None else "")
+        config.agent = build_agent_runtime(
+            self.config, self.character_id, screen_access=self._screen_access,
+            turn=turn_id, session=self.session.session_id)
         messages = self.prompt_builder.build_messages(
-            self.settings, self.character_id, self.session.messages[:-1], text,
+            self.settings, self.character_id, pending_history, text,
             memory_payload=self._memory_injection(),
             # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
             # 转发主配置，读不到这只宠的场景卡）。与 widgets.py / quick_chat.py 同口径。

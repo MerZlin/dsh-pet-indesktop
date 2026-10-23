@@ -610,6 +610,8 @@ class PetInstance:
         win.on_show_weather = self._slot_wrap(self.shell.show_weather)
         win.on_check_update = self._slot_wrap(self.shell.check_update)
         win.on_look_synced = self._slot_wrap(self.sync_look_to_chat) if self.enable_chat else None
+        # v1-beta：文件识别摘要回写主会话（与主动识屏回写并列的独立回调）。
+        win.on_file_digest = self._slot_wrap(self.sync_file_digest_to_chat) if self.enable_chat else None
         win.on_look_screen = win.look_at_screen if self.enable_chat and hasattr(win, "look_at_screen") else None
         # 截图（快速识屏 P0）：状态与短结果上灵动岛——岛归 AppShell 所有，窗口侧
         # 没有别的路径，这里显式注入取岛回调（岛会被重建，所以传可调用者而非实例）。
@@ -1242,11 +1244,14 @@ class PetInstance:
             from .chat.session_store import SessionStore
 
             store = SessionStore(self.config.dir, getattr(self.config, "instance_id", ""))
-            # ``character`` 是每宠键：会话按角色隔离，读主配置会稳定拿到出厂默认
-            # 角色，slot≠0 的宠聊天就串到默认角色的会话里（同族缺陷：进程级服务
-            # 读每宠键）。身份统一经 ``_identity_config()`` 取当前呈现身份。
-            character_id = str(self._identity_config().get(
-                "character", catalog.DEFAULT_CHARACTER))
+            # ``character`` 是每宠键：会话按角色隔离，读全局面会稳定拿到出厂默认
+            # 角色，slot≠0 的宠聊天就串到默认角色的会话里。身份取本窗的配置视图
+            # （legacy 拓扑下 PetInstance.config 就是 slot0 路由视图，也正是
+            # ``AppShell._identity_config()`` 在 legacy 分支返回的那一份），不另造
+            # 读取口径——本方法跑在 PetInstance 上，那个壳方法在这里根本不存在
+            # （v1-beta 复核：曾照抄 Shell 的取法，AttributeError 被下面的 except
+            # 吞掉，问答一条都没进会话）。
+            character_id = str(self.config.get("character", catalog.DEFAULT_CHARACTER))
             session = store.latest(character_id)
             if session is None:
                 settings = self.config.chat_settings()
@@ -1263,6 +1268,40 @@ class PetInstance:
                 store.save(session)
         except Exception:
             logging.exception("同步识屏问答到会话记录失败")
+
+    def sync_file_digest_to_chat(self, marker: str, digest: str) -> None:
+        """把文件识别的「文件名 + 摘要」写进主对话会话（v1-beta V1B-1）。
+
+        聊天窗开着 → 走窗口内同步（含界面即时刷新）；窗口正在生成回答时会拒绝插入，
+        此时**退回写会话文件**（聊天窗下次加载即可见，绝不静默丢失）。否则写当前身份
+        的主会话（只选非文件解读会话，没有就新建）。失败只落日志，绝不影响解读结果冒泡。
+
+        摘要正文带一行转述标记：它是模型转述不可信文件内容的产物，不能以普通
+        assistant 消息的形态混进有 fs/web/memory 工具能力的主会话。
+        """
+        if not self.enable_chat or not str(digest or "").strip():
+            return
+        try:
+            from .chat.agent_sync import (
+                FILE_INTERPRET_TITLE_PREFIX,
+                append_to_main_session,
+                mark_untrusted_digest,
+            )
+
+            text = mark_untrusted_digest(str(digest))
+            if self.chat_window is not None and hasattr(self.chat_window, "append_look_sync"):
+                if self.chat_window.append_look_sync(str(marker), text):
+                    return
+                logging.warning("对话生成中：文件摘要改写入会话文件（下次打开聊天可见）")
+            # 身份取自本窗的配置视图（slot≠0 时是那只宠的路由视图）：``character``
+            # 是每宠键，读全局面会稳定拿到出厂默认角色，摘要就写串到别的角色的会话里。
+            character_id = str(self.config.get("character", catalog.DEFAULT_CHARACTER))
+            append_to_main_session(
+                self.config.dir, getattr(self.config, "instance_id", ""), character_id,
+                str(marker), text, skip_title_prefix=FILE_INTERPRET_TITLE_PREFIX,
+            )
+        except Exception:
+            logging.exception("同步文件识别摘要到会话记录失败")
 
     def _set_autostart(self, enabled: bool, win=None) -> bool:
         ok = autostart_mod.set_enabled(bool(enabled))

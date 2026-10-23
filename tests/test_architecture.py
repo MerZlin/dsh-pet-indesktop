@@ -305,12 +305,19 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2664。**前一笔已达 2653（期 3a voice 提交未同步校准，预算从 2637 起就红了）**，
 # 本次一并校准；差值来自「按激活挂出/跳键」的分支行（每组 3~5 行，无新增页面）。
 # 按文件约定只随实测校准，不为达标压行（拆分仍是待办）。
+# 2026-10-21 上调到 2687：AI 域「工具（Agent）」组 claim 增加写工具 2 键
+# （chat_agent_write_enabled / chat_agent_write_root），单行拆成 10 行，净 +9。
+# 只随实测校准，不为达标压行（拆分仍是待办）。
+# 2026-10-22 上调到 2688：v1-beta 审计时间线入口 claim 增加 1 键
+# （chat_agent_timeline，行本体与对话框都在 chat/ai_settings_page.py 与
+# chat/agent_timeline_dialog.py），本文件净 +1。只随实测校准。
 # 2026-10-22 上调到 2722：AI 域新增「场景扮演」组的一行 claim（roleplay_enabled /
 # roleplay_scene），行本体在 _AiSettingsPage。实测 2722。
-# 2026-10-23 上调到 2724（对话自动压缩合入 4.5.0，本文件净 +2）：AI 域「对话历史」
-# 组的一行 claim（chat_auto_compact）+ 一行口径注释；行本体与文案在
-# _AiSettingsPage。实测 2724。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2724  # 2026-10-23：对话历史组 claim 一行
+# 2026-10-23 合并校准到 2736（feat/agent-v1-screen × main 4.5.0 总装）：本文件
+# 净增 = v1-beta 的「记忆」同构入口与「工具（Agent）」组 12 行 + 4.5.0 的
+# 「对话历史」claim 与口径注释 2 行，两条分支各自合入时都绿，叠加后越线
+# （2722 → 2734 / 2724，合并实测 2736）。红线是组合性质，按合并后实测校准。
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2736  # 2026-10-23：v1-beta + 4.5.0 claim 叠加后实测
 
 
 def _read(name: str) -> str:

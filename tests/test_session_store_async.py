@@ -480,6 +480,184 @@ def test_permanent_close_started_during_reset_keeps_barrier(store, monkeypatch):
     assert (tmp / "sessions" / "shenshen" / "s1.json").is_file()
 
 
+def test_pending_snapshot_orders_by_submit_not_dict_position(tmp_path):
+    """复核 F3：pending 快照按**提交序号**排序，字典键位置不代表提交先后。
+
+    同一路径再次提交只更新 payload、不移动 ``OrderedDict`` 键位置：A→B→A 的
+    提交序下最后提交的是 A，而逆序字典会把 B 当成最新。读侧（``agent_sync``
+    选主会话）必须按序号排序，不能猜键位置。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    # 构造期注入：worker 的第一笔写盘就卡住，三条提交因此同时停在 pending 里
+    writer = ss._AsyncWriter(tmp_path, write=stuck_write)
+    try:
+        path_a = tmp_path / "a.json"
+        path_b = tmp_path / "b.json"
+        writer.submit(path_a, b"A-v1")
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        writer.submit(path_b, b"B-v1")
+        writer.submit(path_a, b"A-v2")  # 再次提交 A：A 才是最新活动
+
+        # 旧口径（逆序字典位置）会把 B 排在 A 前面——这就是缺陷本身
+        assert [path.name for path in writer.pending_for_dir(tmp_path)] == ["a.json", "b.json"]
+
+        snapshot = writer.pending_snapshot(tmp_path)
+        assert [(path.name, payload) for _seq, path, payload in snapshot] == [
+            ("b.json", b"B-v1"), ("a.json", b"A-v2"),
+        ]
+        assert snapshot[0][0] < snapshot[1][0]
+    finally:
+        release.set()
+        writer.close(timeout=5.0)
+
+
+def test_writer_consumes_pending_in_submit_order(tmp_path, monkeypatch):
+    """复核 R2 P3：worker 按**提交序号升序**消费，最终落盘顺序 == 最后提交顺序。
+
+    字典键顺序是**首次**提交顺序：A→B→A 时 A 的键位置仍在 B 前面，worker 会先写 A
+    的新快照、后写 B 的旧快照，磁盘 mtime 于是宣称"B 比 A 新"——而最后提交的明明是
+    A。已落盘会话之间只有 mtime 可读（``agent_sync`` 选主会话靠它），所以这个顺序
+    必须对得上。
+    """
+    entered = threading.Event()
+    release = threading.Event()
+    writes = []
+
+    def write(path, payload):
+        writes.append((path.stem, payload))
+        if path.stem == "a" and len(writes) == 1:
+            entered.set()
+            assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    writer = ss._AsyncWriter(tmp_path, write=write)
+    try:
+        path_a = tmp_path / "a.json"
+        path_b = tmp_path / "b.json"
+        writer.submit(path_a, b"A-v1")
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        writer.submit(path_b, b"B-v1")
+        writer.submit(path_a, b"A-v2")  # 再次提交 A：A 才是最新活动
+        release.set()
+        assert writer.flush(timeout=10.0)
+    finally:
+        release.set()
+        assert writer.close(timeout=5.0)
+
+    # 旧口径（字典键顺序）会写成 a,a,b——磁盘上 B 反而最新。
+    assert writes == [("a", b"A-v1"), ("b", b"B-v1"), ("a", b"A-v2")]
+
+
+def test_pending_activity_orders_by_submit_time_not_promoted(tmp_path):
+    """复核 R2 P3：待写项带**提交时刻**（与磁盘 mtime 同量纲），升序快照不再给 inf。
+
+    读侧要把待写项和已落盘文件混排成一条活动时间线；``inf`` 等于宣称"没落盘的一定
+    更新"，于是更旧的待写项永远压过刚写完的较新会话。
+    """
+    release = threading.Event()
+    entered = threading.Event()
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    writer = ss._AsyncWriter(tmp_path, write=stuck_write)
+    try:
+        path_a = tmp_path / "a.json"
+        path_b = tmp_path / "b.json"
+        writer.submit(path_a, b"A")
+        assert entered.wait(timeout=5.0)
+        writer.submit(path_b, b"B")
+        activity = writer.pending_activity(tmp_path)
+        assert [path.name for _at, _seq, path, _payload in activity] == ["a.json", "b.json"]
+        times = [at for at, _seq, _path, _payload in activity]
+        assert all(isinstance(value, float) and value > 0 for value in times), times
+        assert times[0] <= times[1], "提交时刻必须与磁盘 mtime 同量纲且随提交递增"
+        # 序号与时刻同序；``pending_snapshot`` 仍是 (序号, 路径, payload) 的老形状。
+        assert [seq for _at, seq, _path, _payload in activity] == [1, 2]
+        assert writer.pending_snapshot(tmp_path) == [
+            (1, path_a, b"A"), (2, path_b, b"B"),
+        ]
+    finally:
+        release.set()
+        writer.close(timeout=5.0)
+
+
+def test_save_absorbing_dedupes_repeated_ids_in_external_batch(tmp_path):
+    """复核 R2 P3：外部批次里同一条消息（同 id）出现两次，只吸收一条。
+
+    ``known`` 集合只在开头生成时，同一 id 的两份都被判成"内存里没有"，于是整批
+    吸收两遍、会话里留下重复气泡。
+    """
+    store = ss.SessionStore(tmp_path)
+    session = store.create("char", "p", "sys")
+    session.messages = [ChatMessage("user", "本窗消息", message_id="1")]
+    assert store.save(session)
+
+    # 另一前端把「一问一答」落盘成外部批次，批次里 assistant 那条重复了两遍。
+    external = store.load(session.session_id, "char")
+    repeated = ChatMessage("assistant", "外部摘要", message_id="2")
+    external.messages.extend([repeated, repeated])
+    assert store.save(external)
+    assert store.flush(timeout=10.0)
+
+    accepted, absorbed = store.save_absorbing(session)
+
+    assert accepted is True
+    assert absorbed == 1, "同一 id 被吸收了两遍"
+    assert [message.message_id for message in session.messages] == ["1", "2"]
+
+
+def test_pending_snapshot_keeps_submit_order_across_clock_rollback(tmp_path, monkeypatch):
+    """复核 R3 边界 2：``pending_snapshot`` 按**提交序号**升序，时钟回拨不得改序。
+
+    契约写的是「按提交序号升序」。它曾被实现成 ``pending_activity`` 的直接投影——那一
+    刻第一分量是 wall clock 提交时刻，时钟回拨（2000→1999）时后提交的那条排到前面，
+    返回 ``[2, 1]``：形状对、顺序错，按提交先后消费的调用方会倒着写盘。
+    """
+    from types import SimpleNamespace
+
+    entered = threading.Event()
+    release = threading.Event()
+    clock = [2000.0]
+
+    def stuck_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    monkeypatch.setattr(
+        ss, "time", SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic))
+    writer = ss._AsyncWriter(tmp_path, write=stuck_write)
+    try:
+        path_first = tmp_path / "first.json"
+        path_second = tmp_path / "second.json"
+        writer.submit(path_first, b"1")
+        assert entered.wait(timeout=5.0), "卡住的写盘未在时限内开始"
+        clock[0] = 1999.0  # 系统时钟回拨：第二笔提交的时刻反而更小
+        writer.submit(path_second, b"2")
+        assert writer.pending_snapshot(tmp_path) == [
+            (1, path_first, b"1"), (2, path_second, b"2"),
+        ], "pending_snapshot 必须按提交序号升序，不能跟着回拨的时钟排"
+        # 活动时刻口径如实反映回拨（混排用），但那是另一个口径，不许污染序号口径
+        assert [at for at, _seq, _path, _payload in writer.pending_activity(tmp_path)] == [
+            1999.0, 2000.0,
+        ]
+    finally:
+        release.set()
+        assert writer.close(timeout=5.0)
 def test_flush_waits_for_absorbed_item(tmp_path, monkeypatch):
     """吸收（``_detach``）把路径搬进新 work item 时，旧 item 的完成责任必须转给
     接管者——不能让**等待中的 flush 提前成功**（2026-10-22 复核缺陷）。

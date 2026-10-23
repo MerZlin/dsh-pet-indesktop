@@ -205,6 +205,7 @@ jobs:
           DSPET_TEST_DIAG_DIR: ${{ runner.temp }}/dspet-pytest-diag-linux-prefix
         run: >-
           python -m pytest --capture=tee-sys -vv
+          tests/test_agent_context_bridge.py
           tests/test_agent_cost.py
           tests/test_agent_event_protocol.py
           tests/test_agent_link.py
@@ -212,6 +213,8 @@ jobs:
           tests/test_agent_link_subtraction.py
           tests/test_agent_link_threads.py
           tests/test_agent_settings_hot_reload.py
+          tests/test_agent_timeline.py
+          tests/test_agent_timeline_dialog.py
           tests/test_alert_queue.py
           tests/test_animation_icon_worker_lifecycle.py
           tests/test_animation_menu_close_and_group.py

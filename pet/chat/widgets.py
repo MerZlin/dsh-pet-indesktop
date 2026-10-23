@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal, QTimer
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMetaObject, QObject, QPoint, QRect, QRectF, QSize, Slot, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QImageReader, QMouseEvent, QPainter, QPainterPath, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -42,6 +42,8 @@ from .compaction import render_summary_block, schedule_compaction, uncovered_mes
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
+from .agent_tools import build_agent_runtime
+from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
 from .memory import ChatMemory, MemoryPayload, memory_payload, parse_remember_command
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
@@ -56,6 +58,176 @@ from ..context_menus.icons import vector_widget_icon
 
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _DEFAULT_ACCENT = "#3994ff"
+
+
+class _GuiInvoker(QObject):
+    """把一个可调用对象投递到本对象所属线程执行，并阻塞调用方取回结果。
+
+    屏幕感知工具跑在聊天工作线程；抓屏必须回 GUI 线程（spec 的 spike 结论）。
+    本对象在 UI 装配层（ChatWindow 初始化）创建，线程亲和性即 GUI 线程。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fn = None
+        self._result = None
+        self._error = None
+
+    @Slot()
+    def _run(self):
+        fn, self._fn = self._fn, None
+        try:
+            self._result = fn()
+        except BaseException as exc:  # noqa: BLE001 - 异常原样抛回调用方线程
+            self._error = exc
+
+    def invoke(self, fn):
+        from PySide6.QtCore import QCoreApplication, QThread
+
+        app = QCoreApplication.instance()
+        if app is None or QThread.currentThread() == app.thread():
+            return fn()
+        self._fn = fn
+        self._error = None
+        QMetaObject.invokeMethod(self, "_run", Qt.ConnectionType.BlockingQueuedConnection)
+        if self._error is not None:
+            error, self._error = self._error, None
+            raise error
+        result, self._result = self._result, None
+        return result
+
+
+class QtScreenAccess:
+    """UI 装配层注入给 agent_screen 的抓屏适配器。
+
+    职责边界：
+    - ``marshal``：唯一线程跳板，GUI 线程执行抓屏；
+    - ``capture``：隐藏自家窗口 → 等一帧 → 抓屏 →（可选）裁剪 → 还原窗口；
+    - ``encode_png`` / ``ocr``：在 worker 线程做缩放/编码/本地 OCR。
+
+    ``hider_factory`` / ``grabber`` / ``screen_getter`` / ``settler`` 全部可注入：
+    offscreen 测试用假宿主钉死顺序与线程，不碰真实屏幕。
+    """
+
+    def __init__(self, parent=None, *, hider_factory=None, grabber=None, screen_getter=None, settler=None):
+        self._invoker = _GuiInvoker(parent)
+        self._hider_factory = hider_factory
+        self._grabber = grabber
+        self._screen_getter = screen_getter
+        self._settler = settler
+
+    def marshal(self, fn):
+        return self._invoker.invoke(fn)
+
+    def _screen(self):
+        if self._screen_getter is not None:
+            return self._screen_getter()
+        from PySide6.QtGui import QGuiApplication
+
+        return QGuiApplication.primaryScreen()
+
+    def _hider(self):
+        if self._hider_factory is not None:
+            return self._hider_factory()
+        from ..screen_capture.host import WindowHider, visible_top_level_windows
+
+        return WindowHider(visible_top_level_windows())
+
+    def _grab(self, screen):
+        if self._grabber is not None:
+            return self._grabber(screen)
+        from ..screen_capture.pixels import grab_screen_image
+
+        return grab_screen_image(screen)
+
+    def _wait(self, screen):
+        if self._settler is not None:
+            self._settler(screen)
+            return
+        from ..screen_capture.controller import settle_before_grab
+
+        settle_before_grab(screen)
+
+    def capture(self, region):
+        """在 GUI 线程抓一帧；隐藏/还原自家窗口复用 screen_capture.host 口径。"""
+        screen = self._screen()
+        if screen is None:
+            raise ScreenCaptureError("没有可用的屏幕")
+        hider = self._hider()
+        try:
+            hider.hide_all()
+            self._wait(screen)
+            image = self._grab(screen)
+        finally:
+            hider.restore_all()
+        if image is None or image.isNull():
+            raise ScreenCaptureError("截取屏幕失败，没有拿到画面")
+
+        full_width, full_height = int(image.width()), int(image.height())
+        geometry = screen.geometry() if callable(getattr(screen, "geometry", None)) else None
+        logical_width = int(geometry.width()) if geometry is not None else full_width
+        logical_height = int(geometry.height()) if geometry is not None else full_height
+        actual_region, note = clamp_region(region, logical_width, logical_height)
+        if actual_region is not None:
+            dpr = float(screen.devicePixelRatio() or 1.0)
+            left = int(round(actual_region[0] * dpr))
+            top = int(round(actual_region[1] * dpr))
+            width = int(round((actual_region[2] - actual_region[0]) * dpr))
+            height = int(round((actual_region[3] - actual_region[1]) * dpr))
+            rect = QRect(left, top, width, height).intersected(image.rect())
+            if rect.isEmpty():
+                actual_region, note = None, "区域超出屏幕，已改为全屏"
+            else:
+                image = image.copy(rect)
+                image.setDevicePixelRatio(1.0)
+
+        from ..screen_capture.pixels import to_srgb8
+
+        image = to_srgb8(image)
+        return CapturedFrame(
+            image=image,
+            width=int(image.width()),
+            height=int(image.height()),
+            region=actual_region,
+            full_width=full_width,
+            full_height=full_height,
+            note=note,
+        )
+
+    def encode_png(self, image, *, max_edge):
+        """worker 线程：长边缩到 ``max_edge`` 后编码 PNG（内存，不落盘）。"""
+        scaled = image
+        longest = max(int(image.width()), int(image.height()))
+        if max_edge > 0 and longest > max_edge:
+            scaled = image.scaled(
+                int(max_edge), int(max_edge),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        if scaled.isNull():
+            raise ScreenCaptureError("截图缩放失败")
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise ScreenCaptureError("无法打开内存缓冲用于编码截图")
+        try:
+            if not scaled.save(buffer, "PNG"):
+                raise ScreenCaptureError("截图编码失败")
+            return bytes(buffer.data()), int(scaled.width()), int(scaled.height())
+        finally:
+            buffer.close()
+
+    def ocr(self, image):
+        """worker 线程：复用 screen_capture 的本地 OCR 引擎 seam。"""
+        from ..screen_capture.actions import resolve_ocr_engine
+
+        engine = resolve_ocr_engine()
+        if engine is None:
+            raise ScreenOcrUnavailable("本地文字识别引擎尚未接入")
+        try:
+            return str(engine(image) or "")
+        except Exception as exc:  # noqa: BLE001 - OCR 引擎边界：降级为可读原因
+            logging.getLogger(__name__).warning("屏幕 OCR 失败：%s", type(exc).__name__)
+            raise ScreenOcrUnavailable("本地文字识别失败，请稍后再试") from exc
 
 # 附件上限（与发送逻辑共用，超限时明确提示而非静默跳过）
 MAX_ATTACHMENTS = 10
@@ -589,14 +761,29 @@ class MessageBubble(QFrame):
 
     def _thinking_summary(self) -> str:
         searched = any(line.startswith(("🔍", "📄")) for line in self._activity_lines)
+        used_tools = any(line.startswith(("📁", "🧠")) for line in self._activity_lines)
+        # agent 模式（挂着 fs/memory 工具）本轮没调工具时，activity 行不以任何
+        # 前缀命中——不能回落成「联网」文案（k3 审查建议 2）
+        agent_hint = any("工具" in line for line in self._activity_lines)
         if not self._thinking_done:
-            label = "💭 深度思考中…" if self._reasoning_text else "🌐 联网检索中…"
+            if self._reasoning_text:
+                label = "💭 深度思考中…"
+            elif used_tools:
+                label = "🛠 工具调用中…"
+            elif agent_hint:
+                label = "🛠 工具判断中…"
+            else:
+                label = "🌐 联网检索中…"
         elif self._reasoning_text and searched:
             label = "💭 已联网搜索并深度思考"
         elif self._reasoning_text:
             label = "💭 已深度思考"
         elif searched:
             label = "🔍 已联网搜索"
+        elif used_tools:
+            label = "🛠 已调用工具"
+        elif agent_hint:
+            label = "🛠 工具判断过程"
         else:
             label = "🌐 联网检索过程"
         arrow = "▾" if self.thinking_toggle.isChecked() else "▸"
@@ -1076,6 +1263,8 @@ class ChatWindow(QDialog):
         self.character_id = str(character_id)
         self._system_notifier = notifier
         self._auth_callback = auth_callback
+        # 屏幕感知：抓屏适配器在 GUI 线程创建，工具循环经它的 marshal 回 GUI 抓屏。
+        self._screen_access = QtScreenAccess(self)
         self.setObjectName("chat-window")
         self.setWindowTitle("AI 对话")
         # 窗口级图标主题：QSS 表面为浅色，深色系统 palette 前景是白色，
@@ -1129,6 +1318,8 @@ class ChatWindow(QDialog):
         self._active_request_id: str | None = None
         self._last_user_text = ""
         self._last_user_payload: list[dict] | None = None
+        #: 本轮待答用户消息的 message_id（提示词边界/审计 turn 的固定锚点）
+        self._turn_user_id = ""
         self._pending_output = ""
         self._pending_finish_text: str | None = None
         self._stream_follow_output = True
@@ -2203,11 +2394,16 @@ class ChatWindow(QDialog):
         self._refresh_sessions()
         self._reset()
 
-    def append_look_sync(self, user_text: str, reply: str) -> None:
+    def append_look_sync(self, user_text: str, reply: str) -> bool:
         """「看看屏幕」的问答同步进当前会话，之后可在聊天历史里回看。
-        正在生成回答时不插入，避免与在飞请求的流式输出交错。"""
+
+        正在生成回答时不插入（避免与在飞请求的流式输出交错），返回 False——调用方
+        必须自行落盘兜底，摘要/问答不许静默丢失。"""
         if self.service.busy:
-            return
+            logging.getLogger(__name__).warning(
+                "对话正在生成，本次同步未插入当前会话（%s），由调用方落盘兜底",
+                self.session.session_id)
+            return False
         synced, absorbed = self.store.append_messages(
             self.session, [ChatMessage("user", user_text), ChatMessage("assistant", reply)]
         )
@@ -2221,6 +2417,7 @@ class ChatWindow(QDialog):
             self._load()
             self._refresh_sessions()
             self._bottom()
+        return True
 
     def refresh_settings(self) -> None:
         self.settings = self.config.chat_settings()
@@ -2277,12 +2474,11 @@ class ChatWindow(QDialog):
         self.composer.clear_attachments()
         # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」，
         # 另一前端在本窗打开期间的写入不会被覆盖
-        synced, absorbed = self.store.append_message(
-            self.session, ChatMessage("user", display_text)
-        )
+        message = ChatMessage("user", display_text)
+        synced, absorbed = self.store.append_message(self.session, message)
         if synced is None:
             # 会话已被并发删除等边界：本地兜底（保持旧行为）
-            self.session.messages.append(ChatMessage("user", display_text))
+            self.session.messages.append(message)
         else:
             self.session = synced
             if absorbed:
@@ -2290,6 +2486,9 @@ class ChatWindow(QDialog):
                 self._refresh_sessions()
         self._add("user", display_text)
         self._last_user_text = request_text
+        # 本轮待答用户消息的锚点：重试时用它（不是「本次吸收条数」）定位提示词边界
+        # 与审计 turn，跨多次重试不变（复核 R2 P2）。
+        self._turn_user_id = message.message_id
         self._begin_generation(request_text, image_payloads=image_payloads)
 
     def _chat_memory(self) -> ChatMemory:
@@ -2378,20 +2577,48 @@ class ChatWindow(QDialog):
             ]
         self._begin_generation(text, image_payloads=image_payloads)
 
+    def _turn_user_index(self) -> int | None:
+        """本轮待答用户消息在 ``self.session.messages`` 里的下标（无则 ``None``）。
+
+        锚点是 ``send_message`` 落盘那条用户消息的 ``message_id``（``_turn_user_id``），
+        重试时不变。**不能**用「本次吸收的外部消息条数」回推：首次重试吸收 M+D 之后
+        absorbed>0，第二次重试 absorbed=0 而尾部已是摘要 D，按条数回退就把 D 当成
+        待答消息（复核 R2 P2）。锚点找不到（会话被换掉/历史被裁）时退回「最后一条
+        用户消息」，一条用户消息都没有则返回 ``None``。
+
+        注意这条兜底**与修复前的旧兜底不同口径**（复核 R3 P2）：旧写法按「本次吸收
+        条数」回退一位（``messages[-1 - absorbed]``）且不区分角色——尾部是外部追加的
+        摘要时，旧写法会把摘要当成待答消息；新写法跳过非用户消息，取最后一条用户
+        消息。两者只在「尾部恰好就是那条待答用户消息」时一致。新语义更符合本方法
+        的名字（待答**用户**消息），故保留，不把旧口径写回注释。
+        """
+        messages = self.session.messages
+        if self._turn_user_id:
+            for index in range(len(messages) - 1, -1, -1):
+                if messages[index].message_id == self._turn_user_id:
+                    return index
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].role == "user":
+                return index
+        return None
+
     def _begin_generation(self, text: str, *, image_payloads: list[dict] | None = None) -> None:
         self._typewriter_timer.stop()
         self._pending_output = ""
         self._pending_finish_text = None
         self._stream_follow_output = True
+        # 整会话冗余 save：send_message 已经过 append_message 原子落盘，
+        # 这里是「会话被并发删除后本地兜底 append」路径的复活机制
+        # （append_message 返回 None 时消息只在内存）。保存前先吸收外部追加：
+        # busy 期间由 app 落盘的写入（如文件识别摘要）不能被旧内存快照整会话覆盖
+        # （v1-beta 复核 F2：busy→摘要落盘→生成失败→重试，摘要消失）。
+        _saved, absorbed = self.store.save_absorbing(self.session)
+        if absorbed:
+            self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
         self._bubble = self._add("assistant", "")
         self._bubble.set_state("streaming")
         self._bubble.retry_requested.connect(self.retry_last)
         self._text = ""
-        # 整会话冗余 save：send_message 已经过 append_message 原子落盘，
-        # 这里是「会话被并发删除后本地兜底 append」路径的复活机制
-        # （append_message 返回 None 时消息只在内存）。与并发 append 的
-        # 覆盖窗口是同调用栈内的微秒级，可接受（R3 复审结论：保留）。
-        self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
         # 发送侧滚动摘要：被 covered 覆盖的消息不再进 history；摘要段插在
@@ -2401,7 +2628,25 @@ class ChatWindow(QDialog):
         summary_data = self.session.summary if isinstance(self.session.summary, dict) else {}
         summary_block = render_summary_block(summary_data.get("text")) if auto_compact else ""
         covered = set(summary_data.get("covered") or ()) if summary_block else set()
-        history = uncovered_messages(self.session.messages[:-1], covered)
+        # 工具循环运行环境（chat_agent_* 全局键）：总开关关 → None，provider 侧零成本
+        # v1-beta：本回合审计归属用用户消息的 message_id（request_id 在下面才生成，
+        # 不能挪——见 :2535 的时序不变量注释）。
+        # 待答用户消息用**固定锚点**定位，不用「本次吸收条数」（v1-beta 复核 R2 P2）：
+        # 首次重试把外部追加 M+D 吸收进来后，第二次重试 absorbed=0，而尾部已经是摘要
+        # D——按条数回退 1 条就把 D 当成待答消息，turn_id 指到 D、提示词变成
+        # system+U+M+U。锚点（send_message 里落盘的那条用户消息的 message_id）跨重试
+        # 不变，所以两次重试的 pending_history / turn_id 与首次发送逐字一致；
+        # 吸收进来的 M+D 留在内存/盘上和界面上，供之后的回合看见。
+        anchor_index = self._turn_user_index()
+        pending_history = self.session.messages[:anchor_index]
+        turn_id = (self.session.messages[anchor_index].message_id
+                   if anchor_index is not None else "")
+        config.agent = build_agent_runtime(
+            self.config, self.character_id, screen_access=self._screen_access,
+            turn=turn_id, session=self.session.session_id)
+        # 两条口径叠加而不是互相取代：锚点决定「本轮待答历史切到哪」（跨重试稳定），
+        # 滚动摘要决定「其中哪几条已被摘要覆盖、不再重复发给模型」。
+        history = uncovered_messages(pending_history, covered)
         messages = self.prompt_builder.build_messages(
             self.settings,
             self.character_id,

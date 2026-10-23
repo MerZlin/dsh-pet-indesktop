@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -140,6 +141,29 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_manage_btn = QPushButton("查看与管理…", self)
         self.chat_memory_manage_btn.setProperty("variant", "ghost")
         self.chat_memory_manage_btn.clicked.connect(self._open_memory_manager)
+        # 审计时间线（v1-beta）：与「记忆管理」同构的一行入口 + 只读对话框。
+        self.chat_agent_timeline_btn = QPushButton("查看…", self)
+        self.chat_agent_timeline_btn.setObjectName("chatAgentTimelineBtn")
+        self.chat_agent_timeline_btn.setProperty("variant", "ghost")
+        self.chat_agent_timeline_btn.clicked.connect(self._open_agent_timeline)
+        # 工具（Agent，全局，默认开）：对话里可调用的工具——联网搜索与读网页、
+        # 读白名单目录文件、写记忆。隐私敏感（白名单目录内容可随对话发往远端
+        # provider），文案如实写明。
+        self.chat_agent_tools = ToggleSwitch()
+        self.chat_agent_tools.setChecked(bool(config.get("chat_agent_tools", True)))
+        self.chat_agent_tool_rounds = QSpinBox()
+        self.chat_agent_tool_rounds.setRange(1, 8)
+        self.chat_agent_tool_rounds.setValue(int(config.get("chat_agent_tool_rounds", 5) or 5))
+        self.chat_agent_fs_roots = QLineEdit()
+        self.chat_agent_fs_roots.setText(str(config.get("chat_agent_fs_roots", "") or ""))
+        self.chat_agent_fs_roots.setPlaceholderText("追加目录，分号分隔；留空 = 只用默认三个")
+        # v0.5 受控写：默认关；工作区根唯一，与上面的只读白名单严格分离。
+        self.chat_agent_write_enabled = ToggleSwitch()
+        self.chat_agent_write_enabled.setChecked(
+            bool(config.get("chat_agent_write_enabled", False)))
+        self.chat_agent_write_root = QLineEdit()
+        self.chat_agent_write_root.setText(str(config.get("chat_agent_write_root", "") or ""))
+        self.chat_agent_write_root.setPlaceholderText("默认：桌面/肥鱼工作区")
         # 对话自动压缩（全局，默认开）：只改「发给模型的那一份」，会话原文不动。
         self.chat_auto_compact = ToggleSwitch()
         self.chat_auto_compact.setChecked(bool(config.get("chat_auto_compact", True)))
@@ -408,8 +432,53 @@ class _AiSettingsPage(QWidget):
                 self.chat_memory_dream_manage_btn,
             ),
         ], self))
+        root.addWidget(SettingsSection("工具（Agent）", [
+            SettingRow(
+                "chat_agent_tools", "对话里可用工具",
+                "开启后，它聊天时可以自己决定调用工具：联网搜索与读网页、读取下方白名单"
+                "目录里的文本文件、把你说的事写进记忆。注意：白名单目录的内容与记忆可能"
+                "随对话发往你配置的模型服务；关闭则只做纯聊天。默认开启。",
+                self.chat_agent_tools,
+            ),
+            SettingRow(
+                "chat_agent_tool_rounds", "工具调用轮数上限",
+                "一次提问最多连续调用几轮工具：1 = 最多一轮（最省），5 = 默认；"
+                "查资料 + 读文件组合时轮数多才够用。",
+                self.chat_agent_tool_rounds,
+            ),
+            SettingRow(
+                "chat_agent_fs_roots", "可读目录（白名单）",
+                "它能读的文件只限这些目录：默认桌面、文档、下载三个；这里可追加，"
+                "分号分隔，写错的目录会被忽略。",
+                self.chat_agent_fs_roots,
+            ),
+            SettingRow(
+                "chat_agent_write_enabled", "允许写文件（仅工作区）",
+                "开启后，它可以在工作区里新建或改写文本文件，并支持备份与撤销。"
+                "写入仅限肥鱼工作区目录，工作区外的路径一律拒绝；写之前不用问，"
+                "但会在回复里告诉你写了什么。默认关闭。",
+                self.chat_agent_write_enabled,
+            ),
+            SettingRow(
+                "chat_agent_write_root", "写入工作区目录",
+                "唯一允许写入的目录。默认桌面/肥鱼工作区，不存在会在首次写入时创建；"
+                "改到系统目录会被拒绝并回落到默认目录。只读白名单不隐含写权限。",
+                self.chat_agent_write_root,
+            ),
+            SettingRow(
+                "chat_agent_timeline", "今天干了什么",
+                "按天查看它调用过哪些工具、主动识屏看过什么、文件解读摘要。只在本机只读展示，"
+                "不会发给模型；最多回看 7 天。任务标题取自你的提问原文，只在本机显示。",
+                self.chat_agent_timeline_btn,
+            ),
+        ], self))
         vision_rows = [
-            SettingRow("vision_same", "视觉模型复用聊天模型", "开启后自动选择兼容的视觉模型，用于“看看屏幕”。", self.vision_same, parent=self),
+            SettingRow(
+                "vision_same", "视觉模型复用聊天模型",
+                "开启后自动选择兼容的视觉模型，用于“看看屏幕”。关掉复用后，对话里让它看屏幕时，"
+                "截图会先发到这个独立的视觉服务；聊天模型不会收到图片。",
+                self.vision_same, parent=self,
+            ),
             SettingRow("vision_model", "视觉模型", "关闭复用后使用的多模态模型标识；留空则自动推导。", self.vision_model, parent=self),
             SettingRow("vision_url", "视觉 API 地址", "留空复用聊天服务地址。", self.vision_url, parent=self),
             SettingRow("vision_key", "视觉 API Key", "留空复用聊天服务凭据。", self.vision_key, parent=self),
@@ -920,6 +989,11 @@ class _AiSettingsPage(QWidget):
         self.config.set("chat_memory_enabled", self.chat_memory_enabled.isChecked())
         self.config.set("chat_memory_auto_extract", self.chat_memory_auto_extract.isChecked())
         self.config.set("chat_memory_extract_interval", int(self.chat_memory_extract_interval.value()))
+        self.config.set("chat_agent_tools", self.chat_agent_tools.isChecked())
+        self.config.set("chat_agent_tool_rounds", int(self.chat_agent_tool_rounds.value()))
+        self.config.set("chat_agent_fs_roots", self.chat_agent_fs_roots.text().strip())
+        self.config.set("chat_agent_write_enabled", self.chat_agent_write_enabled.isChecked())
+        self.config.set("chat_agent_write_root", self.chat_agent_write_root.text().strip())
         self.config.set("chat_memory_dream_enabled", self.chat_memory_dream_enabled.isChecked())
         self.config.set("chat_memory_dream_idle_hours", int(self.chat_memory_dream_idle_hours.value()))
         self.config.set("chat_memory_dream_min_interval_hours",
@@ -940,6 +1014,23 @@ class _AiSettingsPage(QWidget):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         if dream_tab:
             dialog.tabs.setCurrentIndex(1)
+        dialog.show()
+        return dialog
+
+    def _open_agent_timeline(self):
+        """「今天干了什么」：只读聚合对话框；打开时同步读一次，之后只手动刷新。"""
+        from .agent_timeline_dialog import AgentTimelineDialog
+
+        character = str(self.config.get("character") or "")
+        if not character:
+            from ..catalog import DEFAULT_CHARACTER
+
+            character = DEFAULT_CHARACTER
+        dialog = AgentTimelineDialog(
+            self.config.dir, getattr(self.config, "instance_id", ""), character,
+            parent=self,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
         return dialog
 

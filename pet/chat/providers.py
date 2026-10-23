@@ -1,11 +1,13 @@
 from __future__ import annotations
+import base64
 import functools
-import json, ssl, threading, urllib.error, urllib.request
+import json, ssl, threading, time, urllib.error, urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from .models import ProviderConfig
+from . import agent_tools
 
 import re as _re
 
@@ -161,19 +163,18 @@ def thinking_payload(config, *, force_disable=False) -> dict[str,Any]:
         return {'thinking':{'type':'disabled'}}
     return {}
 
-_WEB_TOOLS=[
-    {'type':'function','function':{'name':'web_search','description':'用搜索引擎联网搜索，获取最新/实时信息。返回若干条标题、链接和摘要。','parameters':{'type':'object','properties':{'query':{'type':'string','description':'精炼的搜索关键词'}},'required':['query']}}},
-    {'type':'function','function':{'name':'fetch_url','description':'读取指定网页的正文内容，用于搜索摘要不够详细时深入阅读。','parameters':{'type':'object','properties':{'url':{'type':'string','description':'要读取的网页地址（http/https）'}},'required':['url']}}},
-]
 _PLANNER_PROMPT=("你是联网检索助手，当前时间：{today}。请判断：回答用户最后一条消息，是否需要联网获取最新、实时或你不确定的事实信息"
     "（新闻、天气、价格、版本、赛事、政策、具体数据、某个人/产品/事件的现状等）。\n"
-    "- 需要：调用 web_search 搜索，关键词要精炼，必要时换角度多搜几次；摘要信息不足时，可调用 fetch_url 阅读最相关的网页。\n"
+    "- 需要：调用 web_search 搜索，关键词要精炼，必要时换角度多搜几次；摘要信息不足时，可调用 web_fetch 阅读最相关的网页。\n"
     "- 不需要（闲聊、常识、写作、翻译、代码、情感陪伴等）：不要调用任何工具，直接回复「无需搜索」。\n"
     "你只负责收集资料，不要直接回答用户的问题。")
-_CONTEXT_PROMPT=("【联网搜索结果】（当前时间：{today}；以下资料是刚刚联网获取的）\n\n{notes}\n\n"
+_CONTEXT_PROMPT=("【{title}】（当前时间：{today}；以下资料是刚刚获取的）\n\n{notes}\n\n"
     "请结合以上资料回答用户最新的问题：优先采用资料中的最新信息；资料与你已有知识冲突时以资料为准；资料不足以回答时如实说明。"
     "如果引用了资料，在回答末尾用「参考来源」简短列出对应链接。")
-_MAX_RESEARCH_ROUNDS=3
+#: 资料段标题：只有网络工具时沿用旧口径（「联网搜索结果」），混入本地/记忆工具时
+#: 换成通用口径——标题对不上内容会误导模型。
+_TITLE_WEB='联网搜索结果'
+_TITLE_TOOLS='工具返回资料'
 _MAX_CALLS_PER_ROUND=4
 _MAX_NOTES_CHARS=24000
 
@@ -197,15 +198,83 @@ def _recent_dialogue(messages, limit=6, max_chars=2000):
     while out and out[0]['role']!='user': out.pop(0)
     return out
 
-def inject_search_context(messages, notes: str):
-    """把检索资料并入首条 system 消息（无 system 时插到最前），不改动原列表。"""
-    block=_CONTEXT_PROMPT.format(today=_today_text(),notes=notes)
+def inject_search_context(messages, notes: str, title: str = _TITLE_WEB):
+    """把工具返回的资料并入首条 system 消息（无 system 时插到最前），不改动原列表。"""
+    block=_CONTEXT_PROMPT.format(title=title or _TITLE_WEB, today=_today_text(), notes=notes)
     messages=[dict(m) if isinstance(m,dict) else m for m in messages]
     if messages and isinstance(messages[0],dict) and messages[0].get('role')=='system' and isinstance(messages[0].get('content'),str):
         messages[0]['content']=(messages[0]['content'].rstrip()+'\n\n'+block).strip()
     else:
         messages.insert(0,{'role':'system','content':block})
     return messages
+
+
+_VISION_FAILURE_NOTE = (
+    '看图失败（{reason}），本轮没拿到画面描述，需要的话可以用本地文字识别再看一次。'
+)
+
+
+def _vision_failure_reason(exc) -> str:
+    """失败原因只按异常类型/HTTP 状态分类，绝不回显 URL、Key 或异常原文。"""
+    seen=set(); current=exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, urllib.error.HTTPError):
+            return f'HTTP {current.code}'
+        current=getattr(current,'__cause__',None)
+    if isinstance(exc,TimeoutError):
+        return '请求超时'
+    if isinstance(exc,OSError):
+        return '网络连接失败'
+    if isinstance(exc,(ValueError,KeyError,TypeError)):
+        return '响应格式异常'
+    return '视觉服务返回错误'
+
+
+def _audit_vision(config, *, ok, code, index, result_chars, duration_ms) -> None:
+    """视觉描述进上下文前先落审计（模型可见 ⟺ 已记录）；审计器缺失时静默跳过。"""
+    runtime=getattr(config,'agent',None)
+    audit=getattr(runtime,'audit',None) if runtime is not None else None
+    if audit is None:
+        return
+    audit.record('screen_look_describe', {'image_index': int(index)}, ok,
+                 int(result_chars), float(duration_ms), code=code)
+
+
+def _describe_pending_with_vision(pending, config) -> str:
+    """独立视觉端点逐图取描述；失败只写明确说明，绝不回退聊天端点。
+
+    返回已用 ``wrap_untrusted`` 包裹的描述资料段（可能同时含成功描述与失败说明）。
+    """
+    notes=[]
+    for index, image in enumerate(pending, 1):
+        started=time.perf_counter()
+        try:
+            from .. import vision as vision_mod
+            png=bytes(getattr(image,'png',b'') or b'')
+            if not png:
+                raise ValueError('empty screenshot')
+            question=str(getattr(image,'question','') or '').strip()
+            user_text=question or '请用一两句话描述这张截图的内容。'
+            vision_messages=[{'role':'user','content':[
+                {'type':'text','text':user_text},
+                {'type':'image_url','image_url':{
+                    'url':'data:image/png;base64,'+base64.b64encode(png).decode('ascii')}},
+            ]}]
+            description=str(vision_mod.post_vision_messages(vision_messages, config) or '').strip()
+            if not description:
+                raise ValueError('empty description')
+            notes.append(agent_tools.wrap_untrusted(f'截图 {index} 描述：{description}'))
+            _audit_vision(config, ok=True, code='', index=index,
+                          result_chars=len(description),
+                          duration_ms=(time.perf_counter()-started)*1000.0)
+        except Exception as exc:  # noqa: BLE001 - 视觉边界：失败必须收口成可读说明
+            reason=_vision_failure_reason(exc)
+            notes.append(agent_tools.wrap_untrusted(_VISION_FAILURE_NOTE.format(reason=reason)))
+            _audit_vision(config, ok=False, code='vision_endpoint_failed', index=index,
+                          result_chars=0,
+                          duration_ms=(time.perf_counter()-started)*1000.0)
+    return '\n\n---\n\n'.join(notes)
 
 
 class OpenAICompatibleProvider:
@@ -223,13 +292,41 @@ class OpenAICompatibleProvider:
         except OSError as exc: raise ProviderError(f'网络请求失败：{exc}') from exc
 
     def stream(self,messages:list[dict[str,Any]],config:ProviderConfig,cancel_event:threading.Event,response_holder:list|None=None)->Iterator[str]:
-        web=getattr(config,'web_search',None)
-        if web is not None and getattr(web,'enabled',False) and not cancel_event.is_set():
-            notes=yield from self._research(messages,config,cancel_event,response_holder)
+        # 工具循环：注册表按 config 装配（联网搜索开关 + chat_agent_* 全局键），
+        # 一个可用工具都没有时返回 None，走与"没有工具"逐调用一致的路径。
+        registry=agent_tools.build_registry(config)
+        if registry is not None and not cancel_event.is_set():
+            notes,title=yield from self._tool_rounds(messages,config,cancel_event,response_holder,registry)
             if cancel_event.is_set(): return
             if notes:
-                messages=inject_search_context(messages,notes)
-                yield StreamEvent('status','已获取联网资料，正在组织回答…')
+                messages=inject_search_context(messages,notes,title=title)
+                yield StreamEvent('status','已获取资料，正在组织回答…')
+            # v1-beta：截图按视觉能力分流。能内联（同聊天模型）才挂进最终用户消息；
+            # 独立/派生视觉端点先逐图取描述，再以「截图描述」资料段并入系统提示；
+            # 两条路都不可用时 fail-closed，绝不把图改挂到聊天端点兜底。
+            runtime=getattr(config,'agent',None)
+            pending=getattr(runtime,'pending_images',None) if runtime is not None else None
+            if pending:
+                from .agent_screen import (
+                    VISION_ROUTE_CHAT_INLINE,
+                    VISION_ROUTE_ENDPOINT,
+                    vision_route,
+                )
+                route=vision_route(config)
+                if route==VISION_ROUTE_CHAT_INLINE:
+                    from .agent_screen import attach_pending_images
+                    messages=attach_pending_images(messages,pending)
+                elif route==VISION_ROUTE_ENDPOINT:
+                    description_notes=_describe_pending_with_vision(pending,config)
+                    if description_notes:
+                        messages=inject_search_context(messages,description_notes,title='截图描述')
+                        yield StreamEvent('status','已获取截图描述，正在组织回答…')
+                else:
+                    description_notes=agent_tools.wrap_untrusted(
+                        _VISION_FAILURE_NOTE.format(reason='视觉服务未配置'))
+                    _audit_vision(config, ok=False, code='vision_endpoint_failed',
+                                  index=0, result_chars=0, duration_ms=0.0)
+                    messages=inject_search_context(messages,description_notes,title='截图描述')
         yield from self._stream_answer(messages,config,cancel_event,response_holder)
 
     def _stream_answer(self,messages,config,cancel_event,response_holder):
@@ -270,49 +367,32 @@ class OpenAICompatibleProvider:
         try: return data['choices'][0]['message'] or {}
         except (KeyError,IndexError,TypeError) as exc: raise ProviderError('Provider 返回格式不符合 Chat Completions') from exc
 
-    def _run_tool(self,name,args,web,config,timeout):
-        """执行一次工具调用 → (给模型的结果文本, 是否成功, 状态提示列表)。"""
-        from . import web_search as ws_mod
-        if name=='web_search':
-            query=str(args.get('query','')).strip()
-            status=[f'🔍 正在搜索：{query}']
-            try:
-                results=ws_mod.search(query,web,timeout=timeout,verify_ssl=config.verify_ssl)
-            except ws_mod.WebSearchError as exc:
-                text=f'搜索「{query}」失败：{exc}'; return text,False,status+['　'+text]
-            return ws_mod.format_results(query,results),bool(results),status+[f'　找到 {len(results)} 条结果']
-        if name=='fetch_url':
-            url=str(args.get('url','')).strip()
-            status=[f'📄 正在阅读：{url}']
-            try:
-                text=ws_mod.fetch_page_text(url,timeout=timeout,verify_ssl=config.verify_ssl)
-            except ws_mod.WebSearchError as exc:
-                text=f'读取网页 {url} 失败：{exc}'; return text,False,status+['　'+text]
-            return f'网页 {url} 的内容：\n{text}',True,status
-        return f'未知工具：{name}',False,[]
+    def _tool_rounds(self,messages,config,cancel_event,response_holder,registry):
+        """工具阶段：非思考模式 + 工具调用，让模型决定调哪个工具、调几轮。
 
-    def _research(self,messages,config,cancel_event,response_holder):
-        """检索阶段：非思考模式 + 工具调用，让模型决定搜什么；返回整理好的资料文本（不需要搜索时为空串）。
-
+        返回 (资料文本, 资料段标题)：不需要任何工具时资料为空串。
         单独走一轮非思考请求，而不是在正式回答里挂 tools：DeepSeek 思考模式带 tools 时
         要求回传历史所有轮次的 reasoning_content（缺失即 400），而会话历史并不保存思维链。"""
-        web=config.web_search
+        agent_mode=not agent_tools.web_only(registry)
+        title=_TITLE_TOOLS if agent_mode else _TITLE_WEB
         dialogue=_recent_dialogue(messages)
-        if not dialogue: return ''
-        tools=_WEB_TOOLS if getattr(web,'fetch_pages',True) else _WEB_TOOLS[:1]
-        planner=[{'role':'system','content':_PLANNER_PROMPT.format(today=_today_text())},*dialogue]
-        notes=[]; used=0; searched=False; net_timeout=max(5.0,min(float(config.timeout),20.0))
-        yield StreamEvent('status','正在判断是否需要联网…')
-        for round_no in range(_MAX_RESEARCH_ROUNDS):
-            if cancel_event.is_set(): return ''
+        if not dialogue: return '',title
+        prompt=(agent_tools.planner_prompt(registry) if agent_mode else _PLANNER_PROMPT).format(today=_today_text())
+        planner=[{'role':'system','content':prompt},*dialogue]
+        tools=registry.schemas(); rounds=agent_tools.max_rounds(config)
+        notes=[]; used=0; searched=False
+        yield StreamEvent('status','正在判断是否需要使用工具…' if agent_mode else '正在判断是否需要联网…')
+        for round_no in range(rounds):
+            if cancel_event.is_set(): return '',title
             payload={'model':config.model,'messages':planner,'tools':tools,'tool_choice':'auto','stream':False,'max_tokens':1024,'temperature':0.3}
             payload.update(thinking_payload(config,force_disable=True))
             try: msg=self._complete_json(payload,config,response_holder)
             except ProviderError as exc:
-                if cancel_event.is_set(): return ''
+                if cancel_event.is_set(): return '',title
                 if round_no==0:
-                    yield StreamEvent('status',f'联网检索不可用（{exc}），将直接回答')
-                    return ''
+                    label='工具调用' if agent_mode else '联网检索'
+                    yield StreamEvent('status',f'{label}不可用（{exc}），将直接回答')
+                    return '',title
                 break
             calls=[c for c in (msg.get('tool_calls') or []) if isinstance(c,dict) and isinstance(c.get('function'),dict)][:_MAX_CALLS_PER_ROUND]
             if not calls: break
@@ -321,18 +401,22 @@ class OpenAICompatibleProvider:
             if msg.get('reasoning_content'): assistant['reasoning_content']=msg['reasoning_content']
             planner.append(assistant)
             for call in calls:
-                if cancel_event.is_set(): return ''
+                if cancel_event.is_set(): return '',title
                 fn=call['function']
                 try: args=json.loads(fn.get('arguments') or '{}')
                 except ValueError: args={}
-                text,ok,status=self._run_tool(str(fn.get('name','')),args if isinstance(args,dict) else {},web,config,net_timeout)
-                for line in status: yield StreamEvent('status',line)
-                if ok and used<_MAX_NOTES_CHARS:
-                    notes.append(text[:_MAX_NOTES_CHARS-used]); used+=len(notes[-1])
-                planner.append({'role':'tool','tool_call_id':str(call.get('id','')),'content':text})
+                # 工具执行 + 不可信标记 + 审计收口都在注册表里，这里只管编排
+                outcome=registry.run(str(fn.get('name','')),args if isinstance(args,dict) else {})
+                for line in outcome.status: yield StreamEvent('status',line)
+                if outcome.ok and used<_MAX_NOTES_CHARS:
+                    notes.append(outcome.text[:_MAX_NOTES_CHARS-used]); used+=len(notes[-1])
+                planner.append({'role':'tool','tool_call_id':str(call.get('id','')),'content':outcome.text})
+        else:
+            # 轮数用尽但模型还在调工具：如实说一句再收口，不无声截断
+            yield StreamEvent('status',f'　已达工具调用轮数上限（{rounds} 轮），先按现有资料回答')
         if not searched:
-            yield StreamEvent('status','无需联网，直接回答')
-        return '\n\n---\n\n'.join(notes)
+            yield StreamEvent('status','无需工具，直接回答' if agent_mode else '无需联网，直接回答')
+        return '\n\n---\n\n'.join(notes),title
 
 def _safe_error_detail(raw):
     try:

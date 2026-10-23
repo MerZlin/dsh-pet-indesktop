@@ -19,6 +19,7 @@ from PySide6.QtCore import QObject, QTimer
 
 from ..catalog import DEFAULT_CHARACTER
 from ..config import _bool_or_default, _float_or_default
+from ..file_digest import FILE_DIGEST_MARKER_PREFIX
 from .eater import _ScanBudget
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,12 @@ _TEXT_EXTENSIONS = frozenset({
 
 # 单次解读的文本字符预算（与聊天附件 MAX_TEXT_TOTAL_CHARS 同源口径）。
 _MAX_TEXT_CHARS = 200_000
+
+# v1-beta：回写主会话的 marker / 摘要长度（spec §3.1 V1B-1.3 的硬数字）。
+# marker 前缀来自 ``pet/file_digest.py``（时间线读侧与这里共用同一份字面量）。
+FILE_DIGEST_LIST_MAX = 3
+FILE_DIGEST_MARKER_MAX_CHARS = 120
+FILE_DIGEST_MAX_CHARS = 800
 
 _INTERVAL_DEFAULT_SECONDS = 15.0
 # 控制器侧防呆区间；产品区间 [5,120] 由 Config 归一化保证（测试可用更小值驱动定时器）。
@@ -63,6 +70,44 @@ def _interpret_enabled(cfg: Any) -> bool:
     if not isinstance(data, dict):
         return True
     return _bool_or_default(data.get("enabled", True), True)
+
+
+def _sync_digest_enabled(cfg: Any) -> bool:
+    """v1-beta 新键：解读结果是否回写主会话；缺省/坏值按默认开启。"""
+    data = cfg.get("file_interpret") if cfg is not None else None
+    if not isinstance(data, dict):
+        return True
+    return _bool_or_default(data.get("sync_digest_to_chat", True), True)
+
+
+def _display_basename(item: Any) -> str:
+    """只取文件名：Windows/Unix 分隔符都认，绝不把目录带进 marker。"""
+    text = str(item or "")
+    return text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def build_file_digest_marker(names: Any) -> str:
+    """构造回写 marker：``[文件识别] 文件：a.txt、b.md（共 N 个）``。
+
+    只留 basename、最多列 3 个、总长 ≤120；多文件用「…」示意。目录名与完整路径
+    永不进入 marker（时间线/会话里都只该看到文件名）。
+    """
+    cleaned = [_display_basename(name) for name in (names or ())]
+    cleaned = [name for name in cleaned if name]
+    shown = cleaned[:FILE_DIGEST_LIST_MAX]
+    body = "、".join(shown)
+    if len(cleaned) > FILE_DIGEST_LIST_MAX:
+        body += "…"
+    marker = f"{FILE_DIGEST_MARKER_PREFIX} 文件：{body}（共 {len(cleaned)} 个）"
+    return marker[:FILE_DIGEST_MARKER_MAX_CHARS]
+
+
+def clip_file_digest(text: Any, limit: int = FILE_DIGEST_MAX_CHARS) -> str:
+    """摘要只取前 ``limit`` 字符；超出加一个省略号，不写全文。"""
+    body = str(text or "")
+    if len(body) <= limit:
+        return body
+    return body[:limit] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -275,8 +320,12 @@ class FileInterpretController(QObject):
         character_id = str(self._win.cfg.get("character", DEFAULT_CHARACTER))
         system_prompt = self._prompt_builder.effective_system_prompt(settings, character_id)
         session = self._store.create(character_id, settings.active_provider, system_prompt)
+        # 前缀只有一个来源：agent_sync 用它筛「非解读会话」，时间线也按它识别。
+        from ..chat.agent_sync import FILE_INTERPRET_TITLE_PREFIX
+
         session.custom_title = (
-            f"文件解读：{paths[0].name}" if len(paths) == 1 else f"文件解读：{len(paths)} 个文件"
+            f"{FILE_INTERPRET_TITLE_PREFIX}{paths[0].name}"
+            if len(paths) == 1 else f"{FILE_INTERPRET_TITLE_PREFIX}{len(paths)} 个文件"
         )
         self._store.save(session)
 
@@ -329,6 +378,28 @@ class FileInterpretController(QObject):
         self._state = "idle"
         duration = int(max(6000, min(20000, 4000 + len(reply) * 150)))
         self._win.show_bubble(f"解读完成：{reply}", duration_ms=duration)
+        # 回写主会话在冒泡之后：任何失败都不许影响用户已经看到的解读结果。
+        self._sync_digest(reply)
+
+    def _sync_digest(self, reply: str) -> None:
+        """把文件名 + 摘要回写主会话（V1B-1）；开关关/回调缺失/抛异常都静默跳过。
+
+        路由与写盘都在 app 层（``on_file_digest`` → ``sync_file_digest_to_chat``）；
+        本方法只构造 marker/摘要，且只在 ``_on_finished`` 调用（不在解读 worker 里）。
+        """
+        try:
+            if not _sync_digest_enabled(self._win.cfg):
+                return
+            callback = getattr(self._win, "on_file_digest", None)
+            if not callable(callback):
+                return
+            marker = build_file_digest_marker([path.name for path in self._pending])
+            digest = clip_file_digest(reply)
+            if not digest:
+                return
+            callback(marker, digest)
+        except Exception:
+            logger.exception("文件解读摘要回写主会话失败（不影响解读结果）")
 
     def _on_error(self, request_id: str, message: str) -> None:
         if request_id != self._request_id:

@@ -228,3 +228,21 @@ def test_per_pet_rows_never_promise_a_global_scope(tmp_path, monkeypatch):
         )
     finally:
         dialog.close()
+
+
+def test_agent_timeline_row_passes_lint_without_whitelist(tmp_path, monkeypatch):
+    """V1B-3.3：新增的「今天干了什么」行必须自己过文案 lint，不许加白名单。"""
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        row = next(
+            row for row in dialog.findChildren(SettingRow)
+            if row.objectName() == "settingRow_chat_agent_timeline"
+        )
+        key = "chat_agent_timeline"
+        assert key not in _ROW_WHITELIST
+        hits = _tokens(f"{row.label.text()}\n{row.hint_label.text()}")
+        allowed = _DOMAIN_WHITELIST.get(_domain_of(dialog, row), frozenset())
+        assert hits - allowed == frozenset()
+        assert not _in_disclosure(row)
+    finally:
+        dialog.close()

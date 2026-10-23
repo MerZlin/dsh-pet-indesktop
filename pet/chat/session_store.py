@@ -53,6 +53,14 @@
 - 共享 writer 注册表与永久关闭屏障收编进 `_WriterRegistry`（N2a）：模块级
   函数只是委托给模块底部单例 `_registry` 的薄壳，公开重置接口
   `reset_writers_for_tests()` 供测试隔离（conftest 不再触碰 `_shutdown` 私有）。
+- **活动时间线记账**（2026-10-23 从 agent v1 分支移植到本批处理骨架上，是两套设计
+  合并的唯一新代码）：每次内容提交在**提交锁内**领一个「活动提交序号」并取一次
+  ``time.time()``，两者随 payload 一起钉在那次提交的 ``_Op`` 上——读侧
+  （``agent_sync`` 选主会话）要把「还没落盘的」与「已落盘的」混排成一条时间线，
+  要求的正是「这份字节是哪一次提交、什么时刻」。序号在**写盘成功时**按 op 上记的
+  那笔入账（``written_activity``），不是写完再回查当前值。活动序号与 ``flush`` 的
+  操作义务序号是两套口径，互不替代；worker 也按活动提交序号升序消费 work item，
+  否则「最终落盘顺序 == 最后提交顺序」不成立，mtime 兜底路径会挑错会话。
 """
 from __future__ import annotations
 
@@ -554,9 +562,16 @@ class _Op:
     **操作**走而不是跟着 work item 走（2026-10-22 第四轮复核缺陷）：一个 item 只被
     部分吸收（A 被搬去接管者、D 留下）时，item 级的义务会被剩下那条 D 的落盘
     算作结清，而搬走的那条路径一个字节都没写——等待者被提前放行。
+
+    ``submitted_at`` / ``submitted_seq`` 是**活动时间线**的两个分量（提交那一刻的
+    wall clock 与提交序号），只在内容提交（``submit_batch``）上非空，条件维护
+    （``submit_guarded``）不参与活动记账。它们跟 payload 一起钉在 op 上，而不是存在
+    一张 ``路径 -> 值`` 的表里：同一路径被重新提交会换一个新 op，表里的值随之被
+    推高，写入期间落盘成功后再去查表就把新提交的账记给了已经落盘的旧快照。
     """
 
-    __slots__ = ("path", "payload", "seqs", "guard", "target")
+    __slots__ = ("path", "payload", "seqs", "guard", "target",
+                 "submitted_at", "submitted_seq")
 
     def __init__(
         self,
@@ -566,12 +581,16 @@ class _Op:
         *,
         guard: Callable[[], bool] | None = None,
         target: Path | None = None,
+        submitted_at: float | None = None,
+        submitted_seq: int | None = None,
     ) -> None:
         self.path = path
         self.payload = payload
         self.seqs = set(seqs)
         self.guard = guard
         self.target = target
+        self.submitted_at = submitted_at
+        self.submitted_seq = submitted_seq
 
 
 class _PendingBatch:
@@ -618,6 +637,12 @@ class _AsyncWriter:
         self._submitted = 0
         self._settled = 0
         self._settled_early: set[int] = set()
+        # 活动时间线（读侧归 agent_sync）：_submit_seq 是**提交**级活动序号（一次
+        # save/delete 一个，从 1 起），与上面的**操作**级序号 _submitted 是两套口径
+        # ——一个 work item 里会话与 sidecar 各占一个操作序号，但它们是同一次提交，
+        # 共用同一个活动序号。_written_activity = 已落盘会话的活动键。
+        self._submit_seq = 0
+        self._written_activity: dict[Path, tuple[float, int]] = {}
         self._unreported_failures = 0
         self._closing = False
         self._close_result: bool | None = None  # 粘滞：第一次 close 的真实结果
@@ -661,8 +686,17 @@ class _AsyncWriter:
             if batch is None:
                 batch = _PendingBatch()
                 self._pending[key] = batch
+            # 提交时刻与活动序号在**同一把锁里**取一次快照，然后随每个 payload 一起
+            # 钉在 op 上（复核 R3 阻断项的成因就在这里：写完再去读「当前值」会把之后
+            # 那次提交的账记给已经落盘的旧快照）。一个 work item 一个号：会话文件与
+            # sidecar 是同一次保存的两个视图，各占一号会让同一次保存在时间线上错位。
+            submitted_at = time.time()
+            submitted_seq = self._take_activity_seq()
             for path, payload in pairs:
-                op = _Op(path, payload, {self._take_seq()})
+                op = _Op(
+                    path, payload, {self._take_seq()},
+                    submitted_at=submitted_at, submitted_seq=submitted_seq,
+                )
                 self._detach(path, op, batch)
                 batch.ops[path] = op
                 self._owners[path] = key
@@ -727,6 +761,17 @@ class _AsyncWriter:
         self._submitted += 1
         return seq
 
+    def _take_activity_seq(self) -> int:
+        """领一个**活动**提交序号（从 1 起；调用方持锁）。
+
+        与 ``_take_seq`` 是两套口径、互不替代：那个数的是**路径级操作**（一个 work
+        item 里每个路径一个，``flush`` 的水印义务挂在它上面），这个数的是**提交**
+        （一次 save/delete 一个，会话 + sidecar 共用），给活动时间线定序。从 1 起是
+        agent v1 的既有契约（首笔落盘账为 ``(时刻, 1)``）。
+        """
+        self._submit_seq += 1
+        return self._submit_seq
+
     def _detach(self, path: Path, op: _Op, batch: _PendingBatch) -> None:
         """把 path 从它当前所属的另一个 op 里摘掉（路径归属唯一）。
 
@@ -788,6 +833,92 @@ class _AsyncWriter:
                 {path: op.payload for path, op in batch.ops.items()}
                 for batch in self._pending.values()
             ]
+
+    def _batch_order(self, batch: _PendingBatch) -> int:
+        """work item 的消费次序键：身上最小的**活动提交序号**（没有则 0）。
+
+        每次取队首现算，不在入队时固定：同一条路径被重新提交后 item 的序号会变
+        （A→B→A 时 A 的 item 换成新号），固定值会让它继续按旧位置出队。
+        条件维护（旧名迁移/孤儿清理）不参与活动记账，取 0 —— 破坏性清理先做完
+        不影响会话的提交顺序。
+        """
+        return min(
+            (op.submitted_seq for op in batch.ops.values()
+             if op.submitted_seq is not None),
+            default=0,
+        )
+
+    def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
+        """该目录待写队列的 ``路径 -> payload`` 视图（``None`` = 待删/待清理）。
+
+        payload 视图**丢掉 guarded 标记**，读路径要分流请用 ``pending_ops``。键序是
+        work item 首次入队顺序，不代表最后提交顺序——要提交先后请用
+        ``pending_snapshot``。活动时间线（``pending_activity``/``written_activity``）
+        另有 sidecar 过滤：sidecar 是列表页的派生物，不是一条会话。
+        """
+        with self._cond:
+            return {
+                path: op.payload
+                for batch in self._pending.values()
+                for path, op in batch.ops.items()
+                if path.parent == folder
+            }
+
+    def pending_snapshot(self, folder: Path) -> list[tuple[int, Path, bytes | None]]:
+        """``(提交序号, 路径, payload)``，按**提交序号**升序（提交先后）。
+
+        与 ``pending_activity`` 是两套排序口径：这里只认活动提交序号，与 wall clock
+        无关——时钟回拨（2000→1999）不得把后提交的那条排到前面；那里按
+        (提交时刻, 序号) 排，是给混排用的。字典键顺序是首次入队顺序，按它消费/校验
+        会在 A→B→A 之后把更旧的 B 当成「最新」（worker 与读侧都必须按序号）。
+        """
+        with self._cond:
+            stamped = [
+                (op.submitted_seq, path, op.payload)
+                for batch in self._pending.values()
+                for path, op in batch.ops.items()
+                if op.submitted_seq is not None
+                and path.parent == folder and not _is_sidecar(path)
+            ]
+        return sorted(stamped, key=lambda item: item[0])
+
+    def pending_activity(
+        self, folder: Path,
+    ) -> list[tuple[float, int, Path, bytes | None]]:
+        """``(提交时刻, 提交序号, 路径, payload)``，按 (时刻, 序号) 升序。
+
+        读侧要把待写项与已落盘会话混排成一条活动时间线，第一分量必须是 wall clock
+        的提交时刻：它与 ``written_activity`` 记的是同一个时钟、与磁盘 ``st_mtime``
+        同量纲。给待写项 ``inf`` 等于宣称「没落盘的一定更新」——A→B→A 之后 A 已
+        落盘、更旧的 B 还挂着时，这条假设直接错（摘要写进错的会话）。序号只在同一
+        时刻内定序：``time.time()`` 分辨率约 1 ms，连续提交很常见地撞在同一刻度上。
+        """
+        with self._cond:
+            stamped = [
+                (op.submitted_at, op.submitted_seq, path, op.payload)
+                for batch in self._pending.values()
+                for path, op in batch.ops.items()
+                if op.submitted_seq is not None
+                and path.parent == folder and not _is_sidecar(path)
+            ]
+        return sorted(stamped, key=lambda item: (item[0], item[1]))
+
+    def written_activity(self, folder: Path) -> dict[Path, tuple[float, int]]:
+        """本 worker 已落盘会话的 ``路径 -> (那份快照的提交时刻, 提交序号)``。
+
+        为什么不读磁盘 ``st_mtime``：Windows 的文件时间戳按系统时钟刻度走（默认
+        ~15.6 ms 一跳），刚写完的文件的 mtime 可能比真实写盘时刻早小半个刻度——
+        这条缝足以让「更旧的待写项」压过「刚落盘的较新会话」，正是要消掉的现象。
+        这里记的是**落盘那份 payload 的**提交时刻与序号（写在 op 上，不是写完再回查
+        当前值：写入期间来的新提交会把当前值推高，见 ``_Op`` 的注记）。
+        表里没有的路径（别的进程/上一次运行写的、或记录被顶掉）由调用方退回
+        ``st_mtime`` + 序号 0。删除会话时条目同步移除；sidecar 不记账。
+        """
+        with self._cond:
+            return {
+                path: key for path, key in self._written_activity.items()
+                if path.parent == folder
+            }
 
     # ---------------- 等待/关闭 ----------------
 
@@ -921,11 +1052,17 @@ class _AsyncWriter:
                     self._cond.wait()
                 if not self._pending:
                     return  # closing 且无积压
-                key = next(iter(self._pending))
+                # 按**活动提交序号升序**消费 work item，不是字典键顺序：键序是首次
+                # 入队顺序，A→B→A 时 A 的 item 仍排在 B 前面，于是会先写 A 的新快照、
+                # 后写 B 的旧快照，磁盘顺序宣称「B 比 A 新」——而最后提交的明明是 A。
+                # agent_sync 的 mtime 兜底路径（本进程没写过的会话）读的就是这个顺序。
+                key = min(
+                    self._pending, key=lambda k: self._batch_order(self._pending[k]))
                 batch = self._pending[key]
                 version = batch.version
                 ops = list(batch.ops.values())
             failed_op: _Op | None = None
+            written: list[_Op] = []
             for op in ops:
                 try:
                     if op.guard is not None:
@@ -943,6 +1080,7 @@ class _AsyncWriter:
                         _fsync_dir(op.path.parent)
                     else:
                         self._write(op.path, op.payload)
+                    written.append(op)
                 except Exception:
                     # 后面的路径不再写：半个 item 落盘比整批放弃更容易撕裂
                     # （会话是新的、sidecar 是旧的），失败由 flush 诚实上报。
@@ -952,6 +1090,15 @@ class _AsyncWriter:
             with self._cond:
                 if failed_op is not None:
                     self._unreported_failures += 1
+                # 活动记账用**这份 payload 自己的** (提交时刻, 序号)：写入期间来的新
+                # 提交已经推高了「当前值」，回查会把新提交的账记给这里刚落盘的旧快照。
+                # 只记会话文件（sidecar 不是会话），删除则把这条从磁盘账上抹掉。
+                for op in written:
+                    if op.payload is None:
+                        self._written_activity.pop(op.path, None)
+                    elif not _is_sidecar(op.path):
+                        self._written_activity[op.path] = (
+                            op.submitted_at, op.submitted_seq)
                 if self._pending.get(key) is batch and batch.version == version:
                     # 本回合没有新提交/摘取：整批一起出队。失败后没尝试到的 ops
                     # 也一并结算——它们不会被重试（同一份内容重试只会同样失败），
@@ -1355,6 +1502,25 @@ class SessionStore:
                 log.warning("会话追加未落盘（写盘已关闭）: %s", session.session_id)
             return fresh, absorbed
 
+    def save_absorbing(self, session) -> tuple[bool, int]:
+        """整会话保存前先吸收外部追加，返回 ``(是否被接受, 吸收的消息条数)``。
+
+        ``save`` 用调用方的内存快照覆盖整个文件：本窗生成中（busy）时别的前端
+        落盘的写入——典型是文件识别摘要经 ``append_to_main_session`` 写进会话
+        ——会在下一次整会话 save 时被旧快照抹掉（v1-beta 复核 F2：busy→摘要落盘
+        →生成失败→重试，摘要消失）。这里在与 ``append_messages`` 同一把 io 锁内
+        读最新快照，把内存里没有的（按 ``message_id`` 判定）外部消息按原顺序补进
+        ``session.messages`` 再保存。
+
+        只增不减：内存里已有的消息（含"会话被并发删除后本地兜底"只在内存的那几条）
+        一条都不会因为这次保存消失。``_io_lock_for`` 是 RLock，锁内再走 ``save``
+        （它自己也取同一把锁）是同一线程重入，不会自锁。
+        """
+        with _io_lock_for(self.root):
+            fresh = self.load(session.session_id, session.character_id)
+            absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
+            return self.save(session), absorbed
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待本目录所有已提交写盘完成；有失败/超时返回 False。"""
         w = _registry.get_writer(self.root)
@@ -1728,7 +1894,71 @@ def _pending_paths(root: Path, session_id: str, character_id) -> dict[Path, _Pen
 
 
 def _pending_for_dir(root: Path, folder: Path) -> dict[Path, _PendingOp]:
+    """该目录待写队列的**全路径**快照：路径 -> 有类型快照（含 sidecar 与 guarded）。
+
+    读侧要能分清「显式删除（墓碑）」与「条件维护还没执行（磁盘照读）」，所以给的是
+    ``_PendingOp`` 而不是裸 payload——两者 payload 都是 None。
+
+    键序是 work item **首次**入队顺序，不代表最后提交顺序：一次 save 会把「会话 +
+    sidecar」成对入队，A→B→A 之后 A 的 item 仍在 B 前面。要提交先后请用
+    ``_pending_snapshot_for_dir`` / ``_pending_activity_for_dir``。sidecar 的
+    ``stem`` 就是会话 id（``Path('x.meta').stem == 'x'``），按 stem 归并不会串。
+    """
     w = _registry.get_writer(root)
     if w is None:
         return {}
     return w.pending_ops(folder)
+
+
+def _pending_snapshot_for_dir(
+    root: Path, folder: Path,
+) -> list[tuple[int, Path, bytes | None]]:
+    """按**提交序号**升序的待写会话快照（``(序号, 路径, payload)``）；无 writer 时为空。"""
+    w = _registry.get_writer(root)
+    if w is None:
+        return []
+    return w.pending_snapshot(folder)
+
+
+def _pending_activity_for_dir(
+    root: Path, folder: Path,
+) -> list[tuple[float, int, Path, bytes | None]]:
+    """按提交先后升序的待写会话 ``(提交时刻, 序号, 路径, payload)``；无 writer 时为空。
+
+    提交时刻与磁盘 ``st_mtime`` 同量纲，供 :mod:`pet.chat.agent_sync` 把两类来源
+    混排成一条活动时间线（序号只在同一时刻内定序）。
+    """
+    w = _registry.get_writer(root)
+    if w is None:
+        return []
+    return w.pending_activity(folder)
+
+
+def _written_activity_for_dir(root: Path, folder: Path) -> dict[Path, tuple[float, int]]:
+    """本进程已落盘会话的 ``路径 -> (活动时刻, 提交序号)``；无 writer 时为 ``{}``（调用方退回 mtime）。"""
+    w = _registry.get_writer(root)
+    if w is None:
+        return {}
+    return w.written_activity(folder)
+
+
+def _absorb_messages(session, fresh) -> int:
+    """把 ``fresh`` 里内存快照没有的消息按原顺序补进 ``session.messages``。
+
+    判定用 ``message_id``（每条消息落盘都带，跨前端稳定）。返回补了几条：
+    0 表示内存已经是最新（不需要重绘/额外提示）。
+
+    ``known`` 在吸收过程中同步扩充：外部批次里同一条消息出现两次时，第二份也
+    得被认成"已有"，否则同一 id 会被吸收两遍（复核 R2 P3）。
+    """
+    known = {message.message_id for message in session.messages}
+    missing = []
+    for message in fresh.messages:
+        if message.message_id in known:
+            continue
+        known.add(message.message_id)
+        missing.append(message)
+    if not missing:
+        return 0
+    session.messages.extend(missing)
+    return len(missing)
