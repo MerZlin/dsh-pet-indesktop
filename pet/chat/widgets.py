@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .compaction import render_summary_block, schedule_compaction, uncovered_messages
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
@@ -1065,6 +1066,10 @@ class SidebarScrim(QFrame):
 
 
 class ChatWindow(QDialog):
+    # 后台压缩完成 → GUI 线程刷新内存快照（信号跨线程自动排队）：
+    # (session_id, summary, 落盘后的 session.updated_at)。
+    compaction_applied = Signal(str, dict, str)
+
     def __init__(self, config, character_id: str, parent=None, pet_window=None, notifier=None, auth_callback=None):
         super().__init__(parent)
         self.config = config
@@ -1108,6 +1113,7 @@ class ChatWindow(QDialog):
         self.session = self._get_session()
         self.service = ChatService(parent=self)
         self.service.memory_extract_hook = self._schedule_memory_extract
+        self.compaction_applied.connect(self._on_compaction_applied)
         self.pet_link = PetChatLink(pet_window)
         self._bubble: MessageBubble | None = None
         self._bubbles: list[MessageBubble] = []
@@ -2298,6 +2304,15 @@ class ChatWindow(QDialog):
             user_text=user_text, reply_text=reply_text,
             provider=provider, provider_config=provider_config)
 
+    def _on_compaction_applied(self, session_id: str, summary: dict, session_updated_at: str) -> None:
+        """后台压缩已落盘：只在本窗仍显示同一会话时同步内存快照（无等待/无闪烁）。"""
+        if self.session is not None and self.session.session_id == session_id:
+            self.session.summary = dict(summary or {})
+            # 摘要写入也会推进 updated_at；同步它，避免下次 append 把这次写盘
+            # 误判成「外部新增消息」而多走一次整页重载。只在更新时前进。
+            if session_updated_at and str(session_updated_at) > str(self.session.updated_at):
+                self.session.updated_at = str(session_updated_at)
+
     def _memory_injection(self) -> MemoryPayload:
         """本轮注入快照；chat_memory_enabled 关 / 无记忆 → 空 payload。
 
@@ -2379,12 +2394,21 @@ class ChatWindow(QDialog):
         self.store.save(self.session)
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
+        # 发送侧滚动摘要：被 covered 覆盖的消息不再进 history；摘要段插在
+        # memory_text 之后、recall 之前。关掉 chat_auto_compact 时完全按旧行为
+        # （全量 history、不注入摘要），已落盘的 summary 保留不删。
+        auto_compact = bool(self.config.get("chat_auto_compact", True))
+        summary_data = self.session.summary if isinstance(self.session.summary, dict) else {}
+        summary_block = render_summary_block(summary_data.get("text")) if auto_compact else ""
+        covered = set(summary_data.get("covered") or ()) if summary_block else set()
+        history = uncovered_messages(self.session.messages[:-1], covered)
         messages = self.prompt_builder.build_messages(
             self.settings,
             self.character_id,
-            self.session.messages[:-1],
+            history,
             text,
             memory_payload=self._memory_injection(),
+            summary_text=summary_block,
             # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
             # 转发主配置，读不到这只宠的场景卡）。
             roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
@@ -2401,6 +2425,20 @@ class ChatWindow(QDialog):
         request_id = uuid.uuid4().hex
         self._active_request_id = request_id
         self.service.send(messages, config, request_id=request_id)
+        if auto_compact:
+            # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
+            schedule_compaction(
+                config=self.config,
+                store=self.store,
+                session_id=self.session.session_id,
+                character_id=self.character_id,
+                messages=self.session.messages[:-1],
+                covered_ids=covered,
+                prev_summary=str(summary_data.get("text") or ""),
+                provider=self.service.provider,
+                provider_config=config,
+                on_summary=self.compaction_applied.emit,
+            )
         self._bottom()
 
     def _focus_chat(self) -> None:

@@ -138,6 +138,9 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_manage_btn = QPushButton("查看与管理…", self)
         self.chat_memory_manage_btn.setProperty("variant", "ghost")
         self.chat_memory_manage_btn.clicked.connect(self._open_memory_manager)
+        # 对话自动压缩（全局，默认开）：只改「发给模型的那一份」，会话原文不动。
+        self.chat_auto_compact = ToggleSwitch()
+        self.chat_auto_compact.setChecked(bool(config.get("chat_auto_compact", True)))
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
         # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
@@ -304,6 +307,15 @@ class _AiSettingsPage(QWidget):
                 "AI 回复到达后按句念出来（含识图提问的回答）。与语音报时共用同一条"
                 "音频通道，因此不会叠音；只念对话内容，不念歌词与代码。默认关闭。",
                 self.chat_reply_voice,
+            ),
+        ], self))
+        root.addWidget(SettingsSection("对话历史", [
+            SettingRow(
+                "chat_auto_compact", "对话自动压缩",
+                "聊得久了，把较早的历史合并成一段前情提要再发给模型：聊天记录本身一字不少地"
+                "留在本机、照旧完整显示，只有发给模型的那一份变短，回复更快也更省。"
+                "默认开启；关闭后每次都发送完整历史。",
+                self.chat_auto_compact,
             ),
         ], self))
         root.addWidget(SettingsSection("记忆", [
@@ -836,6 +848,7 @@ class _AiSettingsPage(QWidget):
         if self._system_notify_dirty:
             self.config.set("system_notifications_enabled", self.system_notify_check.isChecked())
         self.config.set("chat_reply_voice_enabled", self.chat_reply_voice.isChecked())
+        self.config.set("chat_auto_compact", self.chat_auto_compact.isChecked())
         self.config.set("chat_memory_enabled", self.chat_memory_enabled.isChecked())
         self.config.set("chat_memory_auto_extract", self.chat_memory_auto_extract.isChecked())
         self.config.set("chat_memory_extract_interval", int(self.chat_memory_extract_interval.value()))

@@ -1309,6 +1309,12 @@ class Config:
             "chat_memory_enabled": True,  # 对话全局记忆注入总开关（档 A 手动钉；关 = system 不附「关于用户的记忆」段）
             "chat_memory_auto_extract": True,  # 档 B：回复后静默自动提炼记忆（默认开：被动形成；关 = 只手动钉）
             "chat_memory_extract_interval": 5,  # 提炼频率：每 N 轮回复提炼一次（1=每轮；共创者定稿 5）
+            # 对话自动压缩（滚动摘要，发送侧生效）：较早历史换成一段滚动摘要，
+            # 原文仍全量留在会话 JSON / UI。阈值按**未被摘要覆盖**的消息计。
+            "chat_auto_compact": True,  # 总开关；关 = 不调度、不注入旧摘要（已落盘 summary 保留）
+            "chat_compact_trigger_messages": 80,  # 未覆盖消息条数达到即触发（范围 20-500）
+            "chat_compact_trigger_chars": 24000,  # 未覆盖消息总字符数达到即触发（范围 4000-200000）
+            "chat_compact_keep_recent": 12,  # 尾部保留不摘要的最近消息条数（范围 4-100）
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1599,6 +1605,10 @@ class Config:
             "chat_memory_enabled",
             "chat_memory_auto_extract",
             "chat_memory_extract_interval",
+            "chat_auto_compact",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
@@ -2046,6 +2056,15 @@ class Config:
         self.data["idle_low_fps_threshold"] = _float_or_default(self.data.get("idle_low_fps_threshold"), 30.0, 1.0, 3600.0)
         # 上游 #60 系统通知开关：同规防字符串布尔误开（bool("false") is True）。
         self.data["system_notifications_enabled"] = _bool_or_default(self.data.get("system_notifications_enabled"), True)
+        # 对话自动压缩（滚动摘要）：布尔同规防字符串布尔误开；三个数值键按
+        # 【与 pet/chat/compaction.py 的区间常量一致】夹取，非法值回默认。
+        self.data["chat_auto_compact"] = _bool_or_default(self.data.get("chat_auto_compact"), True)
+        self.data["chat_compact_trigger_messages"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_messages"), 80.0, 20.0, 500.0))
+        self.data["chat_compact_trigger_chars"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_chars"), 24000.0, 4000.0, 200000.0))
+        self.data["chat_compact_keep_recent"] = int(_float_or_default(
+            self.data.get("chat_compact_keep_recent"), 12.0, 4.0, 100.0))
         # 待办提醒：开关同规防字符串布尔误开；提前量钳到 [0, 60] 分钟（0=不提前）。
         self.data["todo_reminder_enabled"] = _bool_or_default(self.data.get("todo_reminder_enabled"), True)
         self.data["todo_reminder_lead_minutes"] = int(_float_or_default(self.data.get("todo_reminder_lead_minutes"), 5.0, 0.0, 60.0))
@@ -2288,6 +2307,10 @@ class Config:
             "mem_min_size_mb",
             "character_profiles",
             "chat_always_on_top",
+            "chat_auto_compact",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
             "dynamic_island",
             "weather_enabled",
             "weather_city",
