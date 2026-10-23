@@ -173,8 +173,16 @@ class Landing:
 
 
 def _layer_of(relative: str) -> str:
-    """落点分层：``settings`` = 设置页投影；``seam`` = 执行接缝（菜单/服务/窗口/外壳）。"""
-    name = Path(relative).name
+    """落点分层：``settings`` = 设置页投影；``seam`` = 执行接缝（菜单/服务/窗口/外壳）。
+
+    设置页按域拆包后（4.5.0 C 线，``pet/settings_domains/<域>.py``），只看文件名会
+    把域模块里的 ``is_active`` 判成接缝落点——那会让「只有设置页投影」的模块假过
+    接缝那格。故目录也算：``settings_domains/`` 下的文件一律是设置页投影。
+    """
+    path = Path(relative)
+    if "settings_domains" in path.parts[:-1]:
+        return "settings"
+    name = path.name
     if name == "modern_settings_dialog.py" or name == "settings.py" or name.startswith("settings_"):
         return "settings"
     return "seam"
@@ -542,3 +550,18 @@ def test_gate_reaches_a_real_execution_seam(feature_id):
         f"（落点：{[str(site) for site in _landings_for(feature_id)]}）"
         "——停用后旧布局残留/用户编排/外部直调仍能触发它"
     )
+
+
+def test_settings_domain_package_files_count_as_settings_layer():
+    """`pet/settings_domains/` 下的域模块是设置页投影，不是执行接缝。
+
+    设置页按域拆包（4.5.0 C 线）之后，域装配里的 ``is_active`` 调用搬到了
+    ``pet/settings_domains/<域>.py``。只按文件名判层会把这些调用记成接缝落点，
+    于是「只有设置页投影」的模块会假过上面那格。目录规则钉在这里，防止域模块
+    被改名/挪位置后判层悄悄退化。
+    """
+    assert _layer_of("pet/settings_domains/ai.py") == "settings"
+    assert _layer_of("pet/settings_domains/__init__.py") == "settings"
+    # 目录规则只覆盖设置域包，别处的同名文件不受影响
+    assert _layer_of("pet/agent_link/ai.py") == "seam"
+    assert _layer_of("pet/music/settings.py") == "settings"
