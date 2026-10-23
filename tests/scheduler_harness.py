@@ -283,8 +283,41 @@ def notify_action(text: str = "喝水") -> dict:
     return {"class": "notify", "text": text}
 
 
+#: `tool_action` 要补 `path` 默认值的工具（其余工具的 schema 里没有 `path`）。
+_PATH_TOOLS = frozenset({"fs_read", "fs_list", "fs_write", "fs_edit", "fs_undo"})
+
+
+def config_double_extra_attributes(fake, base_dir) -> list[str]:
+    """测试替身比**真实** `Config` 多出来的属性名（同形守卫的公共实现）。
+
+    来历是真实缺陷：假 `_Config` 自带 `.web_search`，而真实 `Config` 没有这个属性
+    （联网设置挂在 `data["chat"]` 下，只经 `chat_settings()` 取得）。替身比真货更好用
+    → 读到它的产品代码（`getattr(config, "web_search", None)`）在生产环境里永远拿到
+    None，用例却一直绿着。
+
+    用法：`assert config_double_extra_attributes(_Config(tmp), tmp) == []`。
+    """
+    from pet.config import Config
+
+    def _names(target) -> set:
+        names = set(vars(target))
+        for cls in type(target).__mro__:
+            if cls is object:
+                continue
+            names |= set(vars(cls))
+        return {name for name in names if not name.startswith("__")}
+
+    return sorted(_names(fake) - _names(Config(base=base_dir)))
+
+
 def tool_action(tool: str = "fs_read", **args) -> dict:
-    payload = {"path": "notes.txt"}
+    """工具动作草稿。
+
+    `path` 只给**读/写工作区路径**的那几个工具补默认值：`memory_remember` /
+    `web_search` 这类工具的 schema 里没有 `path`，替身顺手塞一个进去就是"用例在喂
+    真实工具根本不认识的参数"——产品侧执行前的参数契约校验会（正确地）拒掉它。
+    """
+    payload = {"path": "notes.txt"} if tool in _PATH_TOOLS else {}
     payload.update(args)
     return {"class": "tool", "tool": tool, "args": payload}
 

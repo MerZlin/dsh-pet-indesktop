@@ -1311,3 +1311,323 @@ def test_settings_row_copy_discloses_the_new_side_effect(tmp_path):
     finally:
         page.deleteLater()
         app.processEvents()
+
+
+# --------------------------------------------------- 事务面残余（复审第三轮）
+#
+# 四条都是「报成功/报失败但磁盘不是那么回事」的残余：
+# ① 发布后按路径重新读身份却不和提交凭据比对，会把别人换进来的文件记成本事务目标；
+# ② ``_unlink_owned`` 无条件 True，删不掉也被当成撤回成功；
+# ③ 移动日志永久抢占撤销链，``move → edit → undo`` 永远撤不掉那次编辑；
+# ④ 归属校验与按路径删除不原子，同进程的写可以在窗口里插进来（需要路径锁）。
+
+
+def _owned_token(path: Path) -> tuple[int, int]:
+    info = os.lstat(str(path))
+    return (int(info.st_dev), int(info.st_ino))
+
+
+def _lock_is_free_from_another_thread(path) -> bool:
+    """在**另一个线程**里试拿该路径的进程内锁。
+
+    ``threading.RLock`` 只有持有线程能重入，所以「另一个线程拿不到」= 确实有线程
+    正持有它（不靠 sleep 猜时序）；操作结束后再拿一次必须成功。
+    """
+    verdict: dict[str, bool] = {}
+
+    def probe() -> None:
+        lock = agent_write._write_lock_for(path)
+        if lock.acquire(blocking=False):
+            verdict["free"] = True
+            lock.release()
+        else:
+            verdict["free"] = False
+
+    thread = threading.Thread(target=probe, daemon=True)
+    thread.start()
+    thread.join(30)
+    assert verdict, "路径锁探针没有收口"
+    return verdict["free"]
+
+
+def test_unlink_owned_reports_a_failed_delete(tmp_path, monkeypatch):
+    """缺陷 2（单元）：删不掉就是 False——旧实现无条件 True，调用点据此报「撤回成功」。"""
+    path = tmp_path / "x.txt"
+    path.write_bytes(SOURCE_TEXT)
+    token = _owned_token(path)
+
+    def fail_unlink(target, *args, **kwargs):
+        raise PermissionError(13, "simulated unlink failure", str(target))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_write.os, "unlink", fail_unlink)
+        assert agent_write._unlink_owned(path, token) is False
+    assert path.exists(), "删除失败时文件必须还在"
+
+    assert agent_write._unlink_owned(path, token) is True
+    assert not path.exists()
+
+
+def test_fs_undo_reports_both_copies_when_neither_side_can_be_removed(tmp_path, monkeypatch):
+    """缺陷 2（端到端）：目标删不掉、刚恢复的源也撤不回来 → 必须如实说「两份都在」。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    payload = "甲的内容".encode("utf-8")
+    (workspace / "a.txt").write_bytes(payload)
+    source = workspace / "a.txt"
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    real_unlink = os.unlink
+
+    def fail_both(path, *args, **kwargs):
+        if Path(str(path)) in (target, source):
+            raise PermissionError(13, "simulated unlink failure", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_write.os, "unlink", fail_both)
+        outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_failed"
+    assert target.read_bytes() == payload
+    assert source.read_bytes() == payload, "两处各留一份完整内容"
+    assert str(source) in outcome.text and str(target) in outcome.text, \
+        f"两份都在时要把两个路径都写出来让用户确认删哪个：{outcome.text}"
+
+
+def test_fs_move_fails_when_the_target_is_replaced_right_after_publish(tmp_path, monkeypatch):
+    """缺陷 1：发布之后、读身份之前目标被别人换掉——不许把它记成本事务的目标。
+
+    换文件的一方用裸 ``os.replace``，等价于**另一个进程**的写面：那是不受本进程
+    路径锁约束的窗口，只能靠发布后复核 ``(dev, ino)`` 归属来拦。用 ``threading.Barrier``
+    把两边对齐，不靠 sleep 猜时序。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    stolen = tmp_path / "抢位.bin"
+    stolen.write_bytes(OTHER_TEXT)
+    registry = _move_registry(workspace)
+
+    barrier = threading.Barrier(2, timeout=60)
+    real_commit = agent_write._commit_new_file
+
+    def commit_then_let_the_other_writer_in(staged, where):
+        token = real_commit(staged, where)
+        barrier.wait()  # 本事务已经发布
+        barrier.wait()  # 对方的 os.replace 已经落地
+        return token
+
+    monkeypatch.setattr(agent_write, "_commit_new_file", commit_then_let_the_other_writer_in)
+
+    def other_writer() -> None:
+        barrier.wait()
+        os.replace(str(stolen), str(target))
+        barrier.wait()
+
+    thief = threading.Thread(target=other_writer, daemon=True)
+    thief.start()
+    try:
+        outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+    finally:
+        thief.join(30)
+
+    assert outcome.ok is False, f"目标被换掉还报移动成功：{outcome.text}"
+    assert outcome.code == "fs_move_target_replaced"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须没有动"
+    assert target.read_bytes() == OTHER_TEXT, "回滚不许删掉别人换进来的文件"
+    assert not _journals(workspace), "没走到记日志就不该有日志"
+    assert not list((workspace / agent_write.BACKUP_DIR_NAME).rglob("*.bak"))
+    assert not [item for item in target.parent.iterdir() if item.name.endswith(".tmp")], \
+        "失败后不留临时文件"
+
+
+def test_write_lock_is_shared_per_path(tmp_path):
+    """缺陷 4 的口径前提：同一路径（realpath 归一 + 大小写归一）只有一把锁。"""
+    workspace = tmp_path / "workspace"
+    (workspace / "sub").mkdir(parents=True)
+    first = agent_write._write_lock_for(workspace / "a.txt")
+    assert agent_write._write_lock_for(workspace / "sub" / ".." / "a.txt") is first
+    assert agent_write._write_lock_for(workspace / "b.txt") is not first
+    if os.name == "nt":
+        assert agent_write._write_lock_for(workspace / "A.TXT") is first
+
+
+@pytest.mark.parametrize("case", ["fs_write", "fs_move", "fs_undo", "rollback"])
+def test_write_entries_hold_the_path_lock_through_their_window(tmp_path, monkeypatch, case):
+    """缺陷 4：四段（写提交 / 移动窗口 / 撤销整段 / 回滚）全程持有该路径的锁。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    if case == "fs_undo":
+        assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+
+    lock_path = workspace / "w.txt" if case == "fs_write" else target
+    seam = {
+        "fs_write": "_atomic_write_bytes",
+        "fs_move": "_write_journal",
+        "fs_undo": "_mark_journal",
+        "rollback": "_mark_journal",
+    }[case]
+    real = getattr(agent_write, seam)
+    inside: dict[str, bool] = {}
+
+    def probing(*args, **kwargs):
+        inside["free"] = _lock_is_free_from_another_thread(lock_path)
+        return real(*args, **kwargs)
+
+    if case == "rollback":
+        # 写完日志之后让源文件变样 → 事务回滚；回滚里的 _mark_journal 就是探针点
+        real_journal = agent_write._write_journal
+
+        def journal_then_bump_source(root, entry):
+            path = real_journal(root, entry)
+            info = os.stat(str(workspace / "a.txt"))
+            os.utime(str(workspace / "a.txt"),
+                     ns=(info.st_atime_ns, info.st_mtime_ns + 5_000_000_000))
+            return path
+
+        monkeypatch.setattr(agent_write, "_write_journal", journal_then_bump_source)
+
+    monkeypatch.setattr(agent_write, seam, probing)
+    if case == "fs_write":
+        outcome = registry.run("fs_write", {"path": "w.txt", "content": "内容"})
+    elif case in ("fs_move", "rollback"):
+        outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+    else:
+        outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert inside.get("free") is False, f"{case} 的窗口里没有人持有路径锁"
+    assert outcome.ok is (case != "rollback"), outcome.text
+    assert _lock_is_free_from_another_thread(lock_path) is True, f"{case} 结束后没有放锁"
+
+
+def test_fs_write_cannot_replace_the_target_inside_a_move_window(tmp_path, monkeypatch):
+    """缺陷 4 的行为面：移动的「查存在→提交→记身份→删源」窗口里同进程的写不许插进来。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    in_window = threading.Event()
+    release = threading.Event()
+    real_journal = agent_write._write_journal
+
+    def journal_then_hold(root, entry):
+        path = real_journal(root, entry)
+        in_window.set()
+        assert release.wait(60), "移动窗口没有被放行"
+        return path
+
+    write_done = threading.Event()
+    real_write_file = agent_write._write_file
+
+    def write_then_flag(*args, **kwargs):
+        result = real_write_file(*args, **kwargs)
+        write_done.set()
+        return result
+
+    monkeypatch.setattr(agent_write, "_write_journal", journal_then_hold)
+    monkeypatch.setattr(agent_write, "_write_file", write_then_flag)
+
+    results: dict[str, object] = {}
+
+    def mover() -> None:
+        results["move"] = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    def writer() -> None:
+        results["write"] = registry.run(
+            "fs_write", {"path": "归档/a.txt", "content": "乙写的内容"})
+
+    move_thread = threading.Thread(target=mover, daemon=True)
+    move_thread.start()
+    assert in_window.wait(60), "移动没有走到窗口"
+    write_thread = threading.Thread(target=writer, daemon=True)
+    write_thread.start()
+    # 移动仍停在窗口里：写必须被同一把路径锁挡在提交之外（旧实现里它几百毫秒内就换了目标）
+    blocked = not write_done.wait(2.0)
+    release.set()
+    move_thread.join(30)
+    write_thread.join(30)
+
+    assert blocked, "移动没走完，同进程的写就把目标换掉了"
+    assert set(results) == {"move", "write"}, f"两边都要收口：{results}"
+    assert results["move"].ok, results["move"].text
+    assert results["write"].ok, results["write"].text
+    assert target.read_text(encoding="utf-8") == "乙写的内容"
+    assert not (workspace / "a.txt").exists()
+
+
+def test_fs_undo_after_a_move_and_an_edit_undoes_the_edit(tmp_path):
+    """缺陷 3：移动之后又编辑过，撤销要撤**那次编辑**，不许被移动日志拦住。
+
+    移动日志只在「目标仍是日志记录的那一份」时才算数；被写过之后它不再是用户的
+    最后一步动作，撤销必须落到备份链上。日志本身不许被这次撤销消费掉。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("原样", encoding="utf-8")
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+    assert registry.run(
+        "fs_edit", {"path": "归档/a.txt", "old_text": "原样", "new_text": "我后来改的"}).ok
+    assert target.read_text(encoding="utf-8") == "我后来改的"
+
+    outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok, f"撤销被移动日志拦住了：{outcome.text}"
+    assert target.read_text(encoding="utf-8") == "原样", "撤销要回到移动之后、编辑之前的内容"
+    journals = _journals(workspace)
+    assert len(journals) == 1
+    assert not json.loads(journals[0].read_text(encoding="utf-8")).get("undone_at"), \
+        "这次撤的是编辑，移动日志不许被消费掉"
+    assert not (workspace / "a.txt").exists(), "移动没被撤销，源不许擅自搬回去"
+
+
+def test_fs_undo_keeps_walking_the_backup_chain_after_undoing_the_edit(tmp_path):
+    """编辑撤销之后再来一次：走可逆的备份链（回到撤销前），仍然不许报移动错误。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("原样", encoding="utf-8")
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+    assert registry.run(
+        "fs_edit", {"path": "归档/a.txt", "old_text": "原样", "new_text": "我后来改的"}).ok
+    assert registry.run("fs_undo", {"path": "归档/a.txt"}).ok
+
+    again = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert again.ok, f"备份链又被移动日志拦住了：{again.text}"
+    assert target.read_text(encoding="utf-8") == "我后来改的", "撤销的撤销（可逆语义）"
+    assert not json.loads(_journals(workspace)[0].read_text(encoding="utf-8")).get("undone_at")
+
+
+def test_fs_undo_after_the_move_was_undone_and_the_path_recreated(tmp_path):
+    """移动已撤销 → 重新创建同名文件 → 编辑 → 撤销：撤的是编辑，不许报「已撤销过」。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "a.txt").write_text("甲", encoding="utf-8")
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+    assert registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"}).ok
+    assert registry.run("fs_undo", {"path": "归档/a.txt"}).ok
+    assert not target.exists()
+    assert registry.run("fs_write", {"path": "归档/a.txt", "content": "乙"}).ok
+    assert registry.run(
+        "fs_edit", {"path": "归档/a.txt", "old_text": "乙", "new_text": "丙"}).ok
+    assert target.read_text(encoding="utf-8") == "丙"
+
+    outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok, f"撤销被「移动已撤销」拦住了：{outcome.text}"
+    assert target.read_text(encoding="utf-8") == "乙", "撤的是重建之后那次编辑"

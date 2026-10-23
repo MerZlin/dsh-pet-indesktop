@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -37,8 +37,9 @@ from pet.catalog import DEFAULT_CHARACTER
 from pet.chat import agent_tools
 from pet.chat.memory import ChatMemory, memory_path
 from pet.chat.session_store import SessionStore
-from pet.scheduler import policy, runtime as runtime_module, store, timeline
-from tests.scheduler_harness import Harness, tool_action
+from pet.config import Config
+from pet.scheduler import model, policy, runtime as runtime_module, store, timeline
+from tests.scheduler_harness import Harness, config_double_extra_attributes, tool_action
 
 UTC_ISO = "%Y-%m-%dT%H:%M:%SZ"
 #: 第二个真实形象 id（多角色隔离用；两个都是单段目录名）。
@@ -60,33 +61,48 @@ def qt_app():
 
 
 class _Config:
-    """`make_tool_runner` 需要的那几个读口（`dir` / `instance_id` / `get` / `web_search`）。"""
+    """`make_tool_runner` 读到的配置面，**逐字借用真实 `Config` 的实现**。
+
+    为什么不再自己写一份：这里曾经自带一个 `.web_search` 属性，而真实 `Config`
+    **没有**它——联网设置挂在 `data["chat"]` 下，只经 `chat_settings()` 取得。
+    替身比真货"更好用"，于是 `runtime._build_registry` 里那句
+    `getattr(config, "web_search", None)` 永远拿到 None：用户在设置里开了联网搜索，
+    定时任务里从来没有 `web_search` / `web_fetch`，创建期还被能力表放行，到点必失败。
+    替身必须与真货**同形**，否则用例测的是替身自己（守卫见
+    `test_the_config_double_has_no_attribute_the_real_config_lacks`）。
+    """
+
+    #: `get` 读的就是 `self.data`；`chat_settings()` 也只依赖 `self.data`。
+    #: 直接绑定真实实现，替身与真货不会各写一份解析逻辑。
+    get = Config.get
+    chat_settings = Config.chat_settings
 
     def __init__(self, config_dir, **values) -> None:
         self.dir = str(config_dir)
         self.instance_id = str(values.pop("instance_id", ""))
-        self.web_search = values.pop("web_search", None)
-        self._values = dict(values)
-
-    def get(self, key, default=None):
-        return self._values.get(key, default)
+        self.data = dict(values)
 
     def set(self, key, value) -> None:
-        """用例里"用户在设置页改了配置"（缓存指纹必须因此失效）。"""
-        self._values[str(key)] = value
+        """用例里"用户在设置页改了配置"（缓存指纹必须因此失效）。只改内存，不落盘。"""
+        self.data[str(key)] = value
+
+
+def _web_chat(*, enabled: bool = True, fetch_pages: bool = True,
+              engine: str = "baidu") -> dict:
+    """`config.data["chat"]` 里的联网段（形状与 `WebSearchSettings.from_dict` 对齐）。"""
+    return {"web_search": {"enabled": bool(enabled), "engine": engine,
+                           "max_results": 5, "fetch_pages": bool(fetch_pages)}}
 
 
 def _full_config(config_dir):
     """**全开**的配置：白名单根、工作区写、联网检索都开，用来问"到底挂得上哪些工具"。"""
-    from types import SimpleNamespace
-
     workspace = config_dir / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     return _Config(
         config_dir,
         chat_agent_write_enabled=True,
         chat_agent_write_root=str(workspace),
-        web_search=SimpleNamespace(enabled=True),
+        chat=_web_chat(),
     )
 
 
@@ -164,7 +180,6 @@ def test_s_mem_2_each_character_gets_its_own_memory_and_registry(tmp_path, monke
     def _spy(config, character):
         built.append(character)
         return original(config, character)
-
     monkeypatch.setattr(runtime_module, "_build_registry", _spy)
     runner = runtime_module.make_tool_runner(_Config(tmp_path))
 
@@ -186,9 +201,11 @@ def test_s_mem_2_each_character_gets_its_own_memory_and_registry(tmp_path, monke
 
 def test_s_mem_3_without_a_character_no_memory_tool_is_mounted(tmp_path):
     """character 缺失 → 不挂记忆工具：一句长期事实记进谁的记忆，不能靠猜。"""
-    registry = runtime_module._build_registry(_Config(tmp_path), "")  # noqa: SLF001
+    registry, cacheable = runtime_module._build_registry(  # noqa: SLF001
+        _Config(tmp_path), "")
     assert registry is not None and "memory_remember" not in registry.names
     assert registry._lesson_source is None, "没有角色就没有红线来源"  # noqa: SLF001
+    assert cacheable is True, "character 缺失是**有意的** fail-closed，可以缓存"
 
     runner = runtime_module.make_tool_runner(_Config(tmp_path))
     ok, code, text = runner("memory_remember", {"text": "不该落盘的记忆"}, character="")
@@ -205,10 +222,11 @@ def test_s_mem_3_a_broken_memory_path_still_keeps_the_other_tools(tmp_path, monk
         raise OSError("路径不可用")
 
     monkeypatch.setattr(memory_module, "memory_path", _boom)
-    registry = runtime_module._build_registry(  # noqa: SLF001
+    registry, cacheable = runtime_module._build_registry(  # noqa: SLF001
         _Config(tmp_path), DEFAULT_CHARACTER)
 
     assert registry is not None
+    assert cacheable is False, "降级装配不许进缓存（环境恢复后要能自愈）"
     assert "memory_remember" not in registry.names
     assert "fs_read" in registry.names
     assert registry._audit is not None, "没有记忆不该连工具审计都没有"  # noqa: SLF001
@@ -294,7 +312,7 @@ def test_s_mem_7_every_declared_capability_is_reachable_or_explicitly_unmounted(
     这条守卫的存在理由就是本节的开头：能力表收了工具而工具面装不上，用户看到的是
     "创建成功、到点必失败"。新增工具时它会强制你做一次选择，而不是悄悄留在原地。
     """
-    registry = runtime_module._build_registry(  # noqa: SLF001
+    registry, _cacheable = runtime_module._build_registry(  # noqa: SLF001
         _full_config(tmp_path), DEFAULT_CHARACTER)
     assert registry is not None
     mounted = set(registry.names)
@@ -362,7 +380,7 @@ def test_s_mem_9_creation_param_names_equal_the_real_tool_specs(tmp_path):
     所以断言取等号，不是子集：多一个键（`text`）就是"创建期教的参数名没人读"，
     少一个键（`old_text`）就是"创建期放过了注定失败的任务"。
     """
-    registry = runtime_module._build_registry(  # noqa: SLF001
+    registry, _cacheable = runtime_module._build_registry(  # noqa: SLF001
         _full_config(tmp_path), DEFAULT_CHARACTER)
     assert registry is not None
     specs = {tool.name: tool for tool in registry.tools}
@@ -463,6 +481,191 @@ def test_s_mem_11_changing_the_workspace_root_moves_within_the_new_root(tmp_path
     assert ok is False, "改根之后旧根不再是工作区，源必须被拒"
     assert code == "fs_outside_workspace", (code, text)
     assert (workspace_a / "old.txt").exists(), "旧根的源文件不许被真删"
+
+
+# ---------------------------------------------------------------- S-WEB 联网工具真的挂得上
+
+def test_the_config_double_has_no_attribute_the_real_config_lacks(tmp_path):
+    """**替身同形守卫**：假 `_Config` 不许提供真实 `Config` 没有的属性。
+
+    这条守卫是防御"上一类缺陷再次被掩盖"的关键：`_Config` 曾经自带 `.web_search`，
+    而真实 `Config` 根本没有这个属性（`hasattr(Config, "web_search") is False`）。
+    替身比真货更好用 → `_build_registry` 里读不到设置的死代码永远绿着。
+
+    守卫方式：把替身与**真实** `Config` 的属性面（实例 + 类）求差；多出来的每个名字
+    都必须在本用例里显式豁免（目前一个都没有，所以断言取空集）。
+    """
+    fake = _Config(tmp_path / "fake", chat=_web_chat())
+
+    assert config_double_extra_attributes(fake, tmp_path / "real") == [], (
+        "假 _Config 提供了真实 Config 没有的属性：替身与真货不同形，"
+        "读到它的产品代码在生产环境里永远拿到 None")
+    assert hasattr(Config, "chat_settings"), "联网设置的真入口是 chat_settings()"
+    assert hasattr(Config, "web_search") is False, (
+        "真实 Config 没有 web_search：一旦它真有了，本守卫与 _web_settings 都要复核")
+
+
+def test_the_real_config_mounts_the_web_tools_the_user_enabled(tmp_path):
+    """真实 `Config` + 设置里开了联网 → 定时任务工具面真的有 `web_search`/`web_fetch`。
+
+    这里刻意用**真货**跑装配：`getattr(config, "web_search", None)` 那种写法在这条
+    用例下必然露馅（真实 `Config` 没有该属性 → 永远不挂 web 工具）。
+    """
+    real = Config(base=tmp_path / "base")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    real.data["chat_agent_write_enabled"] = True
+    real.data["chat_agent_write_root"] = str(workspace)
+    real.data["chat"] = _web_chat(enabled=True, fetch_pages=True)
+
+    registry, cacheable = runtime_module._build_registry(real, "")  # noqa: SLF001
+    assert registry is not None and cacheable is True
+    assert {"web_search", "web_fetch"} <= set(registry.names), (
+        f"设置里开了联网，定时任务却没有 web 工具：{sorted(registry.names)}")
+
+    real.data["chat"] = _web_chat(enabled=True, fetch_pages=False)
+    registry, _cacheable = runtime_module._build_registry(real, "")  # noqa: SLF001
+    assert "web_search" in registry.names
+    assert "web_fetch" not in registry.names, "fetch_pages 关掉就不许挂 web_fetch"
+
+    real.data["chat"] = _web_chat(enabled=False)
+    registry, _cacheable = runtime_module._build_registry(real, "")  # noqa: SLF001
+    assert "web_search" not in registry.names and "web_fetch" not in registry.names
+
+
+def test_web_settings_are_part_of_the_cache_fingerprint(tmp_path):
+    """联网设置进配置指纹：设置里关掉联网之后，旧注册表（还挂着 web 工具）必须作废。
+
+    探针用空搜索词：`web_search` 在发请求**之前**就把它拒成 `web_empty_query`，
+    所以这条用例不碰网络；工具没挂上时同一个调用返回 `unknown_tool`。
+    """
+    config = _full_config(tmp_path)
+    runner = runtime_module.make_tool_runner(config)
+
+    ok, code, _text = runner("web_search", {"query": ""}, character="")
+    assert (ok, code) == (False, "web_empty_query"), (ok, code)
+
+    config.data["chat"] = _web_chat(enabled=False)
+    ok, code, _text = runner("web_search", {"query": ""}, character="")
+    assert code == "unknown_tool", f"关掉联网后旧注册表还在用：{code}"
+
+
+# ---------------------------------------------------------------- S-CACHE 失败不许被钉住
+
+def test_a_transient_assembly_failure_is_retried_on_the_next_call(tmp_path, monkeypatch):
+    """一次瞬时装配失败不许让同配置同角色**后续永远**没有工具面。
+
+    失败结果（`None`）不进缓存：磁盘抖动/路径暂时不可读恢复之后，下一次工具调用
+    必须重新装配并成功。
+    """
+    original = agent_tools.ToolRegistry
+    calls = {"n": 0}
+
+    def _flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("磁盘抖了一下")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(agent_tools, "ToolRegistry", _flaky)
+    runner = runtime_module.make_tool_runner(_Config(tmp_path))
+
+    ok, code, _text = runner("memory_remember", {"text": "第一次"}, character=DEFAULT_CHARACTER)
+    assert ok is False and code == "tool_unavailable", (ok, code)
+
+    ok, code, text = runner("memory_remember", {"text": "第二次"}, character=DEFAULT_CHARACTER)
+    assert ok is True, f"瞬时失败被永久缓存了（第二次仍然 {code}: {text}）"
+    assert [entry["text"] for entry in
+            ChatMemory(_chat_memory_file(tmp_path, DEFAULT_CHARACTER)).load()] == ["第二次"]
+
+
+def test_a_degraded_memory_face_is_not_cached_forever(tmp_path, monkeypatch):
+    """记忆路径**暂时**解析不了 → 这一次降级（只剩 fs 工具），恢复后必须自愈。"""
+    from pet.chat import memory as memory_module
+
+    real_memory_path = memory_module.memory_path
+    calls = {"n": 0}
+
+    def _flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("会话目录暂时不可读")
+        return real_memory_path(*args, **kwargs)
+
+    monkeypatch.setattr(memory_module, "memory_path", _flaky)
+    runner = runtime_module.make_tool_runner(_Config(tmp_path))
+
+    ok, code, _text = runner("memory_remember", {"text": "恢复前"}, character=DEFAULT_CHARACTER)
+    assert ok is False and code in ("unknown_tool", "tool_unavailable"), (ok, code)
+
+    ok, code, text = runner("memory_remember", {"text": "恢复后"}, character=DEFAULT_CHARACTER)
+    assert ok is True, f"降级装配被永久缓存了（恢复后仍然 {code}: {text}）"
+    assert [entry["text"] for entry in
+            ChatMemory(_chat_memory_file(tmp_path, DEFAULT_CHARACTER)).load()] == ["恢复后"]
+
+
+# ---------------------------------------------------------------- S-ARGS 加载期的参数契约
+
+def test_a_tool_call_with_a_key_the_real_schema_does_not_know_is_refused(tmp_path):
+    """执行前对着**真实 schema** 核参数：多余键与缺必填键都拒，不许按缺省值静默跑。"""
+    config = _full_config(tmp_path)
+    workspace = tmp_path / "workspace"
+    runner = runtime_module.make_tool_runner(config)
+
+    ok, code, text = runner("fs_write", {"path": "a.txt", "text": "旧参数名"},
+                            character=DEFAULT_CHARACTER)
+    assert ok is False and code == "tool_args_mismatch", (ok, code, text)
+    assert "缺少 content" in text and "不认识 text" in text, text
+    assert not (workspace / "a.txt").exists(), "契约不成立时一个字都不许落盘"
+
+
+def test_a_legacy_fs_write_task_loaded_from_disk_cannot_empty_the_file(qt_app, tmp_path):
+    """从磁盘加载的**旧任务**不重新过 `build_task`：`{"path","text"}` 必须被拒。
+
+    这是真实的数据破坏形态：`fs_write` 读不到 `content` → `_text_arg` 返回空串 →
+    **清空已有文件并报成功**。加载期的参数契约校验要让它变成一次明确的失败。
+    """
+    config_dir = tmp_path / "legacy"
+    config = _full_config(config_dir)
+    target = config_dir / "workspace" / "notes.txt"
+    target.write_text("原有内容不能被清空\n", encoding="utf-8")
+
+    moment = datetime(2026, 10, 23, 12, 0, 0, tzinfo=timezone.utc)
+    draft = {
+        "title": "把结论写进笔记",
+        "kind": "at",
+        "schedule": {"at_utc": timeline.format_iso_utc(moment + timedelta(seconds=60))},
+        "action": tool_action("fs_write", path="notes.txt", content="结论：周四下午三点"),
+        "character": DEFAULT_CHARACTER,
+        "allow_absent_egress": False,
+    }
+    task, code = model.build_task(draft, now=moment)
+    assert code == "", code
+    # 模拟历史版本落在盘上的形状：参数名是 `text` 而不是 `content`。
+    task["action"]["args"] = {"path": "notes.txt", "text": "结论：周四下午三点"}
+    scheduler_store = store.SchedulerStore(config_dir)
+    assert scheduler_store.save_tasks([task])
+    assert scheduler_store.save_state(model.empty_state())
+
+    from tests.scheduler_harness import MutableClock
+
+    harness = Harness(config_dir, clock=MutableClock(moment),
+                      tool_runner=runtime_module.make_tool_runner(config))
+    harness.service.reload()  # 这条用例要的正是"从磁盘读回来的任务"
+    loaded = harness.service.tasks()[0]
+    assert loaded["action"]["args"] == {"path": "notes.txt", "text": "结论：周四下午三点"}, (
+        "用例前提：旧任务的参数必须原样从磁盘读回来（不重新过 build_task）")
+    harness.clock.moment = (
+        timeline.parse_iso_utc(loaded["schedule"]["at_utc"]) + timedelta(seconds=2))
+
+    harness.service.replan_now()
+
+    ends = [record for record in _occurrence_ends(harness)
+            if record.get("task_id") == loaded["task_id"]]
+    assert [(record["status"], record["code"]) for record in ends] == [("failed", "tool_error")], ends
+    assert ends[0].get("detail") == "tool_args_mismatch", ends[0]
+    assert target.read_text(encoding="utf-8") == "原有内容不能被清空\n", (
+        "旧任务不许清空已有文件（缺 content 被当成空串就是这条缺陷回来）")
 
 
 def _occurrence_ends(harness) -> list[dict]:

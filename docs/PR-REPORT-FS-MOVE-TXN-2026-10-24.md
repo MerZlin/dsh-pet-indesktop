@@ -190,21 +190,21 @@ Windows 11）：
    建出的**空目录**会留下（实测 journal 失败后剩 `归档/子` 与
    `.feiyu-backup/_moved/归档/子` 两个空目录，文件层面干净）。不顺手删目录是有意的：
    无法可靠区分「本事务刚建的」和「原本就有的空目录」，误删用户目录比留一个空目录糟。
-4. **撤销链被 journal 永久抢占（未修，建议进 BACKLOG）**：`fs_move(a,b)` → `fs_edit(b)` →
+4. **撤销链被 journal 永久抢占（当时未修，第三轮已修）**：`fs_move(a,b)` → `fs_edit(b)` →
    `fs_undo(b)` 会先命中 `_undo_move`，因 `target_identity` 已变而报
    `fs_move_target_changed`，`fs_edit` 留下的 `.bak` **再也拿不到**（实测：目标内容停在
-   「改过」，`a.txt` 两份备份都在但工具不可达）。这是**真缺陷**（用户失去了撤销编辑的
-   能力），但修法要动 `fs_undo` 的派发优先级（journal 与备份链谁优先 / identity 不符时
-   是否回落到备份链），属于撤销语义骨架，本批按裁决**不动手**：
-   > **BACKLOG 建议**：`fs_undo` 的派发优先级需要按「哪条记录更新」决定，而不是「有移动
-   > journal 就只走移动链」。当前实现里一条未撤销的移动 journal 会永久遮蔽该路径的
-   > `fs_edit`/`fs_write` 备份链：`fs_undo` 在 `fs_move_target_changed` 上直接报错，用户
-   > 无法回到编辑前的内容。修法选项：① `_undo_move` identity 不符时回落到
-   > `_latest_backup` 恢复链（改变既有 `fs_move_target_changed` 语义，需同批改
-   > `test_fs_undo_refuses_when_target_changed_after_the_move`）；② `fs_undo` 按
-   > journal `created_at` 与最新 `.bak` 时间戳择新（需要把「最近一次操作」写进备份命名
-   > 之外的元数据）；③ 报错文案里提示「可先对原路径撤销」并给一条显式入口（`fs_undo`
-   > 加 `mode` 参数）。三条都要动撤销语义，需单独立项 + 双盲审。
+   「改过」，`a.txt` 两份备份都在但工具不可达）。本批按裁决不动手，只登记；**已在第三轮
+   按下方方案 ① 修复**：
+   > **已落地（第三轮，见 [`PR-REPORT-FS-MOVE-TXN2-2026-10-24.md`](PR-REPORT-FS-MOVE-TXN2-2026-10-24.md)）**：
+   > `fs_undo` 先比对目标身份与移动日志记录，**身份相符**才走移动撤销，**不符就落到
+   > `_latest_backup` 备份链**（「目标被改动过又没有备份」才报 `fs_move_target_changed`），
+   > `fs_move_already_undone` 只留给「移动已撤销且目标位置空着」。
+   > 因此 `test_fs_undo_refuses_when_target_changed_after_the_move` 仍然成立（那条
+   > 场景没有 `.bak`），不需要改它的语义。
+   >
+   > 当时的候选方案（保留作历史对照）：① `_undo_move` identity 不符时回落到
+   > `_latest_backup` 恢复链（**这条被采用**）；② `fs_undo` 按 journal `created_at` 与
+   > 最新 `.bak` 时间戳择新；③ 报错文案里提示「可先对原路径撤销」并给一条显式入口。
 5. **`pet/scheduler/` 未改**（另一路在改，避免冲突）：调度器仍按工具调用起线程，本批的
    互斥靠文件系统层的排他创建，不依赖调度器加锁。
 6. **未跑全量 pytest**（主树另有全量在跑）：只跑门禁列出的 5 个聚焦文件 + 验收脚本。

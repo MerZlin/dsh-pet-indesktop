@@ -30,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from pet.config import Config
+
 try:  # 包模式（tests 里 `from scripts.agent_acceptance import ...`）
     from .agent_acceptance import (
         KIND_DELIVER,
@@ -331,19 +333,31 @@ class LoopRun:
 
 
 class _AcceptanceConfig:
-    """最小配置替身（与 `Config` 的读口一致：`get` / `dir` / `instance_id`）。"""
+    """最小配置替身（与 `Config` 的读口一致：`get` / `dir` / `instance_id` / `chat_settings`）。
+
+    **替身不许自带真实 `Config` 没有的属性**：这里曾经有 `self.web_search = None`，
+    而真实 `Config` 根本没有 `web_search`（联网设置挂在 `data["chat"]` 下，只经
+    `chat_settings()` 取得）。替身比真货"更好用"，读到它的产品代码在生产环境里就永远
+    拿到 None——同类缺陷在 `tests/test_scheduler_runtime.py` 的假 `_Config` 上真实发生过。
+    同形守卫：`tests/test_agent_acceptance_runner.py`。
+    """
 
     def __init__(self, config_dir, **values) -> None:
         self.dir = str(config_dir)
         self.instance_id = "acceptance"
-        self.web_search = None
-        self._values = dict(values)
+        self.data = dict(values)
 
-    def get(self, key, default=None):
-        return self._values.get(key, default)
+    #: `Config.get` 读的就是 `self.data`：直接绑定真实实现，替身不另写一份读逻辑。
+    get = Config.get
+
+    def chat_settings(self):
+        """联网设置的真入口；验收场景不挂联网工具（等价于用户没开联网搜索）。"""
+        from pet.chat.models import ChatSettings
+
+        return ChatSettings.from_dict(self.data)
 
     def set(self, key, value) -> None:
-        self._values[str(key)] = value
+        self.data[str(key)] = value
 
 
 def run_loop(

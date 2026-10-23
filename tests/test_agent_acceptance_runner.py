@@ -280,6 +280,25 @@ def test_offline_fs_scenario_really_passes(tmp_path):
     assert [row.get("tool") for row in payload["audit"]] == ["fs_list", "fs_read"]
 
 
+def test_the_acceptance_config_double_has_no_attribute_the_real_config_lacks(tmp_path):
+    """验收 harness 的假 `_AcceptanceConfig` 也必须与真实 `Config` 同形。
+
+    它曾经自带 `self.web_search = None`——真实 `Config` 没有这个属性。替身比真货
+    更好用，产品里"读不到联网设置"的死代码因此在验收里同样绿着（同一缺陷在
+    `tests/test_scheduler_runtime.py` 的假 `_Config` 上已确认过一次）。
+    """
+    from pet.config import Config
+
+    from tests.scheduler_harness import config_double_extra_attributes
+
+    fake = scenarios_module._AcceptanceConfig(tmp_path / "fake",  # noqa: SLF001
+                                              chat_agent_write_enabled=False)
+    assert config_double_extra_attributes(fake, tmp_path / "real") == [], (
+        "验收替身提供了真实 Config 没有的属性")
+    assert hasattr(Config, "web_search") is False
+    assert fake.chat_settings().web_search.enabled is False, "验收里不挂联网工具"
+
+
 def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
     """跑真实的 A-SCHED-04：真调度器 + 真工具面 → 真 `memory.json`。
 
