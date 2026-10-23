@@ -45,6 +45,15 @@
    是否真的删掉了」如实返回，调用方据此说「已撤销新文件」还是「在 {target} 留了一份
    多余的文件」，备份只在目标真被删掉后才删。``fs_edit`` 的「读 → 唯一匹配校验 → 写」
    在同一把可重入路径锁里。
+9. **事务面第五轮修复（2026-10-24 复审四）**：删目标的判据**收敛成一个函数**
+   （``_drop_published_target``：归属 ``(dev, ino)`` **且**内容 ``(size, mtime_ns)``
+   双确认，任一不符一个字都不碰，结论是 6 种 verdict 之一）。第四轮只在两条**成功
+   路径**上比了四项，回滚里的删除仍走只比 inode 的 ``_unlink_owned``——发布后目标被
+   原地改写、源也变了（或备份/journal 准备失败）时，回滚会把别人刚改进去的内容删掉，
+   而那份内容不在任何备份里。现在成功路径回滚、准备阶段失败回滚、``fs_undo`` 的删
+   目标、撤销里撤回刚恢复的源**全都**调这一个函数；目标没删掉时备份必须留着，
+   journal 的 ``target_removed`` / ``target_leftover`` / ``rollback_target_verdict``
+   如实写，文案也分「删不掉」与「那份我们不认识」两种，不许混着说。
 """
 
 from __future__ import annotations
@@ -420,18 +429,20 @@ def _atomic_copy(source: Path, target: Path) -> int:
 
 
 def _unlink_owned(path, token) -> bool:
-    """只删**本事务创建**的文件：先按 ``(dev, ino)`` 复核归属，不是自己的一个字都不碰。
+    """**只比归属**的删除原语：``(dev, ino)`` 与凭据不符（或没有凭据）就一个字都不碰。
 
-    ``token`` 可以是发布凭据 ``(dev, ino, size, mtime_ns)``，也可以只是 ``(dev, ino)``：
-    归属只认前两项（同 inode 被原地改写过，归属仍然是它）。
+    ``token`` 可以只是 ``(dev, ino)``，也可以是发布凭据 ``(dev, ino, size, mtime_ns)``
+    ——这里只认前两项。**它不是「删本事务发布的文件」的判据**：只比归属时，同 inode 被
+    **原地改写**过（``open(w)``/``file.write()`` 不走 ``os.replace``，size/mtime 变了、
+    inode 没变）的文件会被当成还是自己的而删掉，那份改动不在任何备份里。
 
-    没有凭据（``token`` 为空）时同样不删——宁可留一个多余文件，也不能删别人的。
+    所以它只剩一个使用者——``_write_new_file_exclusive`` 的占位清理：那一步手里只有
+    打开 ``O_EXCL`` 占位时取的 ``(dev, ino)``（内容还没写完，没有内容凭据），而且占位
+    文件是本进程独占创建、从来没被发布过、也没有备份，删掉它不会带走任何别人的内容。
+    **凡是「删掉本事务发布出去的那一份」，一律走 :func:`_drop_published_target`。**
+
     返回**是否真的删掉了**：删不掉就是 ``False``，调用方不许把它当成功上报。
-
-    「校验 → 按路径删除」两步之间不加锁也不原子：调用方必须已持有该路径的进程内
-    写锁（``fs_move``/``_rollback_move`` 持 源 + 目标，``fs_undo`` 持 源 + 目标），
-    否则同进程的写面能在两步之间把文件换掉；跨进程的窗口天然关不掉，只能靠这里
-    的归属复核把「删错文件」变成「少删一个文件」。
+    「校验 → 按路径删除」两步之间不加锁也不原子：调用方必须已持有该路径的进程内写锁。
     """
     if not token:
         return False
@@ -442,6 +453,54 @@ def _unlink_owned(path, token) -> bool:
     if not _token_matches(info, token):
         return False
     return _quiet_unlink(path)
+
+
+#: :func:`_drop_published_target` 的判定结论。journal 标记与用户文案**都按它分支**，
+#: 不许在调用点另外判一部分字段——「成功路径比四项、失败分支只比两项」就是这么来的。
+TARGET_REMOVED = "removed"
+TARGET_ABSENT = "absent"
+TARGET_NO_TOKEN = "no_token"
+TARGET_FOREIGN = "foreign"
+TARGET_MODIFIED = "modified"
+TARGET_UNLINK_FAILED = "unlink_failed"
+
+#: 路径上那份**不是本事务发布的内容**（被别人换掉 / 被原地改写）：两种都不许删。
+TARGET_NOT_OURS = frozenset({TARGET_FOREIGN, TARGET_MODIFIED})
+
+
+def _drop_published_target(target: Path, token) -> tuple[bool, str]:
+    """删掉**本事务发布**在 ``target`` 的那一份：**归属与内容双确认**，任一不符一个字都不碰。
+
+    这是「删目标」的**唯一**判据（成功路径回滚、准备阶段失败回滚、``fs_undo`` 的删目标、
+    撤销里撤回刚恢复的源，全都调这一个函数）。判据只有三条：
+
+    1. 有发布凭据 ``token``（``(dev, ino, size, mtime_ns)``）——没有凭据就没有资格删；
+    2. 路径上这个文件的 ``(dev, ino)`` 与凭据一致——归属还是本事务；
+    3. 它的 ``(size, mtime_ns)`` 也与凭据一致——内容还是发布时那一份。
+
+    第 3 条是它存在的理由：同 inode **原地覆写**不改 inode，只比归属会把它当成自己的删掉，
+    而那份内容不在任何备份里（备份记的是事务开始时的源）。凭据与判据必须成对——发布凭据
+    的四元组就是为了这一条准备的，谁都不许只比其中两项。
+
+    返回 ``(removed, verdict)``：``removed`` 只有真删掉才是 ``True``；``verdict`` 是
+    ``removed`` / ``absent`` / ``no_token`` / ``foreign`` / ``modified`` / ``unlink_failed``，
+    调用方据此如实写 journal（``target_removed`` / ``target_leftover``）、决定保不保备份、
+    并在文案里说清「留了一份我们不认识的内容，没有删除」——不许把「没删」说成「已撤销」。
+
+    调用方必须已持有 ``target`` 的进程内写锁（校验与删除之间不原子，见 ``_unlink_owned``）。
+    """
+    if not token:
+        return False, TARGET_NO_TOKEN
+    try:
+        info = os.lstat(str(target))
+    except OSError:
+        return False, TARGET_ABSENT
+    if not _token_matches(info, token):
+        return False, TARGET_FOREIGN
+    if not _identity_unchanged(info, token):
+        return False, TARGET_MODIFIED
+    removed = _quiet_unlink(target)
+    return removed, (TARGET_REMOVED if removed else TARGET_UNLINK_FAILED)
 
 
 def _write_new_file_exclusive(staged: Path, target: Path) -> tuple[int, int, int, int]:
@@ -850,47 +909,58 @@ def _mark_journal(path: Path, **fields) -> None:
 
 
 def _rollback_move(target: Path, backup: Path | None, journal: Path | None, reason: str,
-                   *, target_token=None) -> bool:
-    """回滚一次没走完的移动：删**本事务创建**的新目标、按结果处理备份、把日志标成已回滚。
+                   *, target_token=None) -> tuple[bool, str]:
+    """回滚一次没走完的移动：撤本事务发布的新目标、按结果处理备份、把日志标成已回滚。
 
-    目标只按 ``(dev, ino)`` 归属凭据删（见 :func:`_unlink_owned`）：事务中途目标被
-    别人换掉时回滚一个字都不碰——删别人的文件比留一个多余文件糟得多。整段在目标
-    路径的进程内锁里（锁可重入，``fs_move`` 已经持有时不会自锁）。
+    删目标走 :func:`_drop_published_target`——**归属与内容双确认**，且这是唯一的判据：
+    事务中途目标被别人换掉（归属不符）或**原地改写**（同 inode、内容已变）时回滚一个字
+    都不碰，因为删别人的内容比留一个多余文件糟得多，而那份内容不在任何备份里。整段在
+    目标路径的进程内锁里（锁可重入，``fs_move`` 已经持有时不会自锁）。
 
-    返回 ``target`` 这个位置**现在是不是空的**：``True`` 才算「新文件撤掉了」，调用方
-    只有拿到 ``True`` 才能对用户说「已撤销新文件」；``False`` 表示目标处还留着一份文件
-    （删不掉，或者那份已经不是本事务发布的），必须如实告诉用户。
+    返回 ``(freed, verdict)``：``freed`` 是 ``target`` 这个位置**现在是不是空的**——``True``
+    才算「新文件撤掉了」，调用方只有拿到 ``True`` 才能对用户说「已撤销新文件」；
+    ``verdict`` 是 :func:`_drop_published_target` 的结论，调用方据此区分「删不掉」还是
+    「那份已经不是我们发布的」两种截然不同的情况，文案不许混用。
 
-    备份只在目标真被撤掉之后才删：留着一份多余的目标时，这次移动的备份是事后唯一的
-    线索（内容从哪来、原本是什么），跟着删掉等于把线索也毁了。
+    备份只在目标真被撤掉之后才删：留着一份目标时，这次移动的备份是事后唯一的线索
+    （内容从哪来、原本是什么），跟着删掉等于把线索也毁了。
     """
     with _write_lock_for(target):
-        removed = _unlink_owned(target, target_token)
+        removed, verdict = _drop_published_target(target, target_token)
         still_there = os.path.lexists(str(target))
         if journal is not None:
             _mark_journal(
                 journal,
                 rolled_back_at=datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
                 rollback_reason=reason,
+                rollback_target_verdict=verdict,
                 target_removed=bool(removed),
                 target_leftover=bool(still_there),
             )
         if still_there:
-            return False
+            return False, verdict
         if backup is not None:
             _quiet_unlink(backup)
-        return True
+        return True, verdict
 
 
-def _move_failure(target: Path, freed: bool, headline: str, code: str,
+def _move_failure(target: Path, freed: bool, verdict: str, headline: str, code: str,
                   *, source_tail: str = "源文件没有动") -> ToolError:
     """按回滚的**真实结果**写失败文案：删掉了才说「已撤销新文件」。
 
-    ``freed`` 是 :func:`_rollback_move` 的返回值（目标位置是否已经空了）。目标还在时
-    不许说「已撤销」，要指名路径让用户自己确认后删除。
+    ``freed`` / ``verdict`` 是 :func:`_rollback_move` 的返回值。目标还在时分两种说：
+    路径上那份**不是本事务发布的**（被换掉 / 被原地改写）要说「留了一份我们不认识的内容，
+    没有删除」——把它说成「多余的文件，请确认后删除」等于让用户删掉别人的内容；真的是
+    自己的、只是删不掉（占用/权限），才说「多余的文件，请确认后删除」。
     """
     if freed:
         return ToolError(f"{headline}，已撤销新文件，{source_tail}", code=code)
+    if verdict in TARGET_NOT_OURS:
+        return ToolError(
+            f"{headline}，{target} 留了一份我们不认识的内容（已被别的写入换掉或原地改过，"
+            f"不是本事务发布的那一份），没有删除，{source_tail}",
+            code=code,
+        )
     return ToolError(
         f"{headline}，{source_tail}，但在 {target} 留了一份多余的文件，请确认后删除",
         code=code,
@@ -1155,14 +1225,16 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
             f"复制失败（{type(exc).__name__}），源文件没有动",
             code="fs_move_failed") from exc
     if copied != size:
-        freed = _rollback_move(target, None, None, "copy_mismatch", target_token=target_token)
-        raise _move_failure(target, freed, "复制出来的字节数和源不一致", "fs_move_copy_mismatch")
+        freed, verdict = _rollback_move(target, None, None, "copy_mismatch",
+                                        target_token=target_token)
+        raise _move_failure(target, freed, verdict, "复制出来的字节数和源不一致",
+                            "fs_move_copy_mismatch")
     try:
         target_info = os.lstat(str(target))
     except OSError as exc:
-        freed = _rollback_move(target, None, None, "target_meta_failed",
-                               target_token=target_token)
-        raise _move_failure(target, freed, f"读取新文件失败（{type(exc).__name__}）",
+        freed, verdict = _rollback_move(target, None, None, "target_meta_failed",
+                                        target_token=target_token)
+        raise _move_failure(target, freed, verdict, f"读取新文件失败（{type(exc).__name__}）",
                             "fs_move_failed") from exc
     # 发布之后、读身份之前目标被别人换掉了：按路径读到的身份**不是**本事务创建的
     # 那一个，此时记下来的「目标身份」是别人的文件。绝不能报移动成功——回滚只会删
@@ -1179,9 +1251,10 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
     # 记下改写后的身份，随后删源——撤销时又认为「目标未改变」，用旧备份恢复并把这份改过的
     # 目标删掉。发布凭据的四元组就是为这一步准备的。
     if not _identity_unchanged(target_info, target_token):
-        freed = _rollback_move(target, None, None, "target_modified", target_token=None)
+        freed, verdict = _rollback_move(target, None, None, "target_modified",
+                                        target_token=target_token)
         raise _move_failure(
-            target, freed,
+            target, freed, verdict,
             "目标在提交之后被别的写入改过（大小或修改时间变了），没有删别人的改动",
             "fs_move_target_modified")
     target_identity = _identity(target_info)
@@ -1189,6 +1262,10 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
     # 删源之前的**任何**一步失败（备份目录被占、备份不一致、日志写不进去）都要把本事务
     # 已经落盘的目标撤掉：否则源还在、目标多出来一个、又没有日志可撤销，重试会永远卡在
     # fs_target_exists。回滚的结果决定文案：目标没真删掉就不能说「已撤销新文件」。
+    #
+    # 这里**不再按失败原因决定传不传凭据**：以前「内容已经变了」的几条分支传 ``None``
+    # 表示「别删」，别处又传真凭据让 ``_unlink_owned`` 只比 inode——成功路径加了四项、
+    # 失败分支漏了。现在一律把发布凭据交给 :func:`_drop_published_target`，删不删由它一处判。
     backup: Path | None = None
     journal: Path | None = None
     reason = "setup_failed"
@@ -1216,25 +1293,28 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
             "target_identity": list(target_identity),
         })
     except BaseException as exc:
-        freed = _rollback_move(target, backup, journal, reason, target_token=target_token)
+        freed, verdict = _rollback_move(target, backup, journal, reason,
+                                        target_token=target_token)
         if freed or not isinstance(exc, (ToolError, OSError)):
             raise
         raise _move_failure(
-            target, freed, str(exc) or type(exc).__name__,
+            target, freed, verdict, str(exc) or type(exc).__name__,
             str(getattr(exc, "code", "") or "fs_move_failed")) from exc
 
     try:
         after = os.lstat(str(source))
     except OSError as exc:
-        freed = _rollback_move(target, backup, journal, "source_vanished",
-                               target_token=target_token)
-        raise _move_failure(target, freed, f"复制期间源文件消失了（{type(exc).__name__}）",
+        freed, verdict = _rollback_move(target, backup, journal, "source_vanished",
+                                        target_token=target_token)
+        raise _move_failure(target, freed, verdict,
+                            f"复制期间源文件消失了（{type(exc).__name__}）",
                             "fs_move_source_changed",
                             source_tail="源文件已经不在原处") from exc
     if _identity(after) != identity:
-        freed = _rollback_move(target, backup, journal, "source_changed",
-                               target_token=target_token)
-        raise _move_failure(target, freed, "复制期间源文件被改动过（大小或修改时间变了），请重试",
+        freed, verdict = _rollback_move(target, backup, journal, "source_changed",
+                                        target_token=target_token)
+        raise _move_failure(target, freed, verdict,
+                            "复制期间源文件被改动过（大小或修改时间变了），请重试",
                             "fs_move_source_changed")
 
     # 删源之前**再**复核一次目标（一次 lstat 很便宜）：从「读身份」到这一刻之间目标被同
@@ -1245,18 +1325,20 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
     except OSError:
         late_info = None
     if late_info is None or not _identity_unchanged(late_info, target_identity):
-        freed = _rollback_move(target, backup, journal, "target_modified", target_token=None)
+        freed, verdict = _rollback_move(target, backup, journal, "target_modified",
+                                        target_token=target_token)
         raise _move_failure(
-            target, freed,
+            target, freed, verdict,
             "目标在提交之后被别的写入改过（大小或修改时间变了），没有删别人的改动",
             "fs_move_target_modified")
 
     try:
         os.unlink(str(source))
     except OSError as exc:
-        freed = _rollback_move(target, backup, journal, "unlink_failed",
-                               target_token=target_token)
-        raise _move_failure(target, freed, f"删除源文件失败（{type(exc).__name__}）",
+        freed, verdict = _rollback_move(target, backup, journal, "unlink_failed",
+                                        target_token=target_token)
+        raise _move_failure(target, freed, verdict,
+                            f"删除源文件失败（{type(exc).__name__}）",
                             "fs_move_unlink_failed") from exc
 
     body = (
@@ -1291,10 +1373,18 @@ def _target_unchanged(entry: dict, target: Path) -> bool | None:
 
 
 def _check_target_unchanged(entry: dict, target: Path) -> None:
-    """复核目标还是日志记录的那一份：被改过就不敢删（撤销如实取消）。"""
+    """复核目标还是日志记录的那一份：被改过就不敢删（撤销如实取消）。
+
+    日志里**没有**目标身份（手改过/更早的日志）同样不删：没有凭据就没有资格判断路径上
+    那份是不是本事务发布的，宁可如实取消也不赌。真正的删除判据仍是
+    :func:`_drop_published_target`，这里只是「先问一次，别白恢复源文件」的前置检查。
+    """
     expected = _recorded_target_identity(entry)
     if expected is None:
-        return
+        raise ToolError(
+            "这次移动的日志没有记下目标身份，无法确认目标处还是不是当初那一份，撤销已取消"
+            f"（{target}）",
+            code="fs_move_target_changed")
     try:
         actual = _identity(os.lstat(str(target)))
     except OSError as exc:
@@ -1309,8 +1399,9 @@ def _undo_move(entry: dict, journal: Path, workspace: Path, roots=()) -> ToolOut
     """按 journal 把文件搬回原处：**先把源提交回来，再删目标**，任何时刻都有一份完整文件。
 
     调用方（:func:`fs_undo`）已按规范顺序持有 **源 + 目标** 的进程内写锁，并且用锁内
-    重读到的日志核对过「要动的路径都在锁集合里」，所以 ``_check_target_unchanged`` 与
-    随后按路径删除之间不会插进同进程的写面。
+    重读到的日志核对过「要动的路径都在锁集合里」，所以判据与随后按路径删除之间不会插进
+    同进程的写面。删目标与回滚共用 :func:`_drop_published_target`：日志记的目标身份既是
+    「目标还是不是当初那一份」的判据，也是删除凭据——两处**同一份**判据，不许各比一部分。
     """
     allowed = _move_allowed_roots(workspace, roots)
     try:
@@ -1359,23 +1450,32 @@ def _undo_move(entry: dict, journal: Path, workspace: Path, roots=()) -> ToolOut
         raise ToolError(
             f"把文件放回原处失败（{type(exc).__name__}），目标没有动，可以重试",
             code="fs_move_failed") from exc
-    # 源已经回来，这时目标在复制期间被换过就不能删（那是别人的文件）：把刚恢复的源撤回，
-    # 磁盘回到撤销之前的样子。
-    try:
-        _check_target_unchanged(entry, target)
-        os.unlink(str(target))
-    except ToolError:
-        _unlink_owned(source, source_token)
-        raise
-    except OSError as exc:
-        if _unlink_owned(source, source_token):
-            raise ToolError(
-                f"删除目标文件失败（{type(exc).__name__}），撤销没有执行，文件仍在目标处",
-                code="fs_move_failed") from exc
+    # 源已经回来，这时目标在复制期间被换掉/被原地改过就不能删（那是别人的内容）：把刚
+    # 恢复的源撤回，磁盘回到撤销之前的样子。删目标走与回滚**同一个**判据
+    # （:func:`_drop_published_target`：归属 + 内容双确认），不在这里另比一遍字段——
+    # 「判据各写一份」正是失败分支漏检的来源。
+    removed, verdict = _drop_published_target(target, _recorded_target_identity(entry))
+    if not removed and verdict in TARGET_NOT_OURS:
+        retracted = _drop_published_target(source, source_token)[0]
+        tail = "" if retracted else (
+            f"；刚恢复的源也撤不回来，原处和目标各留了一份完整内容，"
+            f"确认内容后手动删掉目标那份：\n{source}\n{target}"
+        )
         raise ToolError(
-            f"删除目标文件失败（{type(exc).__name__}）；原处和目标各留了一份完整内容，"
+            f"目标文件在移动之后被别的写入改过或换掉了（{target} 留了一份我们不认识的内容），"
+            f"没有删除，撤销已取消{tail}",
+            code="fs_move_target_changed")
+    if not removed and verdict == TARGET_UNLINK_FAILED:
+        if _drop_published_target(source, source_token)[0]:
+            raise ToolError(
+                "删除目标文件失败，撤销没有执行，文件仍在目标处",
+                code="fs_move_failed")
+        raise ToolError(
+            "删除目标文件失败；原处和目标各留了一份完整内容，"
             f"确认内容后手动删掉目标那份：\n{source}\n{target}",
-            code="fs_move_failed") from exc
+            code="fs_move_failed")
+    # verdict == TARGET_ABSENT（目标在这期间被别人删掉了）：路径上已经没有那份文件，
+    # 源也已经回来，磁盘正是撤销要的结果——照常收口，别把它报成失败。
 
     _mark_journal(journal, undone_at=datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT))
     body = (
