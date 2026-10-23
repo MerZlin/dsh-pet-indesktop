@@ -45,6 +45,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -70,6 +71,7 @@ from .memory_recall import (
     MAX_KEYWORDS,
     USER_CHAR_LIMIT,
     archive_stale_topics,
+    entries_digest,
     extract_keywords,
     is_archived,
     layer_of,
@@ -80,6 +82,38 @@ from .memory_recall import (
 from .session_store import SessionStore
 
 log = logging.getLogger(__name__)
+
+#: dream 旁路文件的审计轮转口径（append-only，超 400 行留 200 行，§10.1）。
+AUDIT_ROTATE_AT = 400
+AUDIT_KEEP_LINES = 200
+#: 旁路文件名（与 ``memory_dream`` 的同名常量保持一致，此处复制一份避免顶部 import）。
+DREAM_DIRNAME = ".dream"
+SNAPSHOT_NAME = "pre-dream.json"
+AUDIT_NAME = "dream-audit.jsonl"
+STATE_NAME = "dream-state.json"
+DECISIONS_NAME = "dream-decisions.json"
+HINTS_NAME = "dream-hints.json"
+DREAM_FILES = (SNAPSHOT_NAME, AUDIT_NAME, STATE_NAME, DECISIONS_NAME, HINTS_NAME)
+
+_DREAM_MODULE: Any = None
+
+
+def _dream() -> Any:
+    """惰性 import ``memory_dream``（SPEC §20.4：memory.py 顶部不 import 它）。
+
+    ``memory_dream`` 只依赖 ``memory_recall`` 与标准库，所以这里其实没有环；
+    保持惰性是为了让「谁依赖谁」在代码上唯一可见（§5.3 的模块依赖方向）。
+    """
+    global _DREAM_MODULE
+    if _DREAM_MODULE is None:
+        from . import memory_dream as module
+        _DREAM_MODULE = module
+    return _DREAM_MODULE
+
+
+class _AuditWriteError(RuntimeError):
+    """审计写失败（内部信号：整理结果照常，只把 ``audit_failed`` 置真）。"""
+
 
 #: 条目数 / 总字符 / 单条字符上限（设计稿 §3：超限按 hits 少 + 最老淘汰）。
 MAX_ENTRIES = 100
@@ -580,6 +614,9 @@ class ChatMemory:
         self._lock = _lock_for(self.path)
         self._io_lock = _io_lock_for(self.path)
         self._lock_file = lock_path_for(self.path)
+        #: 上次 ``clear()`` 的失败说明（空串 = 全清）。UI 用它区分「拿不到锁」与
+        #: 「``.dream/`` 残留」，不许把两者混成一句「已清空」（§9.4）。
+        self.last_clear_detail = ""
 
     # ------------------------------------------------------------ 读
     def _retry_with_narrow_lock(self, step: Callable[[], Any], *, attempts: int) -> Any:
@@ -652,6 +689,15 @@ class ChatMemory:
                 item["last_hit_at"] = hit.isoformat()
             loaded.append(_normalized_entry(item, now=moment))
         return loaded
+
+    def load_raw(self) -> "list[dict[str, Any]] | None":
+        """严格读**原始盘面**（不补 layer/keywords、不标超期归档）。
+
+        dream 的快照必须基于这一份：``load()`` 会补字段并把超期 topic 标成
+        archived，用归一化副本当快照会把没写盘的东西写进快照（§9.1）。
+        返回 ``None`` = 读失败；``[]`` = 不存在/空/损坏（四种情况不可区分）。
+        """
+        return self._read_entries_strict()
 
     def load_grouped(self) -> dict[str, list[dict[str, Any]]]:
         """按四层分组读取；组内按 updated_at 倒序，四个键恒存在。"""
@@ -1130,12 +1176,798 @@ class ChatMemory:
         return True
 
     def clear(self) -> bool:
-        """清空记忆（跨进程互斥，等 in-flight 的写入落盘后再删），返回这次是否真的清空。"""
+        """清空记忆（跨进程互斥，等 in-flight 的写入落盘后再删），返回这次是否真的清空。
+
+        dream（SPEC-v2c-dream §9.4 / M5）：同一把锁内还要删整个 ``.dream/``
+        （快照、审计、state、裁决、轮换账本一起走），并且**两次删除都必须可观测**
+        ——旧实现 ``rmtree(ignore_errors=True)`` 把"删失败"吞掉后仍返回 True，
+        于是「清空成功」的提示与"快照还在、仍可撤销"的事实相反。返回语义写死：
+        **``memory.json`` 与 ``.dream/`` 都真的不存在才 True**；失败原因进
+        ``last_clear_detail`` 供 UI 区分「拿不到锁」与「``.dream/`` 残留」。
+        """
+        self.last_clear_detail = ""
+        with self._lock:
+            qlock = QLockFile(str(self._lock_file))
+            if not self._try_file_lock(qlock):
+                self.last_clear_detail = "记忆文件正被占用，请稍后再试"
+                return False
+            try:
+                memory_gone = self._unlink()
+                dream_gone, detail = self._remove_dream_dir()
+                if not memory_gone:
+                    self.last_clear_detail = "记忆文件未能删除（仍被占用）"
+                elif not dream_gone:
+                    self.last_clear_detail = detail
+                return bool(memory_gone and dream_gone)
+            finally:
+                qlock.unlock()
+
+    # ------------------------------------------------------------ dream 旁路目录
+    @property
+    def dream_dir(self) -> Path:
+        """整理旁路目录：``<角色目录>/.dream/``（**子目录**：同级 json 会被
+        ``SessionStore.list()`` 当会话枚举、解析失败还会改名 ``.corrupt-<ts>``）。"""
+        return self.path.parent / DREAM_DIRNAME
+
+    def _sidecar(self, name: str) -> Path:
+        return self.dream_dir / name
+
+    def _read_sidecar_text(self, name: str) -> str:
+        """读一个旁路文件（异常原样抛出，由调用方按类型分三路裁决）。
+
+        单独抽一个方法是为了给「账本被占用」留一个可注入的缝（B35⑥）。
+        """
+        return self._sidecar(name).read_text(encoding="utf-8")
+
+    def _write_sidecar(self, name: str, payload: Any) -> bool:
+        """旁路文件的原子替写（同目录 tmp + fsync + 原子替换；失败只 warning）。"""
+        target = self._sidecar(name)
+        text = json.dumps(payload, ensure_ascii=False, indent=2)
+        failed = False
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(target.parent), prefix=target.name + ".", suffix=".tmp")
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                atomic_replace_with_retry(tmp_path, target, attempts=_REPLACE_ATTEMPTS)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("记忆整理状态写入失败: %s (%s)", target, exc)
+            failed = True
+        return not failed
+
+    def _append_audit(self, event: dict[str, Any]) -> None:
+        """审计追加一行（append-only）；**失败绝不让整理失败**（只 warning）。"""
+        try:
+            path = self._sidecar(AUDIT_NAME)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(_dream().audit_event_line(event) + "\n")
+            self._rotate_audit(path)
+        except OSError as exc:
+            log.warning("记忆整理审计写入失败: %s (%s)", self.dream_dir, exc)
+            raise _AuditWriteError(str(exc)) from exc
+
+    def _rotate_audit(self, path: Path) -> None:
+        """审计轮转：超过 ``AUDIT_ROTATE_AT`` 行就只留最后 ``AUDIT_KEEP_LINES`` 行。"""
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        if len(lines) <= AUDIT_ROTATE_AT:
+            return
+        kept = lines[-AUDIT_KEEP_LINES:]
+        try:
+            path.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+        except OSError as exc:
+            log.warning("记忆整理审计轮转失败: %s (%s)", path, exc)
+
+    def _append_audit_safe(self, event: dict[str, Any]) -> bool:
+        """审计的"不抛"包装；返回是否写成功（供 ``audit_failed`` 上报）。"""
+        try:
+            self._append_audit(event)
+            return True
+        except _AuditWriteError:
+            return False
+
+    def _remove_dream_dir(self) -> tuple[bool, str]:
+        """删整个 ``.dream/``；返回 ``(是否真的不存在, 说明)``。
+
+        失败路径必须可观测（不许 ``ignore_errors=True`` 之后报成功）：逐文件兜底
+        删除 + 记 warning + 把残留清单交给 UI。
+        """
+        if not self.dream_dir.exists():
+            return True, ""
+        try:
+            shutil.rmtree(self.dream_dir)
+            return (not self.dream_dir.exists()), ""
+        except OSError as exc:
+            leftovers: list[str] = []
+            for name in DREAM_FILES:
+                try:
+                    (self.dream_dir / name).unlink(missing_ok=True)
+                except OSError:
+                    leftovers.append(name)
+            try:
+                self.dream_dir.rmdir()
+            except OSError:
+                leftovers.append("<dir>")
+            log.warning("记忆整理目录清空失败（残留 %s）: %s (%s)",
+                        leftovers or "未知", self.dream_dir, exc)
+            return False, "整理记录未能完全删除（仍有文件被占用），撤销可能仍可用"
+
+    # ------------------------------------------------------------ 裁决集合（§7.5.3）
+    def load_decisions(self) -> Any:
+        """读裁决集合（``dismissed`` / ``ignored`` 两份 frozenset），带 mtime+size 缓存。
+
+        文件不存在/损坏 → 一律当空集合 + 一条 warning。空集合的行为是「全部照常
+        提示」，**失败方向取"多提醒一次"，不取"永久闭嘴"**。
+        """
+        return _dream().decisions_of(self.load_decision_rows())
+
+    def load_decision_rows(self) -> list[Any]:
+        """读裁决行（GC 与写入路径用；谓词用 ``load_decisions()``）。"""
+        path = self._sidecar(DECISIONS_NAME)
+        try:
+            stat = path.stat()
+        except OSError:
+            _cache_decisions(str(path), None, None, [])
+            return []
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        cached = _cached_decision_rows(str(path), stamp)
+        if cached is not None:
+            return list(cached)
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            log.warning("记忆裁决读取失败: %s (%s)", path, exc)
+            return []
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            log.warning("记忆裁决文件损坏，按空集合处理: %s", path)
+            return []
+        rows = _dream().parse_decision_rows(raw)
+        _cache_decisions(str(path), stamp[0], stamp[1], rows)
+        return rows
+
+    def record_decision(
+        self,
+        kind: str,
+        key: str,
+        *,
+        pair: dict[str, Any] | None = None,
+        now: datetime | None = None,
+    ) -> bool:
+        """写一条用户裁决（``"dismissed"`` = 都留着 / ``"ignored"`` = 候选忽略）。
+
+        与 ``add`` / ``remove`` / ``apply_dream`` 同一把跨进程锁；锁内 RMW + 一次
+        原子写 + **追加一行 ``decision`` 审计**。``pair`` 必须带
+        ``a`` / ``b`` / ``a_digest`` / ``b_digest``（GC 只能靠它们**证明**失效）。
+        同 kind 同 key 已存在 → 不动（幂等，不刷新 ``at``、不改变位置）。
+        """
+        kind = str(kind or "").strip()
+        key = str(key or "").strip()
+        if kind not in ("dismissed", "ignored") or not key:
+            return False
+        moment = now or self._clock()
+        rows = self.load_decision_rows()
+        existing = [row for row in rows if row.kind == kind]
+        if any(row.key == key for row in existing):
+            return True                     # 幂等：不动盘、不再记审计
+        module = _dream()
+        row = module.decision_row(kind, key, pair=pair or {}, now=moment)
+        candidate_rows = [row for row in rows if row.kind != kind] + [*existing, row]
+        trusted = self._trusted_entries_map()
+        kept, stats = module.gc_decisions(candidate_rows, trusted)
+        payload = module.decisions_payload(
+            [item for item in rows if item.kind != kind] + kept)
         with self._lock:
             qlock = QLockFile(str(self._lock_file))
             if not self._try_file_lock(qlock):
                 return False
             try:
-                return self._unlink()
+                written = self._write_sidecar(DECISIONS_NAME, payload)
+                if written:
+                    _invalidate_decision_cache(str(self._sidecar(DECISIONS_NAME)))
+                    self._append_audit_safe({
+                        "t": "decision",
+                        "at": moment.isoformat(),
+                        "kind": kind,
+                        "key": key,
+                        "a": row.a,
+                        "b": row.b,
+                        "count": 1,
+                        "gc": {
+                            "tier_a_deleted": stats.tier_a_deleted,
+                            "tier_a_skipped_reason": stats.tier_a_skipped_reason,
+                            "tier_d_deleted": stats.tier_d_deleted,
+                        },
+                    })
+                return written
             finally:
                 qlock.unlock()
+
+    def _trusted_entries_map(self) -> "dict[str, dict[str, Any]] | None":
+        """GC 档 A 的输入：**只接受结构可信的非空读**（§7.5.3 的读取状态契约）。
+
+        ``_read_entries_strict()`` 把「文件不存在 / 读中被清空 / 内容损坏 / 真的
+        空库」四种情况折叠成 ``[]``，而 ``[]`` 恰好是「全库消失」的形状——拿它跑
+        档 A 会一次删光用户全部裁决。所以 ``[]`` 与 ``None`` 都返回 ``None``
+        （调用方据此只走档 D）。
+        """
+        entries = self._read_entries_strict()
+        if not entries:
+            return None
+        return {str(entry.get("id")): entry for entry in entries if entry.get("id")}
+
+    # ------------------------------------------------------------ 轮换账本（§7.4/§9.1-10）
+    def load_rotation(self) -> Any:
+        """计划期读账本（锁外、只决定本轮窗口，**不写盘**）。
+
+        ``unreadable`` 也当空账本：不写盘 ⟹ 最坏后果只是"重复窗口"，比让本轮
+        没有候选便宜（§10.2 的两个读者语义不同）。
+        """
+        status, rotation = self._read_rotation_strict()
+        if status != "ok":
+            log.warning("记忆整理轮换账本不可用（%s），本轮按空账本处理: %s",
+                        status, self._sidecar(HINTS_NAME))
+        return rotation
+
+    def _read_rotation_strict(self) -> tuple[str, Any]:
+        """锁内/计划期共用的账本读，返回 ``(status, rotation)``。
+
+        status ∈ ``{"ok", "missing_or_invalid", "unreadable"}``。**``FileNotFoundError``
+        ⊂ ``OSError``，必须先判它**再兜 ``OSError``——一把抓会把"被占用"当成
+        "缺失"、把 ``round`` 打回 1 并抹掉别人的 ``shown``（§9.1-10 a）。
+        """
+        module = _dream()
+        try:
+            text = self._read_sidecar_text(HINTS_NAME)
+        except FileNotFoundError:
+            return "missing_or_invalid", module.HintRotation()
+        except OSError as exc:
+            log.warning("记忆整理轮换账本读取失败（放弃本次提交）: %s (%s)",
+                        self._sidecar(HINTS_NAME), exc)
+            return "unreadable", module.HintRotation()
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return "missing_or_invalid", module.HintRotation()
+        rotation = module.parse_rotation(raw)
+        if rotation is None:
+            return "missing_or_invalid", module.HintRotation()
+        return "ok", rotation
+
+    def _commit_rotation(self, keys: list[str], *, now: datetime | None = None) -> bool:
+        """**锁内读改写**账本（调用方必须已持跨进程锁，§9.1-10）。
+
+        ``round_no`` 取锁内读到的最新值 + 1（永不取计划期的 ``rotation_after``）；
+        mark 是增量合并；mark 的对象是**本轮实际进 state.suggestions 的 key**。
+        读抛 ``OSError``（占用/权限/共享冲突）→ **放弃本次提交**，盘上账本一字
+        不动（能读到的东西没被读到，提交就等于用它没有的信息覆盖别人的历史）。
+        """
+        module = _dream()
+        status, latest = self._read_rotation_strict()
+        if status == "unreadable":
+            log.warning("记忆整理轮换账本被占用，本次不推进轮次（下一轮再提示同一批）")
+            return False
+        if status == "missing_or_invalid":
+            log.warning("记忆整理轮换账本缺失或内容不合法，按空账本重新计轮次: %s",
+                        self._sidecar(HINTS_NAME))
+        round_no = int(latest.round) + 1
+        after = latest.mark(list(keys), round_no=round_no)
+        ok = self._write_sidecar(HINTS_NAME, module.rotation_payload(after))
+        if not ok:
+            log.warning("记忆整理轮换账本写入失败（下一轮再提示同一批）")
+        return ok
+
+    # ------------------------------------------------------------ 快照与撤销（§9.3）
+    def _snapshot_path(self) -> Path:
+        return self._sidecar(SNAPSHOT_NAME)
+
+    def undo_dream(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """撤销上一次整理：三态判定（``ok`` / ``noop`` / ``diverged`` / ``no_snapshot``）。
+
+        只有「当前内容仍等于该次整理结果」时才允许写回；等于整理前算无事可做；
+        都不是则拒绝并如实说明（整理之后又有新增/修改/删除，撤销会一起抹掉）。
+        """
+        moment = now or self._clock()
+        with self._lock:
+            qlock = QLockFile(str(self._lock_file))
+            if not self._try_file_lock(qlock):
+                return {"status": "locked", "detail": "记忆文件正被占用，请稍后再试"}
+            try:
+                snapshot = self._read_snapshot()
+                if snapshot is None:
+                    return {"status": "no_snapshot", "detail": "没有可撤销的整理记录"}
+                entries = self._read_entries_strict()
+                if entries is None:
+                    return {"status": "read_failed", "detail": "记忆读取失败，未做任何修改"}
+                current = entries_digest(entries)
+                after = str(snapshot.get("after_digest", ""))
+                before = str(snapshot.get("before_digest", ""))
+                snapshot_entries = snapshot.get("entries")
+                if current == after:
+                    if not isinstance(snapshot_entries, list) or not self._write(
+                            [dict(entry) for entry in snapshot_entries
+                             if isinstance(entry, dict)]):
+                        return {"status": "write_failed", "detail": "写回整理前内容失败"}
+                    self._snapshot_path().unlink(missing_ok=True)
+                    self._append_audit_safe({
+                        "t": "undo",
+                        "run_id": str(snapshot.get("run_id", "")),
+                        "at": moment.isoformat(),
+                        "status": "ok",
+                        "restored": len(snapshot_entries),
+                    })
+                    return {"status": "ok", "detail": "已撤销上次整理",
+                            "restored": len(snapshot_entries)}
+                if current == before:
+                    self._snapshot_path().unlink(missing_ok=True)
+                    self._append_audit_safe({
+                        "t": "undo",
+                        "run_id": str(snapshot.get("run_id", "")),
+                        "at": moment.isoformat(),
+                        "status": "noop",
+                        "restored": 0,
+                    })
+                    return {"status": "noop", "detail": "上次整理没有落到盘上，无需撤销"}
+                return {
+                    "status": "diverged",
+                    "detail": "整理之后记忆又有变化（新增/修改/删除），撤销会把它们一起抹掉，"
+                              "已拒绝",
+                    "current_entries": len(entries),
+                    "snapshot_after_entries": len(snapshot_entries)
+                    if isinstance(snapshot_entries, list) else 0,
+                }
+            finally:
+                qlock.unlock()
+
+    def _read_snapshot(self) -> "dict[str, Any] | None":
+        path = self._snapshot_path()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    # ------------------------------------------------------------ state（§10.2）
+    def read_state(self) -> Any:
+        """读 ``dream-state.json``（纯读；缺/坏一律空 state，不抛）。"""
+        module = _dream()
+        try:
+            raw = json.loads(self._sidecar(STATE_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return module.DreamState()
+        return module.parse_state(raw)
+
+    def _over_limits(self, entries: list[dict[str, Any]]) -> bool:
+        """进入事务前的库是否已超限（超限则 dream **不替用户清理**，§9.1-4c）。"""
+        return (len(entries) > self.max_entries
+                or sum(len(str(entry.get("text", ""))) for entry in entries)
+                > self.max_total_chars)
+
+    def _validated_suggestions(
+        self,
+        hints: "list[Any]",
+        entries_by_id: dict[str, dict[str, Any]],
+        decisions: Any,
+    ) -> list[dict[str, Any]]:
+        """§10.2-S2 的现状校验：只保留**通过**的候选，并落成 state 行。
+
+        ``hint_status`` 判掉的对这一轮**不算提示过**（它们不会被记进轮换账本，
+        下一轮仍是最优先的那一批）。
+        """
+        module = _dream()
+        rows: list[dict[str, Any]] = []
+        for hint in hints:
+            if module.hint_status(
+                    hint, entries_by_id, ignored=decisions.ignored) is not None:
+                continue
+            rows.append(module.hint_state_row(hint))
+        return rows
+
+    def _write_state(
+        self,
+        *,
+        now: datetime,
+        run_id: str,
+        run_ok: bool,
+        before: int,
+        after: int,
+        committed: dict[str, int],
+        skipped: dict[str, int],
+        remaining_merges: "int | None",
+        suggestions: list[dict[str, Any]],
+        coverage: Any,
+        over_limit: bool,
+        audit_failed: bool = False,
+        failures: int = 0,
+        advance_last_run: bool = False,
+    ) -> bool:
+        """写 ``dream-state.json``（两条路径共用；含本轮窗口与覆盖统计）。"""
+        previous = self.read_state()
+        last_run = (
+            now.isoformat() if advance_last_run
+            else (previous.last_run_at.isoformat() if previous.last_run_at else "")
+        )
+        payload = {
+            "version": 1,
+            "last_run_at": last_run,
+            "last_run_id": run_id if advance_last_run else str(
+                previous.raw.get("last_run_id", "")),
+            "last_scan_at": now.isoformat(),
+            "last_result": {
+                "committed": dict(committed),
+                "skipped": dict(skipped),
+                "before": int(before),
+                "after": int(after),
+                "ok": bool(run_ok),
+                "audit_failed": bool(audit_failed),
+            },
+            "remaining_merges": remaining_merges,
+            "over_cap": coverage.to_state_dict(
+                run_id=run_id, at=now.isoformat())
+            if coverage is not None and coverage.truncated else None,
+            "over_limit": {
+                "before": int(before),
+                "max_entries": int(self.max_entries),
+                "max_total_chars": int(self.max_total_chars),
+                "skipped": True,
+                "run_id": run_id,
+                "at": now.isoformat(),
+            } if over_limit else None,
+            "suggestions": suggestions,
+            "failures": int(failures),
+        }
+        return self._write_sidecar(STATE_NAME, payload)
+
+    # ------------------------------------------------------------ 事务（§9.1）
+    def apply_dream(
+        self,
+        plan: Any,
+        *,
+        run_id: str = "",
+        now: datetime | None = None,
+        trigger: str = "idle",
+    ) -> Any:
+        """一次事务（**步骤顺序即规格**，§9.1）：
+
+        存在性探针 → 严格读 → 第一段（外部变化与裁决态，全部动作一次跑完）→
+        **出口①**（external 全挂 → noop 零写）→ 第二段（逐动作语义前提，在内存
+        副本上应用并收集 `will_apply`）→ **出口②**（`will_apply` 空 → noop，
+        在 `_enforce_limits`/快照/写盘/state 之前返回）→ `_enforce_limits`
+        （事务前库已超限 → 跳过并记 `over_limit`）→ 快照 → 一次 `_write` →
+        审计 → state → **轮换账本**（`_commit_rotation` 锁内读改写）。
+
+        裁决文件不在这里写（只由用户动作写）；`plan.rotation_after` 不落盘。
+        """
+        module = _dream()
+        moment = now or self._clock()
+        run_id = str(run_id or module.new_run_id())
+        plan_id = plan.plan_id()
+        started = time.monotonic()
+        with self._lock:
+            qlock = QLockFile(str(self._lock_file))
+            if not self._try_file_lock(qlock):
+                return module.DreamResult(ok=False, reason="locked", run_id=run_id,
+                                          plan_id=plan_id)
+            try:
+                # 0) 存在性探针：memory.json 不存在 ⟹ 已被 clear，零写、不建 .dream/
+                try:
+                    exists = self.path.is_file()
+                except OSError:
+                    exists = False
+                if not exists:
+                    return module.DreamResult(ok=False, reason="cleared",
+                                              run_id=run_id, plan_id=plan_id)
+                # 1) 严格读
+                entries = self._read_entries_strict()
+                if entries is None:
+                    return module.DreamResult(ok=False, reason="read_failed",
+                                              run_id=run_id, plan_id=plan_id)
+                decisions = self.load_decisions()
+                original_index = {
+                    str(entry.get("id")): entry for entry in entries if entry.get("id")}
+                ops = [*plan.merges, *plan.archives]
+                external_ok: list[Any] = []
+                skips: list[tuple[str, str, str]] = []
+                for op in ops:
+                    why = module.verify_external(op, original_index, decisions=decisions)
+                    if why is None:
+                        external_ok.append(op)
+                    else:
+                        skips.append((_op_label(op, module), "external", why))
+                # 3) 出口①：外部变化全挂 → noop（不写快照/不写盘/不写 state）
+                if not external_ok:
+                    self._append_audit_safe({
+                        "t": "abort", "run_id": run_id, "at": moment.isoformat(),
+                        "why": "noop", "plan_id": plan_id, "phase": "external",
+                    })
+                    return module.DreamResult(
+                        ok=False, reason="noop", before=len(entries),
+                        after=len(entries), run_id=run_id, plan_id=plan_id,
+                        skipped=_skip_counts(skips))
+                # 4a) 第二段：在内存副本上按 merges → archives 顺序应用
+                working = [dict(entry) for entry in entries]
+                will_apply: list[Any] = []
+                for op in external_ok:
+                    working_index = {
+                        str(entry.get("id")): entry
+                        for entry in working if entry.get("id")}
+                    why = module.verify_semantic(op, working_index)
+                    if why is not None:
+                        skips.append((_op_label(op, module), "semantic", why))
+                        continue
+                    if isinstance(op, module.MergeOp):
+                        module.apply_merge(working, op, now=moment)
+                    else:
+                        module.apply_archive(working, op, now=moment)
+                    will_apply.append(op)
+                # 4b) 出口②：一条都不剩 → noop，在任何持久化之前返回
+                if not will_apply:
+                    if self.dream_dir.exists():
+                        self._append_audit_safe({
+                            "t": "abort", "run_id": run_id, "at": moment.isoformat(),
+                            "why": "noop", "plan_id": plan_id, "phase": "semantic",
+                        })
+                    return module.DreamResult(
+                        ok=False, reason="noop", before=len(entries),
+                        after=len(entries), run_id=run_id, plan_id=plan_id,
+                        skipped=_skip_counts(skips))
+                # 4c) 超限库不代用户清理
+                over_limit = self._over_limits(entries)
+                if not over_limit:
+                    self._enforce_limits(working, protected=())
+                # 5) 两个 digest
+                before_digest = entries_digest(entries)
+                after_digest = entries_digest(working)
+                # 6) 快照（此处才 mkdir；失败 → 不写 memory.json）
+                snapshot = {
+                    "version": 1,
+                    "run_id": run_id,
+                    "taken_at": moment.isoformat(),
+                    "plan_id": plan_id,
+                    "before_digest": before_digest,
+                    "after_digest": after_digest,
+                    "entries": [dict(entry) for entry in entries],
+                }
+                if not self._write_sidecar(SNAPSHOT_NAME, snapshot):
+                    self._append_audit_safe({
+                        "t": "abort", "run_id": run_id, "at": moment.isoformat(),
+                        "why": "snapshot_failed", "plan_id": plan_id,
+                    })
+                    return module.DreamResult(
+                        ok=False, reason="snapshot_failed", before=len(entries),
+                        after=len(entries), run_id=run_id, plan_id=plan_id,
+                        skipped=_skip_counts(skips))
+                # 7) 一次原子写
+                if not self._write(working):
+                    self._snapshot_path().unlink(missing_ok=True)
+                    self._append_audit_safe({
+                        "t": "abort", "run_id": run_id, "at": moment.isoformat(),
+                        "why": "write_failed", "plan_id": plan_id,
+                    })
+                    return module.DreamResult(
+                        ok=False, reason="write_failed", before=len(entries),
+                        after=len(entries), run_id=run_id, plan_id=plan_id,
+                        skipped=_skip_counts(skips))
+                # 8) 审计：按**实际提交**的动作（字段取应用后副本）
+                audit_ok = self._audit_committed(
+                    run_id=run_id, moment=moment, plan_id=plan_id,
+                    trigger=trigger, started=started, before=len(entries),
+                    after=len(working), will_apply=will_apply, skips=skips,
+                    coverage=plan.coverage, over_limit=over_limit,
+                )
+                # 9) state（含 S2 现状校验后的窗口）
+                working_index = {
+                    str(entry.get("id")): entry for entry in working if entry.get("id")}
+                suggestions = self._validated_suggestions(
+                    plan.hints, working_index, decisions)
+                dropped = [why for _label, _phase, why in skips
+                           if _label.startswith("merge")]
+                remaining = module.remaining_for(plan.remaining_merges, dropped)
+                committed = _committed_counts(will_apply, module)
+                state_ok = self._write_state(
+                    now=moment, run_id=run_id, run_ok=True,
+                    before=len(entries), after=len(working),
+                    committed=committed, skipped=_skip_counts(skips),
+                    remaining_merges=remaining, suggestions=suggestions,
+                    coverage=plan.coverage, over_limit=over_limit,
+                    audit_failed=not audit_ok, failures=0, advance_last_run=True,
+                )
+                # 10) 轮换账本：锁内读改写，只标本轮实际进 suggestions 的 key
+                if state_ok:
+                    self._commit_rotation(
+                        [row["key"] for row in suggestions], now=moment)
+                return module.DreamResult(
+                    ok=True, reason="ok", before=len(entries), after=len(working),
+                    committed=committed, skipped=_skip_counts(skips),
+                    remaining_merges=remaining, audit_failed=not audit_ok,
+                    run_id=run_id, plan_id=plan_id, suggestions=suggestions,
+                )
+            finally:
+                qlock.unlock()
+
+    def _audit_committed(
+        self,
+        *,
+        run_id: str,
+        moment: datetime,
+        plan_id: str,
+        trigger: str,
+        started: float,
+        before: int,
+        after: int,
+        will_apply: list[Any],
+        skips: list[tuple[str, str, str]],
+        coverage: Any,
+        over_limit: bool,
+    ) -> bool:
+        """写动作行 + skip 行 + run 摘要（+ ``over_cap`` / ``over_limit``）。"""
+        module = _dream()
+        ok = True
+        entries = self._read_entries_strict() or []
+        index = {str(entry.get("id")): entry for entry in entries if entry.get("id")}
+        for op in will_apply:
+            if isinstance(op, module.MergeOp):
+                winner = index.get(op.winner, {})
+                ok = self._append_audit_safe({
+                    "t": "merge", "run_id": run_id, "at": moment.isoformat(),
+                    "layer": layer_of(winner) if winner else "",
+                    "winner": op.winner, "losers": list(op.losers),
+                    "origin": op.origin,
+                    "hits": str(winner.get("hits", "")) if winner else "",
+                    "last_hit_at": str(winner.get("last_hit_at", "") or ""),
+                    "text": module.truncate_text(winner.get("text", "")),
+                    "merged_from": module.merged_from_of(winner),
+                }) and ok
+            else:
+                target = index.get(op.entry_id, {})
+                ok = self._append_audit_safe({
+                    "t": "archive", "run_id": run_id, "at": moment.isoformat(),
+                    "layer": op.layer, "id": op.entry_id, "reason": op.reason,
+                    "age_days": op.age_days,
+                    "hits": int(target.get("hits", 0) or 0) if target else 0,
+                    "active_at": str(target.get("last_hit_at", "") or "") if target else "",
+                    "text": module.truncate_text(target.get("text", "")),
+                }) and ok
+        for label, phase, why in skips:
+            ok = self._append_audit_safe({
+                "t": "skip", "run_id": run_id, "at": moment.isoformat(),
+                "op": label, "phase": phase, "why": why,
+            }) and ok
+        if coverage is not None and coverage.truncated:
+            ok = self._append_audit_safe({
+                "t": "over_cap", "run_id": run_id, "at": moment.isoformat(),
+                **coverage.to_state_dict(run_id=run_id, at=moment.isoformat()),
+            }) and ok
+        if over_limit:
+            ok = self._append_audit_safe({
+                "t": "over_limit", "run_id": run_id, "at": moment.isoformat(),
+                "before": before, "max_entries": int(self.max_entries),
+                "max_total_chars": int(self.max_total_chars), "skipped": True,
+            }) and ok
+        ok = self._append_audit_safe({
+            "t": "run", "run_id": run_id, "at": moment.isoformat(),
+            "trigger": trigger, "started_at": moment.isoformat(),
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            "before": before, "after": after,
+            "committed": _committed_counts(will_apply, module),
+            "skipped": _skip_counts(skips),
+            "ok": True, "plan_id": plan_id,
+        }) and ok
+        return ok
+
+    def touch_dream_state(
+        self,
+        plan: Any,
+        *,
+        now: datetime | None = None,
+        run_id: str = "",
+    ) -> str:
+        """空计划（或只有候选）的一次**短临界区**：写 state + 轮换账本，不碰正文。
+
+        返回原因码：``"noop"``（写好了）/ ``"cleared"`` / ``"read_failed"`` /
+        ``"locked"``。锁内先做存在性探针（§10.2 S0）——已清空的库不该被重建出
+        一个带摘要的目录。
+        """
+        module = _dream()
+        moment = now or self._clock()
+        run_id = str(run_id or module.new_run_id())
+        with self._lock:
+            qlock = QLockFile(str(self._lock_file))
+            if not self._try_file_lock(qlock):
+                return "locked"
+            try:
+                try:
+                    exists = self.path.is_file()
+                except OSError:
+                    exists = False
+                if not exists:
+                    return "cleared"
+                entries = self._read_entries_strict()
+                if entries is None:
+                    return "read_failed"
+                decisions = self.load_decisions()
+                index = {
+                    str(entry.get("id")): entry for entry in entries if entry.get("id")}
+                suggestions = self._validated_suggestions(plan.hints, index, decisions)
+                written = self._write_state(
+                    now=moment, run_id=run_id, run_ok=False,
+                    before=len(entries), after=len(entries),
+                    committed={}, skipped={},
+                    remaining_merges=int(plan.remaining_merges),
+                    suggestions=suggestions, coverage=plan.coverage,
+                    over_limit=False, failures=0, advance_last_run=False,
+                )
+                if not written:
+                    return "read_failed"
+                self._commit_rotation(
+                    [row["key"] for row in suggestions], now=moment)
+                return "noop"
+            finally:
+                qlock.unlock()
+
+
+
+# ================================================================ dream 小助手
+#: 裁决文件的 mtime+size 缓存（``memory_payload()`` 每轮对话都会读一次，§15.3）。
+_DECISION_CACHE: dict[str, tuple[int, int, list]] = {}
+_DECISION_CACHE_LOCK = threading.Lock()
+
+
+def _cached_decision_rows(path: str, stamp: tuple[int, int]) -> "list | None":
+    with _DECISION_CACHE_LOCK:
+        item = _DECISION_CACHE.get(path)
+    if item is None or (item[0], item[1]) != stamp:
+        return None
+    return item[2]
+
+
+def _cache_decisions(path: str, mtime_ns, size, rows: list) -> None:
+    if mtime_ns is None or size is None:
+        return
+    with _DECISION_CACHE_LOCK:
+        _DECISION_CACHE[path] = (int(mtime_ns), int(size), list(rows))
+
+
+def _invalidate_decision_cache(path: str) -> None:
+    with _DECISION_CACHE_LOCK:
+        _DECISION_CACHE.pop(path, None)
+
+
+def _op_label(op: Any, module: Any) -> str:
+    """审计 ``skip`` 行的 ``op`` 字段（"merge" / "archive:fact" 这类短标签）。"""
+    if isinstance(op, module.MergeOp):
+        return "merge"
+    return f"archive:{getattr(op, 'layer', '')}"
+
+
+def _skip_counts(skips: list[tuple[str, str, str]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for _label, _phase, why in skips:
+        counts[why] = counts.get(why, 0) + 1
+    return counts
+
+
+def _committed_counts(will_apply: list[Any], module: Any) -> dict[str, int]:
+    merge = 0
+    archive_fact = 0
+    archive_topic = 0
+    for op in will_apply:
+        if isinstance(op, module.MergeOp):
+            merge += 1
+        elif getattr(op, "layer", "") == "fact":
+            archive_fact += 1
+        else:
+            archive_topic += 1
+    return {"merge": merge, "archive_fact": archive_fact,
+            "archive_topic": archive_topic}

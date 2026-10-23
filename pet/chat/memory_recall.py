@@ -23,9 +23,11 @@ v2b：条目/查询关键词上限放宽到整条记忆（48 / 64），ASCII 单
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import threading
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -46,6 +48,37 @@ USER_CHAR_LIMIT = 600
 RECALL_CHAR_LIMIT = 600
 RECALL_TOP_K = 3
 MAX_KEYWORDS = 48
+
+#: 疑似冲突的内容资格阈值（SPEC-v2c-dream §7.5.1 / §13.2，模块常量、不开放）。
+CONFLICT_OVERLAP = 0.5
+#: 防「包含式」文本被当成同义（§13.2 LEN_RATIO_MIN）。
+LEN_RATIO_MIN = 0.5
+#: 注入段带冲突提示的条目上限（§7.5.4；user 段没有 top-k，所以需要显式上限）。
+INJECT_HINT_SELECTED_MAX = 30
+#: 两两判定的每层扫描上限（§7.5.2 的唯一成本上限；候选提示与冲突现算共用）。
+PAIRWISE_SCAN_PER_LAYER = 50
+#: 注入段的冲突短提示（≤12 字，§7.5.4；占用既有字符预算，不额外加预算）。
+CONFLICT_HINT = "（与另一条记忆矛盾）"
+
+#: 差异信号（§7.5.1-4）：否定极性词表与成对极性词（≤12 对，写死在模块里）。
+_NEGATION_MARKERS = ("不", "没", "别", "勿", "无", "never", "not")
+_POLARITY_PAIRS = (
+    ("喜欢", "讨厌"),
+    ("要", "不要"),
+    ("能", "不能"),
+    ("会", "不会"),
+    ("吃", "不吃"),
+    ("开", "关"),
+    ("可以", "不可以"),
+    ("愿意", "不愿意"),
+    ("想", "不想"),
+    ("爱", "恨"),
+    ("有", "没有"),
+    ("需要", "不需要"),
+)
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+#: 归一化时保留的字符类：数字/字母/汉字/小数点（§7.2）。
+_KEEP_RE = re.compile(r"[^0-9a-z\u3400-\u4dbf\u4e00-\u9fff.]", re.UNICODE)
 
 #: BM25 长度归一常数：k1=1.2、b=0.6 是标准取值（Robertson & Zaragoza,
 #: "The Probabilistic Relevance Framework: BM25 and Beyond", 2009；
@@ -186,6 +219,132 @@ def _now(now: datetime | None) -> datetime:
     return (now or datetime.now().astimezone()).astimezone()
 
 
+# ---------------------------------------------------------------- 文本原语（§7.2）
+def normalize_text(text: Any) -> str:
+    """NFKC（全半角）→ 去首尾空白 → 折叠连续空白 → 小写 → 去标点。
+
+    保留数字/字母/汉字/小数点：``10点`` 与 ``11点`` 的差异是冲突信号，不能在
+    归一化阶段丢掉（§7.2）。落盘的 ``text`` 永远不改，归一化只用于比较。
+    """
+    raw = unicodedata.normalize("NFKC", str(text or ""))
+    collapsed = " ".join(raw.split()).lower()
+    return _KEEP_RE.sub("", collapsed)
+
+
+def text_key(text: Any) -> str:
+    """「精确重复」判据：``normalize_text`` 之后再删掉所有空白。"""
+    return normalize_text(text).replace(" ", "")
+
+
+def text_digest(text: Any) -> str:
+    """内容指纹：``sha256(normalize_text(text))[:16]``（裁决键绑定与展示用）。
+
+    不用于「精确重复」判定（那是 ``text_key``）：它的三个用途是裁决键的内容
+    绑定、state 候选提示的现状校验、审计展示。
+    """
+    return hashlib.sha256(normalize_text(text).encode("utf-8")).hexdigest()[:16]
+
+
+def entries_digest(entries: list[dict[str, Any]]) -> str:
+    """条列表整体指纹（快照 before/after、ConflictScan 的 snapshot_digest）。
+
+    覆盖条目**顺序**（entries 是列表，顺序即内容的一部分）。
+    """
+    payload = json.dumps(entries, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def _keyword_set(entry: dict[str, Any]) -> frozenset[str]:
+    """条目的关键词集合（持久化的 ``keywords`` 优先，缺省现场 bigram）。"""
+    return frozenset(_entry_keywords(entry))
+
+
+def keyword_jaccard(left: frozenset[str], right: frozenset[str]) -> float:
+    """两个关键词集合的 Jaccard（0.0 = 无交集或任一侧为空）。"""
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def length_ratio(left: dict[str, Any], right: dict[str, Any]) -> float:
+    """两条归一化文本的长度比 ``min/max``（防「包含式」文本被当成同义）。"""
+    left_len = len(text_key(left.get("text", "")))
+    right_len = len(text_key(right.get("text", "")))
+    if left_len <= 0 or right_len <= 0:
+        return 0.0
+    return min(left_len, right_len) / max(left_len, right_len)
+
+
+def _conflict_signal(a: dict[str, Any], b: dict[str, Any]) -> str | None:
+    """差异信号（§7.5.1-4）：数字 token / 否定极性 / 成对极性词。
+
+    顺序固定在规格里（数字 → 否定 → 极性），先命中先返回。
+    """
+    left, right = text_key(a.get("text", "")), text_key(b.get("text", ""))
+    left_numbers = set(_NUMBER_RE.findall(left))
+    right_numbers = set(_NUMBER_RE.findall(right))
+    if left_numbers and right_numbers and left_numbers != right_numbers:
+        return "number"
+    left_negative = any(marker in left for marker in _NEGATION_MARKERS)
+    right_negative = any(marker in right for marker in _NEGATION_MARKERS)
+    if left_negative != right_negative:
+        return "negation"
+    for first, second in _POLARITY_PAIRS:
+        if (first in left and second not in left and second in right) or (
+                first in right and second not in right and second in left):
+            return "polarity"
+    return None
+
+
+def content_conflict(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """① 内容层面：同一件事、取值不同。**只看文本与层**。
+
+    不看 archived / 裁决集合 / 谁删了谁 / 有没有提示过——这是「冲突不落盘」的
+    结构性前提：状态变化只能让「要不要显示」从真变假，不能把一对从冲突挪进
+    候选档（候选由 ``rel()`` 的互斥分类决定）。
+    """
+    if layer_of(a) != layer_of(b):
+        return False
+    left, right = text_key(a.get("text", "")), text_key(b.get("text", ""))
+    if not left or not right or left == right:
+        return False
+    if length_ratio(a, b) < LEN_RATIO_MIN:
+        return False
+    if keyword_jaccard(_keyword_set(a), _keyword_set(b)) < CONFLICT_OVERLAP:
+        return False
+    return _conflict_signal(a, b) is not None
+
+
+def conflict_key(a: dict[str, Any], b: dict[str, Any]) -> str:
+    """内容绑定的成对键：与调用顺序无关，与**双方当前文本**绑定。
+
+    文本一改，key 就变 ⟹ 旧裁决自动失效，不需要任何 digest 比对代码。
+    """
+    left, right = (a, b) if str(a.get("id", "")) <= str(b.get("id", "")) else (b, a)
+    payload = (f'{left.get("id", "")}|{right.get("id", "")}'
+               f'|{text_digest(left.get("text", ""))}|{text_digest(right.get("text", ""))}')
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def should_show_conflict(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    *,
+    now: datetime | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
+) -> bool:
+    """② 现在要不要把这一对摆给用户看（注入段提示 + 整理页签分组）。
+
+    只读状态、不写任何东西：内容冲突 ∧ 双方未封存 ∧ ``conflict_key ∉ dismissed``。
+    """
+    if not content_conflict(a, b):
+        return False
+    moment = _now(now)
+    if is_archived(a, moment) or is_archived(b, moment):
+        return False
+    return conflict_key(a, b) not in dismissed
+
+
 def decay(entry: dict[str, Any], now: datetime | None = None) -> float:
     """艾宾浩斯衰减：``0.5 ** (age_days / 14)``（未来时间按 0 天）。"""
     age_days = max(0.0, (_now(now).timestamp() - _entry_time(entry, "updated_at", "created_at"))
@@ -262,6 +421,189 @@ def archive_stale_topics(entries: list[dict[str, Any]], now: datetime | None = N
             entry["archived"] = True
             changed = True
     return changed
+
+
+@dataclass(frozen=True)
+class ScanCoverage:
+    """**这一次扫描**覆盖了多少条目（与 ConflictScan 出自同一次 entries 输入）。"""
+
+    per_layer: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+    @property
+    def truncated(self) -> bool:
+        """任一层被截断（``scanned < total``）。"""
+        return any(scanned < total for scanned, total in self.per_layer.values())
+
+    @property
+    def scanned_total(self) -> int:
+        return sum(scanned for scanned, _total in self.per_layer.values())
+
+    @property
+    def total(self) -> int:
+        return sum(total for _scanned, total in self.per_layer.values())
+
+    def to_state_dict(self, *, run_id: str = "", at: str = "") -> dict[str, Any]:
+        """写进 state / 审计的 ``over_cap``（带 run_id/at：它只是历史信息）。"""
+        return {
+            "scanned": self.scanned_total,
+            "total": self.total,
+            "per_layer": {layer: list(pair) for layer, pair in self.per_layer.items()},
+            "run_id": str(run_id),
+            "at": str(at),
+        }
+
+
+@dataclass(frozen=True)
+class ConflictPair:
+    """冲突的**现算结果**：不是动作、不落盘（用完即弃）。"""
+
+    key: str
+    a: str
+    b: str
+    reason: str          # "number" | "negation" | "polarity"
+    score: float
+
+
+@dataclass(frozen=True)
+class ConflictScan:
+    """冲突列表 + 覆盖统计的**唯一出口**（UI 的列表与覆盖文案必须同源）。"""
+
+    pairs: tuple[ConflictPair, ...] = ()
+    coverage: ScanCoverage = field(default_factory=ScanCoverage)
+    snapshot_digest: str = ""
+
+
+def scan_scope(
+    entries: list[dict[str, Any]],
+    *,
+    per_layer: int = PAIRWISE_SCAN_PER_LAYER,
+) -> tuple[frozenset[str], ScanCoverage]:
+    """纯函数：逐层按 ``(-last_activity, id)`` 取前 ``per_layer`` 条参与两两判定。
+
+    返回 ``(scanned_ids, coverage)``。缺 ``id`` 的条目本来就不进 dream，这里也不
+    计。**它只服务「算两两」的调用方**（候选提示、冲突现算、渲染侧对侧扫描）；
+    裁决 GC **不调它**——GC 必须看全量 entries，否则「这一轮没扫到」会被误读成
+    「永久失效」。
+    """
+    buckets: dict[str, list[dict[str, Any]]] = {layer: [] for layer in LAYERS}
+    for entry in entries:
+        entry_id = str(entry.get("id", "") or "").strip()
+        if not entry_id:
+            continue
+        buckets[layer_of(entry)].append(entry)
+    scanned_ids: set[str] = set()
+    coverage: dict[str, tuple[int, int]] = {}
+    limit = max(1, int(per_layer))
+    for layer in LAYERS:
+        items = buckets[layer]
+        ordered = sorted(
+            items,
+            key=lambda entry: (-_last_activity(entry), str(entry.get("id", ""))),
+        )
+        chosen = ordered[:limit]
+        coverage[layer] = (len(chosen), len(items))
+        scanned_ids.update(str(entry.get("id", "")) for entry in chosen)
+    return frozenset(scanned_ids), ScanCoverage(per_layer=coverage)
+
+
+def detect_conflicts(
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
+) -> ConflictScan:
+    """范围内两两现算疑似冲突，返回 ``ConflictScan``（列表 + 覆盖 + 快照指纹）。
+
+    「范围」= ``scan_scope()`` 的扫描上限（每层 50 条），不是「只算注入的那几条」，
+    也不是「永远算全库」：超限库本轮不参与两两的部分必须被上报（审计
+    ``over_cap`` + UI 文案），不许把它当成「没有冲突」。
+    输出按 ``conflict_key`` 升序（确定性：同库两次跑结果一致）。
+    """
+    moment = _now(now)
+    dismissed_keys = frozenset(dismissed or ())
+    scanned_ids, coverage = scan_scope(entries)
+    buckets: dict[str, list[dict[str, Any]]] = {layer: [] for layer in LAYERS}
+    for entry in entries:
+        entry_id = str(entry.get("id", "") or "")
+        if entry_id and entry_id in scanned_ids:
+            buckets[layer_of(entry)].append(entry)
+    pairs: list[ConflictPair] = []
+    for layer in LAYERS:
+        bucket = buckets[layer]
+        for index, left in enumerate(bucket):
+            for right in bucket[index + 1:]:
+                if not _conflict_candidate(left, right):
+                    continue
+                key = conflict_key(left, right)
+                if key in dismissed_keys:
+                    continue
+                reason = _conflict_signal(left, right)
+                if reason is None:
+                    continue
+                if not should_show_conflict(
+                        left, right, now=moment, dismissed=dismissed_keys):
+                    continue
+                pairs.append(ConflictPair(
+                    key=key,
+                    a=str(left.get("id", "")),
+                    b=str(right.get("id", "")),
+                    reason=reason,
+                    score=keyword_jaccard(_keyword_set(left), _keyword_set(right)),
+                ))
+    pairs.sort(key=lambda pair: pair.key)
+    return ConflictScan(
+        pairs=tuple(pairs),
+        coverage=coverage,
+        snapshot_digest=entries_digest(entries),
+    )
+
+
+def _conflict_candidate(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """便宜的判定在前（长度比 → 关键词是否相交），贵的（jaccard/信号）放后面。"""
+    if length_ratio(left, right) < LEN_RATIO_MIN:
+        return False
+    left_keywords, right_keywords = _keyword_set(left), _keyword_set(right)
+    if not left_keywords or not right_keywords or not (left_keywords & right_keywords):
+        return False
+    return True
+
+
+def conflict_ids(
+    selected: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
+) -> frozenset[str]:
+    """渲染用：被注入的这几条里，有哪些属于一条现存、未裁决的冲突对。
+
+    逐条 ``selected × 扫描范围内的 entries``（**不是** ``selected × selected``）：
+    对侧不需要被注入。``selected`` 先截到前 ``INJECT_HINT_SELECTED_MAX`` 条
+    （按传入顺序 = 注入顺序）——这是显式的显示上限，第 31 条之后即使被注入也
+    不带提示。命中即把 a.id 与 b.id 都放进集合（多放一个没被注入的 id 无副作用）。
+    """
+    moment = _now(now)
+    dismissed_keys = frozenset(dismissed or ())
+    scanned_ids, _coverage = scan_scope(entries)
+    others = [
+        entry for entry in entries
+        if str(entry.get("id", "") or "") in scanned_ids
+        and not is_archived(entry, moment)
+    ]
+    result: set[str] = set()
+    for entry in list(selected)[:INJECT_HINT_SELECTED_MAX]:
+        entry_id = str(entry.get("id", "") or "")
+        if not entry_id or is_archived(entry, moment):
+            continue
+        for other in others:
+            other_id = str(other.get("id", "") or "")
+            if other_id == entry_id or layer_of(other) != layer_of(entry):
+                continue
+            if should_show_conflict(
+                    entry, other, now=moment, dismissed=dismissed_keys):
+                result.add(entry_id)
+                result.add(other_id)
+    return frozenset(result)
 
 
 def _corpus_stats(entries: list[dict[str, Any]]) -> tuple[dict[str, float], float]:
@@ -378,15 +720,25 @@ def _render_entries(
     header: str,
     entries: list[dict[str, Any]],
     char_limit: int,
+    *,
+    conflict_ids: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[str, tuple[dict[str, Any], ...]]:
+    """user 快照与 recall 命中段共用的渲染入口；返回 ``(text, included)``。
+
+    Q4（SPEC-v2c-dream §7.5.4）：``conflict_ids`` 里的条目在行尾带
+    ``CONFLICT_HINT``（≤12 字），**占用既有字符预算**——先拼提示再判上限，超了
+    按既有规则 ``break``（整条不注入，不截断文本）。返回形态不变。
+    """
     limit = max(0, int(char_limit))
+    hinted = frozenset(conflict_ids or ())
     section = header
     included: list[dict[str, Any]] = []
     for entry in entries:
         text = str(entry.get("text", "")).strip()
         if not text:
             continue
-        candidate = f"{section}\n- {text}"
+        suffix = CONFLICT_HINT if str(entry.get("id", "")) in hinted else ""
+        candidate = f"{section}\n- {text}{suffix}"
         if len(candidate) > limit:
             break
         section = candidate
@@ -401,8 +753,13 @@ def render_user_snapshot(
     *,
     now: datetime | None = None,
     char_limit: int = USER_CHAR_LIMIT,
+    dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> str:
-    """user 层恒定注入段：按 importance × 新近度排序，硬字符上限。"""
+    """user 层恒定注入段：按 importance × 新近度排序，硬字符上限。
+
+    ``dismissed`` 是「都留着」的裁决集合（P1-a ①：**由 ``memory_payload()``
+    读一次再传进来**，本函数自己不读盘）。冲突短提示经 ``conflict_ids()`` 现算。
+    """
     moment = _now(now)
     user_entries = [
         entry for entry in entries
@@ -414,7 +771,9 @@ def render_user_snapshot(
             -_entry_time(entry, "updated_at", "created_at"),
         )
     )
-    text, _included = _render_entries(_USER_HEADER, user_entries, char_limit)
+    hinted = conflict_ids(user_entries, entries, now=moment, dismissed=dismissed)
+    text, _included = _render_entries(
+        _USER_HEADER, user_entries, char_limit, conflict_ids=hinted)
     return text
 
 
@@ -441,6 +800,7 @@ def recall(
     turn_index: int = 2,
     top_k: int = RECALL_TOP_K,
     char_limit: int = RECALL_CHAR_LIMIT,
+    dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> RecallResult:
     """按需命中 top-k 并渲染；首轮（``turn_index <= 1``）恒空。
 
@@ -478,7 +838,9 @@ def recall(
             selected.append(entry)
     if not selected:
         return RecallResult(seen=seen_ids)
-    text, included = _render_entries(_RECALL_HEADER, selected, char_limit)
+    hinted = conflict_ids(selected, entries, now=moment, dismissed=dismissed)
+    text, included = _render_entries(
+        _RECALL_HEADER, selected, char_limit, conflict_ids=hinted)
     if not included:
         return RecallResult(seen=seen_ids)
     updated = seen_ids | {_entry_key(entry) for entry in included}
@@ -510,6 +872,7 @@ def augment_for_turn(
     *,
     now: datetime | None = None,
     note_hits: Callable[[list[str]], Any] | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> str:
     """用显式传入的条目返回本轮的 recall 段；首轮/无命中 → 空串。
 
@@ -537,7 +900,7 @@ def augment_for_turn(
         return ""
     with _SEEN_LOCK:
         seen = _SEEN.get(session, frozenset())
-    result = recall(entries, query, seen=seen, now=now, turn_index=2)
+    result = recall(entries, query, seen=seen, now=now, turn_index=2, dismissed=dismissed)
     if result.seen:
         with _SEEN_LOCK:
             _SEEN[session] = result.seen
