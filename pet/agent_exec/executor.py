@@ -540,7 +540,9 @@ class ExecutionHandle:
 
         - 清理被证明完成 → `result_unknown/internal_error` + `job_clean=True`；
         - 清理也没成 → `cleanup_failed`（原原因 `result_unknown/internal_error` 进
-          `original_*`），绝不宣布干净。
+          `original_*`），绝不宣布干净；
+        - 兜底清理**也崩了**（同一个故障点被撞第二次）→ 走「只关句柄」的最短路径再试
+          一次：句柄必须被处置，但没等清空就不许宣布干净，终态保持 `result_unknown`。
 
         本方法不抛异常：兜底路径再抛出去就既没有终态、也没有记账依据。
         """
@@ -550,7 +552,37 @@ class ExecutionHandle:
         self._request_stop("internal_error")
         try:
             report = self._cleanup("internal_error", root_exited=False)
-        except BaseException as nested:  # pragma: no cover - 兜底清理自身崩溃
+        except BaseException as nested:  # noqa: BLE001 - 兜底清理自身崩溃
+            # 与首次清理撞同一故障点：整条链不再可信，但「只关句柄」这条最短路径必须
+            # **独立再试一次**——否则进程、Job 句柄与读端会原样泄漏（实测：三次尝试都
+            # 撞同一故障点后 `job_open=true`、根进程仍存活）。
+            release_problems: list[str] = []
+            release_codes: list[str] = []
+
+            def note(code: str | None, message: str = "") -> None:
+                if code is not None:
+                    release_codes.append(code)
+                if message:
+                    release_problems.append(message)
+
+            self._close_handles_only(note)
+            detail = f"{reason_detail}；兜底清理也失败：{_describe(nested)}"
+            if release_problems:
+                detail = f"{detail}；只关句柄也没成：{'；'.join(release_problems)}"
+            if release_codes:
+                return _make_outcome(
+                    request_id=self._spec.request_id,
+                    status="cleanup_failed",
+                    reason="cleanup_failed",
+                    code=release_codes[0],
+                    exit_code=None,
+                    duration_ms=execution_ms,
+                    cleanup_ms=int((time.monotonic() - cleaning_started) * 1000),
+                    stop="internal_error",
+                    job_clean=False,
+                    detail=detail,
+                    original=("result_unknown", "internal_error"),
+                )
             return _make_outcome(
                 request_id=self._spec.request_id,
                 status="result_unknown",
@@ -561,7 +593,7 @@ class ExecutionHandle:
                 cleanup_ms=int((time.monotonic() - cleaning_started) * 1000),
                 stop="internal_error",
                 job_clean=False,
-                detail=f"{reason_detail}；兜底清理也失败：{_describe(nested)}",
+                detail=f"{detail}；已用最短路径关闭 Job 与进程句柄（未等清空，故不宣布干净）",
             )
         cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
         detail_text = "；".join((reason_detail, *report.problems))
@@ -738,8 +770,10 @@ class ExecutionHandle:
            内核层抛出的 `OSError` 会穿透整条链：Job 句柄不关、进程句柄不关、读线程收
            不到停信号，活进程与活读线程原样留下（实测 `job_open=true` /
            `readers_alive=2` / 根进程存活）。
-        2. 关 Job 与关进程句柄这两条**释放路径**放在 `finally` 里：即便某个守卫自己出了
-           问题，句柄的释放也「始终被尝试」，绝不复用上面的跳过语义。
+        2. 关 Job 与关进程句柄这两条**释放路径**放在**真正嵌套的** `finally` 里：即便
+           某个守卫、甚至「取采集结论」这一步自己抛了，句柄的释放也「始终被尝试」。把
+           采集留在同一层 `finally` 的第一行是缺陷——它一抛就把下面两条释放路径一起
+           截断（实测三次尝试同点失败、`job_open=true`、根进程存活）。
 
         返回结论（`failure is None` = 清理被证明完成）；本方法不向调用方抛异常。
         """
@@ -792,25 +826,18 @@ class ExecutionHandle:
                 record("wait_failed", f"收读线程失败：{_describe(exc)}")
                 self._stopping_readers.set()  # 别让读线程永远等下去
         finally:
-            # 以下三步是**释放路径**：前面的步骤无论成功、失败还是抛异常，都必须走到。
-            stdout, stderr, truncated, reader_error = self._collect_streams(problems)
+            # 以下是**释放路径**：前面的步骤无论成功、失败还是抛异常，都必须走到。
+            # 采集放在**再内一层** try 里：采集（以及它的记账）同样可能抛，抛出去就会
+            # 把 `job.close()` / `process.close()` 截断——那等于把「采不到输出」升级成
+            # 「句柄全泄漏、进程还活着」（实测：三次尝试撞同一故障点，`job_open=true`、
+            # 根进程存活）。
             try:
-                self._job.close()  # J12
-            except BaseException as exc:  # noqa: BLE001
-                record(_cleanup_code(exc, "job_close_failed"),
-                       f"CloseHandle(job) 失败：{_describe(exc)}")
-            if streams_stuck:
-                # Job 句柄关了之后组内成员已由 `KILL_ON_JOB_CLOSE` 杀掉 → 管道会走到 EOF，
-                # 再给读线程一次有界机会（有线程还活着时宁可泄漏一个读端，也不挂死结算）。
-                try:
-                    streams_stuck = self._join_readers(READER_STOP_GRACE_S)
-                except BaseException as exc:  # noqa: BLE001
-                    record("wait_failed", f"再 join 读线程失败：{_describe(exc)}")
-            try:
-                self._process.close(close_streams=not streams_stuck)
-            except BaseException as exc:  # noqa: BLE001
-                record(_cleanup_code(exc, "job_close_failed"),
-                       f"关进程/线程/读端句柄失败：{_describe(exc)}")
+                stdout, stderr, truncated, reader_error = self._collect_streams(problems)
+            except BaseException as exc:  # noqa: BLE001 - 采不到 = 输出不完整，不是不释放
+                reader_error = exc
+                problems.append(f"读采集缓冲失败：{_describe(exc)}")
+            finally:
+                streams_stuck = self._release_handles(record, streams_stuck=streams_stuck)
 
         if streams_stuck:
             problems.append("读线程未能在期限内退出：输出可能不完整")
@@ -835,6 +862,55 @@ class ExecutionHandle:
             problems.append(f"读采集缓冲失败：{_describe(exc)}")
             return b"", b"", False, exc
         return stdout, stderr, truncated, reader_error
+
+    def _release_handles(self, record, *, streams_stuck: bool) -> bool:
+        """释放链：J12 → 兜底 join → 关进程/线程/读端句柄。**每步独立兜异常**。
+
+        `job.close()` 与 `process.close()` 是两条独立的释放路径，任何一步抛（不管抛的
+        是 `JobError` 还是内核层的 `OSError`）都不许让另一条不被尝试。返回更新后的
+        `streams_stuck`：Job 句柄一关，`KILL_ON_JOB_CLOSE` 会杀掉组内成员，管道随之
+        EOF，读线程可能就在这一步退了。
+        """
+        try:
+            self._job.close()  # J12
+        except BaseException as exc:  # noqa: BLE001
+            record(_cleanup_code(exc, "job_close_failed"),
+                   f"CloseHandle(job) 失败：{_describe(exc)}")
+        if streams_stuck:
+            # Job 句柄关了之后组内成员已由 `KILL_ON_JOB_CLOSE` 杀掉 → 管道会走到 EOF，
+            # 再给读线程一次有界机会（有线程还活着时宁可泄漏一个读端，也不挂死结算）。
+            try:
+                streams_stuck = self._join_readers(READER_STOP_GRACE_S)
+            except BaseException as exc:  # noqa: BLE001
+                record("wait_failed", f"再 join 读线程失败：{_describe(exc)}")
+        try:
+            self._process.close(close_streams=not streams_stuck)
+        except BaseException as exc:  # noqa: BLE001
+            record(_cleanup_code(exc, "job_close_failed"),
+                   f"关进程/线程/读端句柄失败：{_describe(exc)}")
+        return streams_stuck
+
+    def _close_handles_only(self, record) -> None:
+        """最短释放路径：只关 Job 与进程/读端句柄，不采集、不 join、不等清空。
+
+        兜底清理与首次清理撞同一故障点（整条链已不可信）时用：句柄仍然必须被处置，
+        否则根进程与 Job 会原样泄漏。读线程还活着时**不关读端**——宁可泄漏两个 fd，
+        也不在可能被挂起读占用的同步管道句柄上把结算线程挂死。
+        """
+        try:
+            self._job.close()
+        except BaseException as exc:  # noqa: BLE001
+            record(_cleanup_code(exc, "job_close_failed"),
+                   f"只关句柄：CloseHandle(job) 失败：{_describe(exc)}")
+        try:
+            readers_alive = any(reader.is_alive() for reader in self._readers)
+        except BaseException:  # noqa: BLE001 - 判不出就按「还活着」处理（保守：不关读端）
+            readers_alive = True
+        try:
+            self._process.close(close_streams=not readers_alive)
+        except BaseException as exc:  # noqa: BLE001
+            record(_cleanup_code(exc, "job_close_failed"),
+                   f"只关句柄：关进程/线程/读端句柄失败：{_describe(exc)}")
 
     @staticmethod
     def _classify(stop: str, exit_code: int | None, reader_error: BaseException | None) -> tuple[str, str]:

@@ -495,15 +495,24 @@ class JobObject:
     # ---- 释放（J12） -----------------------------------------------------
 
     def close(self) -> None:
-        """J12：关 job 句柄。失败抛 `job_close_failed`（`KILL_ON_JOB_CLOSE` 仍是兜底）。"""
+        """J12：关 job 句柄。失败抛 `job_close_failed`（`KILL_ON_JOB_CLOSE` 仍是兜底）。
+
+        **失败时保留句柄号**：那不是「关不掉」而是「还没关成」，释放路径（最短的
+        「只关句柄」路径）还要再试一次。调用前先把号码清掉等于把可重试变成永久泄漏。
+        """
         if self._handle is None:
             return
-        handle, self._handle = self._handle, None
-        if not _syscall("CloseHandle", ctypes.c_void_p(handle)):
+        handle = self._handle
+        try:
+            closed = bool(_syscall("CloseHandle", ctypes.c_void_p(handle)))
+        except BaseException as exc:  # noqa: BLE001 - 内核层异常同样不许吃掉句柄号
+            raise JobError("job_close_failed", f"CloseHandle(job) 抛异常：{exc}") from exc
+        if not closed:
             raise JobError(
                 "job_close_failed",
                 f"CloseHandle(job) 失败（GetLastError={ctypes.get_last_error()}）",
             )
+        self._handle = None
 
     def close_quietly(self) -> None:
         """释放路径用：不抛异常（失败只意味着内核兜底没被主动触发）。"""
@@ -580,12 +589,18 @@ class SuspendedProcess:
     # ---- 释放 ------------------------------------------------------------
 
     def close(self, *, close_streams: bool = True) -> None:
-        """关进程句柄、线程句柄与两个读端（幂等）。
+        """关进程句柄、线程句柄与两个读端（幂等、**可重试**）。
 
         **失败不吞**：任一 `CloseHandle` 返回 0 都抛 `job_close_failed`（§2.4.3 J12 的
         步骤列覆盖进程 / 线程 / Job 三种句柄）。已无补偿动作——但「没有补偿动作」不等于
         「可以宣布资源已处置」，所以调用方必须把它记成 cleanup 降级（§2.7.4 的
         `cleanup_failed` 行），不许静默当成干净。
+
+        **每项资源独立**：线程句柄、进程句柄、两个读端各自 `try`、各自记账。首项失败
+        （返回 0 或抛异常）不许吃掉后面几项的关闭动作——那不是「关不掉」，而是根本
+        没试过。关成功的那项立即置空/置 -1，关失败的那项**保留原值**，因此下一次
+        `close()` 仍然能关到它；`_closed` 只在全部关完之后才置位（提前置位会让重试
+        直接返回，把「没关成」永久固化成「已关闭」）。
 
         `close_streams=False` 是给「读线程仍阻塞在这条管道上」的极端收尾用的：同一个
         进程里对已被挂起读占用的同步管道句柄调 `CloseHandle` 会被拖住，宁可泄漏一个
@@ -593,25 +608,40 @@ class SuspendedProcess:
         """
         if self._closed:
             return
-        self._closed = True
         failures: list[str] = []
+        pending = False
         for name in ("thread_handle", "process_handle"):
             handle = getattr(self, name)
             if handle is None:
                 continue
-            setattr(self, name, None)
-            if not _syscall("CloseHandle", ctypes.c_void_p(handle)):
-                failures.append(f"CloseHandle({name}) 返回 0（GetLastError={ctypes.get_last_error()}）")
-        for attribute in ("stdout_fd", "stderr_fd"):
-            if not close_streams:
+            try:
+                closed = bool(_syscall("CloseHandle", ctypes.c_void_p(handle)))
+            except BaseException as exc:  # noqa: BLE001 - 释放路径不许被单点异常截断
+                failures.append(f"CloseHandle({name}) 抛异常：{exc}")
+                pending = True
                 continue
+            if not closed:
+                failures.append(f"CloseHandle({name}) 返回 0（GetLastError={ctypes.get_last_error()}）")
+                pending = True
+                continue
+            setattr(self, name, None)
+        for attribute in ("stdout_fd", "stderr_fd"):
             fd = getattr(self, attribute)
+            if fd is None or fd < 0:
+                setattr(self, attribute, -1)
+                continue
+            if not close_streams:
+                pending = True  # 本项没关（有意为之）：不能算「全关完」
+                continue
+            try:
+                os.close(fd)
+            except BaseException as exc:  # noqa: BLE001 - 同上
+                failures.append(f"os.close({attribute}={fd}) 失败：{exc}")
+                pending = True
+                continue
             setattr(self, attribute, -1)
-            if fd is not None and fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError as exc:
-                    failures.append(f"os.close({attribute}={fd}) 失败：{exc}")
+        if not pending:
+            self._closed = True
         if failures:
             raise JobError("job_close_failed", "；".join(failures))
 

@@ -391,6 +391,63 @@ def test_m5_process_handle_close_failure_is_not_swallowed(tmp_path):
         _kill(process.pid)
 
 
+def test_m5_close_releases_every_item_and_stays_retryable(tmp_path):
+    """逐项释放：首项 `CloseHandle` 抛异常不许吃掉后面几项，未关成的保持可重试。
+
+    修复前 `_closed` 在循环前就置位、每项的句柄号在调用前就被清空：首项一抛（`OSError`
+    而不是返回 0），进程句柄与两个 fd 原样留着，重试又因为 `_closed` 直接返回——句柄、
+    读端一起泄漏（探针：`closed_flag=true` / `process_handle` 非空 / 两个 fd 都还开着）。
+    """
+    process = _spawn(_script(tmp_path, "retry.py", "pass\n"))
+    api = job._api()
+    real_close = api.CloseHandle
+    thread_handle = process.thread_handle
+    process_handle = process.process_handle
+
+    def close_that_raises_for_the_thread(handle):
+        if _handle_int(handle) == thread_handle:
+            raise OSError("injected CloseHandle failure")
+        return real_close(handle)
+
+    try:
+        with patched_api("CloseHandle", close_that_raises_for_the_thread):
+            with pytest.raises(job.JobError) as info:
+                process.close()
+        assert info.value.code == "job_close_failed"
+        assert "thread_handle" in info.value.detail
+        assert process._closed is False, "还有资源没关完，不许提前置位"
+        assert process.thread_handle == thread_handle, "关失败的那项必须留在对象上（否则重试无门）"
+        assert process.process_handle is None, "后面几项不许被首项失败吃掉"
+        assert process.stdout_fd == -1 and process.stderr_fd == -1, "读端也必须被关掉"
+
+        process.close()  # 重试：失败那一项这次必须关掉
+        assert process.thread_handle is None
+        assert process._closed is True
+    finally:
+        _kill(process.pid)
+
+
+def test_m5_job_close_failure_keeps_the_handle_retryable(tmp_path):
+    """`JobObject.close()` 失败时保留句柄号：释放路径还要再试一次（丢号码 = 永久泄漏）。"""
+    created = job.JobObject.create()
+    api = job._api()
+    real_close = api.CloseHandle
+    doomed = created.handle
+
+    def close_that_fails_for_the_job(handle):
+        if _handle_int(handle) == doomed:
+            return 0
+        return real_close(handle)
+
+    with patched_api("CloseHandle", close_that_fails_for_the_job):
+        with pytest.raises(job.JobError) as info:
+            created.close()
+    assert info.value.code == "job_close_failed"
+    assert created._handle == doomed, "没关成就要留着，否则重试无从下手"
+    created.close()
+    assert created._handle is None
+
+
 def test_token_is_not_elevated_in_this_test_session():
     """CI/开发机上不该是提权令牌；若是，执行功能会被整体拒绝（§2.4.1）。"""
     assert isinstance(job.token_is_elevated(), bool)

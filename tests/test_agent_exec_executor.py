@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import pathlib
@@ -1203,6 +1204,93 @@ def test_cleanup_step_exception_never_leaves_live_resources(harness, monkeypatch
     assert handle._job._handle is None, "Job 句柄的关闭路径不许被跳过的步骤吃掉"
     assert not any(reader.is_alive() for reader in handle._readers), "读线程必须收到停信号并退出"
     assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "Job 关闭后的 KILL_ON_JOB_CLOSE 必须杀到成员"
+
+
+# --------------------------------------------------------------------------
+# 采集步骤抛错不许截断释放路径（第三轮复核 H1）
+# --------------------------------------------------------------------------
+
+_SYNCHRONIZE = 0x00100000
+
+
+def _open_observer(pid: int) -> int:
+    """开一个**独立的**观察句柄（`SYNCHRONIZE`），用来判断进程是否真的退出了。
+
+    不复用执行器自己的进程句柄：那一个正是被测对象，关没关成不能用它自己来作证。
+    """
+    api = job._api()
+    api.OpenProcess.restype = ctypes.c_void_p
+    api.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    handle = api.OpenProcess(_SYNCHRONIZE, False, int(pid))
+    assert handle, f"OpenProcess({pid}) 失败（GetLastError={ctypes.get_last_error()}）"
+    return int(handle)
+
+
+def _observer_says_exited(observer: int, timeout_ms: int) -> bool:
+    return job._api().WaitForSingleObject(ctypes.c_void_p(observer), timeout_ms) == job.WAIT_OBJECT_0
+
+
+def test_collect_streams_failure_never_truncates_the_release_path(harness, monkeypatch):
+    """采集持续抛错 + `TerminateJobObject` 抛错叠加：Job 与进程句柄仍然必须关闭。
+
+    修复前 `_collect_streams` 是 `finally` 的**第一行**：它一抛就跳过 `job.close()` 与
+    `process.close()`，兜底 `_settle_after_crash` 又走同一条链撞同一个点（三次尝试同点
+    失败），于是 Job 句柄泄漏、根进程照活着（探针：`job_open=true` / `process_open=true` /
+    `root_wait=258`）。进程是否退出用**独立观察句柄**判，不看被测对象自己的记账。
+    """
+    monkeypatch.setattr(job, "CLEANUP_LIMIT_S", 0.05)
+    script = harness.script("collect_fail.py", SLEEPY)
+    handle = executor.start(harness.spec("collect-fail", (sys.executable, str(script)), timeout_s=30))
+    harness.track(handle.pid)
+    observer = _open_observer(handle.pid)
+
+    def exploding_collection(*args, **kwargs):
+        raise OSError("injected collection failure")
+
+    try:
+        with patched_api("TerminateJobObject", _raise_os_error):
+            monkeypatch.setattr(handle, "_collect_streams", exploding_collection)
+            handle.cancel()
+            outcome = handle.wait()
+
+        assert (outcome.status, outcome.code) == ("cleanup_failed", "terminate_failed")
+        assert outcome.job_clean is False
+        assert handle.phase == "finished"
+        assert handle._job._handle is None, "采集抛错不许吃掉 CloseHandle(job)"
+        assert handle._process.process_handle is None, "采集抛错不许吃掉进程句柄的关闭"
+        assert handle._process._closed is True, "全部关完之后才许置位"
+        assert _observer_says_exited(observer, 5000), "Job 关闭后的 KILL_ON_JOB_CLOSE 必须杀到根进程"
+        assert "读采集缓冲失败" in outcome.detail and "TerminateJobObject 失败" in outcome.detail
+    finally:
+        job._api().CloseHandle(ctypes.c_void_p(observer))
+
+
+def test_crashed_fallback_still_closes_handles_through_the_shortest_path(harness, monkeypatch):
+    """兜底清理与首次清理撞同一故障点：只关句柄的最短路径仍要独立再试一次。
+
+    把 `_cleanup` 整个换成一抛就崩，兜底不可能靠它清理；句柄处置只能靠独立的最短路径。
+    修复前这条路径不存在：终态有了，Job 句柄与进程句柄都还开着。
+    """
+    def exploding_cleanup(self, stop, *, root_exited):
+        raise OSError("injected cleanup chain failure")
+
+    monkeypatch.setattr(executor.ExecutionHandle, "_cleanup", exploding_cleanup)
+    script = harness.script("crash_fallback.py", SLEEPY)
+    handle = executor.start(harness.spec("crash-fallback", (sys.executable, str(script)), timeout_s=0.3))
+    harness.track(handle.pid)
+    observer = _open_observer(handle.pid)
+    try:
+        handle.cancel()
+        outcome = handle.wait()
+
+        assert (outcome.status, outcome.code) == ("result_unknown", "internal_error")
+        assert outcome.job_clean is False, "没等清空就只关了句柄，不许宣布干净"
+        assert "已用最短路径关闭 Job 与进程句柄" in outcome.detail
+        assert handle._job._handle is None, "最短释放路径必须关掉 Job 句柄"
+        assert handle._process.process_handle is None, "最短释放路径必须关掉进程句柄"
+        assert _observer_says_exited(observer, 5000), "关 Job 后的 KILL_ON_JOB_CLOSE 必须杀到根进程"
+    finally:
+        job._api().CloseHandle(ctypes.c_void_p(observer))
 
 
 # --------------------------------------------------------------------------
