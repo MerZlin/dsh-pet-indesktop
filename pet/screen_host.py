@@ -41,6 +41,10 @@ class ScreenHost:
         self.activity: tuple = ()
         # 仿真：行为（漫游/落位边界）→ 碰撞（全桌成员）→ 抛掷物理（窗口边界）
         self.behavior = BehaviorController(self.bounds)
+        # 行为的单矩形口径按**这只自己那块屏**算（多矩形活动区里离它最近的一块）：
+        # 整桌面并集包围矩形把屏间空洞也算成可站立区，异高屏上漫游目标会落进
+        # 没有显示器的带里，宠走到边界就顶住不动（实机「像有堵墙/黏住又弹回」）。
+        self.behavior.bounds_for = self._sprite_standing_rect
         self.collision = SpriteCollisionWorld()
         self.physics = ThrowPhysicsController(self.bounds)
         # 附加仿真控制器（tick 尾段，顺序即列表序：边缘探头先、抛掷彩蛋后）
@@ -95,6 +99,20 @@ class ScreenHost:
             sprite.set_clamp_rects(None)
             return
         sprite.set_clamp_rects(tuple(QRectF(rect) for _screen, rect in self.activity))
+
+    def _sprite_standing_rect(self, sprite):
+        """行为控制器的逐只边界：这只自己那块屏的活动区矩形。
+
+        取 sprite 侧的唯一实现（``standing_rect``：多矩形域里离身体最近的那块），
+        缺该接口的替身返回 None → 行为层退回宿主 bounds（单屏语义不变）。
+        """
+        provider = getattr(sprite, "standing_rect", None)
+        if not callable(provider):
+            return None
+        try:
+            return provider()
+        except RuntimeError:  # 窗口已随进程销毁 / 替身已死：退回本宿主 bounds
+            return None
 
     def __repr__(self) -> str:  # pragma: no cover - 诊断用
         try:

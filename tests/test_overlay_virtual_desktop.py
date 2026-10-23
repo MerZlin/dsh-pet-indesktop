@@ -215,11 +215,15 @@ def _stacked_screens():
     return main, left
 
 
-def test_drag_relaxes_the_clamp_domain_to_the_whole_window(tmp_path, monkeypatch):
-    """跨缝拖拽期间放宽成整窗，松手恢复多矩形活动区。
+def test_drag_keeps_the_activity_set_and_relaxes_the_corridor_per_write(
+        tmp_path, monkeypatch):
+    """跨缝拖拽：活动区集合不变，放宽由 ``set_pos`` 的过缝通行域逐次现算。
 
     严域（多矩形）下身体框跨到错位屏的空洞时会被逐点判定钳回最近那块屏——实测
-    表现是先像撞墙、再突然瞬移过去，而不是顺着光标穿过去。
+    表现是先像撞墙、再突然瞬移过去。放宽的执行点 2026-10-24 起下移到写位置那一
+    刻（``corridor_bounds``：左右并集外接可横向穿缝，上下按身体 x 带的屏带），
+    于是矮屏上向下拖也不会把身体放到副屏底边以下（此前"整窗放宽"的底边是并集
+    最深的底，实机就是"沉到屏幕下面、静止又浮上来"）。
     """
     main, left = _stacked_screens()
     _install_screens(monkeypatch, main, left)
@@ -237,10 +241,12 @@ def test_drag_relaxes_the_clamp_domain_to_the_whole_window(tmp_path, monkeypatch
         overlay.mouseMoveEvent(_move(cursor, origin + cursor))
         _tick(shell)
 
-        assert len(sprite._clamp_rects) == 1, "拖动中应放宽成单个整窗矩形"
+        assert len(sprite._clamp_rects) == 2, "活动区集合全程不变"
+        # 横向穿缝照旧（过缝通行域左右按并集外接），拖拽期壳层挂上放宽标记
+        assert shell._drag_relaxed_sprite is sprite, "拖拽期必须挂上放宽标记"
 
         overlay.mouseReleaseEvent(_release(cursor, origin + cursor))
-        assert len(sprite._clamp_rects) == 2, "松手后恢复多矩形活动区"
+        assert len(sprite._clamp_rects) == 2, "松手后仍是多矩形活动区"
     finally:
         hosts_mod._cleanup(shell)
 
