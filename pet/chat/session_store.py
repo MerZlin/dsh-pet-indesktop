@@ -29,9 +29,15 @@
   两个真实会话共存时会删掉后者的正文。内容像真实会话就留在旧名字上不迁移。
 - pending 路径的 id 归一同样只认当前命名（`<id>.json` 会话、`<id>.meta` sidecar）：
   `x.meta.json` 属于会话 `x.meta`，而不是 `x` 的 sidecar（旧后缀规则只属于迁移层）。
-- `flush` 等的是**序号水印**，不是完成数量：每个 work item 带一个提交序号，被吸收
-  的 item 把序号义务转给接管者，flush 等到「序号 ≤ 调用时水印的全部落盘」才返回。
-  计数版会被无关 item 的完成在数量上抵消，导致接管者一个字节都没写就放行。
+- `flush` 等的是**序号水印**，不是完成数量：每条**路径级操作**带一个提交序号，被吸收
+  （同路径重新提交）的旧操作把序号义务整个搬给新操作，flush 等到「序号 ≤ 调用时水印
+  的全部操作落盘」才返回。计数版会被无关条目/无关路径的完成在数量上抵消，导致接管者
+  一个字节都没写就放行（第四轮复核补齐了「部分吸收」这一半：义务必须在 op 上，item
+  上会被留下来的另一条路径算作结清）。
+- 破坏性清理（旧名 sidecar 迁移的删除/改名、孤儿 sidecar 删除）**也走同一个 writer
+  队列**，且复核（内容是不是 sidecar、会话文件还在不在、目标名字有没有被占）搬进
+  worker 执行点：提交侧的判断与真正的 unlink 之间隔着整趟列表逻辑，期间的保存会落在
+  同一条路径上，删掉的就是刚保存的正文。路径已有保存在飞时这类操作根本不登记。
 - sidecar 陈旧性有判据：快路径要求 sidecar 的 `st_mtime_ns >= 会话 json 的`（同一
   批写入 json 在前、sidecar 在后，正常恒成立）。瞬时写失败/崩溃半截留下的旧
   sidecar 因此不会被永久采信——不成立就按「没有 sidecar」整份解析并补写。
@@ -302,6 +308,7 @@ def _read_meta(
     *,
     session_mtime_ns: int | None = None,
     sidecar_mtime_ns: int | None = None,
+    sidecar_path: Path | None = None,
 ) -> tuple[SessionMeta | None, bool, tuple[int, int, int] | None]:
     """(元信息, 是否需要补写 sidecar, 读时的文件签名)；元信息 None = 读不出来（已隔离）。
 
@@ -318,6 +325,11 @@ def _read_meta(
     不给（None，测试与直接调用）则自己现取——此时语义是「读之前那一刻的 mtime」，
     方向判定与枚举值一致（陈旧时多解析一次，绝不采信旧内容）。
 
+    ``sidecar_path`` 换一个 sidecar 来源：迁移把旧名（``<id>.meta.json``）改成交给
+    写盘 worker 之后，改名未必已经执行，此刻磁盘上「旧名有、新名没有」是正常状态。
+    调用方把那份已经按内容验明是 sidecar 的旧名文件传进来，快路径照旧走通——迁移
+    不该额外付一次整份解析。
+
     会话文件读得出来却解析不出会话时，按 ``load()`` 的老规矩改名隔离
     （``.corrupt-*``）：列表路径不能因为不再反序列化就把隔离丢掉，否则损坏文件
     会在每次刷新里被反复重读、永远留在磁盘上。
@@ -326,7 +338,7 @@ def _read_meta(
     前复核：签名变了说明磁盘上已经是别的版本，推导出来的 meta 已经过期。读取期间
     文件被改写（读前读后签名不一致）时给 None——无法证明签名成立就不许补写。
     """
-    side = _meta_path(path)
+    side = _meta_path(path) if sidecar_path is None else sidecar_path
     try:
         side_raw = side.read_bytes()
     except OSError:
@@ -416,12 +428,15 @@ def _looks_like_sidecar(path: Path) -> bool:
 
 
 def _legacy_entry_is_sidecar(entry: os.DirEntry) -> bool:
-    """旧名条目**此刻**的内容是否仍是 sidecar（破坏性操作前的复核）。
+    """旧名条目**此刻**的内容是否仍是 sidecar（破坏性动作前的提交侧筛除）。
 
     ``_scan_sessions_dir`` 已经按内容分过一次类，但分类与真正的改名/删除之间隔着
     整趟列表逻辑：另一窗口可能刚好把 ``<id>.meta`` 这个真实会话又保存了一遍，把
     自己的正文写回 ``<id>.meta.json``。破坏性动作只认「此刻的内容」——不是 sidecar
     就当真实会话，这一趟不迁移也不清理（下次刷新再判）。
+
+    这里只是**筛除**（省掉一个必然被跳过的工作项）：真正的复核在 writer 执行点
+    （``_guarded_sidecar_delete`` 等 guard），与 unlink 串行、中间不留窗口。
 
     ``.meta`` 新名字没有歧义（会话一律是 ``.json``），直接放行。
     """
@@ -430,30 +445,100 @@ def _legacy_entry_is_sidecar(entry: os.DirEntry) -> bool:
     return _looks_like_sidecar(Path(entry.path))
 
 
+def _guarded_sidecar_delete(path: Path, session_path: Path) -> Callable[[], bool]:
+    """条件删除的执行点复核：内容仍是 sidecar **且**会话文件仍然不在。
+
+    两个前提都必须**在执行那一刻**成立：内容像真实会话说明这条路径上躺着的是
+    正文（会话 id 恰好以 ``.meta`` 结尾），会话文件回来了说明枚举之后有人刚保存
+    过（会话文件先写、sidecar 后写，那 sidecar 不是孤儿）。
+    """
+    def guard() -> bool:
+        return not session_path.is_file() and _looks_like_sidecar(path)
+    return guard
+
+
+def _guarded_duplicate_drop(path: Path, target: Path) -> Callable[[], bool]:
+    """条件删除的执行点复核：内容仍是 sidecar **且**目标名字仍被占着。
+
+    目标名字此刻不在（另一窗口把它删了）就不动手：那属于「该改名」的情形，留给
+    下一次刷新按改名处理，别在这里多做一个不可逆决定。
+    """
+    def guard() -> bool:
+        return _looks_like_sidecar(path) and target.is_file()
+    return guard
+
+
+def _guarded_sidecar_move(path: Path, target: Path) -> Callable[[], bool]:
+    """条件改名的执行点复核：内容仍是 sidecar **且**目标名字还没被占。"""
+    def guard() -> bool:
+        return _looks_like_sidecar(path) and not target.exists()
+    return guard
+
+
+def _guarded_orphan_unlink(
+    path: Path, session_path: Path, *, check_content: bool,
+) -> Callable[[], bool]:
+    """条件删除孤立 sidecar 的执行点复核。
+
+    ``check_content``：旧名字条目（``.meta.json``）与真实会话同形，必须按内容确认；
+    当前命名的 sidecar（``.meta``）不存在歧义，只看会话文件是否仍然缺席。
+    """
+    def guard() -> bool:
+        if session_path.is_file():
+            return False  # 枚举之后才落盘的新会话：这条不是孤儿
+        return _looks_like_sidecar(path) if check_content else True
+    return guard
+
+
+class _Op:
+    """一个**路径级**待落盘操作，连同它欠下的序号义务。
+
+    三种形态：写（``payload`` 字节）、删除（``payload`` 为 None 且 ``target`` 为
+    None）、改名（``target`` 非空）。``guard`` 非空时是**条件破坏性操作**：worker
+    在执行点先调它复核（与所有写串行），返回 False 就整条跳过——提交侧的判断与
+    真正的 unlink 之间隔着整趟列表逻辑，期间的保存会落在同一条路径上。
+
+    ``seqs`` 是这条操作在 ``flush()`` 眼里欠下的序号集合：自己那次提交算一个；
+    被后来的提交吸收（同一条路径重新提交）时把旧 op 的序号整个搬过来。义务跟着
+    **操作**走而不是跟着 work item 走（2026-10-22 第四轮复核缺陷）：一个 item 只被
+    部分吸收（A 被搬去接管者、D 留下）时，item 级的义务会被剩下那条 D 的落盘
+    算作结清，而搬走的那条路径一个字节都没写——等待者被提前放行。
+    """
+
+    __slots__ = ("path", "payload", "seqs", "guard", "target")
+
+    def __init__(
+        self,
+        path: Path,
+        payload: bytes | None,
+        seqs: set[int],
+        *,
+        guard: Callable[[], bool] | None = None,
+        target: Path | None = None,
+    ) -> None:
+        self.path = path
+        self.payload = payload
+        self.seqs = set(seqs)
+        self.guard = guard
+        self.target = target
+
+
 class _PendingBatch:
     """一个原子 work item：``ops`` 里的路径在同一个 worker 回合内依次落盘。
 
-    ``version`` 是内容版本号：worker 写完后只有版本没变才把 item 出队——写入
-    期间来了新快照就留着，下一轮用最新 payload 重写（最终一致），否则会把
+    ``version`` 是内容版本号：worker 写完后只有版本没变才把整批当成一个回合处理完
+    ——写入期间来了新快照就留着，下一轮用最新 payload 重写（最终一致），否则会把
     更新后的内容当旧内容丢掉。
 
-    ``seqs`` 是本 item 在 ``flush()`` 眼里**欠下的序号义务集合**：自己那一次
-    提交算一个序号；被吸收（``_detach`` 摘走别的 item 的最后一条路径、使那个
-    item 出队）时把对方的序号并进来。只有真正落盘完成的那一回合才结算这些
-    序号——「内容搬到了新 item」不等于「内容写完了」。
-
-    为什么是序号集合而不是一个计数：计数会在数量上互相抵消。被吸收 item 的义务
-    转给接管者之后，另有一条**无关** item 落盘也会把完成数推上去，等待者就被
-    一个和自己毫无关系的写盘放行（2026-10-22 终核缺陷：自愈 sidecar A 被 C 接管、
-    无关 B 先落盘 → flush 返回 True 而 C 一个字节都没写）。序号能区分「谁欠的」。
+    序号义务记在 ``_Op.seqs`` 上（见 ``_Op``）：item 完成 = 它的 ops 全部结算，
+    ``flush`` 的水印语义 = 「所有序号 ≤ 水印的操作都已落盘」。
     """
 
-    __slots__ = ("ops", "version", "seqs")
+    __slots__ = ("ops", "version")
 
-    def __init__(self, seq: int) -> None:
-        self.ops: OrderedDict[Path, bytes | None] = OrderedDict()  # None = 删除
+    def __init__(self) -> None:
+        self.ops: OrderedDict[Path, _Op] = OrderedDict()
         self.version = 0
-        self.seqs = {seq}
 
 
 class _AsyncWriter:
@@ -476,8 +561,8 @@ class _AsyncWriter:
         # work item 队列：键 = item 的首个路径（会话文件），值 = 该 item 的 ops。
         self._pending: OrderedDict[Path, _PendingBatch] = OrderedDict()
         self._owners: dict[Path, Path] = {}  # 路径 → 所属 item 键（归属唯一）
-        # 序号记账（flush 的等待口径）：_submitted 是已接受 item 数，也就是下一个
-        # item 的序号；_settled 是**连续完成水印**——序号 < _settled 的义务全部已
+        # 序号记账（flush 的等待口径）：_submitted 是已接受**操作**数，也就是下一个
+        # 操作的序号；_settled 是**连续完成水印**——序号 < _settled 的义务全部已
         # 落盘。乱序完成的序号先落在 _settled_early 里，等水印追上来才并进去。
         self._submitted = 0
         self._settled = 0
@@ -509,6 +594,9 @@ class _AsyncWriter:
         提交原地替换 ops（流式 delta 只落最终快照，不产生新的待处理操作，否则
         flush 的目标计数永远等不到被合并掉的那次提交）；ops 里任何路径原先挂在
         别的 item 上，就从那个 item 摘掉——同一路径永远只属于一个 item。
+
+        序号按**操作**发放（每个路径一个），重复提交同一条路径时旧操作的序号义务
+        整体搬给新操作（见 ``_detach``）：义务跟着内容走，不跟着 item 走。
         """
         pairs = [(Path(path), payload) for path, payload in ops]
         if not pairs:
@@ -520,57 +608,124 @@ class _AsyncWriter:
             key = pairs[0][0]
             batch = self._pending.get(key)
             if batch is None:
-                # 序号 = 已接受 item 数（单调递增，天然是「提交顺序」）
-                batch = _PendingBatch(self._submitted)
+                batch = _PendingBatch()
                 self._pending[key] = batch
-                self._submitted += 1
             for path, payload in pairs:
-                self._detach(path, batch)
-                batch.ops[path] = payload
+                op = _Op(path, payload, {self._take_seq()})
+                self._detach(path, op, batch)
+                batch.ops[path] = op
                 self._owners[path] = key
             batch.version += 1
             self._cond.notify_all()
             return True
 
-    def _detach(self, path: Path, batch: _PendingBatch) -> None:
-        """把 path 从它当前所属的另一个 item 里摘掉（路径归属唯一）。
+    def submit_guarded(self, ops) -> bool:
+        """提交一批**条件破坏性操作**（删除或改名），作为同一个 work item。
 
-        摘空的旧 item 直接出队，但**不算它完成**：它的内容已经被新 item 接管，
-        落盘责任随之转移——旧 item 的序号义务并给新 item，等新 item 真正写盘
-        完成才结算。旧实现这里直接 ``_processed += 1``，等于「吸收一次就宣布
-        写完了」；改成计数转移后仍然不够（无关 item 落盘会把计数追平，见
-        ``_PendingBatch.seqs``），所以现在是序号集合转移 + 完成水印。
+        ``ops`` 是 ``(path, guard, target)`` 的可迭代：``target`` 为 None 是删除，
+        否则是 ``path`` → ``target`` 的改名；``guard`` 在 worker 执行点调用（与所有
+        写盘串行），返回 False 就整条跳过。
 
-        旧 item 可能正被 worker 写着：那时它的 payload 快照已过时，worker 收尾
-        时 ``_pending.get(key) is batch`` 不成立（已被这里出队），因此不会再结算
-        一次——转移过来的序号只由接管者的落盘回合结算一次。
+        为什么破坏性操作也必须走这条队列：提交侧的内容复核（``_legacy_entry_is_sidecar``
+        /「会话文件还在不在」）与真正的 unlink 之间隔着整趟列表逻辑，另一个窗口的
+        ``save`` 可能恰好落在同一条路径上——``x.meta.json`` 既是旧 sidecar 的名字，
+        也是「id 以 ``.meta`` 结尾的会话」的存储键，删掉它就是删掉唯一真身
+        （2026-10-22 第四轮复核实测 real_session_exists True→False）。把复核搬进
+        worker 后，复核与 unlink 之间不再有任何**同进程**写盘可以插进来：队列本身
+        就是那条串行边界。跨进程（另一台前端直写同一目录）不在协调范围内——多开按
+        slot 分目录，见模块 docstring。
+
+        路径已经挂在别的 item 上（有保存/删除在飞）时这条不登记：在飞的写盘比这里
+        的判断新，由它决定该路径的最终内容（否则会把刚提交的正文顶掉再删掉）。
+        条件删除同样进序号体系——它的 ops 各自带序号，flush 会等它执行完。
+        """
+        entries = [
+            (Path(path), guard, None if target is None else Path(target))
+            for path, guard, target in ops
+        ]
+        if not entries:
+            return True
+        with self._cond:
+            if self._closing:
+                log.warning("会话写盘 worker 已关闭，拒绝提交: %s", entries[0][0].name)
+                return False
+            free = [
+                _Op(path, None, set(), guard=guard, target=target)
+                for path, guard, target in entries
+                if self._owners.get(path) is None
+            ]
+            if not free:
+                return True
+            key = free[0].path
+            batch = self._pending.get(key)
+            if batch is None:
+                batch = _PendingBatch()
+                self._pending[key] = batch
+            for op in free:
+                op.seqs = {self._take_seq()}
+                self._detach(op.path, op, batch)
+                batch.ops[op.path] = op
+                self._owners[op.path] = key
+            batch.version += 1
+            self._cond.notify_all()
+            return True
+
+    def _take_seq(self) -> int:
+        """领一个提交序号（单调递增，天然就是「提交顺序」；调用方持锁）。"""
+        seq = self._submitted
+        self._submitted += 1
+        return seq
+
+    def _detach(self, path: Path, op: _Op, batch: _PendingBatch) -> None:
+        """把 path 从它当前所属的另一个 op 里摘掉（路径归属唯一）。
+
+        摘空的旧 item 直接出队，但**不算它完成**：它的内容已经被新 op 接管，落盘
+        责任随之转移——旧 op 的序号义务**整个搬给**新 op，等新 op 真正写盘完成才
+        结算。旧实现这里直接 ``_processed += 1``，等于「吸收一次就宣布写完了」；
+        改成「item 级计数转移」后仍然不够（无关 item 落盘会把计数追平，见
+        ``_PendingBatch`` 的历史注记），第四轮复核又指出**部分吸收**同样漏：旧 item
+        留下另一条路径先落盘，就把整个 item（含已搬走的路径）的义务算结清了。
+        现在义务在 op 上，搬走的那条带着自己的序号一起走，留下的那条结算不到它。
+
+        旧 op 可能正被 worker 写着：那时它的 payload 快照已过时，worker 收尾时
+        「它还是队列里那一个吗」不成立（已被这里替换），因此不会再结算一次——
+        序号只由取代它的新 op 的落盘回合结算一次。
         """
         owner = self._owners.get(path)
         if owner is None:
             return
-        old = self._pending.get(owner)
-        if old is None or old is batch:
+        old_batch = self._pending.get(owner)
+        if old_batch is None:
             return
-        old.ops.pop(path, None)
+        old = old_batch.ops.get(path)
+        if old is None or old is op:
+            return
+        op.seqs |= old.seqs
+        old.seqs = set()
+        if old_batch is batch:
+            return  # 同一个 item 内原地替换：ops 由调用方覆盖，item 不动
+        del old_batch.ops[path]
         self._owners.pop(path, None)
-        old.version += 1
-        if not old.ops:
+        old_batch.version += 1
+        if not old_batch.ops:
             self._pending.pop(owner, None)
-            batch.seqs |= old.seqs
 
     def pending_for_dir(self, folder: Path) -> dict[Path, bytes | None]:
         with self._cond:
             return {
-                path: payload
+                path: op.payload
                 for batch in self._pending.values()
-                for path, payload in batch.ops.items()
+                for path, op in batch.ops.items()
                 if path.parent == folder
             }
 
     def pending_batches(self) -> list[dict[Path, bytes | None]]:
         """待写队列快照：每个 work item 一个 dict，键序即落盘顺序。"""
         with self._cond:
-            return [dict(batch.ops) for batch in self._pending.values()]
+            return [
+                {path: op.payload for path, op in batch.ops.items()}
+                for batch in self._pending.values()
+            ]
 
     # ---------------- 等待/关闭 ----------------
 
@@ -585,20 +740,46 @@ class _AsyncWriter:
             self._settled_early.discard(self._settled)
             self._settled += 1
 
+    def _settle_op(self, op: _Op) -> None:
+        """结算一个操作欠的序号（幂等；调用方持锁）。"""
+        if not op.seqs:
+            return
+        seqs, op.seqs = op.seqs, set()
+        self._settle(seqs)
+
+    def _finish_op(self, op: _Op) -> None:
+        """一条操作已落盘（或被条件复核跳过）：出队并结算序号（调用方持锁）。
+
+        写盘期间被新提交替换时不结算也不出队：义务已经搬给新 op（见 ``_detach``），
+        由它下一次落盘还清。整批 ops 都出队后 item 自身消失。
+        """
+        owner = self._owners.get(op.path)
+        batch = self._pending.get(owner) if owner is not None else None
+        if batch is None or batch.ops.get(op.path) is not op:
+            return
+        del batch.ops[op.path]
+        self._owners.pop(op.path, None)
+        if not batch.ops:
+            self._pending.pop(owner, None)
+        self._settle_op(op)
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待所有已提交操作落盘。任一失败或超时返回 False（绝不虚假成功）。
 
         等待口径是**序号水印**：进入时记下「此刻已提交的最大序号」（``_submitted``
         就是并发提交后被接受的下一个序号），然后等 ``_settled`` 这个连续完成水印
-        追平它——即「序号 ≤ 水印的 item 全部落盘」，而不是「完成数量追平提交数量」。
+        追平它——即「序号 ≤ 水印的**操作**全部落盘」，而不是「完成数量追平提交数量」。
 
-        为什么不能用数量：被吸收的 item 把义务转给接管者之后，**另一条无关的 item**
+        为什么不能用数量：被吸收的操作把义务转给接管者之后，**另一条无关的操作**
         落盘同样会把完成数推上去，两个数字在数量上互相抵消，等待者就被一个和自己
         毫无关系的写盘放行。终核探针的交错是确定性的：自愈 sidecar A 正被写（worker
         卡住）→ flush 捕获水印 1 → 提交无关 B → 提交 C 接管 A 的路径 → B 先落盘
         → 旧实现当场返回 True，而 C（A 的最新内容全在它身上）一个字节都没写。
-        序号义务跟着内容一起转移（见 ``_PendingBatch.seqs``），所以这种相互抵消
-        不再可能：C 不落盘，序号 ≤ 1 的义务就没有全部完成。
+
+        为什么序号要记在**操作**上而不是 work item 上（第四轮复核）：item 被**部分**
+        吸收时（``(D, A)`` 一起提交，随后 A 被 C 吸走、D 留在旧 item），item 级的义务
+        会被 D 的落盘算作结清——而 A 此刻还在 C 里没写。序号跟着 A 走以后，C 不落盘
+        就没有任何东西能还清 A 的账。
 
         失败上报语义：_unreported_failures 被本次 flush 清零——每个失败
         至少被一次 flush 观测到，不会被静默吞掉。
@@ -653,6 +834,19 @@ class _AsyncWriter:
 
     # ---------------- worker 线程 ----------------
 
+    def _guarded_allows(self, op: _Op) -> bool:
+        """执行点复核一条条件破坏性操作：可否真的动手（异常一律当「不许」）。
+
+        复核读的是**此刻磁盘上的内容**，而它与真动作之间没有任何同进程写盘能插
+        进来（同一个 worker 串行执行）。任何异常都按「没验明白」处理——破坏性动作
+        宁可不做，留给下次刷新再判。
+        """
+        try:
+            return bool(op.guard())
+        except Exception:
+            log.exception("条件复核失败，放弃破坏性动作: %s", op.path)
+            return False
+
     def _loop(self) -> None:
         # peek 而非 pop：写入期间条目保留在 _pending 里，读侧（load/list）
         # 全程可见最新已提交快照——否则"正在写"的窗口期里 load 会穿透到
@@ -668,35 +862,48 @@ class _AsyncWriter:
                 key = next(iter(self._pending))
                 batch = self._pending[key]
                 version = batch.version
-                ops = list(batch.ops.items())
-            failed = False
-            for path, payload in ops:
+                ops = list(batch.ops.values())
+            failed_op: _Op | None = None
+            for op in ops:
                 try:
-                    if payload is None:
-                        _unlink_with_retry(path)
-                        _fsync_dir(path.parent)
+                    if op.guard is not None:
+                        if not self._guarded_allows(op):
+                            log.debug("条件复核不通过，跳过破坏性动作: %s", op.path)
+                            continue
+                        if op.target is not None:
+                            _replace_with_retry(op.path, op.target)
+                            continue
+                        _unlink_with_retry(op.path)
+                        _fsync_dir(op.path.parent)
+                        continue
+                    if op.payload is None:
+                        _unlink_with_retry(op.path)
+                        _fsync_dir(op.path.parent)
                     else:
-                        self._write(path, payload)
+                        self._write(op.path, op.payload)
                 except Exception:
                     # 后面的路径不再写：半个 item 落盘比整批放弃更容易撕裂
                     # （会话是新的、sidecar 是旧的），失败由 flush 诚实上报。
-                    log.exception("会话写盘失败: %s", path)
-                    failed = True
+                    log.exception("会话写盘失败: %s", op.path)
+                    failed_op = op
                     break
             with self._cond:
-                if failed:
+                if failed_op is not None:
                     self._unreported_failures += 1
-                # 写完后只有内容没被更新过才出队；写入期间来了新快照则保留
-                # 条目，下一轮用最新 payload 重写（最终一致）。失败也照此出队
-                # （同一份内容重试只会同样失败）：失败由 flush 诚实上报。
                 if self._pending.get(key) is batch and batch.version == version:
+                    # 本回合没有新提交/摘取：整批一起出队。失败后没尝试到的 ops
+                    # 也一并结算——它们不会被重试（同一份内容重试只会同样失败），
+                    # 卡着不结算则等待者要等满超时才被拒绝，而失败已经记在账上。
                     self._pending.pop(key, None)
-                    for path in batch.ops:
+                    for path, op in batch.ops.items():
                         if self._owners.get(path) == key:
                             self._owners.pop(path, None)
-                    # seqs 含被吸收 item 转来的序号：接管者真正落盘完成，等待者
-                    # 才被释放（见 _detach / _settle）。
-                    self._settle(batch.seqs)
+                        self._settle_op(op)
+                else:
+                    for op in ops:
+                        if op is failed_op:
+                            continue  # 失败且未被替换：留在队列下一轮重试
+                        self._finish_op(op)  # 已落盘/已跳过的路径逐个出队结算
                 self._cond.notify_all()
 
 
@@ -1150,7 +1357,10 @@ class SessionStore:
         sidecar 和上一版的 ``<id>.meta.json``，把旧名字就地改名成 ``<id>.meta``
         （``_migrate_legacy_sidecars``，sidecar 不许待在 ``*.json`` 命名空间里），
         再把会话文件已经不在的 sidecar 删掉（``_drop_orphan_sidecars``）。枚举本身
-        带着 mtime，陈旧判据因此不额外 stat（见 ``_mtime_ns``）。
+        带着 mtime，陈旧判据因此不额外 stat（见 ``_mtime_ns``）。这两步的破坏性动作
+        都**提交给写盘 worker 执行**（``submit_guarded``），在 worker 执行点复核一次
+        内容/存在性再动手：提交侧复核与 unlink 之间的窗口由此闭合，方法是异步的——
+        断言文件已被清理要先 ``flush()``。
 
         ``.meta.json`` 与会话 ``<id>.meta`` 的存储键同形，分类**按内容**（
         ``_looks_like_sidecar``）而不是按兄弟文件推定：目录里出现这种名字时每次
@@ -1214,10 +1424,21 @@ class SessionStore:
                 if session_id in pending_json or session_id in pending_meta:
                     continue  # pending 已覆盖：磁盘内容是旧的，读它只会读到竞态
                 side_entry = sidecars.get(session_id)
+                side_path = None if side_entry is None else Path(side_entry.path)
+                side_mtime_ns = None if side_entry is None else _mtime_ns(side_entry)
+                if side_entry is None and session_id in legacy:
+                    # 迁移改名交给 worker 之后，改名可能还没执行：旧名那份已经按内容
+                    # 验明是 sidecar，直接当 sidecar 读，别为一次改名多付一次整份解析
+                    # （枚举值带着 mtime，够不着就不当它存在）
+                    legacy_ns = _mtime_ns(legacy[session_id])
+                    if legacy_ns is not None:
+                        side_path = Path(legacy[session_id].path)
+                        side_mtime_ns = legacy_ns
                 meta, heal, signature = _read_meta(
                     Path(entry.path),
                     session_mtime_ns=_mtime_ns(entry),
-                    sidecar_mtime_ns=None if side_entry is None else _mtime_ns(side_entry),
+                    sidecar_mtime_ns=side_mtime_ns,
+                    sidecar_path=side_path,
                 )
                 if meta is None:
                     continue
@@ -1245,22 +1466,34 @@ class SessionStore:
         旧文件（两者都是同一个派生物，真旧了照样由同一个判据重建）。会话文件已经
         不在的旧 sidecar 是孤儿，直接删掉（改名只会把垃圾换个地方放）。改名失败
         （瞬时占用）就留给下次刷新：本次孤儿清理不动它（会话还在），下次扫描再迁。
+
+        三个分支的动作都**交给 writer 执行**（``submit_guarded``），并在执行点再复核
+        一次前提（内容仍是 sidecar、会话文件仍不在、目标名字仍被占/仍空着）：这份
+        复核与真正的 unlink/rename 之间必须没有任何同进程写盘可以插进来，否则另一个
+        窗口刚落盘的 ``<id>.meta.json`` 正文（会话 ``<id>.meta`` 的唯一真身）会被当
+        旧 sidecar 删掉/改名——第四轮复核实测 ``real_session_exists`` True→False。
         """
+        ops = []
         for session_id, entry in legacy.items():
             if not _legacy_entry_is_sidecar(entry):
                 continue  # 同形文件此刻内容像真实会话：不动它
+            legacy_path = Path(entry.path)
             session_path = folder / f'{session_id}.json'
             target = _meta_path(session_path)
-            try:
-                if not session_path.is_file():
-                    # 会话已经不在：旧 sidecar 就是孤儿，改名只会把垃圾换个地方放
-                    _unlink_with_retry(Path(entry.path))
-                elif target.exists():
-                    Path(entry.path).unlink(missing_ok=True)
-                else:
-                    _replace_with_retry(Path(entry.path), target)
-            except OSError:
-                log.debug("旧 sidecar 迁移失败，留给下次刷新: %s", entry.name)
+            if not session_path.is_file():
+                # 会话已经不在：旧 sidecar 就是孤儿，改名只会把垃圾换个地方放
+                ops.append((legacy_path, _guarded_sidecar_delete(legacy_path, session_path), None))
+            elif target.exists():
+                ops.append((legacy_path, _guarded_duplicate_drop(legacy_path, target), None))
+            else:
+                ops.append((legacy_path, _guarded_sidecar_move(legacy_path, target), target))
+        if not ops:
+            return  # 旧名都迁完后这条路径 0 成本：不为纯读操作建 writer
+        w = _writer_for(self.root)
+        if w is None:
+            return  # 写盘已关闭：破坏性动作一律不做，留给下次刷新
+        if not w.submit_guarded(ops):
+            log.debug("旧 sidecar 迁移未登记（写盘已关闭）: %d 项", len(ops))
 
     def _drop_orphan_sidecars(
         self, folder: Path,
@@ -1281,19 +1514,37 @@ class SessionStore:
         sidecar 后写），只按枚举结果删就会误删刚写好的 sidecar。pending 覆盖的路径
         一律不碰：那是未落盘的保存/删除，由它们自己收口。旧名（``.meta.json``）条目
         删之前还要按内容复核（``_legacy_entry_is_sidecar``）：同形文件不是派生物。
+
+        与迁移一样，删除**交给 writer 执行**并在执行点复核（会话文件仍缺席、旧名条目
+        内容仍是 sidecar）：上面那两次 stat 与真正的 unlink 之间的窗口期内，另一个
+        窗口可能刚把「会话 + sidecar」成对写下来，那时删掉的就是刚写好的 sidecar。
         """
         covered = set(pending_json) | set(pending_meta)
+        ops = []
         for session_id, entry in (*sidecars.items(), *legacy.items()):
             if session_id in sessions or session_id in covered:
                 continue
-            if (folder / f'{session_id}.json').is_file():
+            session_path = folder / f'{session_id}.json'
+            if session_path.is_file():
                 continue  # 枚举之后才落盘的新会话：不是孤儿
             if not _legacy_entry_is_sidecar(entry):
                 continue  # 同形文件此刻内容像真实会话：不是派生物，绝不删
-            try:
-                _unlink_with_retry(Path(entry.path))
-            except OSError:
-                log.debug("孤儿 sidecar 删除失败，留给下次刷新: %s", entry.name)
+            path = Path(entry.path)
+            ops.append((
+                path,
+                _guarded_orphan_unlink(
+                    path, session_path,
+                    check_content=entry.name.lower().endswith(_LEGACY_META_SUFFIX),
+                ),
+                None,
+            ))
+        if not ops:
+            return
+        w = _writer_for(self.root)
+        if w is None:
+            return  # 写盘已关闭：破坏性动作一律不做，留给下次刷新
+        if not w.submit_guarded(ops):
+            log.debug("孤儿 sidecar 清理未登记（写盘已关闭）: %d 项", len(ops))
 
     def _heal_meta(
         self, path: Path, meta: SessionMeta, signature: tuple[int, int, int] | None,

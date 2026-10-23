@@ -489,6 +489,7 @@ def test_list_meta_ignores_a_sidecar_without_a_session_file(store):
     assert ss._meta_path(path).is_file()
 
     assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["s001"]
+    assert st.flush() is True  # 删除是 worker 里的动作：等它执行完再看文件
     assert ss._meta_path(path).exists() is False  # 孤儿 sidecar 被顺手删掉，不留垃圾
     assert [meta.session_id for meta in st.list(CHARACTER)] == ["s001"]
 
@@ -1215,6 +1216,11 @@ def test_list_meta_migrates_the_legacy_sidecar_name(store, monkeypatch):
     4.4.0 回退视角（只认 ``*.json`` 是会话）会把它当空会话列出幻影行，在那一行里
     发消息还会覆盖真实会话文件（probe4 实测）。改名保留 mtime，陈旧判据照旧成立：
     内容本来就是与 json 同批写的，改名不该触发一次整份解析。
+
+    改名现在**由写盘 worker 执行**（执行点再复核内容，见 ``submit_guarded``），
+    所以文件状态断言前要 ``flush()``；而列表本身仍然一次整份解析都不做——旧名那份
+    已经验明是 sidecar，``list_meta`` 直接把它当 sidecar 读（``_read_meta`` 的
+    ``sidecar_path``）。
     """
     st, _ = store
     _seed(st, count=2, messages=2)
@@ -1233,6 +1239,7 @@ def test_list_meta_migrates_the_legacy_sidecar_name(store, monkeypatch):
     assert calls == []  # 只改名，不整份解析（否则每会话多一次全量反序列化）
     assert set(metas) == {"s000", "s001"}
     assert metas["s000"].preview == before["s000"]["preview"]
+    assert st.flush() is True  # 改名是 worker 里的动作：等它执行完再看文件
     for session_id, legacy in renamed.items():
         assert legacy.exists() is False  # 旧名字不留下来
         migrated = ss._meta_path(folder / f"{session_id}.json")
@@ -1363,3 +1370,100 @@ def test_pending_paths_keep_a_dot_meta_session_id_apart(tmp_path, monkeypatch):
     metas = st.list_meta(CHARACTER)
     assert [meta.session_id for meta in metas] == ["notes.meta"]
     assert metas[0].preview == "未落盘的正文"
+
+# ---------------- 破坏性清理的 TOCTOU（第四轮复核：条件删除走 writer） ----------------
+
+
+def test_legacy_migration_keeps_a_session_saved_after_the_content_recheck(store, monkeypatch):
+    """提交侧复核与真正的 unlink 之间落盘的正文，不许被迁移删掉（第四轮复核缺陷）。
+
+    现场：``x.json`` + ``x.meta``（会话 ``x`` 与它的 sidecar）、``x.meta.json`` 里躺着
+    旧 sidecar 的内容。``x.meta.json`` 同时也是「id 为 ``x.meta`` 的会话」的存储键，
+    两者同形只能按内容分——分类那一刻它像 sidecar，迁移准备丢掉它（目标 ``x.meta``
+    已经存在）。就在这个判断之后、真正 unlink 之前，另一个窗口保存了会话 ``x.meta``，
+    正文写进的正是这条路径：旧实现在这里把刚保存的正文删了（复核探针实测
+    ``real_session_exists`` True→False）。
+
+    修法：删除提交给写盘 worker（``submit_guarded``），复核在 worker 执行点跑——那里
+    与所有写盘串行，看到的内容已经是真实会话，于是跳过，正文留在盘上。
+    """
+    st, _ = store
+    folder = st.root / CHARACTER
+    session = st.create(CHARACTER, "p1", "sys")
+    session.session_id = "x"
+    session.messages.append(ChatMessage("user", "x 的正文"))
+    assert st.save(session) and st.flush() is True
+    victim = folder / "x.meta.json"
+    victim.write_bytes(ss._meta_path(folder / "x.json").read_bytes())  # 旧名 sidecar
+    assert ss._looks_like_sidecar(victim) is True
+    assert ss._meta_path(folder / "x.json").is_file()  # 迁移会走「目标已存在」分支
+
+    real_session = st.create(CHARACTER, "p1", "sys")
+    real_session.session_id = "x.meta"
+    real_session.messages.append(ChatMessage("user", "复核之后才保存的正文"))
+    saved: list[str] = []
+    real_check = ss._legacy_entry_is_sidecar
+
+    def check_then_save(entry):
+        result = real_check(entry)
+        if Path(entry.path) == victim and result and not saved:
+            # 交错点：内容复核已经通过、删除还没执行，此刻真实会话落到同一路径
+            assert st.save(real_session) and st.flush() is True
+            saved.append("done")
+        return result
+
+    monkeypatch.setattr(ss, "_legacy_entry_is_sidecar", check_then_save)
+    st.list_meta(CHARACTER)
+    assert saved == ["done"], "交错没有建立：保存必须发生在内容复核之后"
+    assert st.flush() is True  # 条件删除由 worker 执行：等它跑完再看文件
+
+    assert victim.is_file(), "刚保存的真实会话正文被迁移删掉了"
+    assert json.loads(victim.read_text("utf-8"))["messages"][0]["content"] == "复核之后才保存的正文"
+    assert st.load("x.meta", CHARACTER).messages[0].content == "复核之后才保存的正文"
+    assert set(meta.session_id for meta in st.list_meta(CHARACTER)) == {"x", "x.meta"}
+
+
+def test_orphan_cleanup_keeps_a_session_saved_after_the_content_recheck(store, monkeypatch):
+    """孤儿清理同理：会话文件缺席的判断之后落盘的正文，不许被删掉。
+
+    现场只有 ``p1/x.meta.json``（旧 sidecar 的内容，会话 ``x`` 早就没了），扫描把它归
+    成孤儿；就在这条判断之后、unlink 之前，另一个窗口保存了会话 ``x.meta``。旧实现
+    直接删掉这条路径，正文随之消失（复核探针 ``ORPHAN_AFTER_CONTENT_RECHECK_REAL_
+    SESSION_DELETED``）。
+
+    修法：删除由 worker 执行，执行点复核「会话文件仍不在 + 内容仍是 sidecar」，任一
+    不成立就跳过。``_drop_orphan_sidecars`` 走的是同一个 guard。
+    """
+    st, _ = store
+    folder = st.root / CHARACTER
+    folder.mkdir(parents=True)
+    victim = folder / "x.meta.json"
+    victim.write_bytes(ss._meta_to_bytes(ss.SessionMeta(
+        session_id="x", character_id=CHARACTER, created_at="t0", updated_at="t0",
+        preview="上一版留下的 sidecar",
+    )))
+    assert ss._looks_like_sidecar(victim) is True
+    assert not (folder / "x.json").exists()  # 会话 x 不在：这条是孤儿
+
+    real_session = st.create(CHARACTER, "p1", "sys")
+    real_session.session_id = "x.meta"
+    real_session.messages.append(ChatMessage("user", "复核之后才保存的正文"))
+    saved: list[str] = []
+    real_check = ss._legacy_entry_is_sidecar
+
+    def check_then_save(entry):
+        result = real_check(entry)
+        if Path(entry.path) == victim and result and not saved:
+            assert st.save(real_session) and st.flush() is True
+            saved.append("done")
+        return result
+
+    monkeypatch.setattr(ss, "_legacy_entry_is_sidecar", check_then_save)
+    st.list_meta(CHARACTER)
+    assert saved == ["done"], "交错没有建立：保存必须发生在内容复核之后"
+    assert st.flush() is True  # 条件删除由 worker 执行：等它跑完再看文件
+
+    assert victim.is_file(), "刚保存的真实会话正文被孤儿清理删掉了"
+    assert st.load("x.meta", CHARACTER).messages[0].content == "复核之后才保存的正文"
+    assert [meta.session_id for meta in st.list_meta(CHARACTER)] == ["x.meta"]
+
