@@ -121,6 +121,23 @@ planner 首轮异常串），但它们的**去向是同一个**：`StreamEvent('
 同时顺手修掉两个形态：绝对 Windows 路径（`C:\Users\…`）抠"第一段"会得到一个假主机名
 `c:`；非法 IPv6 字面量 `urlsplit` 会抛 `ValueError`，不能让它冒到播报里。
 
+### ④ 为什么文案要区分「可自愈」的失败
+
+`tool_error` 这一个码涵盖了所有工具失败，而「参数定义过时了」与「网络断了」的处置方式
+**相反**：前者重试一万次都不会好，只能取消后重建任务；后者恰恰应该重试。原先两者共用
+「工具报错」，用户按「恢复」按多少次都不会好，也看不出该做什么。
+
+所以文案不是「写得更详细」，而是**给动作**：`TOOL_CONTRACT_TEXT` 只覆盖
+`tool_args_mismatch` 与 `tool_args_type` 这两个码，文案里带「请取消后重新创建」；其余
+`tool_error` 保持原文案不动（`test_s16_other_tool_failures_keep_the_plain_text` 就是
+守这条边界——反证与正证同等重要）。
+
+原因码的传递路径要特别说明：`_args_contract_problem` 的**第一项**现在就是原因码，runner
+把它原样当 `code` 返回，于是审计里 `occurrence_end` 的 `code` 仍是 `tool_error`
+（对用户/统计口径不变），而 `ActionReport.detail` 带着具体原因码一路到 `_note_failure`。
+这样加文案不需要给结局码集合加新成员——结局码是封闭集合，动它要连带面板、统计与 state
+schema，代价远大于收益。
+
 ### ⑤ 为什么要新开一档而不是把阈值改成 2
 
 把 `GUARD_FRAGMENT_MIN` 从 4 降到 2，场景卡里「桌子」「窗边」这类词会把正常播报全杀掉。
@@ -290,7 +307,7 @@ planner 首轮异常串），但它们的**去向是同一个**：`StreamEvent('
 | 并发用例专项 3 遍 | `pytest -q tests/test_chat_agent_progress.py -k modern_chat_window_hands_the_cast` ×3 | **1 passed** / **1 passed** / **1 passed** |
 | 离线验收（不带 `--slow`） | `python scripts/agent_acceptance.py --layer offline` | 门禁 **`warn`**、完成率 100.0%、错误成功 0（A-EXEC-03 `not_run`，结构性） |
 | 离线验收（带 `--slow`） | `python scripts/agent_acceptance.py --layer offline --slow` | 门禁 **`pass`**、完成率 100.0%、错误成功 0（16/16） |
-| 全量 | `python -m pytest -q` | **本支未跑**；两支并入 main 后由集成树统一跑，结果不在本报告内 |
+| 全量 | `python -m pytest -q` | **10819 passed, 18 skipped, 0 failed**（2085.65s / 34:45，机器独占单跑）；跑在**并入 main 之后**的合并提交 `87ba406e` 上。基线 `878383a2` 为 10768 passed / 18 skipped ⇒ 净增 51 条：两批新增顶层 `def test_` 42 条 + 其中一条 4 例参数化多出 3 条 + 3 份新 PR 报告带来的 6 条纪律参数化用例 |
 | 架构红线 | `tests/test_architecture.py` | 含在聚焦门内，通过 |
 
 **为什么跑在合并后的树**：本支改了 `runtime._args_contract_problem`（执行前校验），
