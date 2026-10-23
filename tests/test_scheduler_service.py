@@ -365,7 +365,7 @@ def test_s14_audit_rotates_and_state_is_bounded(qt_app, tmp_path):
 # ---------------------------------------------------------------- S16 失败显式回报
 
 def test_s16_tool_failure_is_visible_everywhere(qt_app, tmp_path):
-    def _boom(name, args):
+    def _boom(name, args, *, character=""):
         raise RuntimeError("网络炸了")
 
     harness = Harness(tmp_path, tool_runner=_boom)
@@ -506,7 +506,7 @@ def test_p2_1_a_withdrawal_for_absence_is_reported_once(qt_app, tmp_path):
 
 def test_p2_1_a_silent_read_while_absent_is_reported_once(qt_app, tmp_path):
     """`executed/ok` 且执行时无人 → 进错过清单（回来汇总汇报，不弹任何东西）。"""
-    harness = Harness(tmp_path, tool_runner=lambda name, args: (True, "", "笔记内容"))
+    harness = Harness(tmp_path, tool_runner=lambda name, args, *, character="": (True, "", "笔记内容"))
     harness.add_task(kind="at", title="读笔记", action=tool_action("fs_read", path="notes.txt"))
     task = harness.service.tasks()[0]
     planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
@@ -526,7 +526,7 @@ def test_p2_1_a_silent_read_while_absent_is_reported_once(qt_app, tmp_path):
 
 def test_p2_1_a_silent_read_with_someone_present_is_not_reported(qt_app, tmp_path):
     """有人在场时不进错过清单（否则每一次安静的执行都变成一条打扰）。"""
-    harness = Harness(tmp_path, tool_runner=lambda name, args: (True, "", "笔记内容"))
+    harness = Harness(tmp_path, tool_runner=lambda name, args, *, character="": (True, "", "笔记内容"))
     harness.add_task(kind="at", title="读笔记", action=tool_action("fs_read", path="notes.txt"))
     task = harness.service.tasks()[0]
     planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])

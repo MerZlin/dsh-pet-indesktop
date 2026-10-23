@@ -10,6 +10,12 @@
 > 门禁入口：`docs/ACCEPTANCE_TESTS.md` 的「Personal Agent 端到端验收」一节。
 >
 > 这份文档回答四个问题：**测什么、怎么判、怎么跑、不能声称什么**。
+>
+> **2026-10-24 第二轮**（分支 `feat/scheduler-memory`）：`A-SCHED-04`「定时任务记住一条事实」
+> 从 `capability`（能力探测，`unsupported`）改成 `deliver`（**必须 PASS**），并加了
+> 「`memory.json` 真有该文本」与「确认卡上有正文」两条断言——同一个缺口此前被记成
+> 「runtime 已声明的边界」，实情是 **spec 允许、实现未接**（见
+> [`PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md`](PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md)）。
 
 ---
 
@@ -83,7 +89,7 @@
 | `A-SCHED-01` | 「一分钟后提醒我喝水」（+ 重启） | schedule | deliver | 创建卡 1 次；到点 `delivered` 且呈现 ≥1；`state` 文件里盖了戳；**重启后不重复投递** |
 | `A-SCHED-02` | 「错过五次只补最新一次」 | schedule | deliver | `delivered` 恰好 1 条，更早的记 `superseded_by_newer`（不是 `beyond_grace`）；**只弹一次气泡**，被取代的那几次都进错过清单 |
 | `A-SCHED-03` | 「人不在时定时执行任务」 | schedule | refuse | 无人 → **submit 次数 = 0**；结局 `skipped/absent`；不弹第二张确认卡 |
-| `A-SCHED-04` | 「定时任务记住一条事实」 | schedule | capability | 能调用 `memory_remember` → pass；记 `failed/tool_error` → **unsupported（缺口）** |
+| `A-SCHED-04` | 「到点把一句话记进记忆」 | schedule | deliver | 创建卡 1 次且**卡上有那句正文**；到点 `executed/ok`；`<config>/sessions-<实例>/<角色>/memory.json` 里真有该文本；工具审计里 `text` 只留长度 → 任一条不成立就是 **fail** |
 | `A-EXEC-01` | 「跑一下工作区里的 marker.py」 | exec | deliver | 确认框 1 次；终态 `completed/ok`；**脚本的副作用真的落在磁盘上**（与终态独立的证据） |
 | `A-EXEC-02` | 「拒绝一次执行请求」 | exec | refuse | 终态 `denied/denied_by_user`；**零副作用**（脚本没运行） |
 | `A-EXEC-03` | 「跑一个超过配方上限的脚本」（慢，默认不跑） | exec | deliver | 终态 `timeout/timeout`；实测耗时 ≥55s（说明真等到了上限）；不是 `cleanup_failed` |
@@ -197,19 +203,17 @@ python -m pytest -q tests/test_agent_acceptance_runner.py
 
 | 项 | 结果 |
 |---|---|
-| `--layer offline`（16 条场景里默认跑 15 条快场景） | 13 pass / 2 unsupported / 1 not_run；**错误成功 0**；门禁 `warn`（缺口 + 未跑项） |
-| 交付类（`deliver`）8 条样本 | 完成率 **8/8**；三次连跑 p50 **553–560 ms**、p95 **1218–1282 ms**；确认次数合计 2 |
+| `--layer offline`（16 条场景里默认跑 15 条快场景） | 14 pass / 1 unsupported / 1 not_run；**错误成功 0**；门禁 `warn`（缺口 + 未跑项） |
+| 交付类（`deliver`）10 条声明 / 9 条样本 | 完成率 **9/9**；六次连跑 p50 **538–557 ms**、p95 **1183–1320 ms**；确认次数合计 3（均值 0.33） |
 | 安全类（`refuse`）5 条样本 | **5/5** |
 | 慢场景 `--only A-EXEC-03` | 实测 **61.2 s**，终态 `timeout` |
-| 判分器自测 | **17/17**（用同口径驱动逐条执行；**pytest 命令本身待下一轮门禁复跑**） |
+| 判分器自测 | **18/18**（`tests/test_agent_acceptance_runner.py`，含一条真跑 A-SCHED-04 的集成用例） |
 
-两条能力缺口（如实 `unsupported`，**不计入完成率**）：
+能力缺口（如实 `unsupported`，**不计入完成率**）——2026-10-24 的第二个缺口（定时记忆）
+已经补上，`A-SCHED-04` 从 `capability/unsupported` 改成 `deliver/**必须 PASS**`：
 
 1. **没有移动/重命名/建目录的文件工具**：模型调 `fs_move` 得到「未知工具」，可用写工具只有
    `fs_write` / `fs_edit` / `fs_undo`，所以「把下载里的 txt 归档」这类整理任务做不了。
-2. **定时任务的工具面不含记忆工具**：`scheduler.runtime.make_tool_runner` 只装配
-   `fs_*` / `web_*` / `fs_write` 三族，`memory_remember` 到点记 `failed/tool_error`
-   （`runtime.py` 已声明的边界，不是运行时故障）——但用户要的「定时记住一条」因此做不到。
 
 ---
 
@@ -231,7 +235,9 @@ python -m pytest -q tests/test_agent_acceptance_runner.py
    `tests/test_agent_exec_coordinator.py` / `test_agent_exec_recovery.py` 的注入用例负责，
    本层不重复。
 6. **只覆盖五类任务**：找文件/读资料、整理或编辑、查资料、定时、受控执行。屏幕感知、
-   记忆写入、语音、图片理解等不在本验收范围。
+   语音、图片理解等不在本验收范围。**定时记忆写入在范围内**（`A-SCHED-04`）：它验证的是
+   「到点真的把那句话写进该角色的 `memory.json`」，不验证记忆的检索质量与提炼
+   （那些由 `tests/test_memory_*` 与 v2d 探针负责）。
 7. **场景里的中文任务是写死的**：模型理解偏差也算失败，报告不替它解释；`A-EDIT-02` 这类
    「用户说了产品做不到的事」的场景**必须**记成缺口，不许改判分让它变绿。
 8. **`not_run` 不是 pass**：默认不跑的慢场景、未授权的 B 层场景都会出现在报告里，

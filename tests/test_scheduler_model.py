@@ -212,6 +212,60 @@ def test_fired_ring_keeps_the_newest_records():
     assert "k0" not in runtime["fired"]
 
 
+# ---------------------------------------------------------------- 定时记忆（2026-10-24）
+
+def _memory_action(text: str = "周会改到周四下午三点") -> dict:
+    return {"class": "tool", "tool": "memory_remember", "args": {"text": text}}
+
+
+def test_memory_remember_is_allowed_on_one_shot_schedules_only():
+    """`at`/`after` 可以；`every` 拒绝——周期重申会把条目 `source` 翻成 manual。"""
+    for kind, schedule in (
+        ("at", {"at_utc": timeline.format_iso_utc(NOW + timedelta(minutes=10))}),
+        ("after", {"delay_s": 600}),
+    ):
+        task, code = model.build_task(
+            _draft(kind=kind, schedule=schedule, action=_memory_action()), now=NOW)
+        assert code == "", (kind, code)
+        assert task["action"]["tool"] == "memory_remember"
+
+    for schedule in ({"period_s": 300}, {"anchor_local_hhmm": "09:00", "days": "daily"}):
+        _task, code = model.build_task(
+            _draft(kind="every", schedule=schedule, action=_memory_action()), now=NOW)
+        assert code == model.REJECT_MEMORY_ONESHOT_ONLY, schedule
+
+
+def test_memory_forget_is_not_a_scheduler_capability():
+    """忘记是删除，没有确认面能补救删错的长期记忆：创建期就拒（不在能力表里）。"""
+    assert "memory_forget" not in policy.TOOL_CAPABILITIES
+    _task, code = model.build_task(
+        _draft(action={"class": "tool", "tool": "memory_forget", "args": {"text": "x"}}),
+        now=NOW,
+    )
+    assert code == model.REJECT_SCHEMA_INVALID
+
+
+def test_new_reject_codes_are_in_the_closed_set_and_have_hints():
+    """新增拒绝码三处同步：模型层封闭集合、工具层提示语、用例（本文件）。"""
+    from pet.scheduler import tools
+
+    assert model.REJECT_MEMORY_CREDENTIAL in model.REJECT_CODES
+    assert model.REJECT_MEMORY_ONESHOT_ONLY in model.REJECT_CODES
+    assert len(set(model.REJECT_CODES)) == len(model.REJECT_CODES), "拒绝族不许重复"
+    missing = [code for code in model.REJECT_CODES if code not in tools._HINTS]  # noqa: SLF001
+    assert missing == [], f"这些拒绝码还没有对模型的提示语：{missing}"
+    assert "schema" not in tools.hint_for(model.REJECT_MEMORY_ONESHOT_ONLY)
+    assert "一次性" in tools.hint_for(model.REJECT_MEMORY_ONESHOT_ONLY)
+
+
+def test_card_text_cleaning_keeps_the_sentence_and_drops_control_characters():
+    """确认卡上的正文：控制字符清掉、超长截断，且**只影响显示**。"""
+    assert model.clean_text("周会\x00改到\n周四", limit=40) == "周会改到周四"
+    assert model.clean_text("一" * 200, limit=model.CARD_PARAM_CHARS) == "一" * model.CARD_PARAM_CHARS
+    assert model.clean_title("  开会  ") == "开会"
+    assert len(model.clean_title("标" * 200)) == model.MAX_TITLE_CHARS
+
+
 def test_limits_are_code_constants_not_config_keys():
     """D16：这些上限/时长全部写死在代码里（配置键只有 `scheduler_enabled` 一个）。"""
     assert model.MAX_TASKS == 50

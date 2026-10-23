@@ -277,6 +277,33 @@ def test_offline_fs_scenario_really_passes(tmp_path):
     assert [row.get("tool") for row in payload["audit"]] == ["fs_list", "fs_read"]
 
 
+def test_offline_scheduled_memory_scenario_must_pass(tmp_path):
+    """跑真实的 A-SCHED-04：真调度器 + 真工具面 → 真 `memory.json`。
+
+    这条场景此前记 `unsupported`（能力缺口：能力表收了 `memory_remember`，工具面没装）。
+    现在它是 `deliver`：跑不出 `executed/ok` 或盘上没有那句话，就是 `fail`——**不许**
+    再退回 `unsupported` 把这个缺口藏起来。
+    """
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    _app = QApplication.instance() or QApplication([])
+
+    scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-SCHED-04")
+    outcome = engine.run_one(scenario, _ctx(tmp_path, engine.SecretRegistry()), budget_s=120.0)
+
+    assert outcome.status == engine.STATUS_PASS, outcome.reason
+    names = [check.name for check in outcome.checks]
+    assert "memory.json 里真有这句话" in names
+    assert "确认卡上有要落盘的那句话" in names
+    payload = json.loads(
+        (Path(tmp_path) / "evidence" / "events.json").read_text(encoding="utf-8"))
+    assert payload["memory_texts"], "证据文件里必须能看到落盘的记忆正文"
+    assert [row.get("tool") for row in payload["tool_audit"]] == ["memory_remember"]
+
+
 def test_offline_unsupported_gap_is_reported_as_unsupported(tmp_path):
     """A-EDIT-02（移动文件）在本版应当如实记成能力缺口，而不是 pass 或普通 fail。"""
     scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-EDIT-02")

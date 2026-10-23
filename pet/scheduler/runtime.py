@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 import threading
 
@@ -20,6 +21,7 @@ from . import engine
 from .service import SchedulerService, ServiceDelivery
 
 __all__ = [
+    "UNMOUNTED_TOOLS",
     "build_service",
     "clear_service",
     "make_tool_runner",
@@ -29,6 +31,12 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+#: 能力表（`policy.TOOL_CAPABILITIES`）里有、但定时任务**装配不到**的工具。
+#: 屏幕工具需要 GUI 抓屏通道注入，调度器没有这条通道——于是这类任务"创建能过、
+#: 到点必失败"。这份清单是**声明**不是默许：`tests/test_scheduler_runtime.py` 的漂移
+#: 守卫要求能力表里的每个工具要么真的挂在注册表上，要么明确登记在这里。
+UNMOUNTED_TOOLS = frozenset({"screen_ocr", "screen_look"})
 
 _LOCK = threading.Lock()
 _SERVICE: SchedulerService | None = None
@@ -95,60 +103,125 @@ def presence_provider(app):
 
 
 def make_tool_runner(config):
-    """定时任务能用到的工具面（最小、只读 + 工作区写 + 联网检索）。
+    """定时任务能用到的工具面（按角色装配：只读 + 工作区写 + 联网检索 + 写记忆）。
 
     刻意**不**复用 `build_registry`：那条路径会装配执行器（跑启用自检、恢复扫描），
     而调度器只在自己要执行 `action.class == "exec"` 时才需要执行器。这里按配置装配
-    `fs_*` / `web_*` / `fs_write` 这几族，与对话侧同一批 `ToolSpec` 工厂，因此参数语义
-    不会分叉。
+    `fs_*` / `web_*` / `fs_write` / `memory_remember` 这几族，与对话侧同一批 `ToolSpec`
+    工厂，因此参数语义、凭据闸、三层锁全部继承，不会分叉。
 
-    诚实边界：`memory_*` 与屏幕工具不在这一面里（前者需要按角色解析记忆文件、
-    后者需要 GUI 抓屏通道注入）。声明了这些动作的任务到点会记 `failed/tool_error`。
+    **注册表按 character 缓存**：记忆文件、红线记忆与审计归属都按角色分开，同一角色的
+    任务共用一份（红线记忆每个注册表只读一次盘）。`character` 缺失 → **不挂记忆工具**
+    （fail-closed：一句长期事实记进哪个角色的记忆里，必须由任务定义决定，装配层不猜）。
+
+    `runner(name, args, *, character="")`：`character` 由动作层从任务定义里带过来。
+
+    诚实边界：屏幕工具（`screen_ocr` / `screen_look`）仍不在这一面里——它们需要 GUI
+    抓屏通道注入，见 :data:`UNMOUNTED_TOOLS`；声明了这类动作的任务到点会记
+    `failed/tool_error`。
     """
-    holder: dict = {}
+    cache: dict[str, object] = {}
     lock = threading.Lock()
 
-    def _registry():
+    def _registry(character: str):
+        key = str(character or "").strip()
         with lock:
-            if "registry" in holder:
-                return holder["registry"]
-            registry = None
-            try:
-                from ..chat import agent_tools as agent_tools_module
-
-                tools: list = []
-                roots = agent_tools_module.fs_roots_from_config(
-                    config.get("chat_agent_fs_roots", "")
-                )
-                if roots:
-                    tools.extend(agent_tools_module._fs_tools(roots))  # noqa: SLF001 - 同包工厂
-                settings = getattr(config, "web_search", None)
-                if settings is not None and bool(getattr(settings, "enabled", False)):
-                    tools.extend(agent_tools_module._web_tools(config, settings))  # noqa: SLF001
-                if _write_enabled(config):
-                    from ..chat.agent_write import resolve_workspace_root, write_tools
-                    from ..config import default_agent_write_root
-
-                    root = resolve_workspace_root(
-                        config.get("chat_agent_write_root", ""),
-                        default=default_agent_write_root(),
-                    )
-                    tools.extend(write_tools(root))
-                registry = agent_tools_module.ToolRegistry(tools) if tools else None
-            except Exception:  # noqa: BLE001 - 装配失败 → 动作记 failed/tool_error
-                log.exception("定时任务工具面装配失败")
-                registry = None
-            holder["registry"] = registry
+            if key in cache:
+                return cache[key]
+            registry = _build_registry(config, key)
+            cache[key] = registry
             return registry
 
-    def runner(name: str, args: dict) -> tuple[bool, str, str]:
-        registry = _registry()
+    def runner(name: str, args: dict, *, character: str = "") -> tuple[bool, str, str]:
+        registry = _registry(character)
         if registry is None:
             return False, "tool_unavailable", ""
         outcome = registry.run(name, args)
         return bool(outcome.ok), str(outcome.code or ""), str(outcome.text)
 
     return runner
+
+
+def _build_registry(config, character: str):
+    """一个角色的工具注册表；装配失败 → ``None``（动作记 `failed/tool_error`）。"""
+    try:
+        from ..chat import agent_tools as agent_tools_module
+
+        tools: list = []
+        roots = agent_tools_module.fs_roots_from_config(
+            config.get("chat_agent_fs_roots", "")
+        )
+        if roots:
+            tools.extend(agent_tools_module._fs_tools(roots))  # noqa: SLF001 - 同包工厂
+        settings = getattr(config, "web_search", None)
+        if settings is not None and bool(getattr(settings, "enabled", False)):
+            tools.extend(agent_tools_module._web_tools(config, settings))  # noqa: SLF001
+        if _write_enabled(config):
+            from ..chat.agent_write import resolve_workspace_root, write_tools
+            from ..config import default_agent_write_root
+
+            root = resolve_workspace_root(
+                config.get("chat_agent_write_root", ""),
+                default=default_agent_write_root(),
+            )
+            tools.extend(write_tools(root))
+        memory_tools, lesson_source = _memory_face(config, character, agent_tools_module)
+        tools.extend(memory_tools)
+        if not tools:
+            return None
+        return agent_tools_module.ToolRegistry(
+            tools,
+            audit=_tool_audit(config, character, agent_tools_module),
+            lesson_source=lesson_source,
+        )
+    except Exception:  # noqa: BLE001 - 装配失败 → 动作记 failed/tool_error
+        log.exception("定时任务工具面装配失败")
+        return None
+
+
+def _memory_face(config, character: str, agent_tools_module):
+    """`(记忆工具, 红线网关)`：character 缺失或记忆路径解析不了 → 两者都不挂（fail-closed）。
+
+    两者必须一起装：只给工具不给 `lesson_source`，定时的写动作就绕过了动作红线
+    （`fs_write` 的定时路径此前正在裸奔——这正是本批次要修的第二个洞）。
+    """
+    if not character:
+        return [], None
+    try:
+        from ..chat.memory import memory_path
+
+        path = memory_path(
+            config.dir, str(getattr(config, "instance_id", "") or ""), character
+        )
+    except Exception:  # noqa: BLE001 - 路径解析失败 → 只少掉记忆这一族
+        log.warning("定时任务记忆路径解析失败（本角色不挂记忆工具，也不挂红线网关）")
+        return [], None
+    tools = agent_tools_module._memory_tools(path)  # noqa: SLF001 - 同包工厂
+    # 红线网关：同一份记忆既是工具的存储，也是动作前约束的来源（与对话侧同款惰性读取）。
+    lesson_source = functools.partial(agent_tools_module._load_entries, path)  # noqa: SLF001
+    return tools, lesson_source
+
+
+def _tool_audit(config, character: str, agent_tools_module):
+    """逐工具审计（`AgentAuditLog`）；装配失败 → ``None``（动作照跑，只是少了这行记录）。
+
+    与记忆面**解耦**：记忆路径解析失败不该让 `fs_write` 连审计都没有。审计正文口径沿用
+    `AgentAuditLog` 的 `summarize_args`（`text` 只记 `text_chars`），本文件不新增存正文。
+    注册表按角色缓存，所以这里不带 occurrence key（详见 PR 报告 §七-2）。
+    """
+    if not character:
+        return None
+    try:
+        from . import store
+
+        return agent_tools_module.AgentAuditLog(
+            store.tool_audit_path(config.dir, str(getattr(config, "instance_id", "") or "")),
+            character=character,
+            session="scheduler",
+        )
+    except Exception:  # noqa: BLE001 - 审计装配失败：告警但不挡住工具
+        log.warning("定时任务工具审计装配失败（本次工具调用没有审计行）")
+        return None
 
 
 def _write_enabled(config) -> bool:

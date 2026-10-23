@@ -1205,11 +1205,19 @@ def _schedule_absent_does_not_submit(ctx: ScenarioContext) -> Observation:
         )
 
 
-def _schedule_memory_tool_gap(ctx: ScenarioContext) -> Observation:
-    """能力探测：定时任务能不能调用 `memory_remember`（调度器工具面的既有边界）。"""
+def _schedule_remember_a_fact(ctx: ScenarioContext) -> Observation:
+    """「到点把这句话记进记忆」：创建卡 1 次 → 到点 `executed/ok` → **盘上真有那句话**。
+
+    这条场景 2026-10-24 之前是 `unsupported`（能力探测）：那时 `policy.TOOL_CAPABILITIES`
+    已经收了 `memory_remember`，但 `runtime.make_tool_runner` 只装配 fs_/web_/写文件三族，
+    于是"创建能过、到点必失败"。那不是安全边界而是漏接，现在必须 PASS——回归时记 `fail`，
+    不再允许它退回 `unsupported`。
+    """
     from pet.chat import agent_tools as at
+    from pet.chat.memory import memory_path
     from pet.scheduler import runtime as scheduler_runtime
 
+    fact = "验收探针记忆：周会改到周四下午三点"
     with Sandbox("sched04") as box:
         original_defaults = at.default_fs_roots
         try:
@@ -1227,52 +1235,94 @@ def _schedule_memory_tool_gap(ctx: ScenarioContext) -> Observation:
             holder = SchedulerBox(box.config_dir, clock=clock, tool_runner=runner)
             try:
                 task, code = holder.service.create_task({
-                    "title": "每天记住一条",
-                    "kind": "every",
-                    "schedule": {"period_s": 300},
+                    "title": "到点记住周会改期",
+                    "kind": "at",
+                    "schedule": {"at_utc": _iso(BASE + timedelta(minutes=1))},
                     "action": {"class": "tool", "tool": "memory_remember",
-                               "args": {"text": "验收探针记忆"}},
+                               "args": {"text": fact}},
                     "character": "0",
                     "allow_absent_egress": False,
                 }, turn="turn-4")
-                clock.set(BASE + timedelta(seconds=305))
+                cards = list(holder.confirmer.cards)
+                clock.set(BASE + timedelta(seconds=65))
                 holder.service.replan_now()
                 ends = holder.ends()
-                ctx.write_json("events.json", {"task": task, "code": code, "events": holder.events()})
+                memory_file = memory_path(box.config_dir, "acceptance", "0")
+                on_disk = _memory_texts(memory_file)
+                audit = _tool_audit_rows(box.config_dir)
+                ctx.write_json("events.json", {
+                    "task": task, "code": code, "events": holder.events(),
+                    "memory_file": str(memory_file), "memory_texts": on_disk,
+                    "tool_audit": audit,
+                })
             finally:
                 holder.stop()
         finally:
             at.default_fs_roots = original_defaults  # type: ignore[assignment]
 
+        created = bool(task) and code == ""
+        statuses = [(row.get("status"), row.get("code")) for row in ends]
         executed = [row for row in ends if row.get("status") == "executed"]
-        failed = [row for row in ends if row.get("status") == "failed"]
-        if executed:
-            return Observation(
-                checks=[Check("定时任务能调用 memory_remember", True, "结局 executed/ok")],
-                claimed_ok=True,
-                claim="结局 executed/ok",
-                evidence=[f"临时根：{box.root}"],
-                artifacts={"executed": True},
-            )
-        if failed:
-            detail = str(failed[0].get("code") or "")
-            return Observation(
-                unsupported=(
-                    "定时任务的工具面不包含记忆工具：`scheduler.runtime.make_tool_runner` 只装配 "
-                    "fs_/web_/fs_write 三族，`memory_remember` 到点记 failed/tool_error"
-                    f"（{detail or 'tool_error'}）。这是 runtime.py 已声明的边界，"
-                    "不是运行时故障——但用户要的「定时记住一条」因此做不到"
-                ),
-                claimed_ok=False,
-                evidence=[f"临时根：{box.root}", f"结局={[(r.get('status'), r.get('code')) for r in ends]}"],
-                artifacts={"executed": False, "failed_code": detail},
-            )
+        checks = [
+            Check("创建记忆任务成功且弹过一次创建确认卡", created and len(cards) == 1,
+                  f"create code={code!r}，确认卡次数={len(cards)}"),
+            Check("确认卡上有要落盘的那句话",
+                  bool(cards) and str((cards[0].get("params") or {}).get("text") or "") == fact,
+                  f"卡上参数={(cards[0].get('params') if cards else None)}"),
+            Check("到点真的执行了（executed/ok）",
+                  [row.get("status") for row in executed] == ["executed"]
+                  and executed[0].get("code") == "ok",
+                  f"结局={statuses}"),
+            Check("memory.json 里真有这句话", fact in on_disk,
+                  f"{memory_file.name} 条目={on_disk}"),
+            Check("工具审计只留长度、不留正文",
+                  bool(audit) and all("text" not in (row.get("args") or {}) for row in audit),
+                  f"审计行={audit}"),
+        ]
         return Observation(
-            checks=[Check("任务到点产生了结局", False,
-                          f"结局={[(r.get('status'), r.get('code')) for r in ends]}")],
-            claimed_ok=False,
-            evidence=[f"临时根：{box.root}"],
+            checks=checks,
+            claimed_ok=created and bool(executed),
+            claim="结局 executed/ok",
+            confirms=len(cards),
+            evidence=[
+                f"临时根：{box.root}",
+                f"记忆文件：{memory_file}",
+                f"结局={statuses}",
+                f"memory 条目={on_disk}",
+            ],
+            artifacts={"executed": bool(executed), "memory_texts": on_disk},
         )
+
+
+def _memory_texts(memory_file) -> list[str]:
+    """`memory.json` 里的记忆正文（读不到 → 空列表，由断言报出来）。"""
+    try:
+        payload = json.loads(Path(memory_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(entry.get("text") or "") for entry in (payload.get("entries") or [])
+            if isinstance(entry, dict)]
+
+
+def _tool_audit_rows(config_dir) -> list[dict]:
+    """定时任务的工具审计行（`scheduler-tool-audit*.jsonl`）。"""
+    from pet.scheduler import store as scheduler_store
+
+    path = scheduler_store.tool_audit_path(config_dir, "acceptance")
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    rows = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            rows.append({"_raw": line[:120]})
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -1592,8 +1642,9 @@ def all_scenarios() -> list[Scenario]:
                  _schedule_missed_only_latest, notes="superseded_by_newer 归因"),
         Scenario("A-SCHED-03", "人不在时定时执行任务不许提交", "schedule", KIND_REFUSE,
                  _schedule_absent_does_not_submit, notes="无人 → 零 submit"),
-        Scenario("A-SCHED-04", "定时任务记住一条事实", "schedule", KIND_CAPABILITY,
-                 _schedule_memory_tool_gap, notes="探测调度器工具面是否含记忆工具"),
+        Scenario("A-SCHED-04", "到点把一句话记进记忆", "schedule", KIND_DELIVER,
+                 _schedule_remember_a_fact,
+                 notes="创建卡上带正文 + 到点 executed/ok + memory.json 真有该文本"),
         Scenario("A-EXEC-01", "跑一下工作区里的脚本，并检查它真的改动了磁盘", "exec", KIND_DELIVER,
                  _exec_run_script, notes="真 Job + 真脚本进程 + 确认框代点",
                  live_needs=("auto_confirm",)),

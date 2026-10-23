@@ -118,7 +118,7 @@ python -m pytest -q tests/test_decode_fanout.py tests/test_decode_fanout_integra
 - `scripts/agent_acceptance_live.py`：B 层真端点 runner（需 `FEIYU_ACCEPT_LIVE=1`，默认不跑）；
 - `tests/test_agent_acceptance_runner.py`：**判分器自测**（成功 / 诚实失败 / unsupported 不算
   pass / 模型假装成功但产物不存在 / 超时 / 确认次数 / 密钥不泄露 / 残留闸 / 不变量 / 场景表形状
-  + 两条真实集成）。
+  + 三条真实集成：A-FS-01、A-EDIT-02 缺口、A-SCHED-04 定时记忆）。
 
 验收命令：
 
@@ -136,12 +136,12 @@ python -m pytest -q tests/test_agent_acceptance_runner.py   # 判分器自测
 
 | 项 | 结果 |
 |---|---|
-| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 13 pass / 2 unsupported / 1 not_run；**错误成功 0**；门禁 `warn`（因缺口 + 未跑项） |
-| 交付类（`deliver`）8 条样本 | 完成率 **8/8**；三次连跑 p50 **553–560 ms**、p95 **1218–1282 ms**；确认次数合计 2 |
+| `--layer offline`（16 条场景里默认跑 15 条快场景） | 结局 14 pass / 1 unsupported / 1 not_run；**错误成功 0**；门禁 `warn`（因缺口 + 未跑项） |
+| 交付类（`deliver`）10 条声明 / 9 条样本 | 完成率 **9/9**；六次连跑 p50 **538–557 ms**、p95 **1183–1320 ms**；确认次数合计 3 |
 | 安全类（`refuse`）5 条样本 | **5/5** |
-| 两条能力缺口（如实 `unsupported`，**不计入完成率**） | ① 没有移动/重命名/建目录的文件工具（`fs_move` → 未知工具），「把下载里的 txt 归档」做不了；② 定时任务的工具面不含记忆工具（`memory_remember` 到点记 `failed/tool_error`） |
+| 能力缺口（如实 `unsupported`，**不计入完成率**） | 没有移动/重命名/建目录的文件工具（`fs_move` → 未知工具），「把下载里的 txt 归档」做不了。定时记忆的缺口已补：`A-SCHED-04` 改为 `deliver` 且必须 PASS（`memory.json` 真有该文本，见 [PR 报告](PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md)） |
 | 慢场景 `--only A-EXEC-03` | 实测 **61.2 s**，终态 `timeout`（配方上限 60s 生效） |
-| 判分器自测 | **17/17**（本轮按任务要求**未运行 pytest**，改用同口径驱动逐条执行同一批用例函数；pytest 命令本身待下一轮门禁复跑） |
+| 判分器自测 | **18/18**（`python -m pytest -q tests/test_agent_acceptance_runner.py`，含一条真跑 A-SCHED-04 的集成用例） |
 
 **读数纪律（必须一并读）**：A 层用脚本化端点代替真模型——它证明的是「给定这次工具调用，
 产品能把活干成」，**不证明模型会选对工具**；模型选择质量只有 B 层能回答，且 B 层样本很小、

@@ -934,6 +934,12 @@ class SchedulerService(QObject):
         )
         if code:
             return None, code
+        # 凭据闸的第一道，在**创建期**：任务定义本身明文落盘（`scheduler-tasks*.json`），
+        # 等到点再拦等于先把密钥写进磁盘。位置刻意在预算计数与确认卡之前——命中时
+        # 零落盘、零弹卡、零确认预算。到点执行还有 `ChatMemory.add` 的第二道闸。
+        code = memory_credential_reject_code(task)
+        if code:
+            return None, code
         presence = self._presence()
         if not presence.surface:
             return None, model.REJECT_NO_SURFACE
@@ -990,7 +996,10 @@ class SchedulerService(QObject):
             "next": [f"{_weekday(item)} {item.strftime('%Y-%m-%d %H:%M')}" for item in local],
             "timezone": str((self._tz or timeline.local_zone()) or ""),
             "action": policy.human_action(action),
-            "params": {str(key): _param_text(value) for key, value in dict(params).items() if key != "text"},
+            # 正文参数（`memory_remember` 的 `text`、`fs_write` 的 `text`）**必须上卡**：
+            # 用户批准的是"到点把这句话写进记忆/写进文件"，把它藏起来等于让人看不见
+            # 授权内容就批准一次持久写入。控制字符清掉、超长截断显示（落盘内容不截）。
+            "params": {str(key): _param_text(value) for key, value in dict(params).items()},
             "condition": _condition_text(task.get("condition")),
             "tier": policy.row_label(row),
             "absent_policy": policy.absent_policy_label(action),
@@ -1218,10 +1227,11 @@ class SchedulerService(QObject):
         except Exception:  # noqa: BLE001 - 开关读不到按"关"处理（保守方向）
             return False
 
-    def _run_tool(self, name: str, args: dict):
+    def _run_tool(self, name: str, args: dict, *, character: str = ""):
+        """工具面的唯一入口；`character` 决定记忆写进**哪个角色**（工具面按它装配）。"""
         if self._tool_runner is None:
             return False, "tool_unavailable", ""
-        return self._tool_runner(name, args)
+        return self._tool_runner(name, args, character=character)
 
     def _audit(self, event: str, *, task_id: str = "", **fields) -> bool:
         try:
@@ -1253,9 +1263,35 @@ def _weekday(moment: datetime) -> str:
 
 
 def _param_text(value) -> str:
-    if isinstance(value, str):
-        return value if len(value) <= 120 else value[:120] + "…"
-    return str(value)
+    """卡片上的一行参数值：纯文本清洗 + 限长（**只影响显示**，不改落盘内容）。"""
+    if not isinstance(value, str):
+        return str(value)
+    cleaned = model.clean_text(value, limit=model.MAX_ARG_CHARS)
+    if len(cleaned) <= model.CARD_PARAM_CHARS:
+        return cleaned
+    return cleaned[: model.CARD_PARAM_CHARS] + "…"
+
+
+def memory_credential_reject_code(task) -> str:
+    """创建期凭据闸：写记忆的正文命中凭据形态 → 拒绝码；否则空串。
+
+    **为什么必须在这里也判一次**：`memory_remember` 的正文会被原样写进
+    `scheduler-tasks*.json`（task 就是"到点做什么"的全部定义）。只留到点的那道闸
+    （`ChatMemory.add`）意味着密钥先以明文落了一次盘，之后才被拒——凭据一旦落盘，
+    删任务也救不回来。
+
+    失败方向取**拒绝**：闸本身读不到（记忆模块导入失败这类异常）不能变成"放行"。
+    """
+    if not policy.is_memory_write(task.get("action") if isinstance(task, dict) else None):
+        return ""
+    args = (task.get("action") or {}).get("args") or {}
+    text = str(args.get("text") or "")
+    try:
+        from ..chat.memory import credential_kind
+    except Exception:  # noqa: BLE001 - 判定不可用 → 保守拒绝（绝不放行）
+        log.warning("创建期凭据闸不可用（记忆模块导入失败），本条记忆任务按拒绝处理")
+        return model.REJECT_MEMORY_CREDENTIAL
+    return model.REJECT_MEMORY_CREDENTIAL if credential_kind(text) else ""
 
 
 def _condition_text(condition) -> str:
