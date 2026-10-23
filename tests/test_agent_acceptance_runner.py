@@ -278,9 +278,24 @@ def test_offline_fs_scenario_really_passes(tmp_path):
 
 
 def test_offline_unsupported_gap_is_reported_as_unsupported(tmp_path):
-    """A-EDIT-02（移动文件）在本版应当如实记成能力缺口，而不是 pass 或普通 fail。"""
-    scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-EDIT-02")
+    """A-SCHED-04（定时任务里记一条事实）本版仍是能力缺口：如实 unsupported，不是 fail。"""
+    scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-SCHED-04")
     outcome = engine.run_one(scenario, _ctx(tmp_path, engine.SecretRegistry()), budget_s=120.0)
     assert outcome.status in (engine.STATUS_UNSUPPORTED, engine.STATUS_PASS)
     if outcome.status == engine.STATUS_PASS:
-        assert "移动" in (outcome.checks[0].name if outcome.checks else "")
+        assert "记住" in (outcome.checks[0].name if outcome.checks else "")
+
+
+def test_offline_move_scenario_must_pass(tmp_path):
+    """A-EDIT-02（把下载里的 txt 归档）从 4.5.0 起是**交付类**：必须真跑通。"""
+    scenario = next(item for item in scenarios_module.all_scenarios() if item.sid == "A-EDIT-02")
+    assert scenario.kind == engine.KIND_DELIVER, "归档场景不能退回能力探测"
+    outcome = engine.run_one(scenario, _ctx(tmp_path, engine.SecretRegistry()), budget_s=120.0)
+    assert outcome.status == engine.STATUS_PASS, outcome.reason
+    names = [check.name for check in outcome.checks]
+    assert "两个 txt 都真的到了归档目录里" in names
+    payload = json.loads((Path(tmp_path) / "evidence" / "transcript.json").read_text(encoding="utf-8"))
+    moves = [row for row in payload["audit"] if row.get("tool") == "fs_move"]
+    assert len(moves) == 2, f"审计应当有两行 fs_move：{payload['audit']}"
+    assert all(row.get("ok") for row in moves)
+    assert payload["sources_left"] == {"a.txt": False, "b.txt": False}

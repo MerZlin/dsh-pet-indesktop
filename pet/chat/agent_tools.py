@@ -8,8 +8,9 @@ v0 只做「能聊，且在对话里调工具」；v0.5 增加**默认关闭**�
 - **网络**（复用 `pet/chat/web_search.py`）：`web_search` + `web_fetch`；
 - **本地只读**：`fs_read` / `fs_list`，白名单根目录（默认桌面/文档/下载，可追加），
   单文件 ≤200 KB，二进制/超限/白名单外一律拒绝；
-- **工作区写入**（v0.5，默认关）：`fs_write` / `fs_edit` / `fs_undo`，唯一工作区根、
-  原子写 + 备份 + 撤销（逻辑在 `pet/chat/agent_write.py`）；
+- **工作区写入**（v0.5，默认关）：`fs_write` / `fs_edit` / `fs_undo` / `fs_move`，
+  唯一工作区根、原子写 + 备份 + 撤销（逻辑在 `pet/chat/agent_write.py`）；
+  `fs_move` 的源可以是工作区或只读白名单里的**一个**普通文件（真移走）。
 - **记忆**（复用 `pet/chat/memory.py` 的 ChatMemory 与它的三层锁）：`memory_remember`
   / `memory_forget`，走既有写入合并，不另开存储通道。
 
@@ -85,7 +86,7 @@ _OUTSIDE_MESSAGE = '这个位置不在允许访问的目录里（只读桌面、
 
 _WEB_TOOL_NAMES = frozenset({'web_search', 'web_fetch'})
 _FS_TOOL_NAMES = frozenset({'fs_read', 'fs_list'})
-_WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo'})
+_WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo', 'fs_move'})
 _MEMORY_TOOL_NAMES = frozenset({'memory_remember', 'memory_forget'})
 _SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
 #: 受控执行的工具名（受控执行 v2 §1.15：总开关关时一个都不挂）。
@@ -116,12 +117,13 @@ _ACTION_VOCAB = {
     'fs_write': '写文件 新建文件 覆盖 保存 写入 落盘 存到 write file create overwrite save',
     'fs_edit': '改文件 编辑文件 替换 改写 修改 edit file replace modify patch',
     'fs_undo': '撤销 还原 回滚 恢复 undo revert restore rollback',
+    'fs_move': '移动 搬走 挪走 挪到 归档 整理 归类 重命名 改名 move relocate archive rename tidy',
     'memory_remember': '记住 记下来 记录 存进记忆 写入记忆 记忆 remember memorize memory',
     'memory_forget': '忘记 忘掉 删掉记忆 删除记忆 覆盖记忆 记忆 forget memory',
     'exec_shell': '执行命令 跑命令 运行脚本 终端 命令行 git 测试 exec run command shell script terminal',
 }
 #: 查询里取哪些参数键（路径类）与正文类键；正文只进**本地**匹配、永不回显。
-_ACTION_ARG_KEYS = ('path', 'target', 'cwd', 'recipe', 'argv', 'command')
+_ACTION_ARG_KEYS = ('path', 'source', 'target', 'cwd', 'recipe', 'argv', 'command')
 _ACTION_BODY_KEYS = ('text', 'content', 'new_text', 'old_text')
 #: 审计里红线事件的工具名（时间线按 tool 字段显示）。
 LESSON_GATE_EVENT = 'lesson_gate'
@@ -913,7 +915,8 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
     if write_root is not None:
         from .agent_write import write_tools
 
-        tools.extend(write_tools(write_root))
+        # 只读根也传进去：`fs_move` 的**源**允许白名单目录（目标仍只限工作区）。
+        tools.extend(write_tools(write_root, roots))
     memory_path = getattr(runtime, 'memory_path', None)
     lesson_source = None
     if memory_path is not None:
@@ -1012,6 +1015,10 @@ def planner_prompt(registry: ToolRegistry) -> str:
         lines.append("- 用户明确要你新建/改写/撤销肥鱼工作区里的文本文件 → "
                      "fs_write / fs_edit / fs_undo；只能写工作区目录，写之前不用问，"
                      "但要在回复里告诉用户你写了什么；")
+    if 'fs_move' in names:
+        lines.append("- 用户要你整理、归档、重命名或挪动**某一个文件** → fs_move（一次一个文件，"
+                     "目标目录会自动创建，不覆盖已有文件、不搬目录）；"
+                     "**移动会把源文件真正移走**（不是复制），原样备份留在 .feiyu-backup 里；")
     if names & _MEMORY_TOOL_NAMES:
         lines.append("- 用户说「记住……」或要求你以后别再提某件事 → memory_remember / memory_forget；")
     if names & _SCREEN_TOOL_NAMES:

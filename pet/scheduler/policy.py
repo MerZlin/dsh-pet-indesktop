@@ -94,6 +94,10 @@ TOOL_CAPABILITIES: dict[str, ToolCapability] = {
     "fs_write": ToolCapability(int(L1), False, ("path", "text")),
     "fs_edit": ToolCapability(int(L1), False, ("path",)),
     "fs_undo": ToolCapability(int(L1), False, ("path",)),
+    # 移动也是 L1：源侧会被真删掉，所以它跟写一样需要在场（不可静默）。
+    # 调度器的工具面不传只读根（`runtime.make_tool_runner`），因此定时任务里
+    # fs_move 只能搬工作区内部的文件。
+    "fs_move": ToolCapability(int(L1), False, ("source", "target")),
     "memory_remember": ToolCapability(int(L1), False, ("text",)),
     "memory_forget": ToolCapability(int(L1), False, ("text",)),
 }

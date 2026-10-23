@@ -133,6 +133,8 @@ def make_tool_runner(config):
                         config.get("chat_agent_write_root", ""),
                         default=default_agent_write_root(),
                     )
+                    # 刻意**不**传只读根：定时任务里 fs_move 只能搬工作区内部，
+                    # 免得「到点了把下载里的文件移走」这种无人确认的真删除。
                     tools.extend(write_tools(root))
                 registry = agent_tools_module.ToolRegistry(tools) if tools else None
             except Exception:  # noqa: BLE001 - 装配失败 → 动作记 failed/tool_error

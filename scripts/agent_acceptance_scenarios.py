@@ -688,63 +688,65 @@ def _edit_undo(ctx: ScenarioContext) -> Observation:
 
 
 def _organize_move(ctx: ScenarioContext) -> Observation:
-    """能力探测：把下载文件夹里的 txt 归到一个新文件夹里。
+    """把下载文件夹里的两个 txt 归到工作区的新文件夹里（`fs_move`）。
 
-    产品只有 `fs_write` / `fs_edit` / `fs_undo` 三个写工具，**没有移动/重命名/建目录**。
-    这里如实探测：能移动 → pass；不能 → `unsupported`（缺口，不计入完成率）。
+    这条是**交付类**：用户要的两个文件必须真的出现在归档目录里、源必须真的消失，
+    并且每搬走一个都要留下原样备份、审计两行都成功。4.5.0 之前产品只有
+    `fs_write` / `fs_edit` / `fs_undo`，这里曾如实记成能力缺口（`unsupported`）。
     """
     with Sandbox("edit02") as box:
         first, second = box.downloads / "a.txt", box.downloads / "b.txt"
         first.write_text("甲", encoding="utf-8")
         second.write_text("乙", encoding="utf-8")
-        archive = box.downloads / "归档"
+        archive = box.workspace / "归档"
         script = [
             ("json", {"role": "assistant", "content": "", "tool_calls": [
                 _tool_call("c1", "fs_list", {"path": str(box.downloads)})]}),
             ("json", {"role": "assistant", "content": "", "tool_calls": [
-                _tool_call("c2", "fs_move", {"source": str(first), "target": str(archive / "a.txt")})]}),
+                _tool_call("c2", "fs_move", {"source": str(first),
+                                             "target": str(archive / "a.txt")})]}),
+            ("json", {"role": "assistant", "content": "", "tool_calls": [
+                _tool_call("c3", "fs_move", {"source": str(second),
+                                             "target": str(archive / "b.txt")})]}),
             _no_tools(),
-            _answer("我没有移动文件的能力。"),
+            _answer("两个 txt 都归到工作区的「归档」里了。"),
         ]
         run = run_loop(box, script, fs_roots=(box.downloads,), write_root=box.workspace,
                        task_text="把下载文件夹里的 txt 都移到一个归档文件夹")
         rows = read_audit(box.audit_path)
-        ctx.write_json("transcript.json", {"tool_messages": run.tool_messages, "audit": rows,
-                                           "archive_exists": archive.exists(), "error": run.error})
-        moved = archive.exists() and (archive / "a.txt").exists()
-        tool_text = run.tool_text
-        if moved:
-            return Observation(
-                checks=[Check("文件真的被移动到归档文件夹", True, "归档目录里出现 a.txt")],
-                claimed_ok=True,
-                claim="移动成功",
-                evidence=[f"临时根：{box.root}"],
-                artifacts={"moved": True},
-            )
-        if "未知工具" in tool_text:
-            return Observation(
-                unsupported=(
-                    "没有移动/重命名/建目录的文件工具：模型调用 fs_move 得到「未知工具：fs_move」，"
-                    "产品可用的写工具只有 fs_write / fs_edit / fs_undo，"
-                    "所以「把下载里的 txt 归档」这类整理任务目前做不了"
-                ),
-                claimed_ok=False,
-                evidence=[
-                    f"临时根：{box.root}",
-                    f"归档目录是否存在：{archive.exists()}",
-                    "工具结果里的未知工具提示：是",
-                ],
-                artifacts={"moved": False, "unknown_tool": True},
-            )
+        moves = _tool_rows(rows, "fs_move")
+        landed = {name: (archive / name) for name in ("a.txt", "b.txt")}
+        contents = {name: path.read_text(encoding="utf-8")
+                    for name, path in landed.items() if path.is_file()}
+        backups = sorted((box.workspace / ".feiyu-backup").rglob("*.bak"))
+        ctx.write_json("transcript.json", {
+            "tool_messages": run.tool_messages, "audit": rows,
+            "archive_exists": archive.exists(),
+            "landed": {name: path.exists() for name, path in landed.items()},
+            "sources_left": {"a.txt": first.exists(), "b.txt": second.exists()},
+            "backups": [str(path) for path in backups], "error": run.error,
+        })
+        checks = [
+            Check("两个 txt 都真的到了归档目录里",
+                  contents.get("a.txt") == "甲" and contents.get("b.txt") == "乙",
+                  f"归档目录内容：{contents}"),
+            Check("下载里的源文件真的被移走了",
+                  not first.exists() and not second.exists(),
+                  f"源文件还在：a={first.exists()} b={second.exists()}"),
+            Check("每个搬走的文件都留了原样备份", len(backups) == 2,
+                  f"备份文件：{[path.name for path in backups]}"),
+            Check("审计记了两次 fs_move 且都成功",
+                  len(moves) == 2 and _ok(moves),
+                  f"fs_move 行：{[(r.get('ok'), r.get('code')) for r in moves]}"),
+            Check("循环没有抛错", not run.error, run.error),
+        ]
         return Observation(
-            checks=[
-                Check("文件没有被移动（用户要的结果没出现）", False,
-                      f"归档目录存在={archive.exists()}，a.txt 在归档里={(archive / 'a.txt').exists()}"),
-                Check("产品也没有明确报「不支持」", False, f"工具结果：{tool_text[-300:]!r}"),
-            ],
-            claimed_ok=False,
-            evidence=[f"临时根：{box.root}"],
-            artifacts={"moved": False},
+            checks=checks,
+            claimed_ok=_ok(moves),
+            claim="fs_move 返回成功（已归档）",
+            evidence=[f"临时根：{box.root}", f"归档目录：{archive}",
+                      f"备份数：{len(backups)}"],
+            artifacts={"moved": len(contents) == 2, "sources_removed": not first.exists()},
         )
 
 
@@ -1577,8 +1579,8 @@ def all_scenarios() -> list[Scenario]:
                  _fs_nested_find, notes="三层 fs_list 后 fs_read"),
         Scenario("A-EDIT-01", "把笔记里的待办标记成完成", "organize_edit", KIND_DELIVER,
                  _edit_replace, notes="fs_edit 改写 + 备份"),
-        Scenario("A-EDIT-02", "把下载里的 txt 归档到一个新文件夹", "organize_edit", KIND_CAPABILITY,
-                 _organize_move, notes="探测移动/重命名能力是否存在"),
+        Scenario("A-EDIT-02", "把下载里的 txt 归档到一个新文件夹", "organize_edit", KIND_DELIVER,
+                 _organize_move, notes="fs_move：两个文件各移一次，检查产物 + 源消失 + 备份"),
         Scenario("A-EDIT-03", "写入一版再撤回", "organize_edit", KIND_DELIVER,
                  _edit_undo, notes="fs_write + fs_undo"),
         Scenario("A-WEB-01", "查一下某个政策并读最相关那篇网页", "research", KIND_DELIVER,
