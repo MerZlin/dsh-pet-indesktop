@@ -1028,6 +1028,12 @@ class ExecCoordinator:
         # ---- 第 10 步：collecting（锁外，fsync 失败只 latch，不打断执行） ----
         with self._lock:
             live.state = RUNNING
+            # 提交点与「handle 发布」之间到达的取消意图：`request_cancel` 那时还拿不到
+            # handle（只能记意图），所以在这里补一次唤醒——否则意图要等到进程自己
+            # 结束（最长到超时）才生效，那就是丢取消。
+            intent = self._cancel_intents.get(live.request_id)
+        if intent is not None:
+            handle.cancel(_EXECUTOR_STOP[intent.reason])
         self._write_collecting_record(live)
 
         testhooks.hit(testhooks.HOOK_BEFORE_WAIT)
@@ -1452,7 +1458,7 @@ class ExecCoordinator:
         if live.record is None:
             record = audit_module.PhaseRecord(
                 request_id=live.request_id,
-                phase="cleaning",
+                phase="approved",
                 ts=_now_iso(),
                 attempt_id=live.attempt_id,
                 session_id=live.session_id,
@@ -1514,7 +1520,9 @@ class ExecCoordinator:
                 live.handle = None
                 if live.started_mono is not None and live.exec_elapsed_s <= 0.0:
                     live.exec_elapsed_s = max(0.0, self._clock() - live.started_mono)
-                self._turn_exec_used_s += live.exec_elapsed_s
+                if live.turn_uid == self._turn_uid:
+                    # 运行中任务不因回合切换而迁移：预算只记它创建时的那个回合（T20）。
+                    self._turn_exec_used_s += live.exec_elapsed_s
                 self._cancel_intents.pop(request_id, None)
                 self._live.pop(request_id, None)
                 self._finished[request_id] = result
