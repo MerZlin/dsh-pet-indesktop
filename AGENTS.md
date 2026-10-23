@@ -139,6 +139,27 @@ seams (services are not constructed — gate before construction, not stop
 after — timers/threads/hotkeys/precaches stay off). Gating tests:
 `tests/test_feature_modules_gating.py`.
 
+Two data guards sit on top of those behaviour tests
+(`tests/test_feature_gate_guards.py`, 4.5.0 B-line tail). First, the
+three-way reconciliation that used to exist only for `music` now covers every
+module: declaration on disk (`pet/<id>/module.toml`, read with `tomllib`
+rather than through the loader) ↔ `FEATURES` (whose static layer must be
+field-identical) ↔ the code assembly points (each `menu_action_id` registered
+in `MENU_ACTIONS` **and** present as a default-layout action leaf; each
+`config_key` used as a string literal in non-declaration code — dotted keys
+count by root+leaf segment, since code reads them out of a dict; `entry` a real
+two-segment module), plus the reverse direction — every registered menu action
+is claimed by exactly one module or sits in the locked `CORE_MENU_ACTIONS`
+baseline, so a new module action can never stay ungated. Second, every feature
+id must have at least one real landing: an AST scan of `pet/` resolves
+`is_active` imports through their aliases (a same-named local helper does not
+count) and requires a literal-id call site per id — a dynamic argument is only
+accepted when it goes through `feature_for_action`, and a literal naming an
+unknown id is a silent no-op and therefore red. Only settings-page landings
+are not enough: a module without one outside `*settings*.py` must declare menu
+actions (whose projection is the gate). Adding a module to `FEATURES`
+immediately adds an instance to both guards.
+
 **Per-package module manifests (4.5.0 B-2, `pet/module_manifest.py`).** A feature
 package may carry `<pkg>/module.toml` declaring id/name/category/batch/entry/deps/
 config keys (schema + rationale in `pet/module_manifest.py`). `features.load_declared`
