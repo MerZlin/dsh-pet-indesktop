@@ -361,7 +361,7 @@ class _AiSettingsPage(QWidget):
         root.addWidget(SettingsSection("系统通知", [
             SettingRow(
                 "system_notifications_enabled", "系统通知",
-                "对话完成 / 生成失败 / 需要授权时，即使切走窗口也会在桌面右下角提醒。",
+                "对话完成 / 生成失败时，即使切走窗口也会在桌面右下角提醒。",
                 self.system_notify_check,
             ),
         ], self))

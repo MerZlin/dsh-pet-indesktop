@@ -1318,7 +1318,7 @@ class Config:
             "file_interpret": _default_file_interpret_data(),
             "chat_ui_style": "modern",  # modern / classic（仅聊天窗口保留双实现）
             "chat_follow_pet": False,  # 聊天窗口是否跟随桌宠移动
-            "system_notifications_enabled": True,  # 对话完成/失败/需要授权时弹桌面系统通知
+            "system_notifications_enabled": True,  # 对话完成/失败时弹桌面系统通知
             "todo_reminder_enabled": True,  # 待办提醒总开关
             "todo_reminder_lead_minutes": 5,  # 待办提前提醒分钟数（0~60，0=不提前）
             # 待办语音播报：复用语音报时服务的音频通道（音色/语速/音调/音量同报时），

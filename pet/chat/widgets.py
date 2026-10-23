@@ -59,6 +59,7 @@ from .service import ChatService
 from .session_store import SessionStore
 from .utils import _short_title
 from ..context_menus.icons import vector_widget_icon
+from ..window_alerts import quiet_suppressed
 
 
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -2787,10 +2788,17 @@ class ChatWindow(QDialog):
             self._focus_chat()
 
     def _show_system_notice(self, title: str, message: str, *, on_click=None) -> None:
-        """仅在聊天窗口不是当前活动窗口时弹系统通知；点击默认跳回本窗口。"""
+        """仅在聊天窗口不是当前活动窗口时弹系统通知；点击默认跳回本窗口。
+
+        免打扰（手动或 ``quiet_also_on_fullscreen`` 的全屏等效）期间**直接跳过**：
+        不进暂存队列、不延后补发。这是列表外的即时播报，「对话完成」这类消息迟到
+        就没有意义了。判据走 ``window_alerts.quiet_suppressed``（同一份
+        ``quiet_mode`` 口径，不新造状态）。
+        """
         if (self._system_notifier is None
                 or not bool(self.config.get("system_notifications_enabled", True))
-                or self.isActiveWindow()):
+                or self.isActiveWindow()
+                or quiet_suppressed(self.config)):
             return
         try:
             self._system_notifier(title, message, on_click=on_click or self._focus_chat)
@@ -2805,10 +2813,6 @@ class ChatWindow(QDialog):
             for token in ("401", "403", "unauthorized", "authentication", "api key",
                           "认证失败", "未授权", "授权")
         )
-
-    def notify_authorization_required(self, message: str = "有一条需要授权或确认的请求，点击查看。") -> None:
-        """供“需要授权/审批”类事件调用：切走窗口时弹系统通知并跳回聊天页。"""
-        self._show_system_notice("需要授权", message)
 
     def _started(self, request_id: str) -> None:
         if request_id != self._active_request_id:

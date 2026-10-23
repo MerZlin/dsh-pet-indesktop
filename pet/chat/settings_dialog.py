@@ -130,7 +130,7 @@ class ChatSettingsDialog(QDialog):
         self.bg_mode.currentIndexChanged.connect(lambda i: bg_row.setVisible(i == len(self._bg_keys) + 1))
         self.skip_ssl = QCheckBox('跳过 SSL 证书验证（开着代理/梯子、本地网关或自签名证书时勾选）')
         self.skip_ssl.setChecked(not p.verify_ssl)
-        self.system_notify_check = QCheckBox('对话完成 / 生成失败 / 需要授权时，在桌面右下角弹系统通知')
+        self.system_notify_check = QCheckBox('对话完成 / 生成失败时，在桌面右下角弹系统通知')
         self.system_notify_check.setChecked(bool(config.get("system_notifications_enabled", True)))
 
         form.insertRow(0, 'API 列表', provider_row)
