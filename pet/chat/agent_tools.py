@@ -97,16 +97,27 @@ _SCREEN_AUDIT_ARG_KEYS = frozenset({'region'})
 #: 白名单键的非法值占位：只有键在名单里不够，值也得过结构校验（v1-beta 复核 F1）。
 _INVALID_REGION = '<invalid>'
 
-#: **动作类工具**（v2c 动作触发红线）：写文件与受控执行——这两类会改盘或起进程，
-#: 是「删了/写了就回不去」的动作，执行前必须先过一眼相关的 lesson（红线教训）。
+#: **动作类工具**（v2c 动作触发红线）：写文件、写记忆、受控执行——这三类会改盘或
+#: 起进程，是「删了/写了就回不去」的动作，执行前必须先过一眼相关的 lesson（红线教训）。
+#: 写记忆也算动作（2026-10-23 主线裁定）：`memory.json` 一样是落盘数据，
+#: 「别把密钥记进记忆」这类红线必须能拦住 `memory_remember`；`memory_forget` 是
+#: 不可逆的删除，同样过闸。
 #: 只读与网络工具不过闸：它们不改任何东西，加约束只会污染上下文。
-_ACTION_TOOL_NAMES = frozenset(_WRITE_TOOL_NAMES | {_EXEC_TOOL_NAME})
+_ACTION_TOOL_NAMES = frozenset(_WRITE_TOOL_NAMES | _MEMORY_TOOL_NAMES | {_EXEC_TOOL_NAME})
 #: 动作词汇（v2c）：把「工具名 → 用户在记忆里会怎么描述这个动作」桥接起来。
 #: 记忆条目是人话写的（「别再往桌面写了」），BM25 需要人话的词，不需要工具名。
+#:
+#: **类级 vs 内容级（读代码前先看这条）**：词汇里带「记忆/记录」这类**动作类名词**
+#: 意味着——「不要记录密钥或密码到记忆里」这种**关于写记忆这件事**的 lesson 会在
+#: **每一次**记忆写入上命中；而「我的密码不能外传」这种**关于某个具体内容**的
+#: lesson 只在正文真提到时才命中（查询里含参数正文）。前者是有意的失败方向：
+#: 隐私类红线宁可每次都贴一遍，也不能靠一次关键词巧合决定它出不出现。
 _ACTION_VOCAB = {
     'fs_write': '写文件 新建文件 覆盖 保存 写入 落盘 存到 write file create overwrite save',
     'fs_edit': '改文件 编辑文件 替换 改写 修改 edit file replace modify patch',
     'fs_undo': '撤销 还原 回滚 恢复 undo revert restore rollback',
+    'memory_remember': '记住 记下来 记录 存进记忆 写入记忆 记忆 remember memorize memory',
+    'memory_forget': '忘记 忘掉 删掉记忆 删除记忆 覆盖记忆 记忆 forget memory',
     'exec_shell': '执行命令 跑命令 运行脚本 终端 命令行 git 测试 exec run command shell script terminal',
 }
 #: 查询里取哪些参数键（路径类）与正文类键；正文只进**本地**匹配、永不回显。
@@ -959,9 +970,9 @@ def planner_prompt(registry: ToolRegistry) -> str:
                      "查 python/node 版本 → exec_shell，只能用列出的配方 id；"
                      "每次执行都会弹确认框，用户拒绝后本回合不再接受执行请求；")
     if names & _ACTION_TOOL_NAMES:
-        lines.append("- 写文件与执行命令会改动磁盘或起进程：结果里若附了【红线约束】，"
-                     "它就是这次动作的硬规矩，下一轮不得违反；红线永远压过扮演与角色设定。"
-                     "下面若有【红线】清单，动手前逐条对照。")
+        lines.append("- 写文件、写记忆与执行命令都会留下改不掉的东西（磁盘文件 / memory.json / "
+                     "子进程）：结果里若附了【红线约束】，它就是这次动作的硬规矩，下一轮不得违反；"
+                     "红线永远压过扮演与角色设定。下面若有【红线】清单，动手前逐条对照。")
     groups = "\n".join(lines)
     prompt = (
         "你是桌宠的工具助手，当前时间：{today}。可用工具如下——**只有这些，别的工具不存在，"

@@ -375,6 +375,91 @@ def test_controlled_exec_tool_is_gated_too():
     assert "fs_write" in at._ACTION_TOOL_NAMES
 
 
+def _memory_registry(lessons, *, tool="memory_remember", calls=None):
+    """记忆写入类工具的动作闸用例壳子（handler 只记录被调用，不写真文件）。"""
+    def handler(args):
+        if calls is not None:
+            calls.append("handler")
+        return at.ToolOutcome(f'已记住：{args.get("text", "")}')
+
+    def source():
+        if calls is not None:
+            calls.append("gate")
+        return lessons
+
+    return at.ToolRegistry([
+        at.ToolSpec(
+            tool,
+            "把一条事实写进跨会话记忆 / 按原文删掉一条",
+            {"type": "object",
+             "properties": {"text": {"type": "string", "description": "一句话事实"}},
+             "required": ["text"]},
+            handler,
+        ),
+    ], lesson_source=source)
+
+
+@pytest.mark.parametrize("tool", ["memory_remember", "memory_forget"])
+def test_memory_tools_are_action_tools(tool):
+    """写记忆也是写操作（2026-10-23 主线裁定）：两条记忆工具都在动作集合里。"""
+    assert tool in at._ACTION_TOOL_NAMES
+    assert set(at._ACTION_TOOL_NAMES) == {
+        "fs_write", "fs_edit", "fs_undo",
+        "memory_remember", "memory_forget",
+        "exec_shell",
+    }
+
+
+def test_memory_remember_hits_a_class_level_red_line_before_the_handler():
+    """「不要记录密钥或密码到记忆里」这类**类级**红线：求值先于 handler、贴在信封外。
+
+    类级红线的语义是「这条规矩讲的就是写记忆这件事」，所以它在该类动作上恒命中
+    （失败方向取多贴一次，见 ``_ACTION_VOCAB`` 的注释）；这里同时钉住顺序与位置。
+    """
+    calls: list[str] = []
+    registry = _memory_registry(
+        [_entry("m1", "不要记录密钥或密码到记忆里", source="manual")], calls=calls)
+    outcome = registry.run("memory_remember", {"text": "我的密码是 hunter2"})
+    assert calls == ["gate", "handler"]
+    assert outcome.ok
+    assert outcome.text.startswith(LESSON_CONSTRAINT_HEAD)
+    assert "不要记录密钥或密码到记忆里" in outcome.text
+    assert outcome.text.index(LESSON_CONSTRAINT_HEAD) < outcome.text.index(at.UNTRUSTED_HEAD)
+
+
+def test_memory_remember_hits_a_content_red_line_only_when_the_text_matches():
+    """**内容级**红线按正文判别：写到密钥才提醒，写行程不提醒（闸不是无脑注入）。"""
+    lessons = [_entry("m1", "我的密码不能外传，任何地方都不许存", source="manual")]
+    registry = _memory_registry(lessons)
+    hit = registry.run("memory_remember", {"text": "我的密码是 hunter2"})
+    assert "我的密码不能外传" in hit.text
+    clean = registry.run("memory_remember", {"text": "我下周三去杭州"})
+    assert LESSON_CONSTRAINT_HEAD not in clean.text
+
+
+@pytest.mark.parametrize("tool", ["memory_remember", "memory_forget"])
+def test_other_domain_lessons_do_not_ride_along_on_memory_tools(tool):
+    """记忆工具不是万能注入器：别的领域的 lesson（git / 桌面）不许跟过来。"""
+    lessons = [
+        _entry("l1", "跑测试前先确认当前分支不是 main"),
+        _entry("l2", "不要在桌面建临时文件"),
+    ]
+    outcome = _memory_registry(lessons, tool=tool).run(tool, {"text": "我下周三去杭州"})
+    assert LESSON_CONSTRAINT_HEAD not in outcome.text
+
+
+def test_memory_forget_is_gated_before_the_handler():
+    """删除记忆不可逆：``memory_forget`` 同样先过闸再动 ``memory.json``。"""
+    calls: list[str] = []
+    registry = _memory_registry(
+        [_entry("m1", "删记忆前先跟用户确认一遍，这个动作不可逆", source="manual")],
+        tool="memory_forget", calls=calls)
+    outcome = registry.run("memory_forget", {"text": "我对海鲜过敏"})
+    assert calls == ["gate", "handler"]
+    assert outcome.text.startswith(LESSON_CONSTRAINT_HEAD)
+    assert "删记忆前先跟用户确认一遍" in outcome.text
+
+
 def test_lesson_layer_hits_are_capped():
     lessons = [_entry(f"l{index}", f"写文件红线第 {index} 条：先确认目标路径") for index in range(9)]
     hits = lesson_hits(lessons, "写文件 路径", now=NOW)
