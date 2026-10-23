@@ -343,6 +343,41 @@ def test_illegal_character_ids_are_refused_at_creation():
     assert model.valid_character_id("x" * model.MAX_CHARACTER_ID_CHARS) is True
 
 
+def test_character_ids_must_also_be_legal_windows_directory_names():
+    """`_safe_component` 挡不住的 Windows 名字：保留设备名 / 尾点 / DEL / 格式字符。
+
+    为什么这条必须单独守：`valid_character_id` 被当成"挡住所有非法 Windows 组件"用，
+    而它复用的 `_safe_component` 只拒 `空 / . / .. / 分隔符 / 盘符 / ord<32`。上面这些
+    都能通过，于是任务创建成功、到点写不进记忆（设备名/非法字符建目录失败），或者
+    两个不同的 id 落进同一个目录（尾点被 Windows 别名掉）。
+    """
+    bad = [
+        "CON",                 # Windows 保留设备名
+        "con",                 # 大小写不敏感
+        "CON.txt",             # 带扩展名同样是设备名
+        "PRN", "AUX", "NUL",
+        "COM1", "com9",
+        "LPT1", "lpt9",
+        "shenshen.",           # 尾点：Windows 会别名成 shenshen
+        "shenshen..",
+        "x\x7f",               # DEL 0x7F（Cc，但 ord >= 32，_safe_component 放行）
+        "she\u200bnshen",      # U+200B 零宽空格（Cf）
+        "x\u202ey",            # U+202E 方向覆盖（Cf）
+        "\ue000x",             # 私用区（Co）
+        "\U000f0000x",         # 私用区（Co，补充私用平面）
+        "a<b", 'a>b', 'a"b', "a|b", "a?b", "a*b",  # Windows 文件名非法字符
+    ]
+    for value in bad:
+        assert model.valid_character_id(value) is False, repr(value)
+        _task, code = model.build_task(_draft(character=value), now=NOW)
+        assert code == model.REJECT_SCHEMA_INVALID, repr(value)
+
+    # 真实角色 id 一个都不许被误杀；"像设备名但不是"的不受影响
+    for value in (DEFAULT_CHARACTER, "big_blue_fat_fish", "COM0", "CONSOLE",
+                  "lpt", "fish.2", "a b"):
+        assert model.valid_character_id(value) is True, repr(value)
+
+
 def test_a_padded_character_is_normalized_not_stored_verbatim():
     """前后空白只会被归一（落盘的那个字符串必须与聊天侧的目录名逐字相同）。"""
     task, code = model.build_task(_draft(character=" shenshen "), now=NOW)
