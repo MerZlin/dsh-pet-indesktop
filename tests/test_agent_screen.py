@@ -579,9 +579,15 @@ def test_screen_tools_reject_window_or_process_arguments():
         assert "不支持" in outcome.text
     assert access.capture_calls == []
 
-    schema_text = json.dumps([tool.parameters for tool in registry.tools], ensure_ascii=False)
+    # 只盯屏幕类工具的参数表：这条守卫说的是"抓取入口不许被参数改指向"，
+    # 不是"全仓工具都不许有 title 参数"（定时任务的 schedule_create.title 是任务标题，
+    # 与窗口标题无关，与抓取入口更无关）。
+    screen_schema = json.dumps(
+        [tool.parameters for tool in registry.tools if tool.name.startswith("screen_")],
+        ensure_ascii=False,
+    )
     for key in ("window", "process", "title", "endpoint", "url", "api_key"):
-        assert f'"{key}"' not in schema_text
+        assert f'"{key}"' not in screen_schema
 
 
 def test_rejected_screen_args_keep_sensitive_values_out_of_audit(tmp_path):

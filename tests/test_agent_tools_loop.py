@@ -116,8 +116,11 @@ def test_tool_loop_runs_multiple_rounds_and_injects_tool_notes(workspace):
     # thinking='auto' 的非 DeepSeek 端点不发思考参数（既有口径），规划阶段一律非流式
     assert 'thinking' not in planner_one or planner_one['thinking'] == {'type': 'disabled'}
     tool_names = [tool['function']['name'] for tool in planner_one['tools']]
-    # 本用例没挂记忆路径 → 记忆工具不出现（fail-closed：拿不到存储就不给工具）
-    assert tool_names == ['fs_read', 'fs_list']
+    # 本用例没挂记忆路径 → 记忆工具不出现（fail-closed：拿不到存储就不给工具）。
+    # schedule_* 五件套是例外：调度器关着也挂（Personal Agent v3 §2.7.4，工具自己
+    # 回原因码，注册表这一层不做开关门），故这里固定出现。
+    assert tool_names == ['fs_read', 'fs_list', 'schedule_create', 'schedule_list',
+                          'schedule_cancel', 'schedule_pause', 'schedule_resume']
     # 第二轮规划带着上一轮的工具结果，且内容已按不可信输入标记
     tool_message = planner_two['messages'][-1]
     assert tool_message['role'] == 'tool' and tool_message['tool_call_id'] == 'c1'

@@ -626,8 +626,8 @@ def test_app_shell_start_installs_session_watcher(app, tmp_path, monkeypatch):
 
     installed: list = []
 
-    def _fake_install(*, app=None, on_session_end=None):
-        installed.append((app, on_session_end))
+    def _fake_install(*, app=None, on_session_end=None, on_suspend_change=None):
+        installed.append((app, on_session_end, on_suspend_change))
         return session_watcher_mod.SessionWatcher(
             app=app, on_session_end=on_session_end, install_native_filter=False,
         )
@@ -641,6 +641,8 @@ def test_app_shell_start_installs_session_watcher(app, tmp_path, monkeypatch):
         assert len(installed) == 1, "探测器只许安装一次"
         assert isinstance(shell._session_watcher, session_watcher_mod.SessionWatcher)
         assert installed[0][1] == shell._on_session_end, "安全网回调必须接线到 AppShell"
+        # Personal Agent v3 §2.3.4：锁屏/挂起回调同一条装配链，也必须接到壳上
+        assert installed[0][2] == shell._on_suspend_changed, "挂起回调必须接线到 AppShell"
     finally:
         AppShell._shutdown_live_for_tests()
 
