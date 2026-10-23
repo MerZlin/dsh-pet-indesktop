@@ -610,6 +610,75 @@ def test_wait_is_single_flight(harness, monkeypatch):
     assert results[0].status == "completed"
 
 
+def test_wait_publication_and_release_are_one_critical_section(harness, monkeypatch):
+    """发布窗口：第二个调用者进场时终态必须**已经**发布。
+
+    这条用例把缝放大到确定可见：第一个结算线程在「跑完 `_run` 之后的第一次锁释放」
+    处停住——把「放行下一个 owner」与「发布结果」拆成两个临界区时，那正是缝的位置，
+    第二个调用者在那里会抢到 owner 再跑一遍收尾（`_observe` 两次、两份终态、读线程
+    翻倍，实测 `observe_calls=2` / `same_outcome=false` / `readers=4`）。发布与放行
+    在同一个临界区里完成时，第二个调用者只能拿到同一份终态。
+    """
+    script = harness.script("publish.py", SLOW_HALF_SECOND)
+    handle = executor.start(harness.spec("wait-publish", (sys.executable, str(script))))
+    harness.track(handle.pid)
+
+    observe_calls: list[int] = []
+    armed_by: list[threading.Thread] = []
+    paused = threading.Event()
+    paused_once = threading.Event()
+    release = threading.Event()
+    inner = handle._lock
+
+    class _PausingLock:
+        """真实锁 + 「结算线程第一次释放」处的一次性闸门（用例自身的同步设施）。"""
+
+        def __enter__(self):
+            inner.acquire()
+            return self
+
+        def __exit__(self, *exc_info):
+            inner.release()
+            if armed_by and threading.current_thread() is armed_by[0] and not paused_once.is_set():
+                paused_once.set()
+                paused.set()
+                release.wait(30)  # 超时也不许把产品代码带进异常路径
+            return False
+
+    real_observe = handle._observe
+    real_run = handle._run
+
+    def counting_observe():
+        observe_calls.append(1)
+        return real_observe()
+
+    def arming_run():
+        try:
+            return real_run()
+        finally:
+            armed_by.append(threading.current_thread())
+
+    monkeypatch.setattr(handle, "_observe", counting_observe)
+    monkeypatch.setattr(handle, "_run", arming_run)
+    monkeypatch.setattr(handle, "_lock", _PausingLock())
+
+    results: list[executor.ExecutionOutcome] = []
+    waiter = threading.Thread(target=lambda: results.append(handle.wait()), daemon=True)
+    waiter.start()
+    try:
+        assert paused.wait(30), "第一个调用者没有走到发布点"
+        second = handle.wait()  # 就在缝里进场
+    finally:
+        release.set()
+        waiter.join(30)
+
+    assert not waiter.is_alive()
+    assert len(observe_calls) == 1, "收尾观测只许跑一次（第二个调用者不许重复收尾）"
+    assert len(results) == 1
+    assert second is results[0], "两个调用者必须拿到同一份终态"
+    assert len(handle._readers) == 2, "读线程不许翻倍"
+
+
 def test_job_close_failure_is_cleanup_failed(harness):
     """J12：`CloseHandle(job)` 失败 → `cleanup_failed/job_close_failed`。"""
     script = harness.script("ok3.py", "pass\n")
@@ -1040,7 +1109,13 @@ def test_h2_reader_start_failure_settles_instead_of_raising(harness, monkeypatch
 
 
 def test_h2_second_order_failure_still_yields_a_terminal_outcome(harness, monkeypatch):
-    """收尾链自己崩掉（二次故障）：也要交出终态，并且不宣布干净。"""
+    """收尾链自己崩掉（二次故障）：交出终态，**并且由执行器自己把资源收干净**。
+
+    这个用例不再自己 `_kill` 兜底：只记一个终态是不够的——崩在半路的收尾会把进程、
+    Job 句柄与读线程原样留下（实测 `job_open=true` / `readers_alive=2`）。
+    修复后 `wait()` 的兜底会再跑一遍尽力清理，所以这里断言「进程死、Job 关、
+    读线程退」三件事都由执行器完成。
+    """
     def exploding_finish(self, stop, *, root_exited, detail=""):
         raise RuntimeError("injected finish chain failure")
 
@@ -1048,15 +1123,86 @@ def test_h2_second_order_failure_still_yields_a_terminal_outcome(harness, monkey
     script = harness.script("h2b.py", SLEEPY)
     handle = executor.start(harness.spec("h2-second-order", (sys.executable, str(script)), timeout_s=0.3))
     harness.track(handle.pid)
-    try:
-        outcome = handle.wait()
-    finally:
-        _kill(handle.pid)
+    outcome = handle.wait()
 
     assert (outcome.status, outcome.code) == ("result_unknown", "internal_error")
-    assert outcome.job_clean is False, "收尾崩溃时证明不了干净，不许写 True"
     assert "injected finish chain failure" in outcome.detail
     assert handle.phase == "finished"
+    assert outcome.job_clean is True, "兜底清理成功时就是干净，不许为了保守写 False"
+    assert handle._job._handle is None, "Job 句柄必须由兜底清理关掉"
+    assert not any(reader.is_alive() for reader in handle._readers), "读线程必须已退出"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "兜底清理必须杀掉进程"
+
+
+def test_h2_second_order_failure_reports_cleanup_failed_when_cleanup_also_fails(harness, monkeypatch):
+    """兜底清理也失败时：如实落 `cleanup_failed`（原原因进 `original_*`），不许写干净。"""
+    def exploding_finish(self, stop, *, root_exited, detail=""):
+        raise RuntimeError("injected finish chain failure")
+
+    def exploding_readers(self, drain_budget=executor.READER_JOIN_LIMIT_S):
+        raise OSError("injected reader stop failure")
+
+    monkeypatch.setattr(executor.ExecutionHandle, "_finish", exploding_finish)
+    monkeypatch.setattr(executor.ExecutionHandle, "_stop_readers", exploding_readers)
+    script = harness.script("h2c.py", SLEEPY)
+    handle = executor.start(harness.spec("h2-cleanup-also-fails", (sys.executable, str(script)), timeout_s=0.3))
+    harness.track(handle.pid)
+    outcome = handle.wait()
+
+    assert (outcome.status, outcome.code) == ("cleanup_failed", "wait_failed")
+    assert outcome.original_status == "result_unknown"
+    assert outcome.original_code == "internal_error"
+    assert outcome.job_clean is False
+    assert handle._job._handle is None, "即便报 cleanup_failed，Job 句柄的关闭路径也必须走到"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "终止路径仍然必须生效"
+
+
+# --------------------------------------------------------------------------
+# 收尾链的每一步都独立兜异常：内核层异常不许让释放路径被跳过
+# --------------------------------------------------------------------------
+
+
+def _raise_os_error(*args, **kwargs):
+    raise OSError("injected cleanup exception")
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_code"),
+    [
+        ("terminate", "terminate_failed"),
+        ("_wait_job_empty", "wait_failed"),
+        ("_stop_readers", "wait_failed"),
+    ],
+    ids=["terminate", "wait-job-empty", "stop-readers"],
+)
+def test_cleanup_step_exception_never_leaves_live_resources(harness, monkeypatch, target, expected_code):
+    """`TerminateJobObject` / `_wait_job_empty` / `_stop_readers` 抛异常时的收尾不变式。
+
+    修复前只兜 `JobError`，注入的 `OSError` 会穿透整条链：Job 不关、进程句柄不关、
+    读线程收不到停信号（探针：`job_open=true`、`readers_alive=2`、根进程存活）。
+    这里逐条断言三件事：结算返回值有（不抛）、Job 句柄已关、进程与读线程都没了。
+    """
+    monkeypatch.setattr(job, "CLEANUP_LIMIT_S", 0.2)
+    script = harness.script(f"cleanup_{target.strip('_')}.py", SLEEPY)
+    handle = executor.start(
+        harness.spec(f"cleanup-step-{target.strip('_')}", (sys.executable, str(script)), timeout_s=30)
+    )
+    harness.track(handle.pid)
+    owner = handle._job if target == "terminate" else handle
+    monkeypatch.setattr(owner, target, _raise_os_error)
+
+    started = time.monotonic()
+    handle.cancel()
+    outcome = handle.wait()
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 5, f"清理异常也不许把结算挂死，实测 {elapsed:.1f}s"
+    assert (outcome.status, outcome.code) == ("cleanup_failed", expected_code)
+    assert outcome.job_clean is False, "清理步骤自己抛了，不许宣布干净"
+    assert handle.phase == "finished"
+    assert handle._job._handle is None, "Job 句柄的关闭路径不许被跳过的步骤吃掉"
+    assert not any(reader.is_alive() for reader in handle._readers), "读线程必须收到停信号并退出"
+    assert _wait_until(lambda: not psutil.pid_exists(handle.pid)), "Job 关闭后的 KILL_ON_JOB_CLOSE 必须杀到成员"
 
 
 # --------------------------------------------------------------------------

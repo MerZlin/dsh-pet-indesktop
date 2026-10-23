@@ -231,6 +231,37 @@ class ExecutionOutcome:
         return self.status == "completed"
 
 
+def _describe(exc: BaseException) -> str:
+    """异常 → 一行可读描述（进 `detail`，不带堆栈、不带敏感内容）。"""
+    return f"{type(exc).__name__}: {exc}"
+
+
+def _cleanup_code(exc: BaseException, default: str) -> str:
+    """异常 → §2.7.4 的清理原因码。非 `JobError` 或码不在清理集合里 → `default`。
+
+    只允许表内的清理码进终态：注入的 `OSError` 之类没有 `.code`，直接取会造出
+    表外的 `(status, reason, code)`，`ExecutionOutcome` 会拒绝构造。
+    """
+    code = getattr(exc, "code", None)
+    return code if isinstance(code, str) and code in _CLEANUP_CODES else default
+
+
+@dataclass(frozen=True, slots=True)
+class _CleanupReport:
+    """收尾链的结论：采到的输出 + 「清理是否被证明完成」。
+
+    `failure is None` 才等于干净；`problems` 是降级细节（进 `detail`，不改终态）。
+    """
+
+    exit_code: int | None
+    stdout: bytes
+    stderr: bytes
+    truncated: bool
+    reader_error: BaseException | None
+    failure: str | None
+    problems: tuple[str, ...]
+
+
 def _make_outcome(
     *,
     request_id: str,
@@ -464,12 +495,19 @@ class ExecutionHandle:
         幂等且**单飞**：第二个调用者等待第一个结算完，不重复跑收尾（重复收尾会对
         已关闭的句柄再关一次、把终态算两遍）。
 
+        **发布是原子的一步**：ownership 判定、终态、`phase` 与 `_waiting` 的更新在
+        同一个锁区间内完成，`_settled` 只在发布之后才置位。把「放行下一个 owner」与
+        「发布结果」拆成两个临界区是缺陷（实测：第二个调用者在缝里抢到 owner，
+        `_observe` 跑两遍、两人拿到不同终态、读线程变 4 个）。
+
         从 Resume 成功起本方法**不抛异常**：`_run` 已经吞掉并收尾了一切意外（H2），
-        这里再兜一层只为「收尾链自己崩了」这种二次故障——那时照样交出
-        `result_unknown`（并把 `job_clean` 记成 False：崩掉的收尾证明不了干净），
-        因为「让调用方拿到异常」既不留终态、也无法让协调器记账。
+        这里再兜一层只为「收尾链自己崩了」这种二次故障——那时不只记终态，还要再做
+        一遍尽力清理（`_settle_after_crash`），因为崩在半路往往意味着进程、Job 句柄
+        与读线程都还活着。
         """
         with self._lock:
+            # owner 判定必须与结果读取在同一临界区：否则「刚看到 _waiting=False、
+            # 还没看到 _outcome」的第二个调用者会重复收尾。
             if self._outcome is not None:
                 return self._outcome
             owner = not self._waiting
@@ -478,33 +516,103 @@ class ExecutionHandle:
         if not owner:
             self._settled.wait()
             with self._lock:
-                if self._outcome is None:  # pragma: no cover - 只有结算线程崩溃才会到这里
-                    raise RuntimeError("结算线程没有产出终态")
-                return self._outcome
+                outcome = self._outcome
+            if outcome is None:  # pragma: no cover - 只有结算线程崩溃才会到这里
+                raise RuntimeError("结算线程没有产出终态")
+            return outcome
         try:
             outcome = self._run()
         except BaseException as exc:  # noqa: BLE001 - 二次故障的兜底（见 docstring）
-            outcome = _make_outcome(
+            outcome = self._settle_after_crash(exc)
+        with self._lock:
+            self._outcome = outcome
+            self._phase = "finished"
+            self._waiting = False
+        self._settled.set()
+        return outcome
+
+    def _settle_after_crash(self, exc: BaseException) -> ExecutionOutcome:
+        """收尾链自己崩了（二次故障）：**再做一遍尽力清理**，然后如实落终态。
+
+        只记终态是不够的：崩在半路意味着进程、Job 句柄与读线程可能全都还活着（实测
+        `job_open=true` / `readers_alive=2` / 根进程存活）。所以这里独立跑
+        一遍与正常收尾同一条清理链，结论如实上报：
+
+        - 清理被证明完成 → `result_unknown/internal_error` + `job_clean=True`；
+        - 清理也没成 → `cleanup_failed`（原原因 `result_unknown/internal_error` 进
+          `original_*`），绝不宣布干净。
+
+        本方法不抛异常：兜底路径再抛出去就既没有终态、也没有记账依据。
+        """
+        cleaning_started = time.monotonic()
+        execution_ms = int((cleaning_started - self._started) * 1000)
+        reason_detail = f"收尾链异常：{_describe(exc)}"
+        self._request_stop("internal_error")
+        try:
+            report = self._cleanup("internal_error", root_exited=False)
+        except BaseException as nested:  # pragma: no cover - 兜底清理自身崩溃
+            return _make_outcome(
                 request_id=self._spec.request_id,
                 status="result_unknown",
                 reason="internal_error",
                 code="internal_error",
                 exit_code=None,
-                duration_ms=int((time.monotonic() - self._started) * 1000),
-                cleanup_ms=0,
+                duration_ms=execution_ms,
+                cleanup_ms=int((time.monotonic() - cleaning_started) * 1000),
                 stop="internal_error",
                 job_clean=False,
-                detail=f"收尾链异常：{type(exc).__name__}: {exc}",
+                detail=f"{reason_detail}；兜底清理也失败：{_describe(nested)}",
             )
-            self._request_stop("internal_error")
-        finally:
-            with self._lock:
-                self._waiting = False
-        with self._lock:
-            self._outcome = outcome
-            self._phase = "finished"
-        self._settled.set()
-        return outcome
+        cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
+        detail_text = "；".join((reason_detail, *report.problems))
+        try:
+            if report.failure is not None:
+                return _make_outcome(
+                    request_id=self._spec.request_id,
+                    status="cleanup_failed",
+                    reason="cleanup_failed",
+                    code=report.failure,
+                    exit_code=report.exit_code,
+                    duration_ms=execution_ms,
+                    cleanup_ms=cleanup_ms,
+                    stop="internal_error",
+                    stdout=report.stdout,
+                    stderr=report.stderr,
+                    truncated=report.truncated,
+                    job_clean=False,
+                    detail=f"{detail_text}；兜底清理未证明完成",
+                    original=("result_unknown", "internal_error"),
+                    original_exit_code=report.exit_code,
+                )
+            return _make_outcome(
+                request_id=self._spec.request_id,
+                status="result_unknown",
+                reason="internal_error",
+                code="internal_error",
+                exit_code=report.exit_code,
+                duration_ms=execution_ms,
+                cleanup_ms=cleanup_ms,
+                stop="internal_error",
+                stdout=report.stdout,
+                stderr=report.stderr,
+                truncated=report.truncated,
+                job_clean=True,
+                detail=detail_text,
+            )
+        except BaseException as nested:  # pragma: no cover - 只有记录出表外码才会到这里
+            # 兜底路径绝不许向外抛：抛出去第二个调用者会永远等 `_settled`。
+            return _make_outcome(
+                request_id=self._spec.request_id,
+                status="result_unknown",
+                reason="internal_error",
+                code="internal_error",
+                exit_code=None,
+                duration_ms=execution_ms,
+                cleanup_ms=cleanup_ms,
+                stop="internal_error",
+                job_clean=False,
+                detail=f"{detail_text}；终态构造失败：{_describe(nested)}",
+            )
 
     # ---- 主循环 ------------------------------------------------------------
 
@@ -579,71 +687,31 @@ class ExecutionHandle:
         # 进入 cleaning：执行计时在这里冻结（§2.7.5：预算到进 cleaning 停止计）。
         execution_ms = int((time.monotonic() - self._started) * 1000)
         cleaning_started = time.monotonic()
-        # 只有在「我们没杀它」的前提下退出码才是有意义的自然退出码。
-        exit_code = self._process.exit_code() if root_exited else None
-        cleanup_failure: str | None = None
-
-        if stop == "exited":
-            pass  # 三条件已成立：Job 已空，无需再杀
-        else:
-            # J10：返回 0 也要继续等清空（不是结束）。terminate 本身不抛，仍包一层，
-            # 保证 `job.close()` 一定可达。
-            try:
-                self._job.terminate()
-            except JobError as exc:  # pragma: no cover - terminate 返回 bool
-                cleanup_failure = exc.code
-            try:
-                if not self._wait_job_empty(job_module.CLEANUP_LIMIT_S):
-                    cleanup_failure = cleanup_failure or "job_not_empty"
-            except JobError as exc:
-                # 查询预算耗尽 → 无法证明已清空（§2.4.2），落 cleanup_failed。
-                cleanup_failure = cleanup_failure or exc.code
-
-        # 采集收尾有界、可取消（读线程是非阻塞判活循环，停信号 10ms 量级生效）。
-        # 顺序固定：先让读线程把管道读到 EOF（保住输出），再兜底送停信号。
-        # 任何一步都不许抛：Job 句柄的关闭路径必须仍然可达（H3）。
-        drain_budget = READER_STOP_GRACE_S if cleanup_failure is not None else READER_JOIN_LIMIT_S
-        streams_stuck = self._stop_readers(drain_budget)
-        stdout = bytes(self._readers[0].buffer) if self._readers else b""
-        stderr = bytes(self._readers[1].buffer) if len(self._readers) > 1 else b""
-        truncated = any(reader.overflow for reader in self._readers)
-        reader_error = next((reader.error for reader in self._readers if reader.error is not None), None)
-        if streams_stuck:
-            detail = f"{detail}；读线程未能在期限内退出：输出可能不完整".strip("；")
-
-        try:
-            self._job.close()  # J12
-        except JobError as exc:
-            cleanup_failure = cleanup_failure or exc.code
-        if streams_stuck:
-            # Job 句柄关了之后组内成员已由 `KILL_ON_JOB_CLOSE` 杀掉 → 管道会走到 EOF，
-            # 再给读线程一次有界机会（有线程还活着时宁可泄漏一个读端，也不挂死结算）。
-            streams_stuck = self._join_readers(READER_STOP_GRACE_S)
-        try:
-            self._process.close(close_streams=not streams_stuck)
-        except JobError as exc:
-            cleanup_failure = cleanup_failure or exc.code
-
+        report = self._cleanup(stop, root_exited=root_exited)
         cleanup_ms = int((time.monotonic() - cleaning_started) * 1000)
-        base_status, base_code = self._classify(stop, exit_code, reader_error)
+        base_status, base_code = self._classify(stop, report.exit_code, report.reader_error)
+        detail_text = "；".join(part for part in (detail, *report.problems) if part)
 
-        if cleanup_failure is not None:
+        if report.failure is not None:
             return _make_outcome(
                 request_id=spec.request_id,
                 status="cleanup_failed",
                 reason="cleanup_failed",
-                code=cleanup_failure,
-                exit_code=exit_code,
+                code=report.failure,
+                exit_code=report.exit_code,
                 duration_ms=execution_ms,
                 cleanup_ms=cleanup_ms,
                 stop=stop,
-                stdout=stdout,
-                stderr=stderr,
-                truncated=truncated,
+                stdout=report.stdout,
+                stderr=report.stderr,
+                truncated=report.truncated,
                 job_clean=False,
-                detail=f"清理未证明完成（原终态 {base_status}/{base_code}）{('：' + detail) if detail else ''}",
+                detail=(
+                    f"清理未证明完成（原终态 {base_status}/{base_code}）"
+                    f"{('：' + detail_text) if detail_text else ''}"
+                ),
                 original=(base_status, base_code),
-                original_exit_code=exit_code,
+                original_exit_code=report.exit_code,
             )
 
         return _make_outcome(
@@ -651,15 +719,122 @@ class ExecutionHandle:
             status=base_status,
             reason=self._reason_for(base_status),
             code=base_code,
-            exit_code=exit_code,
+            exit_code=report.exit_code,
             duration_ms=execution_ms,
             cleanup_ms=cleanup_ms,
             stop=stop,
+            stdout=report.stdout,
+            stderr=report.stderr,
+            truncated=report.truncated,
+            detail=detail_text,
+        )
+
+    def _cleanup(self, stop: str, *, root_exited: bool) -> "_CleanupReport":
+        """收尾链：J10 → J11 → 收线程 → J12。**每一步都独立兜异常**。
+
+        两条硬约束：
+
+        1. 任何一步抛都只记失败码，不许让后面的步骤被跳过。原来只兜 `JobError`，于是
+           内核层抛出的 `OSError` 会穿透整条链：Job 句柄不关、进程句柄不关、读线程收
+           不到停信号，活进程与活读线程原样留下（实测 `job_open=true` /
+           `readers_alive=2` / 根进程存活）。
+        2. 关 Job 与关进程句柄这两条**释放路径**放在 `finally` 里：即便某个守卫自己出了
+           问题，句柄的释放也「始终被尝试」，绝不复用上面的跳过语义。
+
+        返回结论（`failure is None` = 清理被证明完成）；本方法不向调用方抛异常。
+        """
+        failure: str | None = None
+        problems: list[str] = []
+
+        def record(code: str | None, message: str = "") -> None:
+            nonlocal failure
+            if code is not None and failure is None:
+                failure = code
+            if message:
+                problems.append(message)
+
+        # 只有在「我们没杀它」的前提下退出码才是有意义的自然退出码。
+        exit_code: int | None = None
+        if root_exited:
+            try:
+                exit_code = self._process.exit_code()
+            except BaseException as exc:  # noqa: BLE001 - 读不出退出码只是证明不了成功
+                record("wait_failed", f"读退出码失败：{_describe(exc)}")
+
+        stdout = b""
+        stderr = b""
+        truncated = False
+        reader_error: BaseException | None = None
+        streams_stuck = False
+        try:
+            if stop != "exited":  # 三条件已成立：Job 已空，无需再杀
+                # J10：返回 0 也要继续等清空（不是结束）。
+                try:
+                    self._job.terminate()
+                except BaseException as exc:  # noqa: BLE001
+                    record("terminate_failed", f"TerminateJobObject 失败：{_describe(exc)}")
+                try:
+                    if not self._wait_job_empty(job_module.CLEANUP_LIMIT_S):  # J11
+                        record("job_not_empty", "清理上限内 ActiveProcesses 未归零")
+                except JobError as exc:
+                    # 查询预算耗尽 → 无法证明已清空（§2.4.2），落 cleanup_failed。
+                    record(exc.code, f"等 Job 清空失败：{exc.detail or exc.code}")
+                except BaseException as exc:  # noqa: BLE001
+                    record("wait_failed", f"等 Job 清空失败：{_describe(exc)}")
+
+            # 采集收尾有界、可取消（读线程是非阻塞判活循环，停信号 10ms 量级生效）。
+            # 顺序固定：先让读线程把管道读到 EOF（保住输出），再兜底送停信号。
+            drain_budget = READER_STOP_GRACE_S if failure is not None else READER_JOIN_LIMIT_S
+            try:
+                streams_stuck = self._stop_readers(drain_budget)
+            except BaseException as exc:  # noqa: BLE001
+                streams_stuck = True
+                record("wait_failed", f"收读线程失败：{_describe(exc)}")
+                self._stopping_readers.set()  # 别让读线程永远等下去
+        finally:
+            # 以下三步是**释放路径**：前面的步骤无论成功、失败还是抛异常，都必须走到。
+            stdout, stderr, truncated, reader_error = self._collect_streams(problems)
+            try:
+                self._job.close()  # J12
+            except BaseException as exc:  # noqa: BLE001
+                record(_cleanup_code(exc, "job_close_failed"),
+                       f"CloseHandle(job) 失败：{_describe(exc)}")
+            if streams_stuck:
+                # Job 句柄关了之后组内成员已由 `KILL_ON_JOB_CLOSE` 杀掉 → 管道会走到 EOF，
+                # 再给读线程一次有界机会（有线程还活着时宁可泄漏一个读端，也不挂死结算）。
+                try:
+                    streams_stuck = self._join_readers(READER_STOP_GRACE_S)
+                except BaseException as exc:  # noqa: BLE001
+                    record("wait_failed", f"再 join 读线程失败：{_describe(exc)}")
+            try:
+                self._process.close(close_streams=not streams_stuck)
+            except BaseException as exc:  # noqa: BLE001
+                record(_cleanup_code(exc, "job_close_failed"),
+                       f"关进程/线程/读端句柄失败：{_describe(exc)}")
+
+        if streams_stuck:
+            problems.append("读线程未能在期限内退出：输出可能不完整")
+        return _CleanupReport(
+            exit_code=exit_code,
             stdout=stdout,
             stderr=stderr,
             truncated=truncated,
-            detail=detail,
+            reader_error=reader_error,
+            failure=failure,
+            problems=tuple(problems),
         )
+
+    def _collect_streams(self, problems: list[str]) -> tuple[bytes, bytes, bool, BaseException | None]:
+        """取已收采集结论（在释放句柄之前调用）。取不到时不吞：转成 `reader_error`。"""
+        try:
+            stdout = bytes(self._readers[0].buffer) if self._readers else b""
+            stderr = bytes(self._readers[1].buffer) if len(self._readers) > 1 else b""
+            truncated = any(reader.overflow for reader in self._readers)
+            reader_error = next((r.error for r in self._readers if r.error is not None), None)
+        except BaseException as exc:  # noqa: BLE001 - 拿不到结论 = 输出不完整
+            problems.append(f"读采集缓冲失败：{_describe(exc)}")
+            return b"", b"", False, exc
+        return stdout, stderr, truncated, reader_error
 
     @staticmethod
     def _classify(stop: str, exit_code: int | None, reader_error: BaseException | None) -> tuple[str, str]:
