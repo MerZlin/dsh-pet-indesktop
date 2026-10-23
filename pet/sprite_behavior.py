@@ -292,6 +292,12 @@ class BehaviorController:
     availableGeometry）。本模块不查 QScreen，边界由集成层传入，保持
     offscreen 可测。rng：可注入随机源（需有 random/randint/choice，
     默认 random 模块），测试注入确定性实现。
+
+    ``bounds`` 是**单矩形**口径，多屏下整桌面并集包围矩形会把屏间空洞也算成
+    可站立区（异高屏上漫游目标落进副屏下方那条没有显示器的带，宠顶在边界不动
+    ——实机「像有堵墙 / 黏住又弹回」）。``bounds_for`` 是逐只解析钩子：
+    ``callable(sprite) -> QRect | None``，返回这只**自己那块屏**的矩形；None /
+    无效矩形时退回 ``bounds``。单屏/未接线时行为逐位不变。
     """
 
     def __init__(
@@ -304,6 +310,8 @@ class BehaviorController:
         max_distance: int = catalog.MOVE_MAX_PX,
     ) -> None:
         self.bounds = QRect(bounds)
+        #: 逐只边界解析（多屏跨屏的落点来源）；None = 全部用本控制器 bounds
+        self.bounds_for = None
         self.rng = rng if rng is not None else random
         self.margin = margin
         self.min_distance = min_distance
@@ -1362,8 +1370,9 @@ class BehaviorController:
         掷骰链与 gap 氛围步共用这一处判据，两条链的口径不允许分叉。
         """
         off_x, _off_y, bw, _bh = self._body_geometry(sprite)
+        bounds = self._bounds_of(sprite)
         cx, left, right = movement.body_reach(
-            self.bounds.left(), self.bounds.right(), sprite.pos.x() + off_x, bw, self.margin)
+            bounds.left(), bounds.right(), sprite.pos.x() + off_x, bw, self.margin)
         return movement.inward_facing(cx, left, right)
 
     def _roll_next(self, sprite, st: _SpriteState) -> None:
@@ -1561,8 +1570,9 @@ class BehaviorController:
         if not moves:
             return False
         off_x, off_y, bw, bh = self._body_geometry(sprite)
+        bounds = self._bounds_of(sprite)
         cx, left, right = movement.body_reach(
-            self.bounds.left(), self.bounds.right(), sprite.pos.x() + off_x, bw, self.margin)
+            bounds.left(), bounds.right(), sprite.pos.x() + off_x, bw, self.margin)
         dir_sign = movement.choose_move_direction(cx, left, right, self.min_distance, self.rng)
         if dir_sign is None:
             return False  # 两侧空间都不足：不建立计划
@@ -1585,7 +1595,7 @@ class BehaviorController:
         target_cx = cx + dir_sign * distance
         target_x = target_cx - bw / 2 - off_x
         target_y = movement.wander_target_y(
-            sprite.pos.y() + off_y, self.bounds.top(), self.bounds.bottom(),
+            sprite.pos.y() + off_y, bounds.top(), bounds.bottom(),
             bh, self.margin, self.rng) - off_y
         curve = (getattr(lib, "move_curves", None) or {}).get(name)
         plan = {
@@ -1685,6 +1695,21 @@ class BehaviorController:
         ))
 
     # ---------------------------------------------------------------- 边界
+    def _bounds_of(self, sprite) -> QRect:
+        """这只的**单矩形**定位边界（多屏下 = 它自己那块屏的活动区）。
+
+        ``bounds_for`` 未接线（单屏 / 测试替身）时就是控制器自己的 bounds，
+        逐位不变；接线的返回值无效（空矩形）时同样退回——宁可退回单一域，也不
+        让一只宠拿不到边界（那会让漫游目标算出 NaN / 拒绝建立计划）。
+        """
+        provider = self.bounds_for
+        if provider is not None:
+            rect = provider(sprite)
+            if rect is not None and rect.width() > 0 and rect.height() > 0:
+                return QRect(int(rect.x()), int(rect.y()),
+                             int(rect.width()), int(rect.height()))
+        return QRect(self.bounds)
+
     def _clamp_into_bounds(self, sprite) -> None:
         """拖拽/抛掷切回 normal 后落点在界外的兜底。
 
@@ -1696,10 +1721,11 @@ class BehaviorController:
         r = sprite.rect()
         body = sprite.body_rect() if hasattr(sprite, "body_rect") else r
         off_x, off_y = body.x() - r.x(), body.y() - r.y()
-        lo_x = float(self.bounds.x()) - off_x
-        lo_y = float(self.bounds.y()) - off_y
-        max_x = lo_x + self.bounds.width() - body.width()
-        max_y = lo_y + self.bounds.height() - body.height()
+        bounds = self._bounds_of(sprite)
+        lo_x = float(bounds.x()) - off_x
+        lo_y = float(bounds.y()) - off_y
+        max_x = lo_x + bounds.width() - body.width()
+        max_y = lo_y + bounds.height() - body.height()
         x = min(max(sprite.pos.x(), lo_x), float(max(lo_x, max_x)))
         y = min(max(sprite.pos.y(), lo_y), float(max(lo_y, max_y)))
         if x != sprite.pos.x() or y != sprite.pos.y():

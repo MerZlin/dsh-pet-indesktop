@@ -29,7 +29,7 @@ from PySide6.QtGui import QImage, QPainter, QPixmap
 from . import catalog
 from . import physics as physics_mod
 from .library import MovieLibrary, clip_current_image
-from .window_placement import snap_to_nearest_screen
+from .window_placement import corridor_bounds, snap_to_nearest_screen
 from .window_effects import (begin_rotation, end_rotation, rotated_region_bounds,
                              unrotate_point)
 
@@ -465,6 +465,19 @@ class PetSprite(QObject):
                 best = (d, rect)
         return best[1] if best is not None else None
 
+    def standing_rect(self) -> QRectF | None:
+        """这只的常规定位矩形：多矩形域里离它最近的那块屏，否则常规 bounds。
+
+        行为控制器的单矩形口径（漫游目标、朝向中线、落位兜底）必须按**这只所在
+        的那块屏**算：整桌面并集包围矩形把屏间空洞也算成可站立区，异高屏（主
+        2560×1440 + 副 1920×1080 顶对齐）上漫游目标会落进副屏下方那条带里，
+        宠走到边界就顶住不动、到点再被拽回（实机「像有堵墙/黏住又弹回」）。
+        探头放宽域不在此列（那是姿态域，行为层在探头期本就不起步）。
+        """
+        if self._clamp_rects is not None:
+            return self._settling_rect()
+        return self._bounds
+
     def set_clamp_rects(self, rects) -> None:
         """登记/清除**多矩形合法域**（跨屏拖拽过渡期用；``None`` 恢复 ``_bounds``）。
 
@@ -564,22 +577,28 @@ class PetSprite(QObject):
 
         **过缝通行（2026-10-22，cross-screen-corridor SPEC）**：拖拽期间
         （``_dragging``）与抛掷期间（``INTERACTION_THROWN``）多矩形域放宽为
-        **并集外接矩形**（含空洞）——异高屏（主 1440 + 副 1080）正对空洞的
-        那条带不再是一堵墙，看不见是过渡态；松手/落地由落点吸附收进最近
-        的屏。探头放宽域优先级不变（探头不是拖拽）。
+        **过缝通行域**（``window_placement.corridor_bounds``）——异高屏（主 1440
+        + 副 1080）正对空洞的那条带不再是一堵墙，松手/落地由落点吸附收进最近
+        的屏。域本身**横放竖不放**：左右按并集外接（可横向穿缝），上下按身体 x
+        带的屏带（矮屏上不许沉到没有显示器的带里）——2026-10-23 前这里用的是
+        纯并集外接，副屏上向下拖会把身体放到副屏底边以下、松手再吸回来（实机
+        「运动时沉到屏幕下面、静止又浮上来」）。探头放宽域优先级不变（探头不是
+        拖拽）。
         """
         x, y = float(pos.x()), float(pos.y())
         targets = self._clamp_targets()
+        body = self._body_local_rect() if targets else None
         if (getattr(self, '_dragging', False)
                 or getattr(self, 'interaction_state', None) == INTERACTION_THROWN) \
                 and self._clamp_rects and len(self._clamp_rects) > 1 \
                 and self.probe_clamp_bounds() is None:
-            outer = QRectF(self._clamp_rects[0])
-            for rect in self._clamp_rects[1:]:
-                outer = outer.united(rect)
-            targets = (outer,)
+            corridor = corridor_bounds(
+                self._clamp_rects,
+                QRect(int(x + body.x()), int(y + body.y()),
+                      body.width(), body.height()))
+            if corridor.isValid() and not corridor.isEmpty():
+                targets = (QRectF(corridor),)
         if targets:
-            body = self._body_local_rect()
             if len(targets) > 1 and self._rect_covered(
                     QRectF(x + body.x(), y + body.y(), body.width(), body.height()),
                     targets):

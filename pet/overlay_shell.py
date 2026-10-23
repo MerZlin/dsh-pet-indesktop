@@ -133,6 +133,7 @@ from .sprite_behavior import (
 from .sprite_bubble import SpriteBubbleFollower, sprite_anchor_rect_global
 from .sprite_sound import SpriteSoundPlayer
 from .tick_driver import TickDriver
+from .window_placement import corridor_bounds
 
 ENV_TOPOLOGY = overlay_settings_command.ENV_TOPOLOGY
 TOPOLOGY_OVERLAY = overlay_settings_command.TOPOLOGY_OVERLAY
@@ -1679,39 +1680,69 @@ class OverlayShell(QObject):
             or self._mixed_dpr() or self._scaled_multi_screen())
 
     @staticmethod
-    def _window_physical_origin(overlay) -> QPoint:
-        """窗口的**原生（物理）**左上角；取不到时退回逻辑原点。
+    def _window_physical_origin(overlay):
+        """窗口的**原生（物理）**左上角；拿不到（非 Windows / 无原生窗）返回 None。
 
         混合 DPI 下逻辑原点不能当物理用：Qt 官方文档的 islands-of-screens ——
         屏的位置不随缩放变，逻辑桌面不是连续平面。跨窗换算必须走物理坐标。
+
+        **返回 None 是语义的一部分**：调用方必须经 :meth:`_window_frame` 取基准，
+        不能把这个值直接当物理原点用（macOS 退回逻辑原点却仍乘 DPR，双 2x 屏上
+        原点被放大一倍——issue #354：副屏一半不可用、宠被判到主屏并瞬移）。
         """
-        fallback = overlay.geometry().topLeft()
         try:
             import ctypes
             from ctypes import wintypes
 
             rect = wintypes.RECT()
             ctypes.windll.user32.GetWindowRect(int(overlay.winId()), ctypes.byref(rect))
-        except Exception:  # noqa: BLE001 - 非 Windows / 无原生窗时退回逻辑原点
-            return fallback
+        except Exception:  # noqa: BLE001 - 非 Windows / 无原生窗：没有物理基准
+            return None
         if rect.right <= rect.left and rect.bottom <= rect.top:
-            return fallback
+            return None
         return QPoint(rect.left, rect.top)
+
+    @staticmethod
+    def _window_scale(overlay) -> float:
+        """窗口的局部→物理换算系数（Qt 的 devicePixelRatioF；读不到按 1.0）。"""
+        try:
+            ratio = float(overlay.devicePixelRatioF())
+        except Exception:  # noqa: BLE001 - 窗口已销毁/替身无该接口
+            return 1.0
+        return ratio if ratio > 0 else 1.0
+
+    def _window_frame(self, overlay) -> tuple[QPointF, float]:
+        """跨窗换算的**唯一基准**：``(origin, k)``，满足 ``global = origin + local*k``。
+
+        两种基准各自自洽，选哪种由"能不能拿到原生矩形"决定——混用就是坐标链
+        断开的那一环：
+
+        - **物理基准**（Windows 且拿得到原生矩形）：origin = GetWindowRect 原生
+          左上角（物理像素），k = 该窗 DPR。
+        - **逻辑基准**（非 Windows / 拿不到原生矩形）：origin = Qt 逻辑全局原点，
+          **k = 1**。macOS 的逻辑桌面是连续平面（每屏逻辑尺寸 = 物理 / DPR），
+          跨窗只是纯平移；再乘一次 DPR 会把原点放大一倍——双 2x 屏（主
+          (0,0)、副 (-1920,0) 逻辑）上副屏局部 1500 会被算成主屏局部 540
+          （应为 3420），落点吸附随即把宠判到主屏并瞬移（#354）。
+        """
+        origin = self._window_physical_origin(overlay)
+        if origin is not None:
+            return QPointF(origin), self._window_scale(overlay)
+        return QPointF(overlay.geometry().topLeft()), 1.0
 
     def _sprite_pos_in(self, sprite, source_overlay, target_overlay) -> QPointF:
         """这只的左上角换算到 ``target_overlay`` 的局部逻辑坐标（跨 DPI 正确）。
 
-        物理 = 源窗物理原点 + d_src × 源局部；目标局部 = (物理 − 目标窗物理原点)/d_dst。
-        少了这里的两处 DPR 比例，换窗本身就会位移几百像素——实机的"瞬移"。
+        源窗局部 →（``_window_frame`` 的基准）→ 目标窗局部。基准的两端必须同源：
+        物理基准下两处 DPR 比例都要有（少了就位移几百像素——实机的"瞬移"）；
+        逻辑基准下两端都是逻辑点，任何 DPR 乘法都会把原点放大一倍（#354）。
         """
-        p_src = self._window_physical_origin(source_overlay)
-        p_dst = self._window_physical_origin(target_overlay)
-        d_src = float(source_overlay.devicePixelRatioF()) or 1.0
-        d_dst = float(target_overlay.devicePixelRatioF()) or 1.0
-        phys = QPointF(p_src.x() + sprite.pos.x() * d_src,
-                       p_src.y() + sprite.pos.y() * d_src)
-        return QPointF((phys.x() - p_dst.x()) / d_dst,
-                       (phys.y() - p_dst.y()) / d_dst)
+        p_src, k_src = self._window_frame(source_overlay)
+        p_dst, k_dst = self._window_frame(target_overlay)
+        shared = QPointF(p_src.x() + sprite.pos.x() * k_src,
+                         p_src.y() + sprite.pos.y() * k_src)
+        return QPointF((shared.x() - p_dst.x()) / k_dst,
+                       (shared.y() - p_dst.y()) / k_dst)
 
     def _virtual_work_area(self) -> QRect:
         """所有屏可用工作区的并集（全局逻辑坐标）——多窗拖拽的宽松域用。"""
@@ -1845,8 +1876,10 @@ class OverlayShell(QObject):
         if len(self._screen_list) < 2:
             return
         self._sync_sprite_screens()
-        # 拖拽中：弹簧每拍都在动，投影必须跟着刷新，否则缝上的另一半会定格
+        # 拖拽中：弹簧每拍都在动，投影必须跟着刷新，否则缝上的另一半会定格；
+        # 多窗的放宽域也跟着身体走（屏带变了地板线就跟着换）
         if self._drag_relaxed_sprite is not None:
+            self._refresh_drag_domain()
             self._sync_drag_projection()
         if self._active_multi():
             for host in list(self._hosts):
@@ -5132,67 +5165,101 @@ class OverlayShell(QObject):
         return None if host is None else host.probe
 
     def _relax_drag_domain(self, sprite) -> None:
-        """跨屏拖拽期间把这只的钳制域放宽到**整张窗**。
+        """跨屏拖拽期间放宽这只的钳制域（**横放竖不放**，两种拓扑各走一条）。
 
-        多矩形域是"可站立域"：身体框跨在缝上、或经过错位屏间的空洞时会被逐点
-        判定钳回最近那块屏——实测表现是先像撞墙、再突然瞬移过去，而不是顺着
-        光标穿过去。拖动中放宽到整窗（含空洞），松手由 ``_on_grab_finished``
-        恢复多矩形域并补一次钳制，落脚点仍在真正有显示器的屏上。
+        多矩形域是"可站立域"：拖拽/抛掷期间 ``PetSprite.set_pos`` 会把它放宽成
+        过缝通行域（``window_placement.corridor_bounds``：左右 = 并集外接可横向
+        穿缝，上下 = 身体 x 带的屏带）——单窗拓扑下**不需要**在这里改域，逐次写
+        位置时现算最准（比"整窗放宽"少一条下沉通道：整窗放宽的底边是并集最深
+        的底，矮屏上拖拽会把宠放到副屏底边以下，松手再吸回来）。
+
+        多窗拓扑才要在这里换域：一张窗只承载一块屏，拖拽中被拖的这只必须允许
+        画到窗外的相邻屏（否则一半身体被本窗裁掉），所以放宽成"全部屏换算到
+        本窗局部的过缝通行域"，每拍由 :meth:`_refresh_drag_domain` 按当前位置刷新。
         """
         host = self._host_of(sprite) or self._main_host
         if host is None:
             return
-        # 关闭跨屏时**不放宽**：活动区本来就只剩家那块屏，整窗宽松域会把宠放出
+        # 关闭跨屏时**不放宽**：活动区本来就只剩家那块屏，放宽域会把宠放出
         # 它本该待着的这块屏（关闭语义是"拖不过去"）。
         if not self._cross_screen_allowed:
             return
-        if self._active_multi():
-            # 多窗：拖拽中必须允许身体**画到窗外的相邻屏**，否则一半身体被本窗
-            # 裁掉（用户看到"被窗口挡住"）。宽松域 = 全部屏的**物理**外接矩形换算
-            # 到本窗局部，相邻窗用投影补另一半（见 _sync_drag_projection）。
-            domain = self._drag_domain_local(host)
-            if domain is None:
-                return
-            sprite.set_clamp_rects((domain,))
-            self._drag_relaxed_sprite = sprite
-            return
-        bounds = host.bounds
-        if bounds.width() <= 0 or bounds.height() <= 0:
-            return
-        sprite.set_clamp_rects((QRectF(bounds),))
         self._drag_relaxed_sprite = sprite
+        if not self._active_multi():
+            # 单窗：域仍是多矩形活动区，放宽由 set_pos 的过缝通行域逐次现算
+            return
+        domain = self._drag_corridor_local(host, sprite)
+        if domain is not None:
+            sprite.set_clamp_rects((domain,))
+
+    def _refresh_drag_domain(self) -> None:
+        """拖拽中按当前位置刷新放宽域（每 tick 一次，仅多窗拓扑）。
+
+        单窗拓扑不需要刷新：``set_pos`` 每次写位置都用当次身体框现算过缝通行域。
+        多窗拓扑的域是"窗口局部坐标里的一张矩形"，身体跨过缝之后屏带变了就得跟着
+        换，否则矮屏上的底边仍停在拖动起点那块屏的地板线上。
+        """
+        sprite = self._drag_relaxed_sprite
+        if sprite is None or not self._active_multi():
+            return
+        host = self._host_of(sprite)
+        domain = self._drag_corridor_local(host, sprite)
+        if domain is not None:
+            sprite.set_clamp_rects((domain,))
+
+    def _drag_corridor_local(self, host, sprite) -> QRectF | None:
+        """本窗局部坐标下的过缝通行域（多窗拖拽用；屏集合 = 各宿主窗口）。"""
+        rects = self._host_rects_local(host)
+        if not rects:
+            return None
+        body = sprite.body_rect() if hasattr(sprite, "body_rect") else sprite.rect()
+        corridor = corridor_bounds(rects, body)
+        if corridor.isEmpty() or not corridor.isValid():
+            return None
+        return QRectF(corridor)
+
+    def _host_rects_local(self, host) -> list:
+        """全部宿主窗口在 ``host`` 窗局部坐标里的矩形（同一基准，见 _window_frame）。
+
+        基准不能混：``_window_frame`` 的物理基准（原生原点 + 窗 DPR）与逻辑基准
+        （逻辑原点 + k=1）各自自洽，两端必须同源，否则域会缩放成半张桌面或两倍
+        桌面（#354 的「副屏半边不可用」就是后者）。
+        """
+        if not self._hosts or host is None:
+            return []
+        p_src, k_src = self._window_frame(host.overlay)
+        rects = []
+        for other in self._hosts:
+            origin, k_dst = self._window_frame(other.overlay)
+            geometry = other.overlay.geometry()
+            rects.append(QRectF(
+                (origin.x() - p_src.x()) / k_src,
+                (origin.y() - p_src.y()) / k_src,
+                geometry.width() * k_dst / k_src,
+                geometry.height() * k_dst / k_src))
+        return rects
 
     def _drag_domain_local(self, host) -> QRectF | None:
-        """拖拽放宽域（源窗局部）：全部屏的**物理**外接矩形换算到源窗局部。
+        """拖拽放宽域（源窗局部）：全部屏的外接范围换算到源窗局部。
 
-        逻辑坐标不能直接用：混合缩放下 Qt 的逻辑桌面是 islands-of-screens，一块
-        1920 物理 @200% 的屏只占 960 逻辑宽；而源窗局部的单位是它自己的逻辑像素
-        （DPR 1.0 时就是物理像素）。拿各屏**逻辑**矩形求并集会把高 DPI 屏的物理
-        范围算小，实机表现是宠拖到那块屏中段就跟不上鼠标（鼠标还在动，宠被域钳住）。
-        物理空洞包含在内是有意的——拖拽期间允许身体经过无显示器的缝，松手才按
-        真实屏钳回来。
+        基准统一走 :meth:`_window_frame`（物理基准 = 原生原点 + 窗 DPR；逻辑基准
+        = 逻辑原点 + k=1）。两种基准都不能按"逻辑窗口矩形 + 逻辑桌面并集"直接算：
+        混合缩放下 Qt 的逻辑桌面是 islands-of-screens，一块 1920 物理 @200% 的屏
+        只占 960 逻辑宽，拿各屏**逻辑**矩形求并集会把高 DPI 屏的物理范围算小
+        （实机：宠拖到那块屏中段就跟不上鼠标）；反过来在 macOS 双 2x 上把逻辑
+        原点再乘一次 DPR，域会缩到半屏（#354「副屏半边不可用」）。
+        空洞包含在内是有意的——拖拽期间允许身体横向经过无显示器的缝，松手才按
+        真实屏钳回来（纵向由 ``corridor_bounds`` 收）。
         """
         if not self._hosts or host is None:
             return None
-        p_src = self._window_physical_origin(host.overlay)
-        d_src = float(host.overlay.devicePixelRatioF()) or 1.0
-        left = top = right = bottom = None
-        for other in self._hosts:
-            origin = self._window_physical_origin(other.overlay)
-            d_dst = float(other.overlay.devicePixelRatioF()) or 1.0
-            geometry = other.overlay.geometry()
-            width_px = geometry.width() * d_dst
-            height_px = geometry.height() * d_dst
-            x0 = (origin.x() - p_src.x()) / d_src
-            y0 = (origin.y() - p_src.y()) / d_src
-            x1 = (origin.x() + width_px - p_src.x()) / d_src
-            y1 = (origin.y() + height_px - p_src.y()) / d_src
-            left = x0 if left is None else min(left, x0)
-            top = y0 if top is None else min(top, y0)
-            right = x1 if right is None else max(right, x1)
-            bottom = y1 if bottom is None else max(bottom, y1)
-        if left is None or right is None or top is None or bottom is None:
+        rects = self._host_rects_local(host)
+        if not rects:
             return None
+        left = min(r.left() for r in rects)
+        top = min(r.top() for r in rects)
+        right = max(r.left() + r.width() for r in rects)
+        bottom = max(r.top() + r.height() for r in rects)
         if right <= left or bottom <= top:
             return None
         return QRectF(left, top, right - left, bottom - top)
@@ -5229,28 +5296,31 @@ class OverlayShell(QObject):
 
     def _place_sprite_in_physical_screen(self, sprite, host=None, *,
                                          persist: bool = False) -> bool:
-        """按**物理**身体中心把这只交到它现在所在那块屏的窗（多窗的归属落地）。
+        """按身体中心在**同一基准**（``_window_frame``）下的位置判这只归哪张窗。
 
         拖拽期间不调用（跨缝靠投影）；松手后的收尾与每拍兜底都走这里，因此不依赖
         某个窗口的 grab 收尾钩子有没有被触发。
+
+        判据与被判的两边必须同基准：以前"自家中心"按物理原点 × DPR 算、"别家
+        覆盖面"也按物理原点 + 逻辑宽 × DPR 算，而 macOS 上原点其实是逻辑的——
+        双 2x 屏下别家窗口的面被算成两倍宽，副屏（主屏右侧）左半边整个落进主屏
+        的口袋里，宠被判到主屏并瞬移（#354）。
         """
         own = host or self._host_of(sprite)
         if own is None or sprite is None:
             return False
-        p_src = self._window_physical_origin(own.overlay)
-        d_src = float(own.overlay.devicePixelRatioF()) or 1.0
+        p_src, k_src = self._window_frame(own.overlay)
         # body_rect() 已经是**局部绝对**矩形（已含 pos），不要再加一次 pos
         body = sprite.body_rect()
-        cx = p_src.x() + (body.x() + body.width() / 2.0) * d_src
-        cy = p_src.y() + (body.y() + body.height() / 2.0) * d_src
+        cx = p_src.x() + (body.x() + body.width() / 2.0) * k_src
+        cy = p_src.y() + (body.y() + body.height() / 2.0) * k_src
         for other in self._hosts:
             if other is own:
                 continue
-            origin = self._window_physical_origin(other.overlay)
-            d_dst = float(other.overlay.devicePixelRatioF()) or 1.0
-            area = QRect(origin.x(), origin.y(),
-                         int(other.overlay.geometry().width() * d_dst),
-                         int(other.overlay.geometry().height() * d_dst))
+            origin, k_dst = self._window_frame(other.overlay)
+            area = QRect(int(origin.x()), int(origin.y()),
+                         int(other.overlay.geometry().width() * k_dst),
+                         int(other.overlay.geometry().height() * k_dst))
             if not area.contains(int(cx), int(cy)):
                 continue
             local = self._sprite_pos_in(sprite, own.overlay, other.overlay)
