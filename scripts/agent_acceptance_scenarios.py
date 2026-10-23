@@ -377,8 +377,11 @@ def run_loop(
         max_rounds=5,
         fs_roots=tuple(fs_roots if fs_roots is not None else sandbox.fs_roots),
         memory_path=None,
-        character_id="0",
-        audit=at.AgentAuditLog(sandbox.audit_path, character="0", turn="acceptance", session="acceptance"),
+        # 真实角色 id（不是数字占位）：这一轮的 `character_id` 会随 `schedule_create`
+        # 落到任务定义里，占位值会把"归属哪个角色"这件事再次藏起来。
+        character_id=SCHED_CHARACTER,
+        audit=at.AgentAuditLog(sandbox.audit_path, character=SCHED_CHARACTER,
+                               turn="acceptance", session="acceptance"),
         write_root=write_root,
         exec_coordinator=exec_coordinator,
         turn_uid="turn-acceptance",
