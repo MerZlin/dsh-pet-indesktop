@@ -1631,3 +1631,371 @@ def test_fs_undo_after_the_move_was_undone_and_the_path_recreated(tmp_path):
 
     assert outcome.ok, f"撤销被「移动已撤销」拦住了：{outcome.text}"
     assert target.read_text(encoding="utf-8") == "乙", "撤的是重建之后那次编辑"
+
+
+# --------------------------------------------------- 事务面残余（复审第四轮）
+#
+# 五条仍然都是「报成功/报失败但磁盘不是那么回事」：
+# ① ``fs_move`` 只锁目标不锁源：源路径上的写与移动不互斥，写入的新内容会被 unlink 带走；
+# ② ``fs_undo`` 按旧日志取锁、按新日志执行：真正要动的源不在锁集合里；
+# ③ 发布凭据只比 ``(dev, ino)``：同 inode 原地覆写发现不了，且删源前不再复核目标；
+# ④ ``_rollback_move`` 丢弃删除结果：删不掉仍说「已撤销新文件」；
+# ⑤ ``fs_edit`` 的读与写在锁外：旧快照盖掉别人的更新。
+
+
+def _stat_identity(path: Path) -> tuple[int, int, int, int]:
+    return agent_write._identity(os.lstat(str(path)))
+
+
+def _rewrite_in_place(path: Path, payload: bytes) -> None:
+    """**同 inode** 原地覆写：等价于另一个进程用 ``file.write()`` 覆盖（不走 os.replace）。
+
+    inode 不变、size/mtime 变——只比 ``(dev, ino)`` 的归属判定会把它当成「还是我的」。
+    这里顺手断言这两个前提，免得用例自己写错了还以为在测原地覆写。
+    """
+    before = _stat_identity(path)
+    with open(path, "r+b") as handle:
+        handle.write(payload)
+        handle.truncate()
+        handle.flush()
+        os.fsync(handle.fileno())
+    after = _stat_identity(path)
+    assert after[:2] == before[:2], "原地覆写必须保持同一个 inode"
+    assert after != before, "原地覆写必须让 size/mtime 变"
+
+
+def test_fs_move_holds_the_source_lock_so_a_concurrent_write_is_not_deleted(tmp_path, monkeypatch):
+    """缺陷 1：只锁目标时，源路径上的写能在「源 lstat 之后、删源之前」插进来被删掉。
+
+    移动持有的目标锁与 ``fs_write`` 持有的**源**锁毫无关系，于是：别人刚写进源的新内容
+    既不在移动的备份里（备份的是它覆盖之前的旧内容），也不在目标里，被 ``unlink`` 送走
+    之后彻底消失，而移动照样报成功。修复后移动同时持源锁，写只能排在移动之后，
+    新内容落在源路径上、不被删。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_text("旧内容", encoding="utf-8")
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    in_window = threading.Event()
+    release = threading.Event()
+    real_journal = agent_write._write_journal
+
+    def journal_then_hold(root, entry):
+        # 源 lstat 已经在锁内做过；日志写完、删源之前是这个缺陷的窗口
+        path = real_journal(root, entry)
+        in_window.set()
+        assert release.wait(60), "移动窗口没有被放行"
+        return path
+
+    write_done = threading.Event()
+    real_write_file = agent_write._write_file
+
+    def write_then_flag(*args, **kwargs):
+        result = real_write_file(*args, **kwargs)
+        write_done.set()
+        return result
+
+    monkeypatch.setattr(agent_write, "_write_journal", journal_then_hold)
+    monkeypatch.setattr(agent_write, "_write_file", write_then_flag)
+
+    results: dict[str, object] = {}
+
+    def mover() -> None:
+        results["move"] = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    def writer() -> None:
+        results["write"] = registry.run(
+            "fs_write", {"path": "a.txt", "content": "别人刚写的新内容"})
+
+    move_thread = threading.Thread(target=mover, daemon=True)
+    move_thread.start()
+    assert in_window.wait(60), "移动没有走到窗口"
+    write_thread = threading.Thread(target=writer, daemon=True)
+    write_thread.start()
+    # 移动停在窗口里：写必须被**源**的路径锁挡住（旧实现里它立刻落地，随后被删）
+    blocked = not write_done.wait(2.0)
+    release.set()
+    move_thread.join(60)
+    write_thread.join(30)
+
+    assert blocked, "移动窗口里同进程的写直接把源换掉了（移动没有持有源的路径锁）"
+    assert set(results) == {"move", "write"}, f"两边都要收口：{results}"
+    assert results["move"].ok, results["move"].text
+    assert results["write"].ok, results["write"].text
+    assert target.read_text(encoding="utf-8") == "旧内容", "目标必须是搬走的那一份"
+    assert source.read_text(encoding="utf-8") == "别人刚写的新内容", \
+        "别人写进源的新内容被移动删掉了"
+
+
+def test_fs_undo_relocks_when_the_journal_appears_after_it_picked_its_locks(
+        tmp_path, monkeypatch):
+    """缺陷 2：撤销按**旧**日志取锁、按**新**日志执行，恢复的源不在锁集合里。
+
+    时序全部用事件对齐（不猜时间）：撤销第一次查日志时日志还不存在（拿到 ``None``），
+    让它停在那儿；另一条线程把移动做完（日志此刻才出现）；撤销继续，按「只有目标」取的
+    锁进去后重读到新日志。修复后必须核对锁集合、放锁按新集合重取，最终**持有源的锁**
+    才去恢复文件。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    first_check_done = threading.Event()
+    move_done = threading.Event()
+    real_live = agent_write._live_move_journal
+    calls = {"n": 0}
+
+    def hide_the_journal_the_first_time(root, where):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            first_check_done.set()
+            assert move_done.wait(60), "另一条线程没有把移动做完"
+            return None
+        return real_live(root, where)
+
+    monkeypatch.setattr(agent_write, "_live_move_journal", hide_the_journal_the_first_time)
+
+    held: dict[str, bool] = {}
+    probed = {"done": False}
+    real_check = agent_write._check_target_unchanged
+
+    def check_then_probe_locks(entry, where):
+        if not probed["done"]:
+            probed["done"] = True
+            held["source"] = not _lock_is_free_from_another_thread(source)
+            held["target"] = not _lock_is_free_from_another_thread(target)
+        return real_check(entry, where)
+
+    monkeypatch.setattr(agent_write, "_check_target_unchanged", check_then_probe_locks)
+
+    results: dict[str, object] = {}
+
+    def undoing() -> None:
+        results["undo"] = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    def moving() -> None:
+        assert first_check_done.wait(60), "撤销没有先查一次日志"
+        results["move"] = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+        move_done.set()
+
+    undo_thread = threading.Thread(target=undoing, daemon=True)
+    move_thread = threading.Thread(target=moving, daemon=True)
+    undo_thread.start()
+    move_thread.start()
+    undo_thread.join(90)
+    move_thread.join(30)
+
+    assert results.get("move") is not None and results["move"].ok, f"移动没有成功：{results}"
+    assert calls["n"] >= 3, f"撤销没有按新日志重取锁（只查了 {calls['n']} 次日志）"
+    assert held.get("source") is True, "撤销恢复源文件时没有持有源的路径锁"
+    assert held.get("target") is True, "撤销没有持有目标的路径锁"
+    assert results.get("undo") is not None and results["undo"].ok, f"撤销失败：{results}"
+    assert source.read_bytes() == SOURCE_TEXT, "文件要搬回原处"
+    assert not target.exists()
+
+
+def test_fs_undo_gives_up_honestly_when_the_locked_paths_keep_changing(tmp_path, monkeypatch):
+    """缺陷 2 的上限：日志集合一直在变时必须**有界**——如实报冲突并放弃，不无限重取。"""
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "归档" / "a.txt"
+    target.parent.mkdir()
+    target.write_bytes(SOURCE_TEXT)
+    registry = _move_registry(workspace)
+
+    calls = {"n": 0}
+
+    def always_a_new_source(root, where):
+        calls["n"] += 1
+        return (workspace / "不存在.json", {
+            "kind": "move",
+            "version": 1,
+            "source": str(workspace / f"源{calls['n']}.txt"),
+            "target": str(target),
+            "backup": str(workspace / "不存在.bak"),
+            "bytes": len(SOURCE_TEXT),
+            "target_identity": list(_stat_identity(target)),
+        })
+
+    monkeypatch.setattr(agent_write, "_live_move_journal", always_a_new_source)
+
+    outcome = registry.run("fs_undo", {"path": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_undo_lock_conflict", f"没有如实报锁冲突：{outcome.text}"
+    assert calls["n"] >= 4, f"撤销根本没有重取锁：只查了 {calls['n']} 次日志"
+    assert calls["n"] <= agent_write.UNDO_LOCK_ATTEMPTS * 2, \
+        f"重取次数没有上限：{calls['n']} 次（上限 {agent_write.UNDO_LOCK_ATTEMPTS} 轮）"
+    assert target.read_bytes() == SOURCE_TEXT, "放弃时不许动目标"
+
+
+def test_fs_move_detects_an_in_place_rewrite_of_the_target_after_publish(tmp_path, monkeypatch):
+    """缺陷 3a：同 inode 原地覆写（size/mtime 变、inode 不变）必须被认出来。
+
+    旧实现只比 ``(dev, ino)``，把别人就地改过的文件记成「本事务的目标」，随后删源、
+    报移动成功——别人的改动只剩在目标那一份里，撤销时又被当成「未改变」删掉。
+    这里在发布之后、读身份之前注入一次原地覆写。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_commit = agent_write._commit_new_file
+
+    def commit_then_rewrite_in_place(staged, where):
+        token = real_commit(staged, where)
+        _rewrite_in_place(where, OTHER_TEXT)
+        return token
+
+    monkeypatch.setattr(agent_write, "_commit_new_file", commit_then_rewrite_in_place)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False, f"目标被就地改过还报移动成功：{outcome.text}"
+    assert outcome.code == "fs_move_target_modified"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+    assert target.read_bytes() == OTHER_TEXT, "别人就地改过的内容不许被回滚删掉"
+
+
+def test_fs_move_rechecks_the_target_before_deleting_the_source(tmp_path, monkeypatch):
+    """缺陷 3b：读完目标身份到删源之间没有任何复核——同 inode 原地覆写能钻这个窗口。
+
+    删源之前再 ``lstat`` 一次目标（很便宜）：身份不符就回滚，且**不删**那份被改过的
+    文件（同一个 inode，删了就把别人的改动带走了），如实告诉用户目标处留了一份。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_journal = agent_write._write_journal
+
+    def journal_then_rewrite(root, entry):
+        # 日志写在「读目标身份」之后、「删源」之前，正是这个窗口
+        path = real_journal(root, entry)
+        _rewrite_in_place(target, OTHER_TEXT)
+        return path
+
+    monkeypatch.setattr(agent_write, "_write_journal", journal_then_rewrite)
+
+    outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False, f"删源之前没复核目标：{outcome.text}"
+    assert outcome.code == "fs_move_target_modified"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须原样还在"
+    assert target.read_bytes() == OTHER_TEXT, "别人就地改过的内容不许被删"
+    assert str(target) in outcome.text, f"要告诉用户目标处留了一份文件：{outcome.text}"
+
+
+def test_fs_move_says_the_target_is_left_over_when_rollback_cannot_delete_it(
+        tmp_path, monkeypatch):
+    """缺陷 4：回滚删不掉新目标时，不许再告诉用户「已撤销新文件」。
+
+    构造：删源失败 → 回滚要删本事务的新目标，而这一步也失败（文件被占用/权限变化）。
+    旧实现丢掉 ``_unlink_owned`` 的返回值、照删备份并报「已撤销新文件」，用户以为
+    干净了，其实目标还在；备份也没了，事后连线索都没有。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / "a.txt"
+    source.write_bytes(SOURCE_TEXT)
+    target = workspace / "归档" / "a.txt"
+    registry = _move_registry(workspace)
+
+    real_unlink = os.unlink
+
+    def fail_both(path, *args, **kwargs):
+        if Path(str(path)) in (source, target):
+            raise PermissionError(13, "simulated unlink failure", str(path))
+        return real_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent_write.os, "unlink", fail_both)
+        outcome = registry.run("fs_move", {"source": "a.txt", "target": "归档/a.txt"})
+
+    assert outcome.ok is False
+    assert outcome.code == "fs_move_unlink_failed"
+    assert source.read_bytes() == SOURCE_TEXT, "源文件必须没有动"
+    assert target.read_bytes() == SOURCE_TEXT, "删不掉的新目标仍然在"
+    assert "已撤销新文件" not in outcome.text, f"目标还在却说撤掉了：{outcome.text}"
+    assert str(target) in outcome.text, f"没告诉用户目标处多了一份文件：{outcome.text}"
+    assert list((workspace / agent_write.BACKUP_DIR_NAME).rglob("*.bak")), \
+        "目标没删掉就把这次移动的备份也删了（事后没有线索）"
+
+
+def test_fs_edit_holds_the_lock_from_read_to_write(tmp_path, monkeypatch):
+    """缺陷 5：读 → 唯一匹配校验 → 写不在同一把锁里，旧快照会盖掉别人的更新。
+
+    另一个写者在「编辑读到旧文本」之后写入新文本，编辑再用旧快照整份写回并报成功：
+    别人的更新消失。修复后整段在同一把（可重入）锁里，写只能排在编辑之后。
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    target = workspace / "text.txt"
+    target.write_text("alpha\nbeta\n", encoding="utf-8")
+    registry = _move_registry(workspace)
+
+    read_done = threading.Event()
+    release = threading.Event()
+    real_read = agent_write._read_text_file
+
+    def read_then_hold(where):
+        text = real_read(where)
+        read_done.set()
+        assert release.wait(60), "编辑窗口没有被放行"
+        return text
+
+    write_done = threading.Event()
+    real_write_file = agent_write._write_file
+
+    def write_then_flag(*args, **kwargs):
+        result = real_write_file(*args, **kwargs)
+        write_done.set()
+        return result
+
+    monkeypatch.setattr(agent_write, "_read_text_file", read_then_hold)
+    monkeypatch.setattr(agent_write, "_write_file", write_then_flag)
+
+    results: dict[str, object] = {}
+
+    def editing() -> None:
+        results["edit"] = registry.run(
+            "fs_edit", {"path": "text.txt", "old_text": "beta", "new_text": "BETA"})
+
+    def writing() -> None:
+        assert read_done.wait(60), "编辑没有读到文本"
+        results["write"] = registry.run(
+            "fs_write", {"path": "text.txt", "content": "别人写的新内容"})
+
+    edit_thread = threading.Thread(target=editing, daemon=True)
+    edit_thread.start()
+    assert read_done.wait(60), "编辑没有读到文本"
+    write_thread = threading.Thread(target=writing, daemon=True)
+    write_thread.start()
+    # 编辑停在「读到旧文本、还没写」：写必须被同一把路径锁挡住
+    blocked = not write_done.wait(2.0)
+    release.set()
+    edit_thread.join(60)
+    write_thread.join(30)
+
+    assert blocked, "编辑还没写完，同进程的写就把文件换掉了（读写在锁外）"
+    assert set(results) == {"edit", "write"}, f"两边都要收口：{results}"
+    assert results["edit"].ok, results["edit"].text
+    assert results["write"].ok, results["write"].text
+    assert target.read_text(encoding="utf-8") == "别人写的新内容"
+    backups = [
+        item.read_text(encoding="utf-8")
+        for item in (workspace / agent_write.BACKUP_DIR_NAME).rglob("text.txt.*.bak")
+    ]
+    assert "alpha\nBETA\n" in backups, f"编辑的结果没有先落地（被旧快照盖掉）：{backups}"

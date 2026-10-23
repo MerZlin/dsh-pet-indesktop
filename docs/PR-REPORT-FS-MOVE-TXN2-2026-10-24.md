@@ -269,3 +269,202 @@ ruff check pet/ tests/
 git diff --check
 python scripts/agent_acceptance.py --layer offline
 ```
+
+---
+
+## 八、补记：第四轮复审的五条修复（2026-10-24，基线 `1b4aba18`）
+
+第三轮修完「身份复核 / 真实返回值 / 撤销派发 / 路径锁」之后，复审又定位到五处残余：
+**锁的有无已经补上，锁的「范围」还没补上**，另有三处「报成功但磁盘不是那么回事」。
+本轮只改两个文件（`pet/chat/agent_write.py` 308+/167-、`tests/test_agent_write.py` 368+/0-），
+不动 `pet/scheduler/`、`pet/chat/agent_progress.py`、`pet/chat/providers.py`、
+`pet/chat/memory.py`（另一路在改）。
+
+### 8.1 五条缺陷、改哪里、怎么改
+
+| # | 缺陷（旧行为） | 改在哪里 | 修法 |
+|---|---|---|---|
+| 1 | `fs_move` 只持**目标**锁；`fs_write` 持的是**源**锁，两者不互斥。写者能在「源 `lstat` 之后、`unlink(source)` 之前」把新内容写进源，随后被删掉，且新内容不在任何备份里（移动备份的是被覆盖前的旧内容），移动照样报成功 | `fs_move`（取锁处）、新增 `_move_under_lock` | 锁集合改为 `_write_locks(source, target)`（按锁键排序取）；进锁后**重新** `lstat(source)` 并以这一次的 `(dev, ino, size, mtime_ns)` 为判定依据；`_stage_copy` 也搬进锁内，保证「staged 内容」与「identity」描述的是同一份文件 |
+| 2 | `fs_undo` 在锁外查日志决定锁哪些路径，进锁后却按**锁内重读**的日志执行。另一个 `fs_move` 在两步之间写完日志时，撤销恢复的**源**根本不在锁集合里 | `fs_undo`（重写取锁段）、新增 `_undo_under_lock` | 进锁后用锁内日志重算路径集合，与已持有的集合比对；多出路径就放锁、按新集合重新按序取，最多 `UNDO_LOCK_ATTEMPTS = 3` 轮，超限如实报 `fs_undo_lock_conflict` |
+| 3 | 归属只比 `(dev, ino)`：同 inode **原地覆写**（`file.write()` 不走 `os.replace`）被判成「还是我的」，`target_identity` 记的是改写后的身份；且「读身份 → 备份/journal → 删源」之间不再复核目标 | `_publish_new_file` / `_write_new_file_exclusive` / `_commit_new_file`（发布凭据扩成四元组）、`_identity_unchanged`、`_move_under_lock` | ① 发布凭据从 `(dev, ino)` 扩为 `(dev, ino, size, mtime_ns)`（硬链接路径取 `stat(staged)`，无硬链接兜底路径取写完后 `fstat(fd)`）；② 读身份后先比归属（`_token_matches`）再比内容（`_identity_unchanged`），内容不符 → 不删目标、回滚、报 `fs_move_target_modified`；③ **删源之前再 `lstat` 一次目标**，不符同样回滚且不删那份被改过的文件 |
+| 4 | `_rollback_move` 丢掉 `_unlink_owned` 的返回值，照删备份并标 `rolled_back`；调用方无条件说「已撤销新文件」——用户以为干净了，目标其实还在，备份也没了（事后连线索都没有） | `_rollback_move`（返回 `bool`）、新增 `_move_failure`、`fs_move` 七处调用点 | 回滚返回「目标位置现在是不是空的」，并把它写进 journal（`target_removed` / `target_leftover`）；文案按真实结果二选一：空出来 → 「已撤销新文件，源文件没有动」；还在 → 「源文件没有动，但在 {target} 留了一份多余的文件，请确认后删除」。备份只在目标真被删掉后才删 |
+| 5 | `fs_edit` 的「读 → 唯一匹配校验 → 写」全在锁外，另一个写者能在读到旧文本后写入新文本，编辑再用旧快照整份盖掉并报成功（丢的是别人的更新）；文件刚被 `fs_move` 移走时还能把旧路径凭空重建 | `fs_edit` | 整段搬进 `_write_lock_for(target)`（`RLock` 可重入，`_write_file` 内层再取一次不自锁） |
+
+为什么这样对：
+
+- 缺陷 1 的根因不是「没加锁」而是「锁的键选错了」——锁的有效性取决于**要动的每一个路径**都在集合里。移动既动目标又动源，只锁目标等于给自己一半的互斥。副本的复制也必须落在锁内，否则「复核源没变」通过之后搬走的仍可能是别人的新内容。
+- 缺陷 2 同理，只是它的路径集合是**运行时从日志读出来的**：集合本身可以先变。核对 + 有界重取是唯一能保证「执行时手上的锁覆盖执行时用到的路径」的写法。
+- 缺陷 3 的两半是一回事：归属（inode）回答「这是谁的」，内容（size/mtime）回答「还是不是发布那一下的那份」。只答第一问，就会把别人对同一 inode 的写入认成自己的；只答一次，就会漏掉答完之后才发生的改写。删源是**不可逆**的那一步，所以它前面必须有最后一次复核。
+- 缺陷 4 是「结果没扩散」：回滚做完了 ≠ 用户以为的事发生了。备份的删除时机也跟着结果的真实性走——目标没删掉时，这次移动的备份是唯一还能解释「这份多余文件从哪来」的东西。
+- 缺陷 5 是典型的 read-modify-write 需要一把锁，而不是两步各自安全。
+
+### 8.2 缺陷 2 的重试策略与上限
+
+```
+for attempt in range(UNDO_LOCK_ATTEMPTS):   # 3
+    required = 锁外的路径集合（目标 + 日志里的源）
+    取锁（_write_locks 按锁键排序，多路径不会 ABBA）
+    inside = 锁内重读日志得到的路径集合
+    if inside - required:    # 多出路径 = 手上的锁盖不住要动的路径
+        continue             # with 退出即放锁，下一轮按新集合重取
+    return 执行撤销
+raise fs_undo_lock_conflict  # 超限：如实说「锁没取齐、没有执行、请稍后重试」
+```
+
+- 判据是**集合差**（`inside - required`）而不是「相等」：日志消失/换到更少的路径不影响正确性（备链分支不碰源），只有「多出没锁住的路径」才是危险的。
+- 上限 3 轮的实测：正常路径 5 次日志查询（锁外 1 + 第 1 轮锁内 1 + 第 2 轮锁外/锁内 2 + 执行时 1），集合永远在变的病态路径恰好 6 次查询后报 `fs_undo_lock_conflict`（见 8.5 的门禁输出与 `test_fs_undo_gives_up_honestly_when_the_locked_paths_keep_changing`）。**不会无限循环**。
+- 放锁重取用的是同一个 `_write_locks` 排序机制，所以「重取」不会引入新的 ABBA。
+
+### 8.3 缺陷 3 的复核时点表
+
+| 时点 | 做什么 | 查什么 | 不符时 |
+|---|---|---|---|
+| 发布 | `_publish_new_file`：硬链接前 `stat(staged)`；无硬链接兜底路径写完内容后 `fstat(fd)` | 记下 `(dev, ino, size, mtime_ns)` 作**发布凭据**（不是只记 inode） | — |
+| 读身份 | `_move_under_lock`：`os.lstat(target)` | ① `_token_matches`（前两项：归属）② `_identity_unchanged`（四项：内容） | ① → 回滚 + `fs_move_target_replaced`（不删别人的文件）② → 不删目标、回滚 + `fs_move_target_modified` |
+| 备份 | `_atomic_copy(source, backup)` + 字节数核对 | 目标不查（这一段的失败一律回滚；源侧由下面的 TOCTOU 兜） | 失败 → 回滚，按归属删目标，删不掉就如实报（缺陷 4） |
+| journal | `_write_journal`（`target_identity` 现在就是发布凭据四元组） | 同上 | 同上 |
+| 删源前 | 再 `os.lstat(target)` 一次（一次 `lstat`，微秒级） | `_identity_unchanged(target, target_identity)` | 回滚，且**不删目标**（同 inode，删掉等于把别人的改动带走）+ `fs_move_target_modified` |
+| 删源 | `os.unlink(source)`（源的 `(dev, ino, size, mtime_ns)` 已在本函数内 TOCTOU 复核过） | 源的四元组 | 失败 → 回滚 + `fs_move_unlink_failed` |
+
+顺带把撤销侧的比较也升级成四项：journal 里的 `target_identity` 现在等于发布凭据，
+`_target_unchanged` / `_check_target_unchanged` 本来就是四项比较，所以「移动之后同 inode
+原地覆写 → 撤销」这条路径也一并被拦住了（原来日志记的是改写后的身份，撤销会认为「未改变」）。
+
+### 8.4 既有 Barrier/Event 用例：锁位置变化后的逐条核对
+
+`fs_move` 的取锁点从「`_ensure_parent` 之后、`_stage_copy` 之前」变成「`_ensure_parent`
+之后、`_stage_copy` 之前但**同时锁源**」，`_stage_copy` 从锁外进到锁内。逐个看对齐点：
+
+1. `test_fs_move_concurrent_same_target_only_one_wins`（`Barrier(2)` 在 `_ensure_parent` 里）：
+   `_ensure_parent` 仍在**锁外**（它只建目标的父目录，与「谁先抢到目标名字」无关）。两边
+   都在同一点对齐，之后才各自取锁；共享的只有目标锁，各自另有一把互不相同的源锁，不可能
+   成环。**仍然成立**（实跑 3 遍全绿）。
+2. `test_fs_move_fails_when_the_target_is_replaced_right_after_publish`（`Barrier(2)` 在
+   `_commit_new_file` 包装里，对方用裸 `os.replace` 抢目标）：`_commit_new_file` 在锁内，
+   但对方走的是**绕开路径锁**的裸 `os.replace`（等价于另一个进程），不会等在栅栏上，所以
+   **不会互等死锁**。锁范围变大不改变这条：它测的正是「不受锁约束的写面」。
+3. `test_write_entries_hold_the_path_lock_through_their_window`（探针在 `_mark_journal` /
+   `_write_journal` / `_atomic_write_bytes`）：探针用另一个线程试拿锁，只要求「探针那一刻
+   该路径的锁被持有」。`fs_move` 现在多持一把源锁，目标锁的持有区间没缩短；`_rollback_move`
+   的 `_mark_journal` 仍在目标锁内（只是挪到删备份之前）。**仍然成立**。
+4. `test_fs_write_cannot_replace_the_target_inside_a_move_window`（`Event` 对齐）：写的是
+   **目标**，目标锁自始至终被移动持有。**仍然成立**。
+5. 本轮新增的 7 条全部用 `Event` 对齐（唯一的时间断言是既有的
+   `not write_done.wait(2.0)` 负向探针），连跑 5 遍无抖动。
+
+### 8.5 改前红 / 改后绿
+
+改前（同一批新用例跑在旧实现上，`python -m pytest --tb=line` 摘录）：
+
+```
+test_fs_move_holds_the_source_lock_so_a_concurrent_write_is_not_deleted
+  E AssertionError: 移动窗口里同进程的写直接把源换掉了（移动没有持有源的路径锁）  assert False
+test_fs_undo_relocks_when_the_journal_appears_after_it_picked_its_locks
+  E AssertionError: 撤销没有按新日志重取锁（只查了 2 次日志）  assert 2 >= 3
+test_fs_move_detects_an_in_place_rewrite_of_the_target_after_publish
+  E AssertionError: 目标被就地改过还报移动成功：…  assert True is False
+test_fs_move_rechecks_the_target_before_deleting_the_source
+  E AssertionError: 删源之前没复核目标：…  assert True is False
+test_fs_move_says_the_target_is_left_over_when_rollback_cannot_delete_it
+  E AssertionError: 目标还在却说撤掉了：… 删除源文件失败（PermissionError），已撤销新文件，源文件没有动
+test_fs_edit_holds_the_lock_from_read_to_write
+  E AssertionError: 编辑还没写完，同进程的写就把文件换掉了（读写在锁外）  assert False
+→ 6 failed, 83 deselected
+```
+
+改后：同 6 条 + 缺陷 2 的上限用例（`test_fs_undo_gives_up_honestly_when_the_locked_paths_keep_changing`）
+全部通过，既有 83 条无回归：
+
+```
+tests/test_agent_write.py                         → 90 passed（83 既有 + 7 新增），连跑 3 遍全绿
+并发子集（11 条：Barrier/Event 对齐的那批）        → 连跑 5 遍全绿
+门禁 5 文件                                        → 198 passed, 1 skipped（skip = 本机不允许建符号链接，既有）
+ruff check pet/ tests/                            → All checks passed!
+git diff --check                                  → 干净
+python scripts/agent_acceptance.py --layer offline → 门禁 warn（未跑项 1 = 默认不跑的慢场景 A-EXEC-03）
+                                                    15 pass / 0 fail / 0 unsupported / 1 not_run，错误成功 0，完成率 100%
+                                                    A-EDIT-02（把下载里的 txt 归档）= pass
+python scripts/agent_acceptance.py --layer offline --slow
+                                                  → 门禁 pass，16/16，完成率 100%，错误成功 0
+```
+
+### 8.6 真机运行记录（真实 NTFS，故障注入落在真文件上）
+
+`.scratch/verify-round4.py`（gitignore 内的工作脚本，`python .scratch/verify-round4.py`）：
+
+```
+== 缺陷 1：移动窗口里对源的一次 fs_write 不许被删 ==
+    移动已进窗口（源 lstat 做完、删源之前）
+    窗口内源文件内容：'旧内容'（写被源的路径锁挡在提交外）
+    move : ok=True
+    write: ok=True
+    目标='旧内容' 源='别人刚写的新内容'      ← 新内容没被删（旧实现：源被删、内容消失、两边都报成功）
+
+== 缺陷 2：撤销按新日志重取锁（日志在取锁期间才出现）==
+    日志查询次数=5（第 1 次是锁外，之后每次都重核）
+    撤销恢复源时持源锁=True 持目标锁=True    ← 旧实现：持源锁=False
+    move : ok=True  undo: ok=True
+    源='源内容' 目标存在=False
+
+== 缺陷 3：同 inode 原地覆写（两个时点各注入一次）==
+    原地覆写：inode 11821949024084156 → 11821949024084156，size 9 → 18
+    [发布后→读身份前] ok=False code=fs_move_target_modified
+        源='源内容' 目标='别人写的内容'
+    原地覆写：inode 13792273861058788 → 13792273861058788，size 9 → 18
+    [读身份后→删源前] ok=False code=fs_move_target_modified
+        源='源内容' 目标='别人写的内容'      ← 两次都拒绝，源保留，别人的改动不删
+
+== 缺陷 4：回滚删不掉新目标时如实报文案 ==
+    ok=False code=fs_move_unlink_failed
+    正文：删除源文件失败（PermissionError），源文件没有动，但在 …\肥鱼工作区\归档\a.txt
+          留了一份多余的文件，请确认后删除     ← 旧实现：已撤销新文件，源文件没有动
+    目标还在=True 备份条数=1                  ← 备份跟着结果留下来了
+
+== 缺陷 5：编辑的「读→校验→写」在同一把锁里 ==
+    编辑窗口内文件内容：'alpha\nbeta\n'
+    edit ok=True  write ok=True
+    最终内容='别人写的新内容' 备份链=['alpha\nbeta\n', 'alpha\nBETA\n']
+```
+
+### 8.7 未验 / 已知局限（本轮）
+
+1. **跨进程残余窗口仍在**（同上轮，未动）：路径锁只覆盖本进程。缺陷 3 的两次复核把
+   「跨进程插入」的后果从「删掉别人的内容」降成「少删一个文件 + 如实报错」，但**不保证
+   窗口为 0**。缺陷 1/5 的并发证据是「同进程两个线程」，不是两个真进程。
+2. **缺陷 1 的锁持有区间变长**：`_stage_copy` 进锁后，目标锁与源锁在大文件移动期间一直
+   被持有。实测（本机 NTFS，n=10，`p50 / min / max`，`.scratch/bench-round4.py`）：
+
+   | 文件大小 | 锁内复制（新增的持锁时长） | 整体 `fs_move` |
+   |---|---|---|
+   | 256 KB | 10.64 / 9.02 / 12.93 ms | 21.60 ms |
+   | 4 MB | 14.48 / 13.50 / 16.50 ms | 30.48 ms |
+
+   即一次移动的**额外**持锁时长就是一次复制本身的耗时（256 KB ≈ 10.6 ms、4 MB ≈ 14.5 ms，
+   增量与总量同量级说明复制是这段的主要成本）；稳态零开销（没有移动就没有锁），
+   没有新增系统调用、网络、线程或常驻内存。跨卷/FAT 的复制成本未测。
+3. **`_rollback_move` 可能留下一次移动的备份**：目标没被真删掉时不删备份（有意）。多次
+   这种病态回滚会在 `.feiyu-backup/_moved/` 留下多个 `.bak`，`_latest_backup` 不看这个
+   目录（它只看与目标同相对路径下的 `.bak`），所以不会污染撤销链，只是占盘。
+4. **`fs_undo_lock_conflict` 是新的错误码**（只在重取超限时出现）。模型侧看到的是一个
+   可行动的错误（稍后重试），不是静默降级。
+5. **未跑全量 pytest**（主树另有全量）：只跑门禁列出的 5 个聚焦文件 + 验收脚本，按
+   `AGENTS.md`「聚焦 + 相关文件」的例外执行；接口与持久化格式未变（journal 只多两个
+   布尔字段 `target_removed` / `target_leftover`，错误码新增 `fs_move_target_modified`、
+   `fs_undo_lock_conflict`）。
+6. 跨卷、网络盘、FAT/exFAT（无硬链接兜底路径只在本机 NTFS 上用 `os.link` 注入失败验证过）、
+   真 symlink、macOS/Linux 分支：本轮未验。
+7. **未 push / 未开 PR / 未打 tag。**
+
+### 8.8 复跑命令（本工作树）
+
+```bash
+cd /d/dsh-pet-wt-fix3-write
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider tests/test_agent_write.py
+QT_QPA_PLATFORM=offscreen python -m pytest -q -p no:cacheprovider \
+  tests/test_agent_write.py tests/test_agent_tools.py tests/test_agent_tools_loop.py \
+  tests/test_architecture.py tests/test_memory_v2c_semantic.py
+ruff check pet/ tests/
+git diff --check
+python scripts/agent_acceptance.py --layer offline
+python .scratch/verify-round4.py     # 真机跑一遍五条场景（工作脚本，gitignore 内）
+```
