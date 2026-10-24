@@ -597,8 +597,29 @@ def _anchor_still_there(state, session) -> bool:
     return _anchor_present(anchor, messages)
 
 
+def dispatch_scene(session) -> tuple[str, tuple[str, str]]:
+    """派发给压缩的两件事：**可用的裁切边界**与**派发时的场景身份**。
+
+    两者必须分开（第七轮复核缺陷 A）：边界可以是空串（锚点已不在会话里 → 无边界，
+    从头挑未覆盖消息，第六轮的做法），但**身份不能因此丢**——后台要用它确认"这一批
+    消息还是不是派发时那一场"。否则用户在这中间重开扮演、`sync_session` 重绑出新身份，
+    后台读到的是新身份，而空边界让身份闸整条被跳过：旧批消息的摘要会被盖成**新场**的
+    身份，之后开启态的压缩就会把旧内容抽进新场的 `cast`/`threads`。
+
+    返回 `(可用边界, (scene_rev, anchor))`：没有状态（非扮演会话）→ `("", ("", ""))`，
+    后台据此不新增任何检查，逐字节旧行为。
+    """
+    state = clean_state(getattr(session, "roleplay", None))
+    anchor = str(state.get("anchor") or "")
+    identity = _identity(state)
+    messages = getattr(session, "messages", None) or ()
+    if not anchor or not messages or not _anchor_present(anchor, messages):
+        return "", identity
+    return anchor, identity
+
+
 def live_anchor(session) -> str:
-    """交给压缩的 `scene_anchor`：锚点**还在会话里**才算边界，否则空串（无边界）。
+    """交给压缩的 `scene_anchor`（**只要边界**）：锚点还在会话里才算，否则空串。
 
     两种失效方式，同一个方向（宁可"从头可摘要"，也不许停摆）：
 
@@ -612,19 +633,12 @@ def live_anchor(session) -> str:
 
     失败方向说明：边界降级只影响"从哪条消息开始摘要"。清空聊天记录之后本来就没有
     旧消息可被带进本场；手工删掉锚点消息这种极端情形下，之前的消息可能被并进本次
-    摘要——这与"整段历史本来就在同一个窗口里"一致，代价远小于压缩永久停摆，也不会
-    把别的场景的 `cast`/`threads` 挂到本场（那由 `(scene_rev, anchor)` 提交闸守）。
+    摘要——这与"整段历史本来就在同一个窗口里"一致，代价远小于压缩永久停摆。
+
+    **只有边界不够**（第七轮复核缺陷 A）：压缩还要知道"派发时是哪一场"，见
+    :func:`dispatch_scene`；装配口用的是那一个，本函数是它的单值视图。
     """
-    state = getattr(session, "roleplay", None)
-    if not isinstance(state, dict):
-        return ""
-    anchor = str(state.get("anchor") or "")
-    if not anchor:
-        return ""
-    messages = getattr(session, "messages", None) or ()
-    if not messages:
-        return ""
-    return anchor if _anchor_present(anchor, messages) else ""
+    return dispatch_scene(session)[0]
 
 
 def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bool]:

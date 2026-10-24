@@ -1336,3 +1336,157 @@ A 的摘要正文进了请求、B 的状态被塞进 A 的人物与线索。
    `messages[:-1]` 里，这一轮照样不压（下一轮自然恢复）——两件事用不同的判据，互不替代。
 5. **只有现代窗排压缩**：经典窗与快捷气泡不调用 `schedule_compaction`，所以本轮的 P2 只可能
    出现在现代窗（三面一致的是注入/落盘那条 seam）。
+
+## 十五、复核轮（2026-10-24 R7）：派发身份不能跟着裁切边界一起丢
+
+> 第十四节（R6）保持原样。本节追加**第七轮**审查确认的 P2。同一分支第七段，
+> 基于 `main` @ `93459ced`。
+
+### 15.1 缺陷、修法
+
+| 项 | 缺陷（复现链） | 修法 | 回归用例 |
+|---|---|---|---|
+| **P2** | **空边界把身份闸整条跳过**：关闭扮演 + 清空聊天记录后 `live_anchor` 返回空串（R6 的降级），调度批次按"从头挑历史"选好；在**后台读状态之前**，用户重新开启扮演并发了一条消息 → `sync_session` 重绑出新锚点/新身份。后台读到的是新身份，但因为传入的 `bound=""`，`compaction._run` 里的身份闸（`if bound and identity[1] != bound`）被整条跳过 ⇒ 旧批消息的摘要被盖成**新场**的身份；之后开启态的压缩就会把旧内容抽进新场的 `cast`/`threads` | **把"可用的裁切边界"与"派发时的场景身份"分开传**：新增 `roleplay_state.dispatch_scene(session) -> (可用边界, (scene_rev, anchor))`（一次 `clean_state` 算出两者，`live_anchor` 变成它的单值视图）；`schedule_compaction(..., expect_identity=)` 把身份一路带到后台，`_run` 在**任何边界形态下**都校验 `identity != expected` → **放弃本次压缩**（不写请求、不写摘要、不写状态），下一轮重来。`expect_identity` 为空元组（无扮演/无状态）时不新增任何检查 → 逐字节旧行为；空边界但身份一致（关闭态清空后正常继续）照常压缩 | `test_dispatch_scene_separates_the_boundary_from_the_identity`（真值表：边界失效但身份在 / 无状态两者都空）、`test_a_dispatched_compaction_dies_when_the_scene_is_rebound_before_the_read`（**确定性钩子**：后台第一次读状态时正好完成"重开扮演 + 重绑"，断言 0 请求 / 不写摘要 / 状态不动 / 下一轮正常压缩）、`test_an_empty_boundary_with_a_matching_identity_still_compacts`、`test_the_window_dispatches_the_dispatch_time_identity`（真装配：关闭态清空后边界为空、身份照旧传下去） |
+
+**确定性钩子（不靠 sleep）**：测试用例里把 store 包一层（`_StoreRebindingAtRead`），
+在后台**第一次** `load` 时先把"用户重开扮演 + 新一场的 `sync_session` 重绑"落到盘上，
+再把最新会话交给后台。`_run` 读到状态的那一刻正好在重绑之后——时序是构造出来的，
+不是赌出来的。探针里用的是同一手法（外加 `_inflight` 状态轮询，无固定 sleep）。
+
+**契约（写进 docstring）**：
+
+| 情形 | 派发（装配口） | 后台 `_run` |
+|---|---|---|
+| 扮演开着、锚点活着 | `scene_anchor=锚点`，`expect_identity=(rev, anchor)` | 身份一致 → 正常压缩；不一致（换卡/重绑在途）→ 放弃 |
+| 扮演关着、锚点已失效（清空聊天记录） | `scene_anchor=""`，`expect_identity=(rev, 死锚点)` | 身份一致 → **照常压缩**（空边界 = 从头挑）；被重开扮演重绑 → 放弃 |
+| 无扮演 / 无状态会话 | `("", ("", ""))` | 不新增检查，逐字节旧行为 |
+| 锚点活着但不在这一批（换卡首轮待答消息） | `scene_anchor=锚点` | 计划为空（R3 行为不变），身份闸也不额外拦 |
+
+**不新增**：LLM 调用、配置键、写盘通道、线程（`expect_identity` 只是线程参数）。
+
+### 15.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/roleplay_state.py` | +27 / −13 | 新增 `dispatch_scene(session) -> (可用边界, 场景身份)`（一次 `clean_state`）；`live_anchor` 改成它的单值视图（文档补"只有边界不够"） |
+| `pet/chat/compaction.py` | +20 / −1 | `schedule_compaction(..., expect_identity=("", ""))` → `_run_safely` → `_run`；`_run` 在任何边界形态下都校验派发身份，不一致就放弃（新增一条 info 日志）；原来的 `bound` 闸保留给只传边界的调用方 |
+| `pet/chat/widgets.py` | +5 / −5 | 装配口改用 `dispatch_scene(self.session)`，把边界与身份一起交给压缩；注释压成 1 行；**2771 → 2771 行（仍等于预算上限）** |
+| `tests/test_chat_roleplay_state.py` | +215 / −2 | 4 条新用例（`dispatch_scene` 真值表、确定性钩子的"派发作废"、空边界+身份一致仍压缩、真装配传身份）；`_run_compaction` 替身支持 `expect_identity`；R6 的真装配用例补传/断言派发身份 |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | +154 / −0 | 追加本节（缺陷、契约、实测、消融、实机、已知边界） |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +3 / −0 | §四 补一句"裁切边界与派发身份是两件事" |
+| `docs/INDEX.md` | +1 / −1 | 同一条报告条目追加一句 R7 内容（仍是一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/session_store.py`、`pet/chat/models.py`、`pet/chat/legacy_widgets.py`、`pet/quick_chat.py`、`pet/chat/agent_tools.py`、`pet/chat/providers.py`（`AgentRuntime` 一行未改）、scheduler / overlay / settings / app services、构建脚本、`CHAT_WIDGETS_PY_LINE_BUDGET`。
+
+### 15.3 性能分析（本轮）
+
+**方法**：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/bench_rpstate_r8.py`
+（每项 2000 次 × 3 轮取最好值）。环境：Windows 11 / CPython **3.13.7** / 本机桌面会话。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `dispatch_scene`（20 / 40 条历史，锚点在首部） | **24.0 / 23.9 µs** | 每条消息一次（装配口） |
+| `dispatch_scene`（400 条历史，锚点在首部 / 靠尾 m390） | **23.9 / 51.9 µs** | 同上（靠尾 = 加上扫满整段历史） |
+| `dispatch_scene`（400 条，锚点已失效 = 扫满） | **52.6 µs** | 清空聊天记录之后的每一轮 |
+| `dispatch_scene`（400 条，非扮演无状态） | **0.52 µs** | 同上（早返回，不跑 `clean_state`） |
+| 其中 `clean_state`（v2 状态，对照） | **24.0 µs** | 就是上面那 24 µs 的来源 |
+| 其中 `_anchor_present`（400 条，命中尾部，对照） | **27.4 µs** | 上一轮已测的同形状扫描 |
+
+**逐条回答**：
+
+1. **稳态开销变化**：扮演会话（有状态）每条消息 **+24 µs**——`dispatch_scene` 为了给出身份
+   必须清洗一次状态（`clean_state`），而上一轮的单值 `live_anchor` 是直接读字典（0.4–27.7 µs）。
+   非扮演/无状态会话 **0.5 µs**（`clean_state({})` 早返回）。对照同一路径既有的 `previous_summary`
+   38 µs、`sync_session` 39 µs、`render_state` 86 µs，这是同一量级的又一份，仍远小于以秒计的
+   模型请求。**已知的可省项**：装配口现在有两次 `clean_state`（`previous_summary` 一次、
+   `dispatch_scene` 一次）；要合需要把 `previous_summary` 也改成接收已清洗状态，属接口调整，
+   本轮不做（13.3 那种"顺手压一行"才是本轮的纪律）。
+2. **新增路径的绝对成本与触发频率**：没有新路径——`expect_identity` 只是一个线程参数，
+   后台多一次元组比较（<0.1 µs）。`_run` 在放弃时**少发一次请求**（比修前更省）。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。
+4. **内存**：无新缓存；身份是 `(str, str)` 元组。
+
+### 15.4 行数预算
+
+`pet/chat/widgets.py` **2771 → 2771**（仍等于 `CHAT_WIDGETS_PY_LINE_BUDGET` 上限，**余量 0**）。
+本轮在装配口加了"两值解包 + 一个关键字参数"两行，靠把 3 行注释压成 1 行抵掉。
+按预算表口径，**下一次再改这个装配口必须先抽「扮演/压缩装配」责任模块**。
+
+### 15.5 测试与消融（先红后绿，真装配优先）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 基线（改动前，R6 提交） | `pytest tests/test_chat_roleplay_state.py -q` | 85 passed |
+| 红（新用例 + 上一轮实现） | 同上 | **4 failed**：`dispatch_scene` 还不存在（ImportError×2）、`_run_compaction` 不认识 `expect_identity`（TypeError）、真装配 `KeyError: 'expect_identity'` |
+| 绿 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **117 passed**（89 + 28） |
+| 绿（连跑） | `pytest tests/test_chat_roleplay_state.py -q` ×3 | 89 passed / 6.05 s、6.02 s、6.31 s |
+
+**逐条消融**（`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/ablate_rpstate_r8.py`）：
+
+| 消融 | 回退后 | 恢复后 |
+|---|---|---|
+| P2：后台跳过派发身份闸（修前：只比可用边界） | **1 failed**（确定性钩子那条：请求被发了出去） | 4 passed |
+| P2：`dispatch_scene` 在边界失效时连身份一起丢 | **4 failed**（真值表 + 钩子 + 空边界 + 真装配全红） | 4 passed |
+| P2：装配口只传边界、不传派发身份 | **1 failed**（真装配那条） | 4 passed |
+| 全部恢复 | — | **89 passed** |
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet tests scripts` | All checks passed |
+| 编译 | `python -m py_compile pet/chat/{compaction,roleplay_state,widgets}.py tests/test_chat_roleplay_state.py` | 通过 |
+| 新用例 + 压缩族 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **117 passed** |
+| 全部 chat 族 + 快捷 + 会话存储 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py -q` | **744 passed / 1 skipped**（81.95 s） |
+| 架构红线 + 报告纪律 | `pytest tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **306 passed** |
+| 全量 | 未跑（按指令只跑聚焦族） | — |
+
+### 15.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r8.py`
+（真 `Config` → 真 `ChatWindow` → 真 `SessionStore` → 真 `schedule_compaction` 后台线程；
+`service.send` 与压缩 `_complete_json` 只拦在网络边界上；后台线程的结束用 `_inflight`
+状态轮询，没有固定 sleep）。
+
+```text
+== 1. 现在：派发（空边界 + 派发身份）→ 后台读到的是重绑后的新场 ==
+  派发: scene_anchor='' / expect_identity=('5bbf306dfdec', '15bdd711…')（旧状态 5bbf306dfdec/15bdd711…）
+  请求条数: 0（要求 0）
+  盘上 summary 仍是空: True
+  状态是重绑后的那一场: True
+  状态里没有旧批的人物/线索: True
+== 2. 修前：只传可用边界（身份闸被跳过）==
+  请求条数: 1（修前会发出去）
+  盘上 summary: {"text": "旧批内容的摘要", "covered": ["f114e336…", "0c89b046…", …]}
+  摘要被盖成重绑后的新场身份: True（摘要 ('5bbf306dfdec', 'n23') / 重绑后 ('5bbf306dfdec', 'n23')）
+== 3. 下一轮（身份一致）照常压缩 ==
+  派发: scene_anchor='' / expect_identity=('5bbf306dfdec', 'n22')
+  请求条数: 1 / 摘要写成: '重建之后的摘要'
+  摘要身份 == 当前这一场: True
+```
+
+这一段证明了本轮的六件事：① 关闭态清空之后派发的是"**空边界 + 旧场身份**"；
+② 后台读到重绑后的新场时**一个请求都不发**、**不写摘要**、状态一个字节没动；
+③ 修前的等价入参（身份为空）会把旧批内容的摘要写出去，并盖成**重绑后的新场身份**
+（缺陷复现）；④ 下一轮身份一致时照常压缩，摘要盖的是当前这一场的身份；⑤ 空边界 +
+身份一致仍然能压（第 3 段就是这条路）；⑥ 关闭态下压缩不动状态。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen）；"放弃之后下一轮压缩出来的摘要好不好"
+要真模型才能看，本轮**没有人眼验收记录**。
+
+**无法自动验证的能力（如实登记）**：真实模型在"放弃了一轮、下一轮才压"的时序下给出的摘要
+质量——本机**没有发过真实压缩请求**（探针与用例的 provider 都是替身）。
+
+### 15.7 本轮确认的已知边界
+
+1. **放弃是"这一轮不发"，不是"这一段历史丢掉"**：消息、`covered`、摘要都没动，下一轮会重新
+   按新身份派发并压缩；只多花一轮的延迟。若用户频繁开关扮演，最坏情况是"每轮都被放弃"，
+   直到场景稳定下来——方向是"宁可晚压，也不许把旧内容盖成新场"。
+2. **派发身份只防"场景变了"，不防"消息被改了"**：若两个窗口在同一场戏里同时写，身份一致
+   仍然会压（`_commit_summary` 的 `(scene_rev, anchor)` 提交闸兜底）。
+3. **两次 `clean_state`（装配口）**：`previous_summary` 与 `dispatch_scene` 各清洗一次状态
+   （≈48 µs/轮，仅扮演会话）。合并需要改 `previous_summary` 的入参契约，本轮不做（15.3.1）。
+4. **只传边界的旧调用方仍然只受旧闸保护**：`_run` 保留了 `bound` 闸（R3 起就在），
+   但没有 `expect_identity` 的调用方在"空边界 + 场景变了"这条路上仍然会漏——产品里唯一的
+   调用方（现代窗）已经传了；这是接口的默认值，不是遗漏（docstring 已写明）。
+5. **只有现代窗排压缩**：经典窗与快捷气泡不调用 `schedule_compaction`，所以本轮的 P2 只可能
+   出现在现代窗。
