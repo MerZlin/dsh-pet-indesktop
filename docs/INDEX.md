@@ -330,7 +330,8 @@
 
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
-| [`ROLEPLAY-STATE-DESIGN-2026-10-24.md`](ROLEPLAY-STATE-DESIGN-2026-10-24.md) | **4.5.0 P2-1 扮演状态设计稿**：场景状态不进 `AgentRuntime`/工具循环，落 `ChatSession.roleplay`，由 `PromptBuilder` 注入最终回答 system；v1 仅按场景卡指纹更新（零 LLM、零解析、零新写通道），v2 复用既有压缩请求；含字段上限、归属裁决、降级矩阵、token 上限与先红后绿 seam。 | 实现「场景状态/扮演状态」、改 system 段序或 `ChatSession` 落盘字段、或考虑把扮演信息交给工具循环之前必读。 |
+| [`ROLEPLAY-STATE-DESIGN-2026-10-24.md`](ROLEPLAY-STATE-DESIGN-2026-10-24.md) | **4.5.0 P2-1 扮演状态设计稿**：场景状态不进 `AgentRuntime`/工具循环，落 `ChatSession.roleplay`，由 `PromptBuilder` 注入最终回答 system；v1 仅按场景卡指纹更新（零 LLM、零解析、零新写通道），v2 复用既有压缩请求；含字段上限、归属裁决、降级矩阵、token 上限与先红后绿 seam。 | 实现「场景状态/扮演状态」、改 system 段序或 `ChatSession` 落盘字段、或考虑把扮演信息交给工具循环之前必读。**与「肥鱼助手」的关系见 [`ASSISTANT-SEPARATION-DESIGN-2026-10-24.md`](ASSISTANT-SEPARATION-DESIGN-2026-10-24.md) §5.6/§6：助手不注入扮演状态，agent 面只把场景卡当禁播片段。** |
+| [`ASSISTANT-SEPARATION-DESIGN-2026-10-24.md`](ASSISTANT-SEPARATION-DESIGN-2026-10-24.md) | **4.5.0 肥鱼助手分离架构设计稿（只读设计，未实现代码）**：两个独立入口的边界裁决——助手的包形状（`pet/assistant`，两段包 + `module.toml`）、保留伪角色 id `assistant` 作为会话/记忆/dream/任务/审计的命名空间（实测路径形状、零改动既有存储代码）、AI 对话的**不动文件与回归清单**、复用接缝（provider / 工具内核 / 确认卡 / Markdown / reasoning 出口闸）与 `agent_*` 逐文件"不读人格"证明、人设解析与 system 拼装顺序（人设 → **任务安全规则硬段** → 记忆 → 摘要 → 命中 → 时间块）、两套 UI 信息架构、入口/菜单/设置/feature module/no-chat 构建影响、7 片实施顺序与验收矩阵、数据隔离与回滚，以及 DLC 边界。明确不做：复制 `ChatWindow`、全局模式开关、自动迁移角色记忆。 | 实现「肥鱼助手」、给 `pet/chat` 新增"助手专用"分支、改动审计落点/时间线读侧参数、决定助手的存储命名空间或人设拼装、或评估 no-chat 构建要不要排除助手之前必读；**它是「助手不读角色/场景」这条口径的机器化判据出处（§9.3）**。 |
 | [`plugin-phase-03-worker/PHASE3_PROCESS_PLUGIN_RESEARCH.md`](plugin-phase-03-worker/PHASE3_PROCESS_PLUGIN_RESEARCH.md) | Phase 3 调研/设计稿：把 AI 聊天、Agent 联动、主动识屏等可关功能从主进程拆到独立进程/插件容器的成本与收益。 | 讨论"关闭即不加载"的内存天花板、或考虑把某功能移出主进程之前。 |
 | [`OPEN-SOURCE-HARNESS-RISK-RESEARCH.md`](OPEN-SOURCE-HARNESS-RISK-RESEARCH.md) | 开源 Harness 风险与轨迹设计调研：DSH / LangGraph / SWE-agent 的事件模型、身份、Action/Observation 对比与 Pet 采用结论。 | 设计或调整 Pet 侧的事件轨迹/风险聚合模型时；查"为什么保留 raw facts 而不派生风险"的结论来源。 |
 
