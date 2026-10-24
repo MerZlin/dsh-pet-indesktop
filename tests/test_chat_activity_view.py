@@ -94,7 +94,8 @@ def test_thinking_panel_shows_summarises_and_collapses(qt_app):
     panel.finish()
     _pump()
     assert not panel.body.isVisible()  # 正文开始输出后收起成一行摘要
-    assert "已联网搜索并深度思考" in panel.toggle.text()
+    assert "已联网搜索" in panel.toggle.text()
+    assert "思考过程" in panel.toggle.text()
     assert panel.record == ("先看看搜索结果", ["🔍 正在搜索：天气"])
 
 

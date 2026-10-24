@@ -5,7 +5,6 @@ from pathlib import Path
 from .models import ChatMessage, ChatSettings
 from .memory_recall import augment_for_turn
 from .roleplay_state import render_state, turns_since
-from .thought_style import thought_style as render_thought_style
 
 def load_character_manifest(root:Path,character_id:str):
     try: raw=json.loads((Path(root)/character_id/'manifest.json').read_text(encoding='utf-8'))
@@ -116,7 +115,7 @@ class PromptBuilder:
         return settings.default_system_prompt.strip()
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
                        roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None,
-                       summary_text=None,roleplay_state=None,roleplay_turn_id="",thought_style=None):
+                       summary_text=None,roleplay_state=None,roleplay_turn_id=""):
         """时间感知：历史用户消息前加发送时间标记，system **末尾**附当前时间与距上条
         消息的间隔。时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，
         不改动会话文件。
@@ -143,16 +142,7 @@ class PromptBuilder:
         仍然命中）。None/空/畸形 → 一个字节都不加，输出与没有状态时**逐字节**相同。
         轮数由状态里的 `anchor` 在当前 history 里现算，锚点被裁掉就不显示轮数；
         `roleplay_turn_id` 是本轮**待答**用户消息的 id（按装配口径它不在 history 里，
-        见 `roleplay_state.turns_since`：首轮要报"第 1 轮"就必须知道它）。
-        thought_style（4.5.0 人设化思维链，`pet/chat/thought_style.py`）：显式传
-        `'roleplay'`/`'agent'` 时在**扮演状态之后、记忆之前**追加一段「思考口吻」
-        约束——约束的是模型自己用什么口吻去想 provider 真实的 `reasoning_content`
-        （不新增字段、不做解析、不新增调用）；现代窗展开才看得到，经典窗/快捷气泡只有
-        一行状态提示，所以提示词只对「有独立思考通道」的情况说话，不承诺用户一定看见。
-        `roleplay` 段与上面的扮演引导**共用一道门槛**（`roleplay_enabled` 且有效 system
-        prompt 非空）：门槛不满足时不注入，也不自动改成 `agent` 段。不传/未登记模式 →
-        一个字节都不加，输出与旧行为**逐字节**相同。三个聊天面的口径统一在
-        `thought_style.thought_mode`。"""
+        见 `roleplay_state.turns_since`：首轮要报"第 1 轮"就必须知道它）。"""
         now=(now or datetime.now().astimezone()).astimezone()
         if roleplay_enabled is None:
             roleplay_enabled=bool(getattr(settings,'roleplay_enabled',False))
@@ -161,17 +151,11 @@ class PromptBuilder:
         if roleplay_cast is None:
             roleplay_cast=getattr(settings,'roleplay_cast','')
         system=self.effective_system_prompt(settings,character_id,role_prompt)
-        roleplay_gate=bool(roleplay_enabled and system.strip())
-        if roleplay_gate:
+        if roleplay_enabled and system.strip():
             system=(system+'\n\n'+roleplay_context(roleplay_scene,roleplay_cast)).strip()
             turns=turns_since(roleplay_state,history,current_turn_id=roleplay_turn_id)
             state_text=render_state(roleplay_state,turns=turns)
             if state_text: system=(system+'\n\n'+state_text).strip()
-        # 人设化思维链：只在显式传模式时追加（扮演状态之后、记忆之前）。它约束的是
-        # 模型**自己的**思考口吻，思考内容仍来自 provider 的 reasoning_content。
-        # roleplay 段与扮演引导共用上面那道门槛（空人设下不注入，也不改注入 agent）。
-        voice_text=render_thought_style(thought_style,roleplay_gate=roleplay_gate)
-        if voice_text: system=(system+'\n\n'+voice_text).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text
         memory_text=str(memory_text or '').strip()
