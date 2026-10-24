@@ -562,14 +562,92 @@ def test_explicit_desktop_not_installed_is_not_found(monkeypatch):
 
 
 def test_desktop_already_running_short_circuits(monkeypatch):
-    """桌面端进程已在跑 → already，绝不重复拉起（Electron 单实例语义）。"""
+    """桌面端进程已在跑 → already，绝不重复拉起（Electron 单实例语义）。
+
+    issue #359 起 ``already`` 要带上「有没有可唤醒的窗口」这一层：只能判到「有
+    进程」时按「没有界面」上报（场景 B），不再用含糊的 ``"desktop"`` 把两种
+    完全不同的处境混成一句「已在运行」。
+    """
     from pet import harness_launcher as hl
 
     monkeypatch.setattr(hl, "DESKTOP_SUPPORTED", True)
     monkeypatch.setattr(hl, "desktop_process_running", lambda: True)
+    monkeypatch.setattr(hl, "desktop_processes", lambda: [4241])
+    monkeypatch.setattr(hl, "_visible_desktop_windows", lambda pids=None: [])
     monkeypatch.setattr(hl, "_spawn_desktop", lambda path: (_ for _ in ()).throw(AssertionError("不得重复拉起")))
     status, info = hl.launch_harness(target="desktop")
-    assert (status, info) == ("already", "desktop")
+    assert (status, info) == ("already", hl.DESKTOP_ALREADY_NO_WINDOW)
+
+
+def test_desktop_already_raises_existing_window(monkeypatch, caplog):
+    """issue #359 场景 A：窗口在 → 唤起已有窗口，并写可诊断日志。
+
+    过去这一分支只冒一句 6 秒气泡、日志完全静默，用户视角就是「点了没反应」。
+    """
+    from pet import harness_launcher as hl
+
+    window = hl.DesktopWindow(hwnd=0x1001, pid=4242, title="DeepSeek Harness")
+    raised: list = []
+    monkeypatch.setattr(hl, "DESKTOP_SUPPORTED", True)
+    monkeypatch.setattr(hl, "desktop_process_running", lambda: True)
+    monkeypatch.setattr(hl, "desktop_processes", lambda: [4242])
+    monkeypatch.setattr(hl, "_visible_desktop_windows", lambda pids=None: [window])
+    monkeypatch.setattr(hl, "_focus_desktop_window", lambda w: raised.append(w) or True)
+    monkeypatch.setattr(hl, "_spawn_desktop", lambda path: (_ for _ in ()).throw(AssertionError("不得重复拉起")))
+
+    caplog.set_level("INFO")
+    status, info = hl.launch_harness(target="desktop")
+
+    assert (status, info) == ("already", hl.DESKTOP_ALREADY_WINDOW)
+    assert raised == [window], "识别到已有窗口就必须尝试还原/前置"
+    assert "4242" in caplog.text and "唤起" in caplog.text, (
+        "already 分支必须留下 pid 可诊断的日志（issue #359 的排障前提）")
+
+
+def test_desktop_residual_process_without_window_is_reported(monkeypatch, caplog):
+    """issue #359 场景 B：主窗口已关、进程未退 → 专用 info + 日志，绝不重复拉起。
+
+    重复 spawn 在 Electron 单实例语义下只会把请求转给那个正在退出的进程，
+    界面照样不出现（还会让用户以为「这次总算拉起」），所以这里只上报。
+    """
+    from pet import harness_launcher as hl
+
+    exe = Path("E:/Program Files/DSH/DeepSeek Harness.exe")
+    monkeypatch.setattr(hl, "DESKTOP_SUPPORTED", True)
+    monkeypatch.setattr(hl, "desktop_process_running", lambda: True)
+    monkeypatch.setattr(hl, "desktop_processes", lambda: [4243])
+    monkeypatch.setattr(hl, "_visible_desktop_windows", lambda pids=None: [])
+    monkeypatch.setattr(hl, "desktop_install_path", lambda: exe)
+    monkeypatch.setattr(hl, "_focus_desktop_window", lambda w: (_ for _ in ()).throw(
+        AssertionError("没有窗口时不得尝试唤起")))
+    monkeypatch.setattr(hl, "_spawn_desktop", lambda path: (_ for _ in ()).throw(AssertionError("不得重复拉起")))
+
+    caplog.set_level("INFO")
+    status, info = hl.launch_harness(target="desktop")
+
+    assert (status, info) == ("already", hl.DESKTOP_ALREADY_NO_WINDOW)
+    assert "4243" in caplog.text, "残留进程必须留下 pid"
+    assert str(exe) in caplog.text, "日志要写清该手动启动哪个程序（不要用户自己找路径）"
+
+
+def test_desktop_already_window_foreground_refused_is_reported(monkeypatch, caplog):
+    """窗口在但系统拒绝抢前台（Windows 前台锁）→ 不能谎报「已唤起」。"""
+    from pet import harness_launcher as hl
+
+    window = hl.DesktopWindow(hwnd=0x1002, pid=4244, title="DeepSeek Harness")
+    monkeypatch.setattr(hl, "DESKTOP_SUPPORTED", True)
+    monkeypatch.setattr(hl, "desktop_process_running", lambda: True)
+    monkeypatch.setattr(hl, "desktop_processes", lambda: [4244])
+    monkeypatch.setattr(hl, "_visible_desktop_windows", lambda pids=None: [window])
+    monkeypatch.setattr(hl, "_focus_desktop_window", lambda w: False)
+    monkeypatch.setattr(hl, "_spawn_desktop", lambda path: (_ for _ in ()).throw(AssertionError("不得重复拉起")))
+
+    caplog.set_level("INFO")
+    status, info = hl.launch_harness(target="desktop")
+
+    assert (status, info) == ("already", hl.DESKTOP_ALREADY_UNRAISED)
+    assert any(record.levelname == "WARNING" for record in caplog.records), (
+        "抢前台失败是要用户自己动手的情形，日志级别不能是 INFO")
 
 
 def test_self_launched_desktop_never_killed_on_exit(monkeypatch):
