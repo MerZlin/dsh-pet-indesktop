@@ -1,23 +1,22 @@
 # -*- coding: utf-8 -*-
-"""助手面板的视觉令牌（Deep-Sea Workbench / 深蓝工作台）。
+"""助手面板的视觉令牌（Deep-Sea Workbench / 深蓝工作台，第二版收拢）。
+
+**三种语义彩色**：深海军蓝（主色）、暖纸（底）、砖红（失败）。第一版用主题强调色
+（默认靛蓝 `#4D63C8`）驱动用户气泡/发送键/开关/焦点环，同屏出现两种蓝，复审 P0-2
+要求收拢：现在这四处都是同一个深海军蓝，颜色不再跟随聊天主题。
 
 一份真值落在两处，但**只有一处是源**：
 
 - **控件**的颜色与几何写在 `assistant_styles.qss`，那里全是占位符（`__RAIL_BG__`
   这种），由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；
-- **自绘零件**（品牌印记、意图行箭头、步骤时间线、状态点、装饰场）直接读本模块的
-  常量。
-
-QSS 没法 import Python，所以模板替换是让两边不分叉的唯一办法：改一个色值只改本模块，
-QSS 里出现的是名字，不是第二份色号。
-
-强调色仍然跟着既有主题走（`accent_for`，与聊天窗同一个取色源）；浅色系与深色系
-（accent-soft / accent-deep）按 HLS 从强调色推出来——换主题时整块面板跟着位移，
-而不是只换一根按钮。
+- **自绘零件**（品牌印记、箭头、步骤时间线、状态点、resize 提示）直接读本模块常量。
 
 字体：中文衬线只当**印记与标题**用（H1、品牌「鱼」、抽屉页标题、意图编号），正文
-一律系统黑体。衬线族按可用性回退，不下载任何外部字体（打包环境里没有就是没有，
-回退到雅黑仍然是同一个观感层级，不会出豆腐）。
+一律系统黑体。衬线族按可用性回退，不下载任何外部字体。
+
+字号下限（复审 P0-6）：中文正文/次文最小 12px，纯装饰 kicker 10.5–11px。次级墨色
+按**对比度**选，不是凭手感：:func:`contrast_ratio` 把暖纸底上的比值算出来，
+`INK_MUTED` 实测 5.2:1（≥4.5），`INK` 约 13:1。
 """
 
 from __future__ import annotations
@@ -30,17 +29,17 @@ from PySide6.QtGui import QFont, QFontDatabase
 
 log = logging.getLogger(__name__)
 
-#: 取不到主题色时的默认强调色（深蓝工作台的锚点色）。
-DEFAULT_ACCENT = "#4D63C8"
+# ---------------------------------------------------------------- 语义彩色
+#: 主色：深海军蓝。用户气泡、发送键、开关、焦点环**同一支**。
+PRIMARY = "#1E3557"
+#: 主色按下/悬停（比静息更深一档）。
+PRIMARY_DEEP = "#16273F"
 
-# ---------------------------------------------------------------- 色板
 # 侧轨（深色一整列）
 RAIL_BG = "#132033"
-RAIL_BG_DEEP = "#0E1928"
 RAIL_TEXT = "#F3F1E8"
 RAIL_MUTED = "#93A0B4"
 RAIL_LINE = "#28374D"
-#: 侧轨上的悬浮/选中色（半透明，铺在深蓝上仍然读得出层次）。
 RAIL_HOVER = "rgba(243, 241, 232, 0.07)"
 RAIL_SELECTED = "rgba(243, 241, 232, 0.11)"
 
@@ -48,34 +47,36 @@ RAIL_SELECTED = "rgba(243, 241, 232, 0.11)"
 PAPER = "#F7F5EF"
 SURFACE = "#FFFFFF"
 INK = "#1B2330"
-INK_MUTED = "#6E7787"
-INK_FAINT = "#98A0AD"
+#: 次级文字：暖纸上 5.2:1（复审要求的 ≥4.5 才有资格承载中文说明/步骤）
+INK_MUTED = "#5F6775"
+#: 只给**非文字**用（禁用图标、发丝线、装饰），不承载中文。
+INK_FAINT = "#8A909C"
 HAIRLINE = "#DDD9CE"
 HAIRLINE_SOFT = "#EBE7DE"
 
-# 语义色（低饱和，不大面积铺色）
-FAIL = "#A84A3D"
-FAIL_SOFT = "#F2E3E0"
-STOP = "#9A6A28"
-STOP_SOFT = "#F3E9D8"
+#: 失败：砖红（暖纸上 6.0:1）。停止不另起一种彩色——用次级墨色 + 文字标记。
+FAIL = "#A33A2B"
+FAIL_SOFT = "#F4E5E1"
+
+# ---------------------------------------------------------------- 字号（px）
+H1_PX = 31
+TITLE_PX = 17
+BODY_PX = 13
+SECONDARY_PX = 12
+KICKER_PX = 11
 
 # ---------------------------------------------------------------- 几何
-#: 窗口：默认 940×680，最小 860×580（抽屉打开时侧轨自动收起，主区不低于 360）。
 WINDOW_SIZE = (940, 680)
 WINDOW_MINIMUM = (860, 580)
-#: 深色侧轨宽度。
 RAIL_WIDTH = 220
-#: 主区细头（当前会话标题 + 模型名 + 状态点）。
+RAIL_WIDTH_COMPACT = 200
 HEADER_HEIGHT = 64
-#: 抽屉宽度（设置 / 任务记录）。
 DRAWER_WIDTH = 400
-#: 主区的最小宽度：抽屉打开且侧轨收起时，主区仍然是一块能读的纸。
+DRAWER_WIDTH_COMPACT = 380
 MAIN_MIN_WIDTH = 360
-#: 输入区（工作台命令行）外壳高度。
 COMPOSER_HEIGHT = 56
-#: 消息宽度上限。
 USER_MAX_WIDTH = 500
-ASSISTANT_MAX_WIDTH = 620
+ASSISTANT_MAX_WIDTH = 600
 
 # ---------------------------------------------------------------- 字体
 _SERIF_CANDIDATES = (
@@ -144,15 +145,7 @@ def letter_spaced_font(
     return font
 
 
-# ---------------------------------------------------------------- 强调色
-def _hex_of(red: float, green: float, blue: float) -> str:
-    return "#{:02X}{:02X}{:02X}".format(
-        max(0, min(255, round(red * 255))),
-        max(0, min(255, round(green * 255))),
-        max(0, min(255, round(blue * 255))),
-    )
-
-
+# ---------------------------------------------------------------- 对比度
 def _parse(value: str) -> tuple[float, float, float]:
     text = str(value or "").strip().lstrip("#")
     if len(text) == 3:
@@ -162,52 +155,66 @@ def _parse(value: str) -> tuple[float, float, float]:
     return tuple(int(text[index:index + 2], 16) / 255.0 for index in (0, 2, 4))  # type: ignore[return-value]
 
 
-def tint(value: str, *, lightness: float, saturation: float = 1.0) -> str:
-    """把颜色推到指定 HLS 明度（保留色相）：用来从强调色推出浅色系。
+def _luminance(value: str) -> float:
+    def channel(raw: float) -> float:
+        return raw / 12.92 if raw <= 0.03928 else ((raw + 0.055) / 1.055) ** 2.4
 
-    直接按比例掺白会把蓝调掺没（红绿蓝三通道被同一份白拉平），推明度才能既变浅
-    又留住色相——accent-soft 是「这一块属于强调色」的底，不是一块灰。
-    """
+    red, green, blue = (channel(value_) for value_ in _parse(value))
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    """WCAG 相对对比度（1..21）。次级文字 ≥4.5、正文 ≥7 是本面板的准入线。"""
+    first, second = _luminance(foreground), _luminance(background)
+    high, low = max(first, second), min(first, second)
+    return (high + 0.05) / (low + 0.05)
+
+
+# ---------------------------------------------------------------- 色阶推导
+def _hex_of(red: float, green: float, blue: float) -> str:
+    return "#{:02X}{:02X}{:02X}".format(
+        max(0, min(255, round(red * 255))),
+        max(0, min(255, round(green * 255))),
+        max(0, min(255, round(blue * 255))),
+    )
+
+
+def tint(value: str, *, lightness: float, saturation: float = 1.0) -> str:
+    """把颜色推到指定 HLS 明度（保留色相）。"""
     try:
         red, green, blue = _parse(value)
     except ValueError:
         return value
-    hue, light, sat = colorsys.rgb_to_hls(red, green, blue)
-    light = max(0.0, min(1.0, lightness))
-    sat = max(0.0, min(1.0, sat * saturation))
-    return _hex_of(*colorsys.hls_to_rgb(hue, light, sat))
+    hue, _light, sat = colorsys.rgb_to_hls(red, green, blue)
+    return _hex_of(*colorsys.hls_to_rgb(
+        hue, max(0.0, min(1.0, lightness)), max(0.0, min(1.0, sat * saturation))))
 
 
 def accent_for(config) -> str:
-    """沿用现有主题的强调色：`modern_chat_background=builtin:<theme>` 命中主题就取它。"""
-    try:
-        from ..chat.themes import get_theme
+    """面板主色。
 
-        value = str(config.get("modern_chat_background", "") or "").strip()
-        if value.startswith("builtin:"):
-            theme = get_theme(value[8:])
-            if theme and theme.get("accent"):
-                return str(theme["accent"])
-    except Exception:  # noqa: BLE001 - 取色失败只影响观感
-        log.debug("助手取主题色失败（用默认）", exc_info=True)
-    return DEFAULT_ACCENT
+    **不再跟随聊天主题**（复审 P0-2）：第一版取 `modern_chat_background` 那套主题
+    强调色，同屏会出现两种蓝（气泡靛紫 + 侧轨深蓝）。现在主色固定是深海军蓝，
+    `config` 参数只为保持公开接缝（`panel.accent_for`）不破。
+    """
+    return PRIMARY
 
 
-def accent_soft(accent: str) -> str:
-    """强调色的浅底（选中条、accent 竖线、chip 底）。"""
-    return tint(accent, lightness=0.94, saturation=0.86)
+def accent_soft(value: str) -> str:
+    """主色的极浅底（选中/悬停底色）。"""
+    return tint(value, lightness=0.94, saturation=0.86)
 
 
-def accent_deep(accent: str) -> str:
-    """强调色的按压态（悬停/按下比静息更深一点，而不是另一个颜色）。"""
-    return tint(accent, lightness=0.42, saturation=1.0)
+def accent_deep(value: str) -> str:
+    """主色的按压态。"""
+    return tint(value, lightness=0.42, saturation=1.0)
 
 
 # ---------------------------------------------------------------- 样式模板
-#: QSS 模板里的占位符与色值（QSS 只写名字，不抄色号）。
 TOKENS = {
+    "PRIMARY": PRIMARY,
+    "PRIMARY_DEEP": PRIMARY_DEEP,
     "RAIL_BG": RAIL_BG,
-    "RAIL_BG_DEEP": RAIL_BG_DEEP,
     "RAIL_TEXT": RAIL_TEXT,
     "RAIL_MUTED": RAIL_MUTED,
     "RAIL_LINE": RAIL_LINE,
@@ -222,21 +229,19 @@ TOKENS = {
     "HAIRLINE_SOFT": HAIRLINE_SOFT,
     "FAIL": FAIL,
     "FAIL_SOFT": FAIL_SOFT,
-    "STOP": STOP,
-    "STOP_SOFT": STOP_SOFT,
 }
 
 QSS_NAME = "assistant_styles.qss"
 
 
 def stylesheet_values(config) -> dict[str, str]:
-    """模板替换表：固定令牌 + 由强调色推出来的三档。"""
-    accent = accent_for(config)
+    """模板替换表：固定令牌 + 由主色推出来的三档（ACCENT* 名字保留给旧调用点）。"""
+    primary = accent_for(config)
     values = dict(TOKENS)
     values.update(
-        ACCENT=accent,
-        ACCENT_SOFT=accent_soft(accent),
-        ACCENT_DEEP=accent_deep(accent),
+        ACCENT=primary,
+        ACCENT_SOFT=accent_soft(primary),
+        ACCENT_DEEP=accent_deep(primary),
     )
     return values
 

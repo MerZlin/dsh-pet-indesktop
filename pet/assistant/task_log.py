@@ -48,19 +48,71 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+#: 工具名 → 用户看得懂的动作（复审 P0-7：任务记录说人话）。
+TOOL_LABELS = {
+    "fs_list": "列目录",
+    "fs_read": "读文件",
+    "fs_write": "写文件",
+    "fs_edit": "改文件",
+    "fs_undo": "撤销改动",
+    "fs_move": "移动文件",
+    "exec_shell": "执行命令",
+    "exec": "执行命令",
+    "web_search": "联网搜索",
+    "web_fetch": "读网页",
+    "memory_remember": "记一条记忆",
+    "memory_forget": "忘掉一条记忆",
+    "schedule_list": "看定时任务",
+    "schedule_create": "建定时任务",
+    "schedule_cancel": "取消定时任务",
+    "schedule_pause": "暂停定时任务",
+    "schedule_resume": "恢复定时任务",
+    "screen_ocr": "识别屏幕",
+    "screen_look": "看屏幕",
+}
+
+#: 结果码 → 用户看得懂的一句话。未知码原样保留（不猜、不改写事实）。
+CODE_LABELS = {
+    "exec_denied_by_user": "你拒绝了执行",
+    "exec_denied_policy": "被策略拦下",
+    "exec_timeout": "超时",
+    "exec_nonzero": "命令返回了错误",
+    "exec_cancelled": "已取消",
+    "fs_not_found": "文件不存在",
+    "fs_exists": "目标已存在",
+    "fs_outside_workspace": "越出工作区被拒",
+    "permission_denied": "没有权限",
+    "denied": "被拦下",
+    "timeout": "超时",
+}
+
+
+def tool_label(name: str) -> str:
+    """工具名 → 用户动作；认不出的原样显示（不隐藏"它到底调了什么"）。"""
+    key = str(name or "").strip()
+    return TOOL_LABELS.get(key, key or "未知工具")
+
+
+def code_label(code: str) -> str:
+    """结果码 → 人话；未知码原样显示。"""
+    key = str(code or "").strip()
+    if not key:
+        return "没成功"
+    return CODE_LABELS.get(key, key)
+
+
 def _task_line(task) -> str:
-    """一条任务的一行文案：时间 · 标题 · 工具 · 结果（失败带原因码）。"""
+    """一条任务的一行文案：时间 · 标题 · 动作 · 结果（码已翻成人话）。"""
     when = task.started.astimezone().strftime("%H:%M")
-    tools = "、".join(tool.name for tool in task.tools) or "无工具"
+    tools = "、".join(tool_label(tool.name) for tool in task.tools) or "没调用工具"
     failed = [tool for tool in task.tools if not tool.ok]
     if failed:
-        reasons = "、".join(
-            f"{tool.name}:{tool.code or '失败'}" for tool in failed[:3])
+        reasons = "、".join(code_label(tool.code) for tool in failed[:3])
         outcome = f"✗ {reasons}"
     else:
         outcome = "✓ 完成"
     title = str(task.title or "").strip() or "（无标题任务）"
-    return f"{when}  {title}  [{tools}]  {outcome}"
+    return f"{when}  {title}  {tools}  {outcome}"
 
 
 def _day_label(day: date, today: date) -> str:
@@ -106,10 +158,9 @@ class _TaskRow(QFrame):
         title.setWordWrap(True)
         copy.addWidget(title)
 
-        tools = "、".join(tool.name for tool in task.tools) or "无工具"
+        tools = "、".join(tool_label(tool.name) for tool in task.tools) or "没调用工具"
         if failed:
-            reasons = "、".join(
-                f"{tool.name}:{tool.code or '失败'}" for tool in failed[:3])
+            reasons = "、".join(code_label(tool.code) for tool in failed[:3])
             detail = f"{tools} · ✗ {reasons}"
         else:
             detail = f"{tools} · ✓ 完成"
@@ -227,17 +278,25 @@ class TaskLogDrawer(QFrame):
                 widget.deleteLater()
 
     def _render_rows(self, *, now: datetime | None = None) -> None:
-        tasks = list(self._tasks)[:MAX_ROWS]
+        # 统一时间倒序：最新的一条在最上面（跨天也不会出现"今天的在上面、昨天的插在
+        # 中间"这种按批次顺序的排列），日期组头跟着分组走。
+        tasks = sorted(self._tasks, key=lambda task: task.started, reverse=True)[:MAX_ROWS]
         self.empty_label.setVisible(not tasks)
         today = (now or _local_now()).date()
         current_day = None
         for task in tasks:
             day = task.started.astimezone().date()
             if day != current_day:
+                if current_day is not None:
+                    gap = QWidget(self)
+                    gap.setObjectName("assistantTaskLogGap")
+                    gap.setFixedHeight(10)
+                    self._body_layout.insertWidget(self._body_layout.count() - 1, gap)
                 current_day = day
                 header = QLabel(_day_label(day, today), self)
                 header.setObjectName("assistantTaskLogDate")
-                header.setFont(theme.letter_spaced_font(9, 1.6, QFont.Weight.Medium))
+                header.setFont(theme.letter_spaced_font(
+                    theme.KICKER_PX, 1.4, QFont.Weight.Medium))
                 self._body_layout.insertWidget(self._body_layout.count() - 1, header)
             card = _TaskRow(task, self)
             self._body_layout.insertWidget(self._body_layout.count() - 1, card)
@@ -253,6 +312,15 @@ class TaskLogDrawer(QFrame):
             widget = self._body_layout.itemAt(index).widget()
             if widget is not None and widget.objectName() == "assistantTaskLogRow":
                 out.append(widget.row_text())
+        return out
+
+    def row_widgets(self) -> list:
+        """当前展示的行控件（倒序用例读它们）。"""
+        out = []
+        for index in range(self._body_layout.count() - 1):
+            widget = self._body_layout.itemAt(index).widget()
+            if widget is not None and widget.objectName() == "assistantTaskLogRow":
+                out.append(widget)
         return out
 
     def day_headers(self) -> list[str]:

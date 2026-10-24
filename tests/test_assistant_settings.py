@@ -188,24 +188,26 @@ def test_drawer_copy_does_not_leak_markdown_emphasis(tmp_path):
         task_log.deleteLater()
 
 
-def test_drawer_shows_the_model_and_workspace_summary(tmp_path):
-    """抽屉顶部的摘要同样是**事实**（模型 · 工作区），不是「权限 …」警句。"""
+def test_drawer_does_not_duplicate_the_model_summary(tmp_path):
+    """模型 · 工作区只在细头里出现一次：抽屉顶部不再重复一条同样的摘要（复审 P1）。"""
     from pet.assistant.settings import AssistantSettingsDrawer
 
     cfg = _cfg(tmp_path)
     drawer = AssistantSettingsDrawer(cfg)
     try:
-        summary = drawer.summary_text()
-        assert cfg.chat_settings().active_config.model in summary
-        assert "工作区" in summary
-        assert "权限" not in summary
-        assert drawer.summary_label.text() == summary
+        assert not hasattr(drawer, "summary_label")
+        assert not hasattr(drawer, "summary_text")
+        labels = [child.text() for child in drawer.findChildren(object)
+                  if child.metaObject().className() == "QLabel"]
+        model = cfg.chat_settings().active_config.model
+        assert not [text for text in labels if model and model in text], (
+            "抽屉里不该再出现模型名")
     finally:
         drawer.deleteLater()
 
 
-def test_drawer_groups_its_rows_into_three_fine_rule_groups(tmp_path):
-    """抽屉是三组**细线分区**（执行与文件 / 助手身份 / 记忆），不是三张一样的卡片。
+def test_drawer_groups_its_rows_into_fine_rule_groups(tmp_path):
+    """抽屉按阅读顺序分组、**细线分区**，不是三张一样的卡片。
 
     视觉第二版改的是分区方式：行贴着同一条左基线，组头是一枚小字 + 一条发丝线；
     `settingsCard` 那种白底盒子在这一版里一个都不该有。
@@ -215,8 +217,9 @@ def test_drawer_groups_its_rows_into_three_fine_rule_groups(tmp_path):
     drawer = AssistantSettingsDrawer(_cfg(tmp_path))
     try:
         assert drawer.section_titles() == list(GROUP_TITLES)
-        assert drawer.section_titles() == ["执行与文件", "助手身份", "记忆"]
-        assert len(drawer.sections) == 3
+        # 复审 P1 的阅读顺序：总开关 → 文件 → 命令 → 助手身份 → 记忆
+        assert drawer.section_titles() == ["总开关", "文件", "命令", "助手身份", "记忆"]
+        assert len(drawer.sections) == 5
         for group in drawer.sections:
             # 每组一条发丝线（不是一张卡片盒子）
             rule = group.findChild(object, "assistant-group-rule")

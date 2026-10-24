@@ -37,10 +37,11 @@ import logging
 import uuid
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -48,7 +49,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QSizeGrip,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -72,7 +72,15 @@ from .cards import (
     AssistantBubble,
     AssistantEmptyState,
 )
-from .chrome import BrandMark, RailItemDelegate, StatusDot, tinted_icon
+from .chrome import (
+    TIME_ROLE,
+    BrandMark,
+    RailItemDelegate,
+    ResizeGrip,
+    StatusDot,
+    format_relative_time,
+    tinted_icon,
+)
 from .persona import resolve_persona
 
 log = logging.getLogger(__name__)
@@ -81,6 +89,10 @@ log = logging.getLogger(__name__)
 HEADER_HEIGHT = theme.HEADER_HEIGHT
 SIDEBAR_WIDTH = theme.RAIL_WIDTH
 DRAWER_WIDTH = theme.DRAWER_WIDTH
+#: 窄窗（<900）时侧轨与抽屉各收一档：侧轨 200、抽屉 380（复审 P1）。
+COMPACT_RAIL_WIDTH = theme.RAIL_WIDTH_COMPACT
+COMPACT_DRAWER_WIDTH = theme.DRAWER_WIDTH_COMPACT
+COMPACT_BREAKPOINT = 900
 
 #: 会话列表里一条的标题长度上限（长标题会把侧轨挤宽）。
 TITLE_CHARS = 28
@@ -108,6 +120,39 @@ def accent_for(config) -> str:
 def load_stylesheet(config) -> str:
     """读 `assistant_styles.qss` 模板并替换令牌（实现只有一处：`theme.stylesheet`）。"""
     return theme.stylesheet(config)
+
+
+class _Scrim(QWidget):
+    """抽屉的遮罩：盖住主区，8% 深蓝，点一下就收起抽屉。
+
+    为什么不是一整块不通明的灰：侧轨仍然是活的（会话可以换），被盖住的只有主区——
+    遮罩只需要说清"这一块现在被抽屉压着"，不需要把整屏变暗。
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-scrim")
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        from PySide6.QtGui import QColor as _QColor
+        from PySide6.QtGui import QPainter
+
+        painter = QPainter(self)
+        color = _QColor(theme.PRIMARY)
+        color.setAlpha(20)  # ≈8%
+        painter.fillRect(self.rect(), color)
+        painter.end()
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
 
 class AssistantPanel(QDialog):
@@ -155,8 +200,6 @@ class AssistantPanel(QDialog):
         self._busy = False
         #: 视图是否"贴在底部"（用户往上翻就停跟；有新内容/自己滚到底就恢复）
         self._stick_to_bottom = True
-        #: 抽屉打开时侧轨让位（收起后主区不低于 `theme.MAIN_MIN_WIDTH`）
-        self._rail_yielded = False
 
         self._build()
         self._style()
@@ -253,21 +296,32 @@ class AssistantPanel(QDialog):
             Qt.TextInteractionFlag.TextSelectableByMouse)
         state_row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         state_row.addWidget(self.state_label, 1)
-        self.size_grip = QSizeGrip(bottom)
-        self.size_grip.setObjectName("assistant-size-grip")
-        state_row.addWidget(self.size_grip, 0, Qt.AlignmentFlag.AlignBottom)
         bottom_layout.addLayout(state_row)
 
         bottom_layout.addWidget(self._build_composer(bottom))
 
-        # 右侧抽屉（裁决 6：抽屉，**不是**常驻第三栏）。**首次打开才建**：
-        # 两页加起来近百个控件，而多数回合根本不打开抽屉——构造期不该付这份钱。
+        # 右侧抽屉是**覆盖层**（复审 P0-1）：侧轨始终在，主区不被压窄。它和遮罩都是
+        # `main_frame` 的直接子控件，位置在 `_layout_overlay()` 里按窗口宽度摆。
         self.drawer = None
         self.drawer_stack = None
         self.drawer_title = None
         self.settings_drawer = None
         self.task_log_drawer = None
+        self.scrim = _Scrim(self.main_frame)
+        self.scrim.hide()
+        self.scrim.clicked.connect(self.close_drawer)
+
+        # 窗口控件（最小化 / 关闭）是**面板层**的浮层：抽屉覆盖主区时它们仍然在右上角，
+        # 不会被盖住（复审 P0-1 的"窗口按钮固定在右上角不动"）。
+        self._build_window_controls()
+        self.resize_grip = ResizeGrip(self)
+        self.resize_grip.raise_()
         self._sync_empty_state()
+        self._layout_overlay()
+        # 主区自己的尺寸变化也要重摆覆盖层（面板的 resizeEvent 早于子布局算完，
+        # 用它那次宽度摆抽屉会差一条侧轨的宽度）。装在这里：上面的覆盖层与浮层
+        # 此时都已建好，事件里不会摸到半成品。
+        self.main_frame.installEventFilter(self)
 
     def _build_rail(self) -> QFrame:
         """220px 深色侧轨：字体印记 + wordmark + kicker、新对话、会话、底部导航。"""
@@ -289,13 +343,10 @@ class AssistantPanel(QDialog):
         titles.setSpacing(3)
         self.wordmark = QLabel("肥鱼助手", brand)
         self.wordmark.setObjectName("assistant-wordmark")
-        self.kicker = QLabel("桌面工作台", brand)
-        self.kicker.setObjectName("assistant-kicker")
-        self.kicker.setFont(theme.letter_spaced_font(9, 1.8, QFont.Weight.Medium))
         titles.addWidget(self.wordmark)
-        titles.addWidget(self.kicker)
         brand_layout.addWidget(self.brand_mark, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_layout.addLayout(titles, 1)
+        brand_layout.addStretch(1)
         layout.addWidget(brand)
         layout.addSpacing(4)
 
@@ -326,6 +377,11 @@ class AssistantPanel(QDialog):
         self.session_list.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.session_list.setMouseTracking(True)
         layout.addWidget(self.session_list, 1)
+        # 没有会话时给一句安静的提示（不是一片黑）
+        self.rail_empty = QLabel("还没有会话", self.session_list.viewport())
+        self.rail_empty.setObjectName("assistant-rail-empty")
+        self.rail_empty.move(14, 6)
+        self.rail_empty.hide()
 
         # 底部导航与上面的会话列表之间一条发丝线：两块功能不靠空白去猜边界
         rule = QFrame(rail)
@@ -359,37 +415,36 @@ class AssistantPanel(QDialog):
         header.setObjectName("assistant-header")
         header.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(header)
-        row.setContentsMargins(34, 0, 14, 0)
+        # 右侧留出浮层窗口按钮的位置（24 + 28 + 28 + 间距）
+        row.setContentsMargins(34, 0, 108, 0)
         row.setSpacing(12)
 
-        titles = QVBoxLayout()
-        titles.setContentsMargins(0, 0, 0, 0)
-        titles.setSpacing(2)
-        self.header_kicker = QLabel("当前会话", header)
-        self.header_kicker.setObjectName("assistant-kicker")
-        self.header_kicker.setFont(
-            theme.letter_spaced_font(9, 1.6, QFont.Weight.Medium))
-        self.header_kicker.setStyleSheet(f"color: {theme.INK_FAINT};")
-        self.title_label = QLabel("新对话", header)
+        self.title_label = QLabel("工作台", header)
         self.title_label.setObjectName("assistant-title")
-        titles.addWidget(self.header_kicker)
-        titles.addWidget(self.title_label)
-        row.addLayout(titles, 1)
+        row.addWidget(self.title_label, 1)
 
         self.status_label = QLabel("", header)
         self.status_label.setObjectName("assistant-status")
         row.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        row.addSpacing(6)
+        self.header = header
+        return header
 
-        self.minimize_button = QPushButton(header)
+    def _build_window_controls(self) -> None:
+        """右上角的窗口控件浮层（最小化 / 关闭）：父控件是面板本身，永远压在最上面。"""
+        controls = QWidget(self)
+        controls.setObjectName("assistant-window-controls")
+        layout = QHBoxLayout(controls)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self.minimize_button = QPushButton(controls)
         self.minimize_button.setObjectName("assistant-window-minimize")
         self.minimize_button.setFixedSize(28, 28)
         self.minimize_button.setIcon(
             tinted_icon(self.minimize_button, "minimize", theme.INK_MUTED, 14))
         self.minimize_button.setToolTip("最小化")
         self.minimize_button.setAccessibleName("最小化")
-        self.close_button = QPushButton(header)
+        self.close_button = QPushButton(controls)
         self.close_button.setObjectName("assistant-window-close")
         self.close_button.setFixedSize(28, 28)
         self.close_button.setIcon(
@@ -400,9 +455,10 @@ class AssistantPanel(QDialog):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoDefault(False)
             button.setFlat(True)
-            row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.header = header
-        return header
+            layout.addWidget(button)
+        controls.adjustSize()
+        self.window_controls = controls
+        controls.raise_()
 
     def _build_composer(self, parent) -> QFrame:
         """工作台命令行：56px 外壳 + 左侧「指令」小字 + 36px 深色圆形发送键。"""
@@ -410,23 +466,23 @@ class AssistantPanel(QDialog):
         composer.setObjectName("assistant-composer")
         composer.setFixedHeight(theme.COMPOSER_HEIGHT)
         layout = QHBoxLayout(composer)
-        layout.setContentsMargins(14, 8, 8, 8)
-        layout.setSpacing(10)
-        self.composer_label = QLabel("指令", composer)
-        self.composer_label.setObjectName("assistant-composer-label")
-        self.composer_label.setFont(
-            theme.letter_spaced_font(9, 1.6, QFont.Weight.Medium))
-        self.composer_label.setFixedWidth(24)
+        layout.setContentsMargins(13, 8, 8, 8)
+        layout.setSpacing(11)
+        # 「指令」小字曾是这里的标；它和输入框首行基线对不齐（复审 P0-8），换成一枚
+        # 主色竖线：同样标出"从这里开始输入"，但不会有基线问题。
+        self.composer_tick = QFrame(composer)
+        self.composer_tick.setObjectName("assistant-composer-tick")
+        self.composer_tick.setFixedWidth(2)
         self.input = QPlainTextEdit(composer)
         self.input.setObjectName("assistant-input")
-        self.input.setPlaceholderText("把要办的事说清楚，Enter 发送")
+        self.input.setPlaceholderText("把要办的事说清楚 · Enter 发送 / Shift+Enter 换行")
         self.input.setFrameShape(QFrame.Shape.NoFrame)
         self.send_button = QPushButton(composer)
         self.send_button.setObjectName("assistant-send")
         self.send_button.setFixedSize(36, 36)
         self.send_button.setIcon(
             tinted_icon(self.send_button, "send", theme.RAIL_TEXT, 16,
-                        disabled_color=theme.INK_FAINT))
+                        disabled_color=theme.INK_MUTED))
         self.send_button.setIconSize(QSize(16, 16))
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.send_button.setToolTip("发送（Enter）")
@@ -437,7 +493,7 @@ class AssistantPanel(QDialog):
         self.stop_button.setObjectName("assistant-stop")
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.hide()
-        layout.addWidget(self.composer_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.composer_tick, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.input, 1)
         layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -511,6 +567,8 @@ class AssistantPanel(QDialog):
                     return True
         elif obj is self.conversation.viewport() and event.type() == QEvent.Type.Resize:
             self._sync_bubble_widths()
+        elif obj is self.main_frame and event.type() == QEvent.Type.Resize:
+            self._layout_overlay()
         elif obj in self._move_zones:
             if (event.type() == QEvent.Type.MouseButtonPress
                     and event.button() == Qt.MouseButton.LeftButton):
@@ -543,7 +601,8 @@ class AssistantPanel(QDialog):
     def state_text(self) -> str:
         return self.state_label.text()
 
-    def _set_state(self, text: str, *, kind: str = "") -> None:
+    def _set_state(self, text: str, *, kind: str = "", tooltip: str = "") -> None:
+        self.state_label.setToolTip(str(tooltip or ""))
         self.state_label.setText(str(text))
         if not kind:
             self.state_label.setToolTip("")
@@ -563,9 +622,16 @@ class AssistantPanel(QDialog):
             from .settings import AssistantSettingsDrawer
             from .task_log import TaskLogDrawer
 
-            self.drawer = QFrame(self)
+            self.drawer = QFrame(self.main_frame)
             self.drawer.setObjectName("assistant-drawer")
-            self.drawer.setFixedWidth(DRAWER_WIDTH)
+            self.drawer.setFixedWidth(self._drawer_width())
+            # 左缘一道极淡的投影：覆盖层要能看出"浮在主区之上"，但不能是一块阴影板
+            shadow = QGraphicsDropShadowEffect(self.drawer)
+            shadow.setBlurRadius(28.0)
+            shadow.setOffset(-6.0, 0.0)
+            shadow.setColor(QColor(theme.PRIMARY))
+            shadow.color().setAlpha(56)
+            self.drawer.setGraphicsEffect(shadow)
             drawer_layout = QVBoxLayout(self.drawer)
             drawer_layout.setContentsMargins(0, 0, 0, 0)
             drawer_layout.setSpacing(0)
@@ -576,18 +642,16 @@ class AssistantPanel(QDialog):
             header.setObjectName("assistant-drawer-header")
             header.setFixedHeight(60)
             header_layout = QHBoxLayout(header)
-            header_layout.setContentsMargins(20, 14, 12, 12)
+            header_layout.setContentsMargins(20, 14, 96, 12)
             header_layout.setSpacing(8)
             self.drawer_title = QLabel("设置", header)
             self.drawer_title.setObjectName("assistant-drawer-title")
             self.drawer_title.setFont(theme.serif_font(17, QFont.Weight.Medium))
-            self.drawer_close = QPushButton(header)
+            self.drawer_close = QPushButton("收起", header)
             self.drawer_close.setObjectName("assistant-drawer-close")
-            self.drawer_close.setFixedSize(28, 28)
-            self.drawer_close.setIcon(
-                tinted_icon(self.drawer_close, "exit", theme.INK_MUTED, 14))
+            self.drawer_close.setProperty("variant", "ghost")
             self.drawer_close.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.drawer_close.setToolTip("收起抽屉")
+            self.drawer_close.setToolTip("收起抽屉（Esc 也可以）")
             self.drawer_close.setAccessibleName("收起抽屉")
             self.drawer_close.setAutoDefault(False)
             self.drawer_close.clicked.connect(self.close_drawer)
@@ -615,7 +679,7 @@ class AssistantPanel(QDialog):
             self.drawer_stack.addWidget(_scroll_page(self.task_log_drawer))
             drawer_layout.addWidget(self.drawer_stack, 1)
             self.drawer.hide()
-            self._body_layout.addWidget(self.drawer)
+            self.drawer.raise_()
             # 抽屉内的入口按钮：设置页 ↔ 任务记录页
             self.settings_drawer.settings_saved.connect(self._on_settings_saved)
             self.settings_drawer.exec_status_requested.connect(self.open_exec_status)
@@ -625,10 +689,57 @@ class AssistantPanel(QDialog):
     def _show_drawer(self, page: int, title: str) -> None:
         self.drawer_title.setText(title)
         self.drawer_stack.setCurrentIndex(page)
+        # 覆盖层：侧轨不动、主区不重排；遮罩盖住主区提示"点这里收起"。
+        self._layout_overlay()
+        self.scrim.show()
+        self.scrim.raise_()
         self.drawer.show()
-        # 让位：940 宽时 侧轨 220 + 抽屉 400 会把主区压到 320（低于 360）。收起侧轨
-        # 之后主区回到 540，抽屉关掉再放回来——不靠"窗口最小宽度"硬顶。
-        self._set_rail_visible(False)
+        self.drawer.raise_()
+        self._raise_floating()
+
+    def _drawer_width(self) -> int:
+        """抽屉宽度按窗口宽度收一档（940 → 400，窄窗 → 380）。"""
+        return DRAWER_WIDTH if self.width() >= COMPACT_BREAKPOINT else COMPACT_DRAWER_WIDTH
+
+    def _layout_overlay(self) -> None:
+        """把遮罩、抽屉、窗口按钮浮层、resize 提示摆到位（覆盖层+浮层，都靠手摆）。"""
+        frame = getattr(self, "main_frame", None)
+        if frame is None:
+            return
+        if self.scrim is not None:
+            self.scrim.setGeometry(frame.rect())
+        if self.drawer is not None:
+            width = self._drawer_width()
+            self.drawer.setFixedWidth(width)
+            self.drawer.setGeometry(frame.width() - width, 0, width, frame.height())
+        self._raise_floating()
+
+    def _raise_floating(self) -> None:
+        """窗口按钮与 resize 提示永远压在最上层（抽屉覆盖主区时也不许被盖住）。"""
+        for widget in (getattr(self, "window_controls", None),
+                       getattr(self, "resize_grip", None)):
+            if widget is not None:
+                widget.raise_()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        compact = self.width() < COMPACT_BREAKPOINT
+        self.rail.setFixedWidth(COMPACT_RAIL_WIDTH if compact else SIDEBAR_WIDTH)
+        if hasattr(self, "window_controls"):
+            controls = self.window_controls
+            controls.move(self.width() - controls.width() - 14,
+                          max(4, (HEADER_HEIGHT - controls.height()) // 2))
+        if hasattr(self, "resize_grip"):
+            self.resize_grip.move(self.width() - self.resize_grip.width() - 6,
+                                  self.height() - self.resize_grip.height() - 6)
+        self._layout_overlay()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.key() == Qt.Key.Key_Escape and self.drawer_page():
+            self.close_drawer()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def open_settings(self) -> None:
         """打开右侧「设置」抽屉（再点一次收起）。"""
@@ -648,18 +759,15 @@ class AssistantPanel(QDialog):
         self._show_drawer(1, "任务记录")
 
     def close_drawer(self) -> None:
-        """收起抽屉并把侧轨放回来（抽屉的唯一关闭路径）。"""
+        """收起抽屉（遮罩点击 / Esc / 「收起」按钮三条入口共用这一条路径）。"""
         if self.drawer is not None:
             self.drawer.hide()
-        self._set_rail_visible(True)
-
-    def _set_rail_visible(self, visible: bool) -> None:
-        self._rail_yielded = not bool(visible)
-        self.rail.setVisible(bool(visible))
+        if self.scrim is not None:
+            self.scrim.hide()
 
     def rail_visible(self) -> bool:
-        """侧轨现在看得见吗（抽屉让位用例读它）。"""
-        return not self._rail_yielded
+        """侧轨现在看得见吗（覆盖层方案下它**恒为真**，用来防回潮）。"""
+        return not self.rail.isHidden()
 
     def drawer_page(self) -> str:
         """当前抽屉页（测试/面板状态用）：``""`` / ``"settings"`` / ``"task_log"``。"""
@@ -729,6 +837,7 @@ class AssistantPanel(QDialog):
         """有消息就看消息区，没消息就看欢迎面。"""
         self.conversation_stack.setCurrentWidget(
             self.conversation if self._bubbles else self.empty_state)
+        self._sync_header_title()
 
     def suggestion_texts(self) -> list[str]:
         return self.empty_state.suggestion_texts()
@@ -744,6 +853,16 @@ class AssistantPanel(QDialog):
     # ------------------------------------------------------------ 会话
     def _current_session_id(self) -> str:
         return str(getattr(self.session, "session_id", "") or "")
+
+    def header_title(self) -> str:
+        """细头那一行：空态写「工作台」，有消息时写当前会话标题（不重复同一句话）。"""
+        if self._bubbles:
+            return self.session_title()
+        return "工作台"
+
+    def _sync_header_title(self) -> None:
+        if hasattr(self, "title_label"):
+            self.title_label.setText(self.header_title())
 
     def session_title(self) -> str:
         """细头里那一行当前会话标题（自定义标题 → 首条用户消息 → 「新对话」）。"""
@@ -767,13 +886,15 @@ class AssistantPanel(QDialog):
                 title = (meta.custom_title or meta.preview or "新对话")[:TITLE_CHARS]
                 item = QListWidgetItem(title)
                 item.setData(Qt.ItemDataRole.UserRole, meta.session_id)
+                item.setData(TIME_ROLE, format_relative_time(meta.updated_at))
                 self.session_list.addItem(item)
                 if meta.session_id == current:
                     self.session_list.setCurrentRow(index)
         finally:
             self.session_list.blockSignals(False)
-        if hasattr(self, "title_label"):
-            self.title_label.setText(self.session_title())
+        if hasattr(self, "rail_empty"):
+            self.rail_empty.setVisible(self.session_list.count() == 0)
+        self._sync_header_title()
 
     def _on_session_row_changed(self, row: int) -> None:
         if row < 0:
@@ -854,7 +975,7 @@ class AssistantPanel(QDialog):
             state = terminal_state_of(message.content)
             if state:
                 bubble.set_state(state)
-        self.title_label.setText(self.session_title())
+        self._sync_header_title()
         self._scroll_to_bottom()
 
     def _scroll_to_bottom(self) -> None:
@@ -899,7 +1020,7 @@ class AssistantPanel(QDialog):
             )
         except Exception as exc:  # noqa: BLE001 - 装配失败要如实显示，不能静默
             log.exception("助手回合装配失败")
-            self._set_state(f"失败：{exc}", kind=STATE_FAILED)
+            self._set_state("失败", kind=STATE_FAILED, tooltip=f"失败：{exc}")
             return
 
         self.session = plan.session
@@ -917,7 +1038,7 @@ class AssistantPanel(QDialog):
         self.set_input_text("")
         self._set_state("正在处理…", kind="busy")
         self._set_busy(True)
-        self.title_label.setText(self.session_title())
+        self._sync_header_title()
 
         request_id = uuid.uuid4().hex
         self._active_request_id = request_id
@@ -1054,8 +1175,7 @@ class AssistantPanel(QDialog):
         self._set_busy(False)
         # 状态行只留一句短状态：完整原因已经在消息格与落盘正文里，再在底部重复
         # 一大段会把输入区顶得发花。完整原文放 tooltip，键盘/读屏仍可拿到。
-        self._set_state("失败 · 详情见上方", kind=STATE_FAILED)
-        self.state_label.setToolTip(str(reason))
+        self._set_state("失败", kind=STATE_FAILED, tooltip=str(reason))
         self.refresh_sessions()
         # 原因原文可能很长：滚到底，别让它被裁在视口下面
         self._scroll_to_bottom_soon()
@@ -1074,7 +1194,7 @@ class AssistantPanel(QDialog):
         self._active_request_id = None
         self._active_runtime = None
         self._set_busy(False)
-        self._set_state("已停下（未完成）", kind="stopped")
+        self._set_state("已停下", kind="stopped", tooltip="已按用户要求停下，这一轮没有做完。")
         self.refresh_sessions()
         self._scroll_to_bottom_soon()
 

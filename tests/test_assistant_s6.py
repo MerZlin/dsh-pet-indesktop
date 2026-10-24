@@ -188,7 +188,7 @@ def test_task_log_groups_its_rows_by_day(tmp_path):
         assert len(labels) == 2
         assert "今天整理下载" in labels[0]
         assert "昨天跑测试" in labels[1]
-        assert "✗" in labels[1] and "exec_denied_by_user" in labels[1]
+        assert "✗" in labels[1] and "你拒绝了执行" in labels[1]
         assert not drawer.empty_hint_visible()
     finally:
         task_log_mod.load_day = original
@@ -236,7 +236,7 @@ def test_task_log_shows_the_failure_reason_verbatim(tmp_path):
         drawer.refresh()
         text = drawer.labels()[0]
         assert "跑一下测试" in text
-        assert "exec_denied_by_user" in text or "拒绝" in text
+        assert "你拒绝了执行" in text or "拒绝" in text
     finally:
         drawer.deleteLater()
 
@@ -441,3 +441,46 @@ def test_compaction_result_refreshes_the_in_memory_snapshot(tmp_path):
     finally:
         panel.deleteLater()
         _pump()
+
+
+def test_task_log_speaks_plain_language_and_newest_first(tmp_path):
+    """任务记录说人话：工具名/结果码映射成用户动作，统一时间倒序（最新在上）。"""
+    from datetime import datetime
+
+    from pet.assistant import task_log as task_log_mod
+    from pet.assistant.task_log import TaskLogDrawer
+    from pet.chat.agent_timeline import TimelineDay, TimelineTask, TimelineTool
+
+    cfg = _cfg(tmp_path)
+    now = datetime.now().astimezone()
+    early = now.replace(hour=9, minute=5, second=0, microsecond=0)
+    late = now.replace(hour=15, minute=40, second=0, microsecond=0)
+    tasks = (
+        TimelineTask(kind="turn", started=early, title="整理下载",
+                     tools=(TimelineTool(name="fs_list", ok=True, duration_ms=3.0),
+                            TimelineTool(name="fs_write", ok=True, duration_ms=4.0))),
+        TimelineTask(kind="turn", started=late, title="跑一次命令",
+                     tools=(TimelineTool(name="exec_shell", ok=False, duration_ms=9.0,
+                                         code="exec_denied_by_user"),)),
+    )
+    original = task_log_mod.load_day
+    task_log_mod.load_day = lambda *a, **k: TimelineDay(day=now.date(), tasks=tasks)
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh(now=now)
+        rows = drawer.row_widgets()
+        assert len(rows) == 2
+        # 时间倒序：15:40 的那条在上面
+        assert "跑一次命令" in rows[0].row_text()
+        assert "整理下载" in rows[1].row_text()
+        # 工具名与结果码都说人话
+        assert "执行命令" in rows[0].row_text()
+        assert "你拒绝了执行" in rows[0].row_text()
+        assert "exec_shell" not in rows[0].row_text()
+        assert "exec_denied_by_user" not in rows[0].row_text()
+        assert "列目录" in rows[1].row_text() and "写文件" in rows[1].row_text()
+        # 行不可点（没有跳转能力就不做可点暗示）
+        assert rows[0].property("clickable") in (None, False)
+    finally:
+        task_log_mod.load_day = original
+        drawer.deleteLater()

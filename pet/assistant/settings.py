@@ -46,7 +46,6 @@ from ..settings_widgets import (
     ToggleSwitch,
 )
 from . import theme
-from . import turn as turn_mod
 from .persona import PERSONA_MAX_CHARS, resolve_persona
 
 #: 抽屉里承认的六项权限键（+ 两个只读入口）。键名是 chat_ 前缀：历史命名债。
@@ -59,8 +58,8 @@ PERMISSION_KEYS = (
     "chat_agent_exec",
 )
 
-#: 三组标题（视觉与内容的同一份分组真值）。
-GROUP_TITLES = ("执行与文件", "助手身份", "记忆")
+#: 分组标题（复审 P1 的阅读顺序：总开关 → 文件 → 命令 → 助手身份 → 记忆）。
+GROUP_TITLES = ("总开关", "文件", "命令", "助手身份", "记忆")
 
 
 class _AccentToggle(ToggleSwitch):
@@ -171,13 +170,6 @@ class AssistantSettingsDrawer(QFrame):
         root.setContentsMargins(20, 14, 16, 20)
         root.setSpacing(0)
 
-        # 一行事实（模型 · 工作区）：抽屉顶部的事实条，不是第二面警告墙。
-        self.summary_label = QLabel("", self)
-        self.summary_label.setObjectName("assistant-drawer-summary")
-        self.summary_label.setWordWrap(True)
-        root.addWidget(self.summary_label)
-        root.addSpacing(18)
-
         # ---- 组一：执行与文件 ---------------------------------------------
         self._tools = _AccentToggle(self, color=self._accent)
         self._tools.setObjectName("assistantChatAgentTools")
@@ -214,31 +206,16 @@ class AssistantSettingsDrawer(QFrame):
         self._fs_roots.setObjectName("assistantChatAgentFsRoots")
         self._fs_roots.setPlaceholderText("追加目录，分号分隔；留空即可")
 
+        # 顺序按"先开总闸、再管文件、最后管命令"来排（复审 P1）：用户改设置时先回答
+        # "它能干什么"，再回答"能在哪儿干、怎么干"。
         root.addWidget(self._group(GROUP_TITLES[0], [
             self._row(
                 "chat_agent_tools", "允许助手干活",
                 "开关一开，它就能读写工作区、跑命令、建定时任务；关掉只剩聊天与联网。默认开启。",
                 self._tools),
-            self._row(
-                "chat_agent_exec", "允许执行命令",
-                "用你当前的用户权限跑内置配方（git 状态、python 脚本、pytest），不是沙箱。"
-                "每次执行都会弹一次确认框，确认只覆盖那一次；每回合上限 120 秒。"
-                "默认开启。",
-                self._exec_enabled),
-            self._row(
-                "chat_agent_tool_rounds", "工具轮数上限",
-                "一次提问最多连续用几轮工具。默认 5，「查资料 + 读文件 + 写文件」刚好够。",
-                self._rounds),
-            self._row(
-                "chat_agent_exec_status", "配方与执行状态",
-                "只读查看 8 条内置配方、当前是否被禁用。",
-                status_holder),
-            self._row(
-                "chat_agent_write_enabled", "允许写文件",
-                "在工作区里新建或改写文本文件（有备份、能撤销），也能把可读目录里的一个文件"
-                "挪进工作区——目标只能是工作区，源文件会被真正移走，原样备份留在"
-                ".feiyu-backup 里。不覆盖已有文件。默认开启。",
-                self._write_enabled),
+        ]))
+
+        root.addWidget(self._group(GROUP_TITLES[1], [
             self._row(
                 "chat_agent_write_root", "写入目录",
                 "默认就是桌面，可以换成别的文件夹；系统目录会被拒绝并回落到桌面。",
@@ -247,6 +224,29 @@ class AssistantSettingsDrawer(QFrame):
                 "chat_agent_fs_roots", "额外可读目录",
                 "桌面、文档、下载三个目录恒可读；这里可以再追加，分号分隔。默认空。",
                 self._fs_roots, stacked=True),
+            self._row(
+                "chat_agent_write_enabled", "允许写文件",
+                # 真实副作用一句不省：源侧删除 + 目标范围是 SETTINGS-CHANGE-GATES 的
+                # 准入要求（tests/test_agent_write.py 钉住），压缩文案不许把它压掉。
+                "新建/改写工作区里的文本文件（有备份、能撤销）；移动会把源文件真正移走，"
+                "目标只能是工作区。默认开启。",
+                self._write_enabled),
+        ]))
+
+        root.addWidget(self._group(GROUP_TITLES[2], [
+            self._row(
+                "chat_agent_exec", "允许执行命令",
+                "用你当前的用户权限跑内置配方，不是沙箱；每次执行都会弹一次确认框，"
+                "确认只覆盖那一次。默认开启。",
+                self._exec_enabled),
+            self._row(
+                "chat_agent_exec_status", "配方与执行状态",
+                "只读查看 8 条内置配方、当前是否被禁用。",
+                status_holder),
+            self._row(
+                "chat_agent_tool_rounds", "工具轮数上限",
+                "一次提问最多连续用几轮工具。默认 5。",
+                self._rounds),
         ]))
 
         # ---- 组二：助手身份 -------------------------------------------------
@@ -269,7 +269,7 @@ class AssistantSettingsDrawer(QFrame):
         log_holder = QWidget(self)
         log_holder.setLayout(log_row)
 
-        root.addWidget(self._group(GROUP_TITLES[1], [
+        root.addWidget(self._group(GROUP_TITLES[3], [
             self._row(
                 "assistant_persona", "助手人设",
                 f"留空 = 内置简版大肥鱼助手。填了就用这段话当人设（最长 {PERSONA_MAX_CHARS} 字），"
@@ -295,12 +295,20 @@ class AssistantSettingsDrawer(QFrame):
         memory_layout.setContentsMargins(0, 0, 0, 0)
         memory_layout.addWidget(self.memory_note)
 
-        root.addWidget(self._group(GROUP_TITLES[2], [
+        root.addWidget(self._group(GROUP_TITLES[4], [
             self._row(
                 "assistant_memory", "记忆",
                 "后台整理的记忆只在助手自己的目录里。",
                 memory_holder),
         ]))
+
+        self.risk_note = QLabel(
+            "写文件会真正改动磁盘（有备份、能撤销）；执行用你当前的用户权限，每条命令都要过一次确认。",
+            self)
+        self.risk_note.setObjectName("assistant-risk-note")
+        self.risk_note.setWordWrap(True)
+        root.addSpacing(2)
+        root.addWidget(self.risk_note)
 
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 2, 0, 0)
@@ -338,9 +346,6 @@ class AssistantSettingsDrawer(QFrame):
         """三组标题（行为测试与视觉自审读分组）。"""
         return [group.title() for group in self.sections]
 
-    def summary_text(self) -> str:
-        return turn_mod.status_summary(self.config)
-
     def refresh(self) -> None:
         cfg = self.config
         # 未保存的提示**不因回读而消失**（终审第二次）：重开抽屉/切页都会走到这里，
@@ -364,7 +369,6 @@ class AssistantSettingsDrawer(QFrame):
         self._exec_enabled.setChecked(bool(cfg.get("chat_agent_exec", True)))
         self.persona_edit.setPlainText(
             str(cfg.get("assistant_persona", "") or "")[:PERSONA_MAX_CHARS])
-        self.summary_label.setText(self.summary_text())
 
     def save(self) -> bool:
         """写回配置并落盘（返回是否成功）。控件值先归一，再交给 Config 归一。
