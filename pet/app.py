@@ -982,6 +982,10 @@ class PetInstance:
         """
         return window is not None and shiboken6.isValid(window)
 
+    def open_assistant(self) -> None:
+        from .assistant.entry import open_panel
+        open_panel(self)
+
     def _own_chat_window(self, window) -> None:
         """把新造的聊天窗挂进本实例的收口链：窗口一收起就清掉缓存槽。
 

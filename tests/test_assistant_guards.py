@@ -39,9 +39,13 @@ FORBIDDEN_CHAT_MODULES = (
     "ai_settings_page",
 )
 
-#: 允许出现命名空间字面量的文件（助手侧唯一来源 + 核心侧保留集）。
+#: 允许出现命名空间字面量的文件：助手侧唯一来源、助手侧**消息角色**常量、核心侧保留集。
+#: `ROLE_ASSISTANT = "assistant"`（`pet/assistant/cards.py`）是**消息角色**，与存储
+#: 命名空间是两个概念（前者是 `ChatMessage.role` 的取值，后者是 `sessions/<character_id>/`
+#: 的目录名）；放在 cards.py 是为了让助手包内只有一处写这个字符串。
 NAMESPACE_LITERAL_FILES = (
     PET / "assistant" / "namespace.py",
+    PET / "assistant" / "cards.py",
     PET / "catalog.py",
 )
 
@@ -118,9 +122,9 @@ def _character_context_literals(tree: ast.AST):
 
 def test_namespace_literal_is_confined_to_the_two_sources():
     offenders: list[str] = []
-    # (a) 助手包内：除 namespace.py 外不许出现这个字面量（严格——包内没有 role 用法）
+    # (a) 助手包内：除 namespace.py / cards.py 外不许出现这个字面量（严格）
     for path in _python_files(ASSISTANT):
-        if path == PET / "assistant" / "namespace.py":
+        if path in NAMESPACE_LITERAL_FILES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -264,3 +268,17 @@ def test_sessions_root_is_not_enumerated_globally():
 def test_builtin_assets_have_no_reserved_character_dir():
     assert not (ROOT / "assets" / "characters" / "assistant").exists()
     assert (ROOT / "assets" / "characters" / "shenshen").is_dir()
+
+
+def test_only_the_two_assistant_sources_carry_the_literal():
+    """守卫自证：助手包内写这个字面量的文件必须恰好是 namespace.py 与 cards.py。
+
+    多一处就意味着有人绕过了常量（例如在新模块里手写 `"assistant"`）；
+    少一处说明常量被搬走，本守卫白名单也该跟着改。
+    """
+    carriers = sorted(
+        path.relative_to(PET).as_posix()
+        for path in _python_files(ASSISTANT)
+        if '"assistant"' in path.read_text(encoding="utf-8")
+    )
+    assert carriers == ["assistant/cards.py", "assistant/namespace.py"], carriers

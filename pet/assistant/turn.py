@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+"""助手一次请求的装配（S3）：会话 + provider + 助手 system + 记忆/摘要 + agent 运行环境。
+
+一个回合由三件事拼起来，本模块只负责**拼**（发请求在面板/后续切片）：
+
+1. `pet/assistant/prompt.build_assistant_messages` —— 人设 → 任务安全规则 → 记忆 →
+   摘要 → 按需命中 → 时间块（最后），**不读**角色人设 / 场景卡 / 扮演状态；
+2. `pet.chat.agent_tools.build_agent_runtime` —— 工具面（fs / 写 / 记忆 / 抓屏 / 执行 /
+   定时），`character_id` 固定为助手命名空间，记忆指向 `sessions[-inst]/assistant/`；
+3. provider 配置 —— 与 AI 对话**共用同一份**服务商列表与凭据（不新增第二套 Key 存储）。
+
+审计（S3 的决定）：**继续共用** `<config.dir>/chat-agent-audit.jsonl`，靠审计行的
+`character` 字段区分归属（读侧 `agent_timeline.load_day` 已按 character 过滤）。
+不新开文件——执行事件行无论如何都落在那份文件里（执行器是进程级单例），
+拆成两个文件会让**一个回合的审计**分处两地。
+
+本模块不做 I/O 决策：不落盘、不发请求、不建窗口。`prepare_turn` 是纯装配，
+失败就抛（调用方决定怎么显示）。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..chat.agent_tools import build_agent_runtime
+from ..chat.compaction import render_summary_block, uncovered_messages
+from ..chat.memory import memory_payload
+from ..chat.models import ChatMessage, ChatSession
+from . import session as session_view
+from .prompt import build_assistant_messages
+from .persona import resolve_persona
+
+
+@dataclass(frozen=True)
+class TurnPlan:
+    """一次请求要用的全部东西（面板负责落盘与发送）。"""
+
+    session: ChatSession
+    user_message: ChatMessage
+    messages: list[dict]
+    provider_config: Any
+    runtime: Any
+
+
+# ---------------------------------------------------------------- 配置读数
+def _tools_enabled(config) -> bool:
+    return bool(config.get("chat_agent_tools", True))
+
+
+def _write_enabled(config) -> bool:
+    value = config.get("chat_agent_write_enabled", False)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def _exec_enabled(config) -> bool:
+    value = config.get("chat_agent_exec", False)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def permission_summary(config) -> str:
+    """顶部权限摘要的人话（**只报事实**，不承诺能力）。
+
+    与 `build_agent_runtime` 读同一批键（`chat_agent_*`，历史命名债，见设计稿 §7.4），
+    所以摘要和真实闸门不会各说一套。
+    """
+    if not _tools_enabled(config):
+        return "工具已关闭"
+    if _write_enabled(config) and _exec_enabled(config):
+        return "可写 · 可执行"
+    if _write_enabled(config):
+        return "可写"
+    return "只读"
+
+
+def workspace_summary(config) -> str:
+    """工作区摘要：写能力关着就明说"只读（不可写）"，别让人以为能落盘。"""
+    if not _write_enabled(config):
+        return "只读（不可写）"
+    raw = str(config.get("chat_agent_write_root", "") or "").strip()
+    if not raw:
+        return "未设置"
+    try:
+        from ..chat.agent_write import resolve_workspace_root
+        from ..config import default_agent_write_root
+
+        return str(resolve_workspace_root(raw, default=default_agent_write_root()))
+    except Exception:  # noqa: BLE001 - 摘要不许因为路径解析失败而炸
+        return raw
+
+
+def provider_config_for(config):
+    """本轮 provider 配置：AI 对话的 active provider + 解析出的凭据。
+
+    凭据走 `Config.resolve_api_key`（系统钥匙串优先），与聊天窗同一条链。
+    """
+    provider = config.chat_settings().active_config
+    provider.api_key = config.resolve_api_key(provider)
+    return provider
+
+
+def _persona_raw(config) -> str:
+    value = config.get("assistant_persona", "")
+    return value if isinstance(value, str) else ""
+
+
+def _latest_or_new(config, provider_id: str) -> ChatSession:
+    store = session_view.store(config)
+    latest = store.latest(session_view.character_id())
+    if latest is not None:
+        return latest
+    return session_view.new_session(config, provider_id=provider_id, system_prompt="")
+
+
+# ---------------------------------------------------------------- 装配
+def prepare_turn(config, *, user_text, session=None, memory=None, now=None) -> TurnPlan:
+    """把一次用户输入装成可发送的回合。
+
+    - `session` 省略时取命名空间里最近的会话，没有就新建（**不落盘**）；
+    - `memory` 省略时用助手自己的 `ChatMemory`；
+    - 落盘与发送都不在这里（面板在 send 前后各做一次，失败可观测）。
+    """
+    text = str(user_text or "").strip()
+    settings = config.chat_settings()
+    provider_config = provider_config_for(config)
+
+    current = session or _latest_or_new(config, provider_config.provider_id)
+    persona = resolve_persona(_persona_raw(config))
+    # 会话里存"本轮实际生效的那份人设"，重开会话时能看出当时是谁在说话。
+    current.system_prompt = persona
+
+    user_message = ChatMessage("user", text)
+    history = list(current.messages)
+
+    enabled = bool(config.get("chat_memory_enabled", True))
+    mem = memory if memory is not None else session_view.memory(config)
+    payload = memory_payload(mem, enabled)
+
+    # 滚动摘要：只影响发送侧（原文照旧留在会话里）；关掉就完全按"没有摘要"走。
+    summary_data = current.summary if isinstance(current.summary, dict) else {}
+    summary_block = ""
+    covered: set = set()
+    if bool(config.get("chat_auto_compact", True)):
+        summary_block = render_summary_block(summary_data.get("text"))
+        if summary_block:
+            covered = set(summary_data.get("covered") or ())
+
+    pending_history = uncovered_messages(history, covered) if covered else history
+    messages = build_assistant_messages(
+        user_text=text,
+        history=pending_history,
+        persona_raw=persona,
+        memory_payload=payload,
+        summary_text=summary_block,
+        now=now,
+        settings=settings,
+    )
+
+    runtime = build_agent_runtime(
+        config,
+        session_view.character_id(),
+        turn=user_message.message_id,
+        session=current.session_id,
+    )
+    provider_config.agent = runtime
+    return TurnPlan(
+        session=current,
+        user_message=user_message,
+        messages=messages,
+        provider_config=provider_config,
+        runtime=runtime,
+    )
+
+
+def audit_path(config):
+    """本轮审计落点（S3：与 AI 对话共用同一份文件，靠 character 字段区分）。"""
+    from pathlib import Path
+
+    from ..chat.agent_tools import AUDIT_FILE_NAME
+
+    return Path(str(getattr(config, "dir", ""))) / AUDIT_FILE_NAME
