@@ -211,6 +211,166 @@ def desktop_process_running() -> bool:
     return bool(desktop_processes())
 
 
+# issue #359：判「已在运行」只按镜像名比进程，分不清「窗口在」和「主窗口已关、
+# 进程还没退」（实测有约 8 秒窗口期）。过去这两种处境共用一个静默的 already
+# 分支——不唤窗口、不写日志，用户视角就是「点了没反应」。现在 already 必须带上
+# 窗口判定结论，三种结局都不 spawn、不杀进程，只是各自给出不同反馈。
+DESKTOP_ALREADY_WINDOW = "desktop-window"             # 找到可见窗口并已唤起
+DESKTOP_ALREADY_UNRAISED = "desktop-window-unraised"  # 有窗口但系统拒绝前置
+DESKTOP_ALREADY_NO_WINDOW = "desktop-no-window"       # 有进程但没有任何可见窗口
+DESKTOP_ALREADY_INFOS = frozenset({
+    DESKTOP_ALREADY_WINDOW, DESKTOP_ALREADY_UNRAISED, DESKTOP_ALREADY_NO_WINDOW,
+})
+
+_SW_SHOW = 5
+_SW_RESTORE = 9
+_GW_OWNER = 4
+
+
+@dataclass(frozen=True)
+class DesktopWindow:
+    """桌面端进程的一个可见顶层窗口（唤起与诊断的最小信息）。"""
+    hwnd: int
+    pid: int
+    title: str
+
+
+def _user32():
+    """载入 user32 并声明用到的签名（默认 restype 会在 64 位下截断 HWND）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.GetWindowThreadProcessId.argtypes = [
+        wintypes.HWND, ctypes.POINTER(wintypes.DWORD)
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetWindow.restype = wintypes.HWND
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.EnumWindows.restype = wintypes.BOOL
+    return user32
+
+
+def _visible_desktop_windows(pids=None) -> list[DesktopWindow]:
+    """桌面端进程的可见顶层窗口（只读枚举；读不到/平台不支持返回 []）。
+
+    「有进程」不等于「有界面」——issue #359 场景 B 就是这个空档。判据必须真的
+    是「用户能看见的窗口」：可见、有标题、有面积，且不是从属窗口
+    （``GW_OWNER != 0`` 的模态框/工具窗不算主界面）。
+    """
+    if not DESKTOP_SUPPORTED:
+        return []
+    if pids is None:
+        pids = desktop_processes()
+    wanted = {int(pid) for pid in pids if int(pid) > 0}
+    if not wanted:
+        return []
+    found: list[DesktopWindow] = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = _user32()
+        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _visit(hwnd, _lparam):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if int(pid.value) not in wanted:
+                return True
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            if user32.GetWindow(hwnd, _GW_OWNER):
+                return True
+            length = int(user32.GetWindowTextLengthW(hwnd))
+            if length <= 0:
+                return True
+            buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buffer, length + 1)
+            title = str(buffer.value or "").strip()
+            if not title:
+                return True
+            rect = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return True
+            if rect.right - rect.left <= 0 or rect.bottom - rect.top <= 0:
+                return True
+            found.append(DesktopWindow(
+                hwnd=int(hwnd), pid=int(pid.value), title=title))
+            return True
+
+        user32.EnumWindows(callback(_visit), 0)
+    except Exception:
+        logging.debug("枚举桌面端窗口失败", exc_info=True)
+        return []
+    return found
+
+
+def _focus_desktop_window(window: DesktopWindow) -> bool:
+    """还原并前置一个已有窗口；系统拒绝前置时返回 False（不谎报成功）。
+
+    Windows 的前台锁会让 ``SetForegroundWindow`` 静默失败，所以必须看返回值：
+    「已唤起」是我们对用户的承诺，抢不到前台就得如实回报、由上层告诉用户自己
+    用 Alt+Tab 切过去。
+    """
+    if not DESKTOP_SUPPORTED:
+        return False
+    try:
+        user32 = _user32()
+        hwnd = int(window.hwnd)
+        user32.ShowWindow(hwnd, _SW_RESTORE if user32.IsIconic(hwnd) else _SW_SHOW)
+        return bool(user32.SetForegroundWindow(hwnd))
+    except Exception:
+        logging.debug("前置桌面端窗口失败 hwnd=%s", window.hwnd, exc_info=True)
+        return False
+
+
+def wake_desktop_window() -> str:
+    """桌面端已被判定在运行：尽力唤起已有窗口，返回可诊断的 info 取值。
+
+    - ``DESKTOP_ALREADY_WINDOW``    窗口在，已还原/前置（场景 A 的正解）
+    - ``DESKTOP_ALREADY_UNRAISED``  窗口在，但系统不允许桌宠抢前台 → 用户自己切
+    - ``DESKTOP_ALREADY_NO_WINDOW`` 有进程但没有任何可见窗口（场景 B）→ **不重复
+      spawn**：Electron 单实例会把请求转给那个正在退出的进程，界面照样不出现，
+      只会让用户以为这次总算拉起了。由上层给出可操作的恢复指引。
+
+    三种结局都写日志——这条分支过去在日志里完全静默，用户和开发者都无法判断
+    发生了什么（issue #359 的排障前提）。
+    """
+    pids = desktop_processes()
+    windows = _visible_desktop_windows(pids)
+    if windows:
+        window = windows[0]
+        if _focus_desktop_window(window):
+            logging.info(
+                "桌面端已在运行（pid=%s），已唤起已有窗口：%r",
+                window.pid, window.title)
+            return DESKTOP_ALREADY_WINDOW
+        logging.warning(
+            "桌面端已在运行（pid=%s），窗口存在但系统没有允许自动前置：%r",
+            window.pid, window.title)
+        return DESKTOP_ALREADY_UNRAISED
+    logging.info(
+        "桌面端已在运行（pid=%s），但没有可显示的窗口（可能正在启动或正在退出），"
+        "未重复拉起；桌面端路径=%s",
+        pids or "未知", desktop_install_path() or "未探测到")
+    return DESKTOP_ALREADY_NO_WINDOW
+
+
 def resolve_launch_target(target: str = "auto") -> str:
     """auto → service（只拉起 dsh 服务，不开界面）；显式 service/web/desktop 直通。
 
@@ -581,7 +741,8 @@ def launch_harness(port: int = DEFAULT_PORT, *, open_browser: bool = True,
 
     返回 (status, url)：
     - already   已有实例在运行（配置端口或官方默认 3080）；service 目标不开浏览器，
-                其余 open_browser=True 时已打开浏览器
+                其余 open_browser=True 时已打开浏览器。桌面端目标的 info 是
+                ``DESKTOP_ALREADY_*`` 三者之一（有窗口已唤起/拒绝前置/没有窗口）
     - started   已后台启动；open_browser 且命令带 --no-open 时由桌宠等待就绪后
                 打开浏览器，否则由 dsh 自己开浏览器（桌宠不重复打开）
     - aborted   cancel_check 命中：慢探测后放弃拉起（未 spawn）
@@ -590,10 +751,13 @@ def launch_harness(port: int = DEFAULT_PORT, *, open_browser: bool = True,
     - error     启动异常（info 为异常信息）
 
     target="desktop"（必须是显式选择；auto 不再解析成 desktop）时走桌面端：桌面端
-    进程已在跑直接返回 already（Electron 单实例，不重复拉起）；否则启动 exe，不开
-    浏览器、不就绪等待（desktop host 自报 19387，联动读方探活自会发现）。桌面端只
-    登记不杀——pet 退出/联动关闭都不会动它。非 Windows 上桌面端报 unsupported
-    （不静默回落，也不去 Popen 一个目录）。
+    进程已在跑时返回 already，但**先分清有没有界面**（``wake_desktop_window``）——
+    窗口在就唤起它；主窗口已关、进程还没退则不重复拉起（Electron 单实例会把请求
+    转给那个正在退出的进程，界面照样不出现），改为上报 ``desktop-no-window`` 让
+    上层给出可操作的恢复指引。进程不在时启动 exe，不开浏览器、不就绪等待（desktop
+    host 自报 19387，联动读方探活自会发现）。桌面端只登记不杀——pet 退出/联动关闭
+    都不会动它。非 Windows 上桌面端报 unsupported（不静默回落，也不去 Popen 一个
+    目录）。
     """
     resolved = resolve_launch_target(target)
     if resolved == "desktop":
@@ -602,7 +766,7 @@ def launch_harness(port: int = DEFAULT_PORT, *, open_browser: bool = True,
                 "本平台不支持自动拉起 DeepSeek Harness 桌面端（仅 Windows），未拉起")
             return "unsupported", "desktop"
         if desktop_process_running():
-            return "already", "desktop"
+            return "already", wake_desktop_window()
         exe = desktop_install_path()
         if exe is None:
             logging.warning("桌面端目标未检测到安装，且显式指定 desktop，不回落 web")
@@ -1187,6 +1351,46 @@ def restart_harness(port: int = DEFAULT_PORT, *, open_browser: bool = True) -> t
     return launch_harness(port, open_browser=open_browser, target="web")
 
 
+# 「已在运行但没有界面」的两种文案：状态说明（text）+ 恢复步骤（informative）。
+# 两者缺一不可——只说「已在运行」等于什么都没说（issue #359 的原症状）。
+_DESKTOP_ALREADY_NOTICES = {
+    DESKTOP_ALREADY_UNRAISED: (
+        "DeepSeek Harness 桌面端窗口已经存在，但系统没有允许桌宠把它切到前台。",
+        "请用 Alt+Tab 或任务栏切换到「DeepSeek Harness」窗口。\n\n"
+        "（桌面端进程仍在运行，本次没有重新启动，避免开出第二个实例。）",
+    ),
+    DESKTOP_ALREADY_NO_WINDOW: (
+        "DeepSeek Harness 已有后台进程，但没有可显示的窗口。",
+        "常见于桌面端正在启动，或主窗口已关闭但进程仍驻留（可能驻留很久）。\n\n"
+        "可以这样恢复：\n"
+        "1. 等 5~10 秒后再点一次「启动桌面端界面」；\n"
+        "2. 也可以从开始菜单或桌面快捷方式手动打开 DeepSeek Harness；\n"
+        "3. 若窗口一直不回来，可在任务管理器里结束「DeepSeek Harness」后再点一次"
+        "（桌宠不会替你结束它）。\n\n"
+        "（为避免开出第二个实例，本次没有重新启动桌面端。）",
+    ),
+}
+
+
+def _notify_desktop_already(parent, info: str) -> None:
+    """「已在运行但没能唤起窗口」的可操作提示（模态框，不会一闪而过）。
+
+    issue #359：这两种处境过去共用一句 6 秒气泡「桌面端已在运行。」——用户既
+    看不懂发生了什么，也没有任何可做的动作。文案必须同时回答「现在是什么状态」
+    与「我该怎么办」，并且说明本次没有重复启动（避免用户误以为在等冷启动）。
+    """
+    from PySide6.QtWidgets import QMessageBox
+
+    text, body = _DESKTOP_ALREADY_NOTICES.get(
+        info, _DESKTOP_ALREADY_NOTICES[DESKTOP_ALREADY_NO_WINDOW])
+    box = QMessageBox(parent)
+    box.setWindowTitle("DeepSeek Harness 桌面端")
+    box.setIcon(QMessageBox.Icon.Information)
+    box.setText(text)
+    box.setInformativeText(body)
+    box.exec()
+
+
 def launch_harness_gui(parent=None, action: str = "start", target: str = "auto") -> None:
     """GUI 菜单入口：探测/确认/启动/停止全部离开 GUI 线程，结果回 GUI 线程提示。
 
@@ -1199,6 +1403,9 @@ def launch_harness_gui(parent=None, action: str = "start", target: str = "auto")
     确认框经 ``QTimer.singleShot`` 回 GUI 线程弹出（worker 用 Event 等答复），
     且菜单项已 close_on_trigger（回调延迟到菜单关闭后）——macOS 原生菜单跟踪
     会话中弹模态框会被 AppKit 抑制，与设置对话框首次点击无反应同源。
+
+    桌面端「已在运行」不再是静默的一句气泡（issue #359）：窗口被唤起时气泡说明
+    「已切到前台、没有重复启动」，唤起不了时弹出带恢复步骤的模态框。
 
     ``action``：
     - ``start``   启动/复用本机实例并打开页面（旧行为，唯一不弹确认框的动作）；
@@ -1229,11 +1436,15 @@ def launch_harness_gui(parent=None, action: str = "start", target: str = "auto")
         status = result.get("status")
         info = result.get("info", "")
         if status in ("already", "started"):
-            if info == "desktop":
+            if info in DESKTOP_ALREADY_INFOS or info == "desktop":
                 if status == "started":
                     _bubble("正在启动 DeepSeek Harness 桌面端……")
+                elif info == DESKTOP_ALREADY_WINDOW:
+                    # 场景 A：窗口真的到前台了，效果本身可见；气泡只补一句「没重开」
+                    _bubble("DeepSeek Harness 桌面端窗口在运行中，已为你切到前台（没有重复启动）。", 8000)
                 else:
-                    _bubble("DeepSeek Harness 桌面端已在运行。")
+                    # 场景 B / 抢前台失败：一闪而过的气泡说不清，必须给出恢复步骤
+                    _notify_desktop_already(parent, info)
                 return
             if status == "started":
                 # 首次运行 npx 拉包 + dsh 自举可能要几分钟，不给反馈用户会以为没反应
