@@ -311,3 +311,49 @@
 - 压缩音频（mp3/ogg）支持与音频缓存目录。
 - 音效与音乐的声道级协调（只做判据级让路）。
 - 第三方开放市场、支付/账号、新网络协议（4.5.0 规划里明确不扩张）。
+
+## 九、终审修复：运行中包删除与音效占用（2026-10-24）
+
+独立终审在本线抓到两个真实缺口，均已修复：
+
+### 9.1 运行中角色包可被删除
+
+`active.json` 只表示"下次启动用哪套"；主进程仍持有旧版本逐帧读取时，用户在设置进程
+点停用后立刻删除该包，会删掉正在播放的素材。帧不是独占打开，Windows 文件占用挡不住。
+
+修复：
+
+- 新增 `pet/pack_runtime.py`：主进程 `MovieLibrary` 加载角色包时写
+  `pack-in-use.json`（pid + create_time + 实际加载的版本目录），退出/换包时清；
+  设置进程读标记并用 psutil 校验 PID 存活（含创建时刻防 PID 复用）。
+- 标记不可用时退回既有 `overlay-instance.lock` 做保守判据：主进程活着就拒绝删除，
+  提示先退出主程序；宁可拒删，不误删正在播放的素材。
+- `character_packs_page.delete_refusal` 把形状 → 活动指针 → 运行进程三道理由分开；
+  卡片上直接显示"这套暂时不能删除"及原因，明知会拒就不弹无意义确认框。
+- 验证：新回归 13 例（真实子进程持有/硬杀 PID/实例锁粗判/停用不删素材/活动指针优先/
+  加载即写退出即清/缺 psutil 兜底/UI 文案）；相关族 186 passed。`mark_in_use` 中位
+  2.59 ms（每进程每库一次），`in_use_reason` 0.21 ms，页面 1 套 0.82 ms。
+- **仍未修（已登记 BACKLOG）**：`pack_download.install_part` 更新同一版本目录时仍会
+  替换旧目录；正在播放该版本时存在同类风险。处理它要动安装事务/回滚，单独评估。
+
+### 9.2 音效语音占用判据接错宿主
+
+`action_sound_wiring.speech_channel_busy` 原先读 `shell.app.voice_chime_service`，
+而 `OverlayShell.app` 是 QApplication，不是 AppShell——语音在念时动作音效仍会放行。
+QTimer 延迟播放也只重查 `enabled`，排队期间开启免打扰/语音仍会响。
+
+修复：
+
+- `AppShell.start` 把实际音频通道读取注入 `OverlayShell.on_audio_channel`
+  （`VoiceAssembly.audio_channel` 只读、不懒创建）；音效判据改走注入面。
+- 真正发声前按同一份优先级重查 `enabled/quiet/speech/music/click`；被挡下时不发声、
+  记录 `queued_blocked` 并归还本次预留的节流额度，不污染后续冷却。
+- legacy/直播捕获没有 sprite 起播缝：开关在当前拓扑置灰并说明仅 overlay 生效，
+  不再留"开了不响"的活开关。
+- 验证：宿主形状回归 + 排队复核四门参数化共 42 passed；反向撤销产品改动分别出现
+  5/8 条红。**仍未验证真实声卡出声与真机点击。**
+
+### 9.3 官方素材缺口不变
+
+仓库仍无 shenshen 官方动作音效素材；没有生成或伪造音频，契约与空态已完成，
+试听仍待素材到位。

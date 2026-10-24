@@ -294,3 +294,42 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_assistant_memory_extrac
 
   面板构造路径没有新增控件（hook 只是一次属性赋值）；抽屉那句说明是一个静态 `QLabel`。
   提炼的请求成本与 chat 完全一致（每 N 轮一次、单次非流式小请求）。
+
+## 七、终审修复：归属、广播与设置反馈（2026-10-24）
+
+独立终审在 `0ce94ada` 上抓到三个助手侧阻断，均已修复并有回归：
+
+1. **定时任务归属越权**（`pet/scheduler/tools.py`）：schema 删除模型可见的 `character`；
+   create 的归属只取 runtime 受信身份，显式别的角色返回封闭原因码
+   `character_mismatch`；cancel/pause/resume 在弹确认卡与落盘**之前**校验任务归属，
+   跨归属（含无归属旧任务）一律拒绝。回归覆盖"显式另一角色零任务零弹卡、到点只写
+   `sessions/assistant/memory.json` 且角色 memory 不存在、跨归属三个写操作全拒"。
+2. **助手回复进入进程级广播**（`pet/chat/service.py` + `pet/assistant/panel.py`）：
+   `ChatService` 增加每实例 `broadcast_finished`（默认 True，AI 三前端不变），助手面板
+   构造后关闭全局广播。助手自己的 `finished`、会话落盘、档 B 记忆提炼都保留；AI 回复
+   朗读与灵动岛不会再收到助手任务正文。失败/停止终态现在也落 assistant 会话，并以
+   「本轮失败/已停下，未完成」标记在重开后恢复对应消息状态，不伪装成成功。
+3. **设置保存失败仍报成功**（`pet/assistant/settings.py`）：`Config.save()` 返回 False
+   或抛异常时不再 emit `settings_saved`、不再回读刷新；抽屉内显示「未保存：……」原因。
+   同时修正只开执行时权限摘要误显示「只读」，以及助手任务记录会把无 `character` 的
+   匿名旧审计行当自己的记录的边界（助手读侧 `strict_ownership=True`，角色历史默认口径不变）。
+
+另修两条在 `0ce94ada` 上已存在的基线红：动态 `is_active(feature_id)` 改成
+chat/assistant 两条字面量门控；`test_agent_context_bridge` 的重试锚点改由
+`PromptBuilder.roleplay_turn_id` 观察（AI 已不构造 `AgentRuntime`）。
+
+### 7.1 验证
+
+- 修复分支先红后绿：归属 8 条跨角色用例红 → 62 passed；广播 3 条红 → 4 passed；
+  失败/停止落盘 2 条红 → 通过；设置失败提示 3 条红 → 14 passed。
+- 合并后一次聚焦 227 passed（调度/助手/广播/运行包/音效/架构/报告纪律）。
+- 真实宿主形状探针：显式角色拒绝、助手创建归属 assistant、到点只写助手记忆；
+  AI 完成仍触发朗读与岛，助手完成后岛文本与朗读队列不变，但助手记忆提炼仍被调用；
+  运行中角色包删除被拒、子进程退出后允许删除。
+- **仍未验证**：真 provider 网络往返、真实音频出声、真实桌面点击确认、真实人工 GUI。
+
+### 7.2 仍不接的边界
+
+- 助手 dream 整理仍不接（见 §6.3）。
+- `schedule_list` 对模型仍返回全量任务（只读可见；写操作已经硬隔离）。
+- 动作音效的官方素材、真机试听仍缺（见素材线报告）。

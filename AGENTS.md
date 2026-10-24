@@ -407,3 +407,18 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   mirror-symmetrized): the stable body rect used as the placement/edge-clamp
   anchor (`pet/catalog.py character_body_box`); measure it at alpha≥128 to
   match the mask/visual edge, and omit it to fall back to full-canvas behavior.
+- Character-pack deletion is guarded by the **runtime** marker
+  `pack-in-use.json` (`pet/pack_runtime.py`), not by `active.json` alone:
+  `MovieLibrary` records the version it actually loaded and releases it on
+  shutdown/destroy; `character_packs_page.delete_refusal` refuses while a live
+  process holds that version and falls back to the instance lock when the marker
+  is unavailable. Preserve both sides (load → mark, shutdown/destroy → release)
+  and the cross-process PID/create-time check when touching library lifecycle or
+  pack deletion.
+- Action-sound priority (`pet/action_sound.py`) is resolved by one `decide`
+  implementation; queued playback re-checks enabled/quiet/speech/music/click before
+  emitting and returns its throttle reservation when blocked. The speech-busy
+  provider is injected as `OverlayShell.on_audio_channel` from `AppShell`; never
+  read `shell.app.voice_chime_service` (that object is the QApplication). Legacy /
+  stream-capture topology has no sprite start seam and the switch is disabled
+  there; keep the UI honest instead of leaving a live no-op switch.
