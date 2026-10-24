@@ -20,10 +20,25 @@ from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QLabel, QToolButton
 
 from . import agent_progress
+from .credential_shapes import credential_kind
 from .thought_style import thought_label
 
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
 EXEC_CARD_INTERVAL_MS = 100
+
+#: 思考正文命中高置信凭据形态时的**固定**替换文案：原文既不上屏也不落盘。
+THOUGHT_CREDENTIAL_REDACTED = "思考内容含疑似凭据，已隐去"
+
+
+def safe_reasoning(text) -> str:
+    """思考正文的出口过滤（fail-closed）：整段命中凭据形态 → 固定提示，否则逐字返回。
+
+    检查的是**累计全文**——调用方每次拿整段 reasoning 来问，所以跨流式 chunk 拼出来的
+    密钥同样会被拦下（只看单个增量会漏）。`record`（落盘）与 `refresh`（上屏）共用这
+    一个纯函数，两条出口不可能不一致。这是思考出口**唯一**的硬闸：路径/场景这类内容
+    仍靠提示词（软约束），不要把它当成通用脱敏。
+    """
+    return THOUGHT_CREDENTIAL_REDACTED if credential_kind(text) else str(text or "")
 
 
 class ThinkingPanel(QObject):
@@ -88,8 +103,16 @@ class ThinkingPanel(QObject):
 
     @property
     def record(self) -> tuple[str, list[str]]:
-        """(思考过程, 联网进度行)，随回复一起落盘，重新打开会话时回显。"""
-        return self._reasoning_text, list(self._activity_lines)
+        """(思考过程, 联网进度行)，随回复一起落盘，重新打开会话时回显。
+
+        思考正文走 :func:`safe_reasoning`：命中凭据形态时落盘的是固定提示，原文不进
+        会话文件（`_reasoning_text` 仍留原文，只为让同一道闸在上屏侧也生效）。
+        """
+        return self._display_reasoning(), list(self._activity_lines)
+
+    def _display_reasoning(self) -> str:
+        """上屏/落盘共用的那一份思考正文（唯一出口，见 :func:`safe_reasoning`）。"""
+        return safe_reasoning(self._reasoning_text)
 
     def append_reasoning(self, text: str) -> None:
         self._reasoning_text += str(text)
@@ -127,7 +150,11 @@ class ThinkingPanel(QObject):
         if not self._refresh_timer.isActive():
             self._refresh_timer.start()
 
-    def _summary(self) -> str:
+    def _summary(self, visible: str | None = None) -> str:
+        """标题行。``visible`` 是**上屏那一份**思考正文（`refresh` 已经算过一次，传进来
+        避免同一次刷新扫两遍全文）；省略时自己算。"""
+        if visible is None:
+            visible = self._display_reasoning()
         buckets = [agent_progress.line_bucket(line) for line in self._activity_lines]
         searched = "search" in buckets
         used_tools = "tool" in buckets
@@ -161,16 +188,19 @@ class ThinkingPanel(QObject):
         else:
             label = "🌐 联网检索过程"
         arrow = "▾" if self.toggle.isChecked() else "▸"
-        return f"{arrow} {label}（{len(self._reasoning_text)} 字）" if self._reasoning_text else f"{arrow} {label}"
+        # 字数取自**上屏的那一份**：被凭据闸替换后标题不许再报原文长度（那本身就是
+        # 一条侧信道：能反推密钥有几个字符）。
+        return f"{arrow} {label}（{len(visible)} 字）" if visible else f"{arrow} {label}"
 
     def refresh(self) -> None:
         parts = []
         if self._activity_lines:
             parts.append("\n".join(self._activity_lines))
-        if self._reasoning_text:
-            parts.append(self._reasoning_text.strip())
+        reasoning = self._display_reasoning()
+        if reasoning:
+            parts.append(reasoning.strip())
         self.body.setText("\n\n".join(parts))
-        self.toggle.setText(self._summary())
+        self.toggle.setText(self._summary(reasoning))
 
     def _on_toggled(self, checked: bool) -> None:
         if not self.has_content:

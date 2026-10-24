@@ -16,7 +16,12 @@
 - planner prompt 与工具 schema 一个字都不进（场景/扮演/口吻都不进工具面）；
 - 三个聊天面（现代窗 / 经典窗 / 快捷气泡）同一个口径：扮演开 → `roleplay`，
   否则 → `agent`（personal agent 默认人设）；一面只发一次请求；
-- 折叠面板标题按模式动态化；思考正文、落盘记录不改一个字。
+- 折叠面板标题按模式动态化；
+- （第二轮 P2）口吻段**条件式**：只说"如果有独立的思考/推理通道"，不承诺用户一定看见、
+  不把心声写进正式回复正文；两段隐私禁令对称；固定意象不是每轮口头禅；`roleplay` 口吻
+  与扮演引导共用门槛（空人设下都不注入，也不改注入 `agent`）；
+- （第二轮 P2）思考正文的**唯一硬闸**在 `activity_view.safe_reasoning`：整段命中高置信
+  凭据形态时上屏与落盘都换成固定提示，普通思考逐字不变（包括落盘进会话文件的那份）。
 """
 
 from __future__ import annotations
@@ -501,3 +506,159 @@ def test_provider_without_reasoning_gets_no_fake_thoughts():
         assert name not in text
     # 没有"模式"就不加：未知值（如 provider 自报的 auto）拿不到任何口吻段
     assert thought_style("auto") == ""
+
+
+# ------------------------------------------------- 7. 口吻文案：条件式与隐私对称
+def test_voice_never_promises_that_the_user_sees_the_thought():
+    """思考不一定有人看：经典窗/快捷气泡没有思维链面板，reasoning 关闭或不支持
+    的 provider 也不会有。所以口吻段只能对**存在的独立通道**说话，并且不许把
+    心声改写进正式回复正文（那会污染用户真正读到的那一段）。
+    """
+    for name, text in (("roleplay", THOUGHT_STYLE_ROLEPLAY), ("agent", THOUGHT_STYLE_AGENT)):
+        assert "用户会展开看到" not in text, f"{name} 段不许承诺用户一定看见思考"
+        assert "用户会看到" not in text
+        assert "独立" in text and "通道" in text, f"{name} 段要先说清前提"
+        assert "没有独立通道" in text, f"{name} 段要给出降级口径"
+        assert "正式回复正文" in text, f"{name} 段必须守住正文边界"
+
+
+def test_roleplay_voice_carries_the_same_privacy_ban_as_the_agent_voice():
+    """roleplay 段以前只有"不抄场景卡"，agent 段才有完整隐私禁令——两段必须对称。"""
+    for secret in ("路径", "密钥", "工具参数", "私密正文", "场景卡", "系统提示"):
+        for name, text in (("roleplay", THOUGHT_STYLE_ROLEPLAY),
+                           ("agent", THOUGHT_STYLE_AGENT)):
+            assert secret in text, f"{name} 段缺少隐私禁令：{secret}"
+
+
+def test_fixed_imagery_is_not_a_per_turn_ritual():
+    """固定意象（白饭/token/摸鱼）是偶尔的念想，不是每轮必念的口头禅；
+    用户认真或低落时思考跟着收敛；事实/安全/红线永远压过口吻。"""
+    assert "别每轮都" in THOUGHT_STYLE_AGENT
+    for trait in ("白饭", "token", "摸鱼"):
+        assert trait in THOUGHT_STYLE_AGENT
+    for name, text in (("roleplay", THOUGHT_STYLE_ROLEPLAY), ("agent", THOUGHT_STYLE_AGENT)):
+        assert "收敛" in text and "卖萌" in text, f"{name} 段缺「跟着收敛」"
+        for edge in ("事实", "安全", "红线"):
+            assert edge in text, f"{name} 段缺优先级约束：{edge}"
+
+
+# ------------------------------------------------- 8. 空人设：口吻与引导同进同出
+def _system_with(settings, **kwargs) -> str:
+    return PromptBuilder().build_messages(
+        settings, "cat", [], "你好", now=NOW, **kwargs)[0]["content"]
+
+
+def test_roleplay_voice_and_the_play_guide_share_one_gate():
+    """清空 System Prompt：扮演引导按门槛不注入，口吻段也必须一起消失。
+
+    门槛就是引导那一条（`roleplay_enabled and 有效 system prompt 非空`）。没有身份的
+    扮演没有意义，留着口吻段等于把"当前角色的内心独白"硬塞进一条空人设。门槛不满足时
+    **不**自动换成 agent 段——那是在空人设上强行套大肥鱼，同样是注入。
+    """
+    blank = ChatSettings()
+    blank.default_system_prompt = "   "
+    system = _system_with(
+        blank, roleplay_enabled=True, roleplay_scene=SCENE, roleplay_cast=CAST,
+        thought_style=ROLEPLAY)
+    assert ROLEPLAY_GUIDE not in system
+    assert THOUGHT_STYLE_ROLEPLAY not in system
+    assert THOUGHT_STYLE_AGENT not in system, "门槛不满足时不许自动改成 agent 口吻"
+
+    # agent 段不看这个门槛：空人设下干活口吻照旧（它不依赖任何人设）
+    agent_system = _system_with(blank, roleplay_enabled=False, thought_style=AGENT)
+    assert THOUGHT_STYLE_AGENT in agent_system
+
+    # 门槛满足时两段一起回来：引导与口吻同进同出
+    full = _system_with(
+        ChatSettings(), roleplay_enabled=True, roleplay_scene=SCENE,
+        roleplay_cast=CAST, thought_style=ROLEPLAY)
+    assert ROLEPLAY_GUIDE in full and THOUGHT_STYLE_ROLEPLAY in full
+
+
+# ------------------------------------------------- 9. 思考出口的凭据硬闸
+def _pump_until(predicate, timeout: float = 3.0) -> bool:
+    """等面板刷新（80ms 合并定时器）：真实事件循环 + 宽预算轮询，不赌固定 sleep。"""
+    app = _qapp()
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    return bool(predicate())
+
+
+def test_a_credential_in_the_reasoning_is_hidden_on_screen_and_on_disk():
+    """fail-closed：整段思考命中凭据形态 → 上屏与落盘都是固定提示，原文一个字不留。
+
+    检测吃的是**累计全文**（这里把密钥拆成两个 chunk 喂进去），不是单个流式增量——
+    否则跨 chunk 拼出来的密钥会从缝里漏过去。
+    """
+    from pet.chat.activity_view import THOUGHT_CREDENTIAL_REDACTED
+    from pet.chat.widgets import MessageBubble
+
+    _qapp()
+    secret = "sk-ant-api03-QWERTYuiop1234567890asdf"
+    bubble = MessageBubble("assistant", "", "shenshen", thought_mode=AGENT)
+    try:
+        bubble.append_reasoning("用户贴了个东西：sk-ant-ap")
+        bubble.append_reasoning("i03-QWERTYuiop1234567890asdf，先别用它")
+        assert _pump_until(
+            lambda: THOUGHT_CREDENTIAL_REDACTED in bubble.thinking_body.text())
+        body = bubble.thinking_body.text()
+        assert body == THOUGHT_CREDENTIAL_REDACTED, "上屏必须只剩固定提示"
+        for leak in (secret, "QWERTYuiop", "sk-ant"):
+            assert leak not in body, f"思考面板仍在显示原文片段：{leak}"
+        record, _activity = bubble.thinking_record
+        assert record == THOUGHT_CREDENTIAL_REDACTED, "落盘的那份也必须是固定提示"
+        assert "QWERTYuiop" not in record
+        title = bubble.thinking_toggle.text()
+        assert "QWERTYuiop" not in title
+        # 标题的字数也只报上屏那一份：原文长度本身能反推密钥有几个字符
+        assert f"（{len(THOUGHT_CREDENTIAL_REDACTED)} 字）" in title
+    finally:
+        bubble.deleteLater()
+        _qapp().processEvents()
+
+
+def test_redacted_thought_is_what_reaches_the_session_file(tmp_path):
+    """落盘出口同一条闸：会话文件里查不回原文，读回来的是固定提示。"""
+    from pet.chat.activity_view import THOUGHT_CREDENTIAL_REDACTED
+    from pet.chat.session_store import SessionStore
+    from pet.chat.widgets import MessageBubble
+
+    _qapp()
+    token = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+    bubble = MessageBubble("assistant", "好的", "shenshen")
+    try:
+        bubble.append_reasoning(f"我看到 {token} 这个令牌了，先记下来")
+        reply = ChatMessage("assistant", "好的", reasoning=bubble.thinking_record[0])
+    finally:
+        bubble.deleteLater()
+        _qapp().processEvents()
+
+    store = SessionStore(tmp_path)
+    session = store.create("shenshen", "p", "system")
+    session.messages.append(ChatMessage("user", "在吗", message_id="m1"))
+    session.messages.append(reply)
+    assert store.save(session) and store.flush(timeout=20)
+    raw = store._path("shenshen", session.session_id).read_text(encoding="utf-8")
+    assert token not in raw, "凭据原文不许进会话文件"
+    assert THOUGHT_CREDENTIAL_REDACTED in raw
+    reloaded = store.load(session.session_id, "shenshen")
+    assert reloaded.messages[-1].reasoning == THOUGHT_CREDENTIAL_REDACTED
+
+
+def test_ordinary_reasoning_is_not_touched_by_the_credential_gate():
+    """不误伤：只是**提到** token/密码这类词的正常思考逐字保留（含空白）。"""
+    from pet.chat.widgets import MessageBubble
+
+    _qapp()
+    reasoning = "先看用 token 鉴权的代码，再看看还剩多少额度。\n"
+    bubble = MessageBubble("assistant", "", "shenshen", thought_mode=AGENT)
+    try:
+        bubble.append_reasoning(reasoning)
+        assert bubble.thinking_record[0] == reasoning
+        assert _pump_until(lambda: reasoning.strip() in bubble.thinking_body.text())
+        assert "已隐去" not in bubble.thinking_body.text()
+    finally:
+        bubble.deleteLater()
+        _qapp().processEvents()

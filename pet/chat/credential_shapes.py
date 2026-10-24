@@ -2,13 +2,14 @@
 """高置信凭据形态表（**唯一一份**实现，零 Qt / 零磁盘）。
 
 为什么要单独一个模块：这张表本来只服务记忆落库闸（`memory.credential_kind`），
-但同一个"什么都不许带出去"的判定现在有三个消费者——记忆落库闸、播报闸
+但同一个"什么都不许带出去"的判定现在有四个消费者——记忆落库闸、播报闸
 （`agent_progress._credential_kind`）、扮演状态块（`roleplay_state.clean_state`
-会把它写进 system 并落盘进会话 JSON）。`memory.py` 会连带拉进 Qt 与配置层，
-而 `roleplay_state` 是纯函数层（`tests/test_chat_architecture.py` 之外的
-`tests/test_architecture.py` 与 `tests/test_chat_roleplay_state.py` 都要求零 Qt），
-所以表本体下沉到这里，`memory.credential_kind` 仍是同一个函数对象
-（公开 API 一个字没变，**不是第二套口径**）。
+会把它写进 system 并落盘进会话 JSON）、思考面板出口
+（`activity_view.safe_reasoning` 在上屏与落盘前检查**整段** reasoning）。
+`memory.py` 会连带拉进 Qt 与配置层，而 `roleplay_state` 是纯函数层
+（`tests/test_chat_architecture.py` 之外的 `tests/test_architecture.py` 与
+`tests/test_chat_roleplay_state.py` 都要求零 Qt），所以表本体下沉到这里，
+`memory.credential_kind` 仍是同一个函数对象（公开 API 一个字没变，**不是第二套口径**）。
 
 只认**能确定是凭据**的形状（前缀 + 足够长的随机串），不做"像密钥就拒"的泛化判断。
 取值口径是 fail-closed：误拒一次只是让用户/模型换个说法（可恢复），漏拒一次是
