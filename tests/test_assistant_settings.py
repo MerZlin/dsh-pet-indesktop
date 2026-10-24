@@ -165,6 +165,29 @@ def test_drawer_has_the_two_entry_buttons(tmp_path):
         drawer.deleteLater()
 
 
+def test_drawer_copy_does_not_leak_markdown_emphasis(tmp_path):
+    """QLabel 不渲染 Markdown：用户可见文案里不允许出现 ``**`` 这种源码记号。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+    from pet.assistant.task_log import TaskLogDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    task_log = TaskLogDrawer(_cfg(tmp_path))
+    try:
+        rows = drawer.findChildren(object)
+        texts = [
+            getattr(child, "text", lambda: "")()
+            for child in rows
+            if child.metaObject().className() in {"QLabel", "QPushButton", "QLineEdit"}
+        ]
+        texts.append(drawer.memory_note.text())
+        texts.append(task_log.subtitle.text())
+        offenders = [text for text in texts if "**" in text]
+        assert not offenders, "用户可见文案里出现了 Markdown 强调记号：\n" + "\n".join(offenders)
+    finally:
+        drawer.deleteLater()
+        task_log.deleteLater()
+
+
 def test_drawer_shows_the_model_and_permission_summary(tmp_path):
     from pet.assistant.settings import AssistantSettingsDrawer
 

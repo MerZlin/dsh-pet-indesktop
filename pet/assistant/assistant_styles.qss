@@ -15,6 +15,20 @@ QFrame#assistant-header {
     border-bottom: 1px solid rgba(0, 0, 0, 0.08);
 }
 
+QFrame#assistant-drawer {
+    background: rgba(248, 249, 252, 0.98);
+    border-left: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+QScrollArea#assistant-drawer-scroll {
+    border: none;
+    background: transparent;
+}
+
+QScrollArea#assistant-drawer-scroll > QWidget > QWidget {
+    background: transparent;
+}
+
 QLabel#assistant-title {
     font-size: 15px;
     font-weight: 600;

@@ -63,7 +63,7 @@ class TaskLogDrawer(QFrame):
         header = QVBoxLayout()
         title = QLabel("任务记录", self)
         title.setObjectName("assistant-drawer-title")
-        self.subtitle = QLabel("只显示**助手自己**干过的事；只读、只在本机。", self)
+        self.subtitle = QLabel("只显示助手自己干过的事；只读、只在本机。", self)
         self.subtitle.setObjectName("settingHint")
         self.subtitle.setWordWrap(True)
         header.addWidget(title)
@@ -123,7 +123,7 @@ class TaskLogDrawer(QFrame):
         if day.tasks_truncated:
             self.subtitle.setText("当日任务过多，只显示最近的若干条（审计文件有上限）。")
         else:
-            self.subtitle.setText("只显示**助手自己**干过的事；只读、只在本机。")
+            self.subtitle.setText("只显示助手自己干过的事；只读、只在本机。")
         self._render_rows()
 
     def _clear_rows(self) -> None:

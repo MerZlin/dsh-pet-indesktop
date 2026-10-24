@@ -508,6 +508,27 @@ def test_settings_drawer_is_lazy_and_carries_the_permission_rows(tmp_path):
         _pump_deferred()
 
 
+def test_settings_drawer_scrolls_instead_of_squeezing_its_rows(tmp_path):
+    """真实窗口里设置抽屉必须能滚：九条长说明硬塞一屏会把行压扁、文字叠住。"""
+    from PySide6.QtWidgets import QScrollArea
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(900, 640)
+        panel.open_settings()
+        app.processEvents()
+        scroll = panel.drawer.findChild(QScrollArea, "assistant-drawer-scroll")
+        assert scroll is not None, "设置抽屉必须包在滚动区里"
+        assert scroll.widgetResizable()
+        assert panel.drawer.width() >= 360
+        assert scroll.verticalScrollBar().maximum() > 0, "640 高装不下九行时必须有滚动范围"
+        tallest = max(row.minimumSizeHint().height() for row in panel.settings_drawer.rows.values())
+        assert tallest > 20, "行被压到 20px 以下说明布局仍在硬挤"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_settings_drawer_toggles_closed_on_second_click(tmp_path):
     panel, _, _ = _panel(tmp_path)
     try:

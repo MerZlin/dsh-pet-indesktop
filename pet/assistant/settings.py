@@ -90,7 +90,7 @@ class AssistantSettingsDrawer(QFrame):
             root, "chat_agent_tools", "允许助手在这里干活",
             "开启后，助手可以自己决定调用工具：读白名单目录里的文本文件、写工作区、"
             "执行内置配方、建定时任务。关掉就只剩「能聊天 + 能联网」。"
-            "这是**全局开关**，不随角色变化。默认开启。",
+            "这是全局开关，不随角色变化。默认开启。",
             self._tools,
         )
 
@@ -119,8 +119,8 @@ class AssistantSettingsDrawer(QFrame):
         self._add(
             root, "chat_agent_write_enabled", "允许写文件（仅工作区）",
             "开启后，助手可以在工作区里新建或改写文本文件，并支持备份与撤销；"
-            "也能「整理文件」——把工作区里或上面可读目录里的**一个文件**挪进工作区"
-            "（归档、改名、整目录建好再放），**源文件会被真正移走**，"
+            "也能「整理文件」——把工作区里或上面可读目录里的一个文件挪进工作区"
+            "（归档、改名、整目录建好再放），源文件会被真正移走，"
             "原样副本留在工作区的备份区里，可以对目标路径撤销搬回；"
             "不覆盖已有文件、不搬整个目录、不批量。"
             "写入与移动的目标都仅限肥鱼工作区目录，工作区外的路径一律拒绝。"
@@ -142,7 +142,7 @@ class AssistantSettingsDrawer(QFrame):
         self._add(
             root, "chat_agent_exec", "允许执行命令（受控执行）",
             "开启后助手能跑内置配方：查看 git 状态/改动/最近提交、运行工作区里的 python "
-            "脚本、跑 pytest、查询 python/node/uv 版本。注意：执行用的是**当前用户权限**，"
+            "脚本、跑 pytest、查询 python/node/uv 版本。注意：执行用的是当前用户权限，"
             "不是沙箱——被运行的代码可以读写任意文件、访问网络、启动其他程序。"
             "每次执行都会弹一次确认框（默认焦点在「拒绝」，Enter/空格不会误批准），"
             "确认只覆盖这一次执行。预算：每回合执行 120 秒（不含每次确认最多 60 秒的"
@@ -178,7 +178,7 @@ class AssistantSettingsDrawer(QFrame):
         log_holder.setLayout(log_row)
         self._add(
             root, "chat_agent_timeline", "任务记录",
-            "按天查看**助手自己**调用了哪些工具、结果如何。只在本机只读展示，"
+            "按天查看助手自己调用了哪些工具、结果如何。只在本机只读展示，"
             "不发给模型；最多回看 7 天。", log_holder,
         )
 
@@ -188,7 +188,7 @@ class AssistantSettingsDrawer(QFrame):
         self.persona_edit.setPlaceholderText("留空 = 使用内置简版大肥鱼助手")
         self._add(
             root, "assistant_persona", "助手人设（自定义）",
-            f"**留空 = 内置简版大肥鱼助手**（推荐先用默认跑一段再改）。"
+            f"留空 = 内置简版大肥鱼助手（推荐先用默认跑一段再改）。"
             f"填写后用你写的这段当助手人设：会整段进每轮对话的系统提示，"
             f"最长 {PERSONA_MAX_CHARS} 字，超出截断。"
             "它不影响 AI 对话的角色人设，也不会从 AI 对话那边继承任何设定。",
@@ -209,7 +209,7 @@ class AssistantSettingsDrawer(QFrame):
         root.addLayout(actions)
 
         reset_hint = QLabel(
-            "这些权限是**全局设置**（不随角色变化）：AI 对话不再使用它们，"
+            "这些权限是全局设置（不随角色变化）：AI 对话不再使用它们，"
             "只作用于肥鱼助手。", self)
         reset_hint.setObjectName("settingHint")
         reset_hint.setWordWrap(True)

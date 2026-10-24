@@ -107,7 +107,7 @@ class AssistantPanel(QDialog):
         self.setObjectName("assistant-window")
         self.setWindowTitle("肥鱼助手")
         self.setWindowFlags(Qt.WindowType.Window)
-        self.setMinimumSize(720, 520)
+        self.setMinimumSize(820, 560)
         self.resize(900, 640)
         # 关闭即销毁（与聊天窗同一条）：销毁时机由 lifecycle 判定，不挂 WA_DeleteOnClose
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
@@ -316,7 +316,7 @@ class AssistantPanel(QDialog):
 
             self.drawer = QFrame(self)
             self.drawer.setObjectName("assistant-drawer")
-            self.drawer.setFixedWidth(330)
+            self.drawer.setFixedWidth(360)
             drawer_layout = QVBoxLayout(self.drawer)
             drawer_layout.setContentsMargins(0, 0, 0, 0)
             drawer_layout.setSpacing(0)
@@ -324,8 +324,19 @@ class AssistantPanel(QDialog):
             self.task_log_drawer = TaskLogDrawer(self.config, self.drawer)
             self.drawer_stack = QStackedWidget(self.drawer)
             self.drawer_stack.setObjectName("assistant-drawer-stack")
-            self.drawer_stack.addWidget(self.settings_drawer)
-            self.drawer_stack.addWidget(self.task_log_drawer)
+
+            def _scroll_page(page: QWidget) -> QScrollArea:
+                """抽屉页必须能滚：九条权限/人设的说明都长，硬塞进一屏会把行压扁。"""
+                scroll = QScrollArea(self.drawer)
+                scroll.setObjectName("assistant-drawer-scroll")
+                scroll.setWidgetResizable(True)
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                scroll.setWidget(page)
+                return scroll
+
+            self.drawer_stack.addWidget(_scroll_page(self.settings_drawer))
+            self.drawer_stack.addWidget(_scroll_page(self.task_log_drawer))
             drawer_layout.addWidget(self.drawer_stack)
             self.drawer.hide()
             self._body_layout.addWidget(self.drawer)
