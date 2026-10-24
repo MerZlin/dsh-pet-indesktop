@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 import shiboken6  # noqa: E402
 
+from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.chat.activity_view import THINKING_DONE_TITLE, THINKING_TITLE  # noqa: E402
@@ -350,6 +351,80 @@ def test_stopped_state_is_shown(tmp_path):
         assert "未完成" in _last_bubble(panel).steps_text()
     finally:
         panel.deleteLater()
+        _pump_deferred()
+
+
+def _reopen(cfg):
+    """关掉再开一个真面板（`store.latest` 会把上一轮的会话读回来）。"""
+    asst_session.store(cfg).flush()
+    reopened = asst_panel.AssistantPanel(cfg)
+    app.processEvents()
+    return reopened
+
+
+def test_failed_turn_is_persisted_and_still_visible_after_reopening(tmp_path):
+    """失败也落盘：重开会话不能只剩用户问题（而且不许读成"已完成"）。"""
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "跑个长任务")
+        service.delta.emit(rid, "我先读一下目录")
+        service.error.emit(rid, "网络连接失败：timed out")
+        app.processEvents()
+        session_id = panel.session.session_id
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    store = asst_session.store(cfg)
+    store.flush()
+    saved = store.load(session_id, asst_session.character_id())
+    assert saved is not None
+    assert [m.role for m in saved.messages] == ["user", "assistant"]
+    failure = saved.messages[-1].content
+    assert "我先读一下目录" in failure, "已经流出来的半截正文不该丢"
+    assert "timed out" in failure, "失败原因必须原样落盘"
+    assert "未完成" in failure and "失败" in failure
+
+    reopened = _reopen(cfg)
+    try:
+        assert [bubble.role for bubble in reopened._bubbles] == ["user", "assistant"]
+        shown = reopened._bubbles[-1]
+        assert "timed out" in shown.text() and "未完成" in shown.text()
+        assert shown.state() == asst_cards.STATE_FAILED, "重开后这一格仍是失败终态"
+    finally:
+        reopened.deleteLater()
+        _pump_deferred()
+
+
+def test_stopped_turn_is_persisted_and_still_visible_after_reopening(tmp_path):
+    """用户停下也落盘：历史里看得见"这一轮没做完"，不伪装成一条完整回复。"""
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "做件长事")
+        service.delta.emit(rid, "第一步做完了")
+        service.stopped.emit(rid)
+        app.processEvents()
+        session_id = panel.session.session_id
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    store = asst_session.store(cfg)
+    store.flush()
+    saved = store.load(session_id, asst_session.character_id())
+    assert [m.role for m in saved.messages] == ["user", "assistant"]
+    stopped = saved.messages[-1].content
+    assert "第一步做完了" in stopped
+    assert "停下" in stopped and "未完成" in stopped
+    assert stopped.strip() != "第一步做完了", "不能把半截正文当成完整回复落盘"
+
+    reopened = _reopen(cfg)
+    try:
+        shown = reopened._bubbles[-1]
+        assert "未完成" in shown.text()
+        assert shown.state() == asst_cards.STATE_STOPPED
+    finally:
+        reopened.deleteLater()
         _pump_deferred()
 
 

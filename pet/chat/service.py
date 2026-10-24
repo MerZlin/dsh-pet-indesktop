@@ -79,6 +79,8 @@ class ChatService(QObject):
     activity=Signal(str,str,str)
     # 进程级「回复完成」订阅（灵动岛事件动效等）：AppShell 注册一次，
     # 回调总在 GUI 线程执行（worker→本对象的链路全是 QueuedConnection）。
+    # **订阅面是全局的，播不播是本实例的策略**（``broadcast_finished``）：AI 回复朗读
+    # 与灵动岛预览都只认这一条广播，助手任务的正文不属于它们（见 ``_finished``）。
     _global_finished_listeners: list = []
 
     @classmethod
@@ -91,9 +93,15 @@ class ChatService(QObject):
         if callback in cls._global_finished_listeners:
             cls._global_finished_listeners.remove(callback)
 
-    def __init__(self,provider=None,parent=None):
+    def __init__(self,provider=None,parent=None,*,broadcast_finished=True):
         super().__init__(parent); self.provider=provider or OpenAICompatibleProvider(); self._request_id=None; self._cancel=None; self._worker=None; self._workers=set()
         self._detached=False
+        # 本实例是否参与进程级「回复完成」广播（默认开 = AI 三前端的现状逐字节不变）。
+        # 广播的消费者是 AI 回复朗读与灵动岛事件动效/预览，两者都以"这是一条 AI 对话
+        # 回复"为前提；助手面板拿到的是同一个 ChatService 实现，它的任务正文不属于
+        # 那里（朗读会把任务正文念出来、岛预览会被顶掉），所以助手构造后显式关掉。
+        # 只影响广播：本实例的 finished/error/stopped 信号、会话落盘、档 B 提炼照常。
+        self._broadcast_finished=bool(broadcast_finished)
         # dream 整理（SPEC-v2c-dream §6.4）：进程级在飞聚合。现状没有实例注册表
         # （widgets / legacy_widgets / quick_chat 各自 new 一个 ChatService），这里
         # 加一个模块级 WeakSet 供 ``any_inflight()`` 汇总；``QThread.isRunning()``
@@ -125,6 +133,17 @@ class ChatService(QObject):
         return not any(worker.isRunning() for worker in self._workers)
     @property
     def busy(self): return self._worker is not None and self._worker.isRunning()
+    @property
+    def broadcast_finished(self) -> bool:
+        """本实例是否参与进程级「回复完成」广播（默认 True）。"""
+        return self._broadcast_finished
+    def set_broadcast_finished(self, enabled: bool) -> None:
+        """开关本实例的全局广播策略（幂等；不影响本实例自己的信号与落盘）。
+
+        助手面板用它把自己的 service 摘出广播；AI 的三个前端从不调用它，
+        默认值保持原行为。
+        """
+        self._broadcast_finished = bool(enabled)
     def has_running_workers(self) -> bool:
         """还有没有没退出的 worker（含已 stop、线程仍在校尾的）。
 
@@ -178,9 +197,11 @@ class ChatService(QObject):
     def _finished(self,rid,text):
         if self._current(rid):
             self.finished.emit(rid,text)
-            for cb in list(type(self)._global_finished_listeners):
-                try: cb(text)
-                except Exception: pass
+            # 广播是本实例的策略：助手关掉它，AI 三前端保持现状
+            if self._broadcast_finished:
+                for cb in list(type(self)._global_finished_listeners):
+                    try: cb(text)
+                    except Exception: pass
             self._maybe_extract_memory(text)
     def _maybe_extract_memory(self,reply_text):
         # 档 B：回复完成后安排静默记忆提炼；hook 异常绝不抛到对话路径

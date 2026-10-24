@@ -3125,6 +3125,8 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
             # 卡片展开 → 静默刷新余额（不冒泡、不播动画，只更新岛卡片）
             self.island.card_expanded.connect(self._quiet_balance_refresh)
             # 进程级聊天完成订阅：AI 回复到达 → 岛播事件动效并记录最近消息。
+            # 订阅面是全局的，播不播是各 service 实例的策略：助手面板关掉了自己那份
+            # （`ChatService.set_broadcast_finished`），任务正文不会进这里。
             # 无聊天功能的打包变体会排除 pet.chat（参照 config.py 的同款守卫），
             # 那里跳过订阅即可，灵动岛本体照常可用。
             try:
