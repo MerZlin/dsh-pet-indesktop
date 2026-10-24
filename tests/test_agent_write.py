@@ -3,7 +3,8 @@
 
 测试口径对齐 SPEC-v05-write.md：
 
-- 默认关：``chat_agent_write_enabled`` 默认 False，运行环境不装配写工具；
+- 默认开（4.5.0 UX 返工）：``chat_agent_write_enabled`` 默认 True、工作区根是桌面，
+  关掉之后运行环境一个写工具都不装配（关的那一侧仍在 ``test_default_off_*`` 里钉住）；
 - 路径围栏：realpath + 工作区内 + 设备名/保留名，``..`` 与目录链接逃逸拒绝；
 - 原子写：替换前失败不得留下半截目标文件；
 - 备份/撤销：``.feiyu-backup`` 下按 UTC 时间戳命名，撤销本身也备份当前状态；
@@ -88,13 +89,17 @@ def _remove_dir_link(link: Path) -> None:
 
 # ---------------------------------------------------------------- 配置 / 装配
 
-def test_write_tools_default_off_and_default_workspace(tmp_path):
+def test_write_tools_default_on_and_default_workspace_is_the_desktop(tmp_path):
+    """4.5.0 UX 返工：写能力默认开，默认工作区就是**桌面根目录**（不再套一层目录）。"""
+    from pet.config import default_agent_write_root
+
     cfg = Config(base=tmp_path / "cfg")
 
-    assert cfg.get("chat_agent_write_enabled") is False
+    assert cfg.get("chat_agent_write_enabled") is True
     root = Path(cfg.get("chat_agent_write_root"))
     assert root.is_absolute()
-    assert root.name == "肥鱼工作区"
+    assert root == Path(default_agent_write_root())
+    assert root.name.lower() == "desktop"
 
 
 def test_dirty_string_false_does_not_enable_writes(tmp_path):
@@ -1306,8 +1311,8 @@ def test_settings_row_copy_discloses_the_new_side_effect(tmp_path):
         assert row is not None
         text = row.hint_label.text()
         assert "真正移走" in text, text
-        assert "撤销" in text and "默认关闭" in text
-        assert "目标都仅限肥鱼工作区目录" in text, "写入/移动的目标范围要写清楚"
+        assert "撤销" in text and "默认开启" in text
+        assert "目标只能是工作区" in text, "写入/移动的目标范围要写清楚"
     finally:
         page.deleteLater()
         app.processEvents()

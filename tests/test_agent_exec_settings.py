@@ -32,10 +32,17 @@ def _config(tmp_path) -> Config:
     return cfg
 
 
-def test_switch_defaults_to_off(tmp_path):
-    """§1.15：受控执行默认关（新装用户不继承任何执行能力）。"""
+def test_switch_defaults_to_on_but_still_needs_a_confirmation(tmp_path):
+    """4.5.0 UX 返工：受控执行默认**开**（用户反馈"安全划太死"）。
+
+    默认开的是能力，不是授权——每次执行仍过一次确认框（那条在
+    `tests/test_agent_exec_runtime.py` / `test_assistant_defaults.py` 里钉住）。
+    """
     cfg = Config(base=tmp_path / "cfg")
-    assert cfg.get("chat_agent_exec") is False
+    assert cfg.get("chat_agent_exec") is True
+    assert exec_runtime_module.exec_enabled(cfg) is True
+    # 依赖仍在：工具总开关关掉，执行也不可用。
+    cfg.set("chat_agent_tools", False)
     assert exec_runtime_module.exec_enabled(cfg) is False
 
 
@@ -76,18 +83,19 @@ def test_settings_page_has_the_switch_and_saves_it(qt_app, tmp_path):
     cfg = _config(tmp_path)
     drawer = AssistantSettingsDrawer(cfg)
     try:
-        assert drawer.rows["chat_agent_exec"].isChecked() is False  # 默认关
-        drawer.rows["chat_agent_exec"].setChecked(True)
+        assert drawer.rows["chat_agent_exec"].isChecked() is True  # 默认开
+        drawer.rows["chat_agent_exec"].setChecked(False)
         assert drawer.save() is True
-        assert cfg.get("chat_agent_exec") is True  # 内存态
-        assert Config(base=tmp_path / "cfg").get("chat_agent_exec") is True  # 落盘 round trip
+        assert cfg.get("chat_agent_exec") is False  # 内存态
+        assert Config(base=tmp_path / "cfg").get("chat_agent_exec") is False  # 落盘 round trip
     finally:
         drawer.deleteLater()
         qt_app.processEvents()
 
 
 def test_settings_row_wording_covers_the_required_traits(qt_app, tmp_path):
-    """§3 设置 UI 的必备文案：默认关 + 风险 + 120s 口径 + Git 提醒（现在在助手抽屉里）。"""
+    """§3 设置 UI 的必备文案（4.5.0 缩短后仍必须在）：默认开 + 真实风险 + 每次确认
+    + 120 秒口径，一句废话都不留。"""
     from pet.assistant.settings import AssistantSettingsDrawer
     from pet.settings_widgets import SettingRow
 
@@ -97,10 +105,12 @@ def test_settings_row_wording_covers_the_required_traits(qt_app, tmp_path):
         row = page.findChild(SettingRow, "settingRow_chat_agent_exec")
         assert row is not None
         text = row.hint_label.text()
-        assert "当前用户权限" in text
-        assert "120 秒" in text and "60 秒" in text and "5 分钟" in text
-        assert "仓库配置" in text
-        assert "默认关闭" in text
+        assert "当前的用户权限" in text and "不是沙箱" in text
+        assert "每次执行都会弹一次确认框" in text
+        assert "120 秒" in text
+        assert "默认开启" in text
+        # 2 句话以内：缩短文案不许把副作用藏在长段落里
+        assert len([part for part in text.split("。") if part.strip()]) <= 3, text
     finally:
         page.deleteLater()
         qt_app.processEvents()
@@ -108,6 +118,7 @@ def test_settings_row_wording_covers_the_required_traits(qt_app, tmp_path):
 
 def test_status_text_reports_the_switch_and_the_latch_recovery_rule(tmp_path):
     cfg = _config(tmp_path)
+    cfg.set("chat_agent_exec", False)
     text = exec_status_dialog.status_text(cfg)
     assert "受控执行总开关：关" in text
     exec_runtime_module.reset_exec_runtime()

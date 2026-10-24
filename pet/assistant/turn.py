@@ -101,17 +101,46 @@ def workspace_summary(config) -> str:
         return raw
 
 
-def status_summary(config) -> str:
-    """顶部/抽屉共用的一行摘要：模型 · 工作区 · 权限（**只报事实**）。
+def workspace_label(config) -> str:
+    """顶部一行用的工作区**短名**：桌面根 → 「桌面」，其它目录 → 目录名。
 
-    与 `panel.status_text`、`settings.AssistantSettingsDrawer.summary_text` 同一处
-    实现，避免三处各写一套判定。
+    不用完整路径：顶部是"一眼看清现在在哪儿干活"的事实条，不是路径栏（完整路径在
+    设置抽屉的「写入工作区目录」那一行里，可改可复制）。
+    """
+    workspace = workspace_summary(config)
+    if workspace == "只读（不可写）":
+        return "只读"
+    try:
+        from pathlib import Path
+
+        if workspace == "未设置":
+            return workspace
+        name = Path(workspace).name
+        if name.lower() == "desktop":
+            return "桌面"
+        return name or workspace
+    except Exception:  # noqa: BLE001 - 短名取不到就退回原文
+        return workspace
+
+
+def needs_confirmation(config) -> bool:
+    """执行开关开着 = 每次执行都要过一次确认框（顶部用一个小 chip 说明这件事）。"""
+    return _tools_enabled(config) and _exec_enabled(config)
+
+
+def status_summary(config) -> str:
+    """顶部那一行**轻量事实**：模型 · 工作区（必要时追加一项能力事实）。
+
+    4.5.0 UX 返工（用户："顶部别再是警句式的『权限 只读』"）：默认配置下这一行只有
+    模型与工作区；只有用户真的关掉了什么，才追加「工具已关闭 / 只读」这类事实。
+    执行开着时不再写「可执行」——那件事由顶部的「命令需确认」小 chip 说，和
+    `permission_summary`（设置抽屉里那份完整摘要）各管一处，不重复喊。
     """
     model = str(config.chat_settings().active_config.model or "")
-    return (
-        f"模型 {model} · 工作区 {workspace_summary(config)}"
-        f" · 权限 {permission_summary(config)}"
-    )
+    parts = [f"模型 {model}", f"工作区 {workspace_label(config)}"]
+    if not _tools_enabled(config):
+        parts.append("工具已关闭")
+    return " · ".join(parts)
 
 
 def provider_config_for(config):

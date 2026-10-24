@@ -30,8 +30,13 @@ THOUGHT_CREDENTIAL_REDACTED = "思考内容含疑似凭据，已隐去"
 
 #: 思考面板的中性标题（4.5.0 撤回人设塑形后只有这两条，不随扮演/干活切换）。
 #: 标题只报状态与字数，绝不反推或改写思考内容，也不把工具/联网进度冒充思考。
-THINKING_TITLE = "💭 思考中…"
-THINKING_DONE_TITLE = "💭 思考过程"
+#: 表情前缀是**可关的**（`ThinkingPanel(icons=False)`，助手面板用）：标题文案本身
+#: 与图标分开定义，关掉图标后正好是「思考中… / 思考过程」。
+THINKING_TITLE_TEXT = "思考中…"
+THINKING_DONE_TITLE_TEXT = "思考过程"
+THINKING_ICON = "💭"
+THINKING_TITLE = f"{THINKING_ICON} {THINKING_TITLE_TEXT}"
+THINKING_DONE_TITLE = f"{THINKING_ICON} {THINKING_DONE_TITLE_TEXT}"
 
 
 def safe_reasoning(text) -> str:
@@ -57,8 +62,14 @@ class ThinkingPanel(QObject):
     面板自身只负责三件事：攒行、算摘要文案、按点击展开/收起。
     """
 
-    def __init__(self, surface, layout, parent=None):
+    def __init__(self, surface, layout, parent=None, *, icons: bool = True):
+        """``icons=False``：标题不带表情前缀（助手面板要中性标题，聊天窗保持原样）。
+
+        默认 ``True`` ⇒ 聊天窗逐字节不变；这是唯一一处按宿主分叉的呈现开关，
+        折叠行为、凭据闸、落盘记录都不受影响。
+        """
         super().__init__(parent)
+        self._icons = bool(icons)
         self._reasoning_text = ""
         self._activity_lines: list[str] = []
         self._thinking_done = False
@@ -151,6 +162,10 @@ class ThinkingPanel(QObject):
         if not self._refresh_timer.isActive():
             self._refresh_timer.start()
 
+    def _label(self, icon: str, text: str) -> str:
+        """标题 = 图标 + 文案；``icons=False`` 时只给文案（不含任何表情前缀）。"""
+        return f"{icon} {text}" if self._icons else text
+
     def _summary(self, visible: str | None = None) -> str:
         """标题行。``visible`` 是**上屏那一份**思考正文（`refresh` 已经算过一次，传进来
         避免同一次刷新扫两遍全文）；省略时自己算。"""
@@ -164,25 +179,25 @@ class ThinkingPanel(QObject):
         agent_hint = any("工具" in line for line in self._activity_lines)
         if not self._thinking_done:
             if self._reasoning_text:
-                label = THINKING_TITLE
+                label = self._label(THINKING_ICON, THINKING_TITLE_TEXT)
             elif used_tools:
-                label = "🛠 工具调用中…"
+                label = self._label("🛠", "工具调用中…")
             elif agent_hint:
-                label = "🛠 工具判断中…"
+                label = self._label("🛠", "工具判断中…")
             else:
-                label = "🌐 联网检索中…"
+                label = self._label("🌐", "联网检索中…")
         elif self._reasoning_text and searched:
-            label = f"{THINKING_DONE_TITLE}（已联网搜索）"
+            label = f"{self._label(THINKING_ICON, THINKING_DONE_TITLE_TEXT)}（已联网搜索）"
         elif self._reasoning_text:
-            label = THINKING_DONE_TITLE
+            label = self._label(THINKING_ICON, THINKING_DONE_TITLE_TEXT)
         elif searched:
-            label = "🔍 已联网搜索"
+            label = self._label("🔍", "已联网搜索")
         elif used_tools:
-            label = "🛠 已调用工具"
+            label = self._label("🛠", "已调用工具")
         elif agent_hint:
-            label = "🛠 工具判断过程"
+            label = self._label("🛠", "工具判断过程")
         else:
-            label = "🌐 联网检索过程"
+            label = self._label("🌐", "联网检索过程")
         arrow = "▾" if self.toggle.isChecked() else "▸"
         # 字数取自**上屏的那一份**：被凭据闸替换后标题不许再报原文长度（那本身就是
         # 一条侧信道：能反推密钥有几个字符）。

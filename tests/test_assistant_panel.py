@@ -31,7 +31,10 @@ import shiboken6  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
-from pet.chat.activity_view import THINKING_DONE_TITLE, THINKING_TITLE  # noqa: E402
+from pet.chat.activity_view import (  # noqa: E402
+    THINKING_DONE_TITLE_TEXT,
+    THINKING_TITLE_TEXT,
+)
 from pet.chat.models import ChatMessage  # noqa: E402
 from pet.config import Config  # noqa: E402
 
@@ -171,7 +174,8 @@ def test_panel_is_constructible_offscreen_and_uses_its_own_object_name(tmp_path)
         _pump_deferred()
 
 
-def test_header_shows_model_workspace_and_permission(tmp_path):
+def test_header_shows_the_model_and_the_workspace_as_plain_facts(tmp_path):
+    """顶部是**轻量事实**（模型 · 工作区），不是"权限 只读"那种警句。"""
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_write_enabled", False)
@@ -179,8 +183,8 @@ def test_header_shows_model_workspace_and_permission(tmp_path):
         panel.refresh_status()
         header = panel.status_text()
         assert cfg.chat_settings().active_config.model in header
-        assert "只读" in header
-        assert "工作区" in header
+        assert "工作区" in header and "只读" in header
+        assert "权限" not in header, "顶部的警句式『权限 …』已经撤掉"
         assert header == panel.status_label.text()
     finally:
         panel.deleteLater()
@@ -188,12 +192,37 @@ def test_header_shows_model_workspace_and_permission(tmp_path):
 
 
 def test_header_follows_permission_changes(tmp_path):
+    """写能力打开之后顶部不再出现「只读」，执行开着时有「命令需确认」小 chip。"""
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_write_enabled", True)
         cfg.set("chat_agent_exec", True)
         panel.refresh_status()
-        assert "可写" in panel.status_text() and "可执行" in panel.status_text()
+        assert "只读" not in panel.status_text()
+        assert panel.chip_visible()
+
+        cfg.set("chat_agent_write_enabled", False)
+        panel.refresh_status()
+        assert "只读" in panel.status_text()
+
+        cfg.set("chat_agent_exec", False)
+        panel.refresh_status()
+        assert not panel.chip_visible(), "执行关掉之后不该再挂着「命令需确认」"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_default_header_carries_no_safety_wall(tmp_path):
+    """出厂默认（能写 + 执行开）下一个字的安全警告都没有，只有事实与一枚 chip。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.refresh_status()
+        header = panel.status_text()
+        assert "只读" not in header and "警告" not in header and "风险" not in header
+        assert "可写" not in header and "可执行" not in header
+        assert panel.chip_visible()
+        assert panel.exec_chip.text() == "命令需确认"
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -236,17 +265,21 @@ def test_streaming_delta_grows_the_bubble(tmp_path):
 
 
 def test_reasoning_is_folded_with_neutral_titles(tmp_path):
+    """助手这格的折叠标题是**中性**的「思考中… / 思考过程」，不带表情前缀。"""
     panel, service, _ = _panel(tmp_path)
     try:
         rid = _send(panel, service, "想一下")
         service.activity.emit(rid, "reasoning", "我先看看目录结构")
         bubble = _last_bubble(panel)
-        assert _pump_until(lambda: THINKING_TITLE in bubble.thinking.toggle.text())
+        assert _pump_until(lambda: THINKING_TITLE_TEXT in bubble.thinking.toggle.text())
         assert not bubble.thinking.toggle.isHidden()
         assert "我先看看目录结构" in bubble.thinking.body.text()
+        toggle = bubble.thinking.toggle.text()
+        assert "💭" not in toggle and "🛠" not in toggle and "🌐" not in toggle
 
         service.delta.emit(rid, "看完了")
-        assert _pump_until(lambda: THINKING_DONE_TITLE in bubble.thinking.toggle.text())
+        assert _pump_until(lambda: THINKING_DONE_TITLE_TEXT in bubble.thinking.toggle.text())
+        assert "💭" not in bubble.thinking.toggle.text()
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -706,11 +739,199 @@ def test_credential_shaped_failure_reason_is_gated_before_persisting(tmp_path):
 def test_saving_the_settings_drawer_refreshes_the_header(tmp_path):
     panel, _, cfg = _panel(tmp_path)
     try:
+        cfg.set("chat_agent_write_enabled", False)
+        panel.refresh_status()
+        assert "只读" in panel.status_text()
+
         panel.open_settings()
         panel.settings_drawer.rows["chat_agent_write_enabled"].setChecked(True)
         assert panel.settings_drawer.save() is True
-        assert "可写" in panel.status_text()
+        assert "只读" not in panel.status_text()
         assert cfg.get("chat_agent_write_enabled") is True
     finally:
         panel.deleteLater()
         _pump_deferred()
+
+
+# ------------------------------------------------------- 4.5.0 UX 返工（视觉结构）
+def test_empty_state_is_a_real_welcome_surface(tmp_path):
+    """没消息时是空态：72px 头像 + 标题 + 三个建议 chip，而不是一片空白。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.empty_state_visible()
+        empty = panel.empty_state
+        assert empty.avatar.width() == 72 and empty.avatar.height() == 72
+        assert empty.title.text() == "今天要肥鱼帮你做什么？"
+        assert empty.hint.text().strip(), "空态要有一行说明，不能只有标题"
+        assert panel.suggestion_texts() == ["整理下载文件夹", "读一份资料", "定个提醒"]
+        for chip in empty.chips:
+            assert chip.objectName() == "assistant-suggestion"
+            assert chip.isEnabled()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_suggestion_chip_fills_the_input_without_sending(tmp_path):
+    """点建议 chip 只填入输入框（不自动发送）——发送与否是用户的决定。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        assert service.sent == []
+        panel.empty_state.chips[0].click()
+        app.processEvents()
+        assert panel.input_text() == "整理下载文件夹"
+        assert service.sent == [], "点建议不许替用户把消息发出去"
+        assert panel.send_enabled(), "填进来之后发送键该是活的"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_empty_state_yields_to_the_conversation_once_a_turn_starts(tmp_path):
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "干点活")
+        app.processEvents()
+        assert not panel.empty_state_visible()
+        service.finished.emit(rid, "干完了")
+        app.processEvents()
+        assert not panel.empty_state_visible()
+
+        panel.new_session()
+        app.processEvents()
+        assert panel.empty_state_visible(), "新对话回到空态"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_user_and_assistant_bubbles_are_left_and_right_aligned(tmp_path):
+    """用户消息右对齐、助手消息左对齐，宽度上限分别是 520 / 620。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "帮我看看下载文件夹")
+        service.finished.emit(rid, "看完了")
+        app.processEvents()
+        user, assistant = panel._bubbles[0], panel._bubbles[1]
+        assert user.role == asst_cards.ROLE_USER and user.alignment() == "right"
+        assert assistant.role == asst_cards.ROLE_ASSISTANT
+        assert assistant.alignment() == "left"
+        assert user.width_cap() == asst_cards.USER_MAX_WIDTH
+        assert assistant.width_cap() == asst_cards.ASSISTANT_MAX_WIDTH
+        # 实际能占多宽 = min(角色上限, 消息区可用宽度)，任何时刻都不许超过角色上限
+        assert user.surface.maximumWidth() <= asst_cards.USER_MAX_WIDTH
+        assert assistant.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
+        assert assistant.avatar is not None and assistant.avatar.width() == 22
+        assert user.avatar is None, "用户这侧不要头像"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_steps_are_a_lightweight_list_not_one_gray_block(tmp_path):
+    """工具进度是「圆点 + 一行字」的步骤条，最多 8 行，失败行带语义标记。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "读一下")
+        for index in range(12):
+            service.activity.emit(rid, "status", f"第 {index} 步")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        lines = bubble.steps.lines()
+        assert len(lines) == asst_cards.MAX_STEP_LINES
+        assert lines[-1] == "第 11 步" and lines[0] == "第 4 步"
+        assert len(bubble.steps._rows) == asst_cards.MAX_STEP_LINES
+        # 每条都是独立的一行控件（不是一整块文字）
+        assert bubble.steps._rows[0].objectName() == "assistant-step-row"
+
+        service.error.emit(rid, "403 拒绝：没有权限")
+        app.processEvents()
+        last = bubble.steps._rows[-1]
+        assert last.property("kind") == asst_cards.STEP_FAILED
+        assert "403 拒绝：没有权限" in bubble.steps_text(), "失败原因仍原样可读"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_header_and_sidebar_keep_their_names_for_visual_contract(tmp_path):
+    """视觉契约的 objectName 与尺寸令牌（QSS 按这些名字走，测试也跟着钉住）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.objectName() == "assistant-window"
+        assert panel.findChild(QWidget, "assistant-header").height() == 78
+        assert panel.findChild(QWidget, "assistant-sidebar").width() == 210
+        assert panel.settings_button.objectName() == "assistant-open-settings"
+        assert panel.task_log_button.objectName() == "assistant-open-tasklog"
+        assert panel.new_session_button.objectName() == "assistant-new-session"
+        assert panel.send_button.objectName() == "assistant-send"
+        assert panel.send_button.size().width() == 34
+        assert panel.send_button.text() == "↑"
+        assert panel.input.placeholderText() == "要肥鱼帮你做什么？ Enter 发送"
+        assert panel.header_avatar.width() == 36
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_send_button_is_disabled_while_the_input_is_empty(tmp_path):
+    """空输入时发送键禁用（按下去什么都不发生，那就不该看起来能按）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.send_enabled() is False
+        panel.set_input_text("   ")
+        app.processEvents()
+        assert panel.send_enabled() is False, "全空白也算空输入"
+        panel.set_input_text("做件事")
+        app.processEvents()
+        assert panel.send_enabled() is True
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_busy_turn_shows_stop_and_disables_send(tmp_path):
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "长任务")
+        app.processEvents()
+        assert not panel.stop_button.isHidden()
+        assert panel.send_enabled() is False
+        assert panel.input_enabled() is False
+        service.stopped.emit(rid)
+        app.processEvents()
+        assert panel.stop_button.isHidden()
+        assert panel.input_enabled() is True
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_bubble_width_never_exceeds_the_available_width_or_the_role_cap(tmp_path):
+    """气泡宽度三条边界：内容地板、角色上限、消息区可用宽度（取小者）。
+
+    这条是真机截图的回归点：富文本自动换行的 QLabel 报的首选宽度很小，不做这三层
+    夹的话气泡会被挤成一条窄柱；夹错了（忘了减头像位）则右边缘被裁掉。
+    """
+    from pet.assistant.cards import (
+        ASSISTANT_MAX_WIDTH,
+        BUBBLE_MIN_WIDTH,
+        USER_MAX_WIDTH,
+        AssistantBubble,
+    )
+
+    user = AssistantBubble(asst_cards.ROLE_USER, "一句话")
+    assistant = AssistantBubble(asst_cards.ROLE_ASSISTANT, "一句话")
+
+    user.apply_available_width(2000)
+    assistant.apply_available_width(2000)
+    assert user.surface.maximumWidth() == USER_MAX_WIDTH
+    assert assistant.surface.maximumWidth() == ASSISTANT_MAX_WIDTH
+    assert BUBBLE_MIN_WIDTH <= user.surface.minimumWidth() <= USER_MAX_WIDTH
+
+    # 窄下来：上限跟着可用宽度走，助手那侧还要给头像留位
+    user.apply_available_width(300)
+    assistant.apply_available_width(300)
+    assert user.surface.maximumWidth() <= 300
+    assert assistant.surface.maximumWidth() <= 300 - 22 - 8
+    assert assistant.surface.minimumWidth() <= assistant.surface.maximumWidth()

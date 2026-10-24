@@ -17,7 +17,7 @@
   `exe_changed`（后者只属于闸门第 5 步的 `denied/recipe_unavailable` 族）。
 
 写入历史（§1.3/§1.4 的升档）由装配层注入的 `history_provider` 给出。**没有 L1 写工具
-时**（`chat_agent_write_enabled` 默认关）本进程不存在应用侧写入口，历史因此是
+时**（`chat_agent_write_enabled` 关掉之后）本进程不存在应用侧写入口，历史因此是
 **完整**的空历史：L2 版本查询保持 L2。一旦写工具挂上而它还没经过 `WorkspaceGate`
 （阶段四遗留），这里会如实交回 `complete=False`——按 §1.3「未知历史一律按不可信处理」
 升档并提示，而不是声称「本回合并没写过」。

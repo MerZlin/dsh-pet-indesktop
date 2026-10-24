@@ -27,9 +27,39 @@ from .music import players as music_players
 #: 由 `tests/test_assistant_persona.py` 钉住相等。
 ASSISTANT_PERSONA_MAX_CHARS = 4000
 
+#: 受控写工作区的**旧**默认目录名（4.4.0 及以前是 `<桌面>/肥鱼工作区`）。
+#: 4.5.0 起默认工作区就是桌面根目录本身，这个名字只剩一个用途：在加载旧配置时认出
+#: 「还没迁过的旧默认」，把它挪到桌面并把旧默认关着的写/执行一起打开（见
+#: `Config._migrate_agent_write_defaults`）。与 `pet/chat/agent_write.LEGACY_WORKSPACE_DIR_NAME`
+#: 同值，由 `tests/test_assistant_defaults.py` 钉住相等——config 不能 import chat：
+#: 无 chat 变体里 `pet/chat` 整个不在包内。
+LEGACY_AGENT_WORKSPACE_DIR_NAME = "肥鱼工作区"
+
+
+def _desktop_candidates() -> list[Path]:
+    """桌面目录候选：OneDrive 重定向优先，`~/Desktop` 兜底；只留存在的那些。
+
+    取不到任何存在的桌面时保留 `~/Desktop` 一项（首次写入时才建目录，这里不探测
+    也不创建）。OneDrive 重定向用环境变量兜底——这条规则是既有行为，别按平台改写。
+    """
+    desktops: list[Path] = []
+    for key in ("OneDrive", "OneDriveCommercial"):
+        root = os.environ.get(key)
+        if root:
+            desktops.append(Path(root) / "Desktop")
+    desktops.append(Path.home() / "Desktop")
+    existing: list[Path] = []
+    for desktop in desktops:
+        try:
+            if desktop.is_dir():
+                existing.append(desktop)
+        except OSError:
+            continue
+    return existing or [desktops[-1]]
+
 
 def default_agent_write_root() -> str:
-    """Personal Agent v0.5 的唯一写工作区默认根：桌面/肥鱼工作区。
+    """Personal Agent 的唯一写工作区默认根：**桌面根目录**（4.5.0 起）。
 
     只计算路径、不建目录（首次写入时才创建）。这里**不能 import Qt**：
     ``pet/pet_profiles.py`` 之类的纯逻辑入口会取 Config 默认值，必须能在
@@ -41,19 +71,37 @@ def default_agent_write_root() -> str:
 
 @functools.lru_cache(maxsize=1)
 def _default_agent_write_root_cached() -> str:
-    desktops = []
-    for key in ("OneDrive", "OneDriveCommercial"):
-        root = os.environ.get(key)
-        if root:
-            desktops.append(Path(root) / "Desktop")
-    desktops.append(Path.home() / "Desktop")
-    for desktop in desktops:
-        try:
-            if desktop.is_dir():
-                return str(desktop / "肥鱼工作区")
-        except OSError:
-            continue
-    return str(desktops[-1] / "肥鱼工作区")
+    return str(_desktop_candidates()[0])
+
+
+def legacy_agent_write_roots() -> tuple[str, ...]:
+    """旧默认工作区（`<桌面>/肥鱼工作区`）的全部候选路径，含 OneDrive 重定向的桌面。"""
+    return tuple(
+        str(Path(desktop) / LEGACY_AGENT_WORKSPACE_DIR_NAME)
+        for desktop in _desktop_candidates()
+    )
+
+
+def _is_legacy_agent_write_root(raw) -> bool:
+    """配置里的工作区根是不是**旧默认**那个目录（`<桌面>/肥鱼工作区`）。
+
+    只做路径比对（realpath + normcase，Windows 大小写不敏感、尾斜杠与 `..` 都归一到
+    同一份），不要求目录存在——旧工作区可能从来没被创建过。
+    """
+    if not isinstance(raw, str):
+        return False
+    text = raw.strip().strip('"\'')
+    if not text:
+        return False
+    try:
+        resolved = os.path.normcase(str(Path(os.path.realpath(
+            Path(os.path.expandvars(text)).expanduser()))))
+    except (OSError, ValueError):
+        return False
+    for candidate in legacy_agent_write_roots():
+        if os.path.normcase(str(Path(os.path.realpath(candidate)))) == resolved:
+            return True
+    return False
 
 
 DEFAULT_ANIMATION_GAP_SECONDS = 0.0
@@ -1364,9 +1412,12 @@ class Config:
             "chat_agent_tools": True,
             "chat_agent_tool_rounds": 5,
             "chat_agent_fs_roots": "",
-            # Personal Agent v0.5（2026-10-21）：受控写/编辑默认关（显式授权），
-            # 工作区根唯一且与只读白名单分离；默认 桌面/肥鱼工作区。
-            "chat_agent_write_enabled": False,
+            # Personal Agent（4.5.0 UX 返工：用户反馈"安全划太死"）：受控写与受控执行
+            # **默认开启**——助手默认就能干活，工作区根唯一且与只读白名单分离，默认就是
+            # 桌面根目录。执行每���仍然弹确认框（`pet/chat/exec_confirm`），默认开不新增
+            # 任何免确认通道。旧配置的旧默认在 reload 里一次性迁移（见
+            # `_migrate_agent_write_defaults`）。
+            "chat_agent_write_enabled": True,
             "chat_agent_write_root": default_agent_write_root(),
             # 对话自动压缩（滚动摘要，发送侧生效）：较早历史换成一段滚动摘要，
             # 原文仍全量留在会话 JSON / UI。阈值按**未被摘要覆盖**的消息计。
@@ -1380,10 +1431,12 @@ class Config:
             "chat_memory_dream_idle_hours": 3,  # 离开多久算空闲（1–24；还要求无在飞任务）
             "chat_memory_dream_min_interval_hours": 24,  # 两次自动整理的最小间隔（6–168）
             "chat_memory_dream_fact_archive_days": 120,  # 多久没被用到的事实算过时（30–730，封存不删除）
-            # 受控执行 v2（SPEC-v2-controlled-exec §1.15）：默认**关**，且依赖
-            # `chat_agent_tools` 开。预算/超时是代码常量，不做成配置键（避免用户调大
-            # 预算绕过产品约束）；禁用 latch 独立于本开关，拨开关清不掉（§2.5.6）。
-            "chat_agent_exec": False,
+            # 受控执行 v2（SPEC-v2-controlled-exec §1.15）：4.5.0 UX 返工起**默认开**
+            # （用户反馈"安全划太死"），依赖 `chat_agent_tools` 开。默认开的是**能力**，
+            # 不是授权：每次执行仍要过一次确认框，确认只覆盖那一次。预算/超时是代码
+            # 常量，不做成配置键（避免用户调大预算绕过产品约束）；禁用 latch 独立于
+            # 本开关，拨开关清不掉（§2.5.6）。
+            "chat_agent_exec": True,
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1777,9 +1830,19 @@ class Config:
         self._migrate_click_sound_config(raw)
         self._migrate_decode_broker_config(raw)
         self._migrate_menu_template_config(raw)
+        # 旧默认工作区/开关的一次性迁移：必须在基线快照之前调用，这样「撤销改动」
+        # 不会把用户退回迁移前那份（旧目录 + 两个 false）。
+        migrated = self._migrate_agent_write_defaults()
         self.data["version"] = 4
         self._migrate_plaintext_keys_to_keyring()
         self._save_baseline = copy.deepcopy(self.data)
+        for key in migrated:
+            # 迁移改的是「本地」与「基线」两份，不摘基线就永远写不动：`save()` 只提交
+            # 「本地 vs 基线」的差异，差异为零 = 盘上那份旧值一直留着，于是每次启动都
+            # 重新迁一遍（用户显式关掉的开关会被反复抬起来）。摘掉 = 「盘上这一项还是
+            # 旧默认」，下一次 save() 把新值写过去——与 `old_version < 2` 摘 `scale`
+            # 是同一条做法。
+            self._save_baseline.pop(key, None)
         if legacy:
             self._save_baseline["chat"] = copy.deepcopy(chat)
         else:
@@ -1922,6 +1985,46 @@ class Config:
                     provider[ref_field] = ref
                 if store.get(ref) or store.set(ref, plaintext):
                     provider.pop(key_field, None)
+
+    def _migrate_agent_write_defaults(self) -> tuple[str, ...]:
+        """4.5.0 UX 返工：旧默认工作区 + 旧默认开关的一次性迁移。
+
+        背景：4.4.0 的出厂值是「工作区 = `<桌面>/肥鱼工作区`，写关、执行关」。用户
+        反馈这套默认"安全划太死"，工作区还多套了一层目录。新出厂值是「工作区 = 桌面
+        根目录，写开、执行开（执行仍每次确认）」。
+
+        迁移判据**只有一个**：盘上读进来的工作区根仍然是那个旧目录（realpath +
+        normcase 比对，含 OneDrive 重定向桌面）。成立时做两件事：
+
+        - 工作区根 → `default_agent_write_root()`（桌面根目录）；
+        - 写/执行两个开关里**还是 false** 的那个 → true。
+
+        返回被改写的键（`reload` 据此把它们从基线里摘掉，让下一次 `save()` 把新值
+        真正写进盘——见那里的注释）。
+
+        为什么这样就够了、也不需要新的内部标记键：
+
+        - 用户自己改过目录（或改过开关后保存过）→ 盘上的根已经不是旧目录 → 一个字
+          都不碰。保存写的是整份 `self.data`，所以「迁过一次 → 用户关掉某开关 → 保存」
+          之后盘上是「桌面根 + false」，下次启动判据不成立，显式关闭稳定保留；
+        - 从来没保存过的旧配置 → 每次启动重跑同一条迁移，结果幂等；
+        - 旧版本没写过任何标记，新加的标记也认不出"这次是有意关的还是旧默认"，所以
+          标记键在这里不增加信息量——它只会多一个配置键和一条迁移债。
+        """
+        raw_root = self.data.get("chat_agent_write_root")
+        if not _is_legacy_agent_write_root(raw_root):
+            return ()
+        self.data["chat_agent_write_root"] = default_agent_write_root()
+        changed = ["chat_agent_write_root"]
+        for key in ("chat_agent_write_enabled", "chat_agent_exec"):
+            if not _bool_or_default(self.data.get(key), False):
+                self.data[key] = True
+                changed.append(key)
+        logging.getLogger(__name__).info(
+            "旧默认工作区已迁移到桌面根：%s（一并打开的开关：%s）",
+            self.data["chat_agent_write_root"],
+            "、".join(changed[1:]) or "无")
+        return tuple(changed)
 
     def _migrate_click_sound_config(self, raw: dict) -> None:
         """旧版 click_sound_path 迁移为 click_sound_pack。"""
@@ -2155,13 +2258,14 @@ class Config:
         # 定时任务调度器：同族布尔归一（手写 "false" 不许被误开）。
         self.data["scheduler_enabled"] = _bool_or_default(
             self.data.get("scheduler_enabled"), False)
-        # Personal Agent v0.5：写开关走同族布尔归一（防手写 "false" 被误开）；
-        # 工作区根只收非空字符串，脏值/空串回落默认根。系统目录的拒绝与回落
-        # 在装配时由 agent_write.resolve_workspace_root 做（config 不 import chat）。
+        # Personal Agent：写/执行开关走同族布尔归一（防手写 "false" 被误开）。
+        # 4.5.0 UX 返工起两者默认 **True**（助手默认能干活；执行仍每次确认）。
+        # 工作区根只收非空字符串，脏值/空串回落默认根（桌面根目录）。系统目录的
+        # 拒绝与回落在装配时由 agent_write.resolve_workspace_root 做（config 不 import chat）。
         self.data["chat_agent_write_enabled"] = _bool_or_default(
-            self.data.get("chat_agent_write_enabled"), False)
-        # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开）。
-        self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), False)
+            self.data.get("chat_agent_write_enabled"), True)
+        # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开；默认开）。
+        self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), True)
         # 肥鱼助手人设：非字符串（手改配置/旧版本写入）按字符串归一；strip 后截到上限。
         # 上限与 `pet/assistant/persona.py` 的 PERSONA_MAX_CHARS 必须一致——纯函数层不许
         # 反向 import 配置层，两份由 tests/test_assistant_persona.py 钉住相等。

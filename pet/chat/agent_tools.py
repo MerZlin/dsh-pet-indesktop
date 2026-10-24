@@ -1200,7 +1200,7 @@ def planner_prompt(registry: ToolRegistry) -> str:
         lines.append("- 用户点名的本地文件、说「我的桌面上/下载里那个文件」这类 → "
                      "先 fs_list 看目录，再 fs_read 读正文；")
     if names & _WRITE_TOOL_NAMES:
-        lines.append("- 用户明确要你新建/改写/撤销肥鱼工作区里的文本文件 → "
+        lines.append("- 用户明确要你新建/改写/撤销工作区里的文本文件 → "
                      "fs_write / fs_edit / fs_undo；只能写工作区目录，写之前不用问，"
                      "但要在回复里告诉用户你写了什么；")
     if 'fs_move' in names:
@@ -1286,7 +1286,7 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
         return None
     roots = fs_roots_from_config(config.get('chat_agent_fs_roots', ''))
     write_root = None
-    write_flag = config.get('chat_agent_write_enabled', False)
+    write_flag = config.get('chat_agent_write_enabled', True)
     if isinstance(write_flag, str):
         write_enabled = write_flag.strip().lower() in {'1', 'true', 'yes', 'on'}
     else:
