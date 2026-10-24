@@ -4,6 +4,7 @@ from datetime import datetime
 from pathlib import Path
 from .models import ChatMessage, ChatSettings
 from .memory_recall import augment_for_turn
+from .roleplay_state import render_state, turns_since
 
 def load_character_manifest(root:Path,character_id:str):
     try: raw=json.loads((Path(root)/character_id/'manifest.json').read_text(encoding='utf-8'))
@@ -99,13 +100,13 @@ class PromptBuilder:
         return settings.default_system_prompt.strip()
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
                        roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None,
-                       summary_text=None):
+                       summary_text=None,roleplay_state=None):
         """时间感知：历史用户消息前加发送时间标记，system **末尾**附当前时间与距上条
         消息的间隔。时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，
         不改动会话文件。
-        system 的拼装顺序（v2d B6 起）：有效人设 → 扮演引导/场景卡 → user 层记忆
-        快照 → 滚动摘要 → 按需命中 → **时间信息（最后一段）**。时间块每分钟在变，
-        它后面不再跟任何内容，所以它之前的公共前缀可以跨分钟命中前缀缓存。
+        system 的拼装顺序（v2d B6 起）：有效人设 → 扮演引导/场景卡 → **扮演状态** →
+        user 层记忆快照 → 滚动摘要 → 按需命中 → **时间信息（最后一段）**。时间块每分钟
+        在变，它后面不再跟任何内容，所以它之前的公共前缀可以跨分钟命中前缀缓存。
         memory_text（user 层快照，pet/chat/memory.injection_text 渲染）跟在人设/
         引导之后；fact/lesson/topic 的按需命中由 augment_for_turn 用本次真实用户
         消息补一段（首轮不命中）。
@@ -120,7 +121,11 @@ class PromptBuilder:
         非空**（role_prompt → 角色 manifest 的 persona → 全局默认人设），不是
         「persona 段」字面：清空 System Prompt 且角色 manifest 无 persona 时，没有
         身份的扮演没有意义，引导与场景卡都不注入。场景/人物留空只表示不额外约束
-        设定，引导仍会追加。"""
+        设定，引导仍会追加。
+        roleplay_state（4.5.0 P2-1，`pet/chat/roleplay_state.py`）：本场扮演状态，
+        注入在**场景卡之后、记忆之前**（只换卡时才变，且不越过末尾时间块，前缀缓存
+        仍然命中）。None/空/畸形 → 一个字节都不加，输出与没有状态时**逐字节**相同。
+        轮数由状态里的 `anchor` 在当前 history 里现算，锚点被裁掉就不显示轮数。"""
         now=(now or datetime.now().astimezone()).astimezone()
         if roleplay_enabled is None:
             roleplay_enabled=bool(getattr(settings,'roleplay_enabled',False))
@@ -131,6 +136,8 @@ class PromptBuilder:
         system=self.effective_system_prompt(settings,character_id,role_prompt)
         if roleplay_enabled and system.strip():
             system=(system+'\n\n'+roleplay_context(roleplay_scene,roleplay_cast)).strip()
+            state_text=render_state(roleplay_state,turns=turns_since(roleplay_state,history))
+            if state_text: system=(system+'\n\n'+state_text).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text
         memory_text=str(memory_text or '').strip()

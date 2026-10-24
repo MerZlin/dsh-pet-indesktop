@@ -1521,6 +1521,24 @@ class SessionStore:
             absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
             return self.save(session), absorbed
 
+    def save_roleplay(self, session, state) -> bool:
+        """只更新会话里的**扮演状态**一个键（`pet/chat/roleplay_state.py` 的产物）。
+
+        v1 的写入口是"场景卡指纹变了"（换卡才写，低频），而调用方手里是它自己那份
+        内存快照：整会话 ``save`` 会把别人刚落盘的摘要/消息盖回去。这里在与
+        ``append_messages`` **同一把 io 锁**内读最新快照、只改 ``roleplay`` 再走既有的
+        ``save``——同一条写盘通道、同一把锁，不新增 sidecar/线程/队列。
+
+        返回是否被接受（writer 已关闭 → False，与 ``append`` 的"拒绝可观测"同口径）。
+        """
+        with _io_lock_for(self.root):
+            fresh = self.load(session.session_id, session.character_id)
+            if fresh is None:
+                return False
+            fresh.roleplay = dict(state or {})
+            session.roleplay = dict(fresh.roleplay)
+            return self.save(fresh)
+
     def flush(self, timeout: float = 10.0) -> bool:
         """等待本目录所有已提交写盘完成；有失败/超时返回 False。"""
         w = _registry.get_writer(self.root)

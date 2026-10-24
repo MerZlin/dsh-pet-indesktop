@@ -361,6 +361,10 @@ def test_pure_logic_modules_do_not_import_qt():
         # 服务构造之前），所以它连间接拉进 Qt 都不允许——声明解析/入口存在性
         # 检查都必须是纯 stdlib + 文件系统。
         "module_manifest.py",
+        # 4.5.0 P2-1（扮演状态 v1+v2）：状态清洗/推进/渲染与凭据形态表必须零 Qt——
+        # 前者由 ChatSession.from_dict 在**会话解析路径**上调用（不含窗口），
+        # 后者被三条闸共用（记忆落库 / 播报 / 扮演状态）。真值表要能脱离 Qt 单测。
+        "chat/roleplay_state.py", "chat/credential_shapes.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"

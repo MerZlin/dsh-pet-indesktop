@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from .roleplay_state import clean_state
+
 def utc_now(): return datetime.now(timezone.utc).isoformat()
 
 def _safe_float(v, default, lo=None, hi=None):
@@ -121,12 +123,21 @@ class ChatSession:
     # 滚动摘要：{"text": str, "covered": [message_id, ...], "updated_at": iso}。
     # 只影响发送侧（PromptBuilder 的 history/summary 注入），messages 原文不动。
     summary: dict=field(default_factory=dict)
+    # 扮演状态（4.5.0 P2-1，设计稿 docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md §3）：
+    # 与 summary 平级的会话级运行时状态，由 pet/chat/roleplay_state.py 的纯函数清洗，
+    # 由 PromptBuilder.build_messages 注入 system（场景卡之后、记忆之前）。
+    # 空 dict 不落盘（旧会话文件格式不变）；读了畸形/未知版本/超限一律降级为空。
+    roleplay: dict=field(default_factory=dict)
     @classmethod
     def create(cls,character_id,provider_id,system_prompt): return cls(uuid.uuid4().hex,character_id,provider_id,system_prompt)
     def to_dict(self):
         d={'session_id':self.session_id,'character_id':self.character_id,'provider_id':self.provider_id,'system_prompt':self.system_prompt,'created_at':self.created_at,'updated_at':self.updated_at,'title':self.custom_title,'pinned':self.pinned,'messages':[m.to_dict() for m in self.messages]}
         # 空摘要不落盘：旧库文件不会因为一次保存多出空 summary 对象。
         if self.summary: d['summary']=self.summary
+        # 空状态同样不落盘。写入侧不在这里清洗：状态只由 roleplay_state 的
+        # next_state / merge_extraction 产出（都已归一），这里的唯一职责是
+        # 「空即不写」，好让旧版本读到的新文件与它自己写的一模一样。
+        if self.roleplay: d['roleplay']=self.roleplay
         return d
     @classmethod
     def from_dict(cls,raw):
@@ -134,7 +145,10 @@ class ChatSession:
         # 容错：无 summary / 不是对象 / covered 不是列表 → 空 dict，绝不抛。
         # 合法形状原样保留（只做浅拷贝，避免调用方改到原始解析对象）。
         summary=dict(summary) if isinstance(summary,dict) and isinstance(summary.get('covered'),list) else {}
-        return cls(str(raw['session_id']),str(raw['character_id']),str(raw.get('provider_id','')),str(raw.get('system_prompt','')),[ChatMessage.from_dict(x) for x in raw.get('messages',[]) if isinstance(x,dict)],str(raw.get('created_at',utc_now())),str(raw.get('updated_at',utc_now())),str(raw.get('title',raw.get('custom_title',''))),bool(raw.get('pinned',False)),summary)
+        # 扮演状态：未知键忽略、畸形/未知版本/超限/凭据形态 → 空（绝不抛）。
+        # 旧会话没有这个键 → 空，发送侧因此逐字节回到旧行为。
+        roleplay=clean_state(raw.get('roleplay'))
+        return cls(str(raw['session_id']),str(raw['character_id']),str(raw.get('provider_id','')),str(raw.get('system_prompt','')),[ChatMessage.from_dict(x) for x in raw.get('messages',[]) if isinstance(x,dict)],str(raw.get('created_at',utc_now())),str(raw.get('updated_at',utc_now())),str(raw.get('title',raw.get('custom_title',''))),bool(raw.get('pinned',False)),summary,roleplay)
 
     @property
     def title(self):
