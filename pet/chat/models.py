@@ -120,8 +120,11 @@ class ChatMessage:
 @dataclass
 class ChatSession:
     session_id: str; character_id: str; provider_id: str; system_prompt: str; messages: list[ChatMessage]=field(default_factory=list); created_at: str=field(default_factory=utc_now); updated_at: str=field(default_factory=utc_now); custom_title: str=''; pinned: bool=False
-    # 滚动摘要：{"text": str, "covered": [message_id, ...], "updated_at": iso}。
+    # 滚动摘要：{"text": str, "covered": [message_id, ...], "updated_at": iso}，
+    # 扮演会话另带 scene_rev / scene_anchor（写出它时是哪一场戏，见 chat/compaction.py）。
     # 只影响发送侧（PromptBuilder 的 history/summary 注入），messages 原文不动。
+    # covered = "这些消息别再发了"，**不是**"摘要正文描述过它们"：换场后 anchor 之前的
+    # 旧场消息也会进 covered（旧场退出本场上下文的有意取舍）。
     summary: dict=field(default_factory=dict)
     # 扮演状态（4.5.0 P2-1，设计稿 docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md §3）：
     # 与 summary 平级的会话级运行时状态，由 pet/chat/roleplay_state.py 的纯函数清洗，
