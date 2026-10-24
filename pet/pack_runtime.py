@@ -1,106 +1,107 @@
 # -*- coding: utf-8 -*-
-"""角色包运行标记：主进程**实际在播**的版本 → 设置进程的删除判据（4.5.0 终审）。
+"""角色包删除判据：桌宠主程序活着，就不删任何角色包（4.5.0 终审第二轮）。
 
-**为什么需要它**：``active.json`` 只是"下次启动用哪套"的指针。用户点「停用」
-（只删指针）之后立刻删旧包，指针已经不保护它，而主进程的播放器仍持有那个目录
-逐帧读取——于是删掉正在播放的素材。判据必须是**进程实况**，不是下一次启动的
-意图。
+**为什么需要它**：``active.json`` 只是"下次启动用哪套"。用户点「停用」（只删指针）
+之后立刻删旧包，指针已经不再保护它，而主进程的播放器仍持有那个目录逐帧读取——
+帧是 ``QImage(str(path))`` 一次性读入，不是独占句柄，Windows 的文件占用挡不住。
 
-**为什么不能靠 Windows 文件占用**：帧是 ``QImage(str(path))`` 一次性读入（见
-``frameseq_clip`` 的逐帧加载），不是独占句柄；``shutil.rmtree`` 照样删得掉。
+**为什么不再用每包运行标记**：第一版让主进程自报"我加载了哪些版本目录"
+（``pack-in-use.json``），设置进程据此判删。终审证明它答不准：
 
-**机制**（终审要求的四条落地）：
+1. 同一套包被同一个进程里的两个 ``MovieLibrary`` 加载时，两边共享一个进程内
+   路径集合，任一库关闭就把这套从集合里摘掉——另一个库还在播，保护已经没了；
+2. 标记是跨进程共享的 JSON，读改写没有锁；写失败（占用/权限）只留日志，于是
+   "清单里没有它"与"清单写丢了"在设置进程看来完全一样，删除照旧放行；
+3. 路径是字符串比较（``normcase`` + ``abspath``），junction / 软链 / 不同写法
+   的别名认不出同一目录；
+4. 兜底用的实例锁目录跟着 ``PET_PACK_DIR`` 漂：覆盖了角色根之后，设置进程去错
+   目录找锁，"主程序还在跑"变成假阴性。
 
-1. 主进程加载角色包时把「本进程 + 实际加载的版本目录」写进配置目录下的小 JSON
-   （``pack-in-use.json``：``{"version": 1, "processes": [{"pid", "create_time",
-   "packs": [绝对路径…]}]}``），退出/切换时清；设置进程读它、用 psutil 校验 pid
-   仍存活（含进程创建时刻，防 pid 复用）。
-2. 同一份标记里可能有多个进程（``--instance`` 多开共享同一角色根）：每个进程一条，
-   各自的 packs 精确到目录。
-3. 标记无法回答时退回**现有实例锁**（``overlay-instance.lock``，主进程全程持有）
-   做粗判据：锁被一个活着的进程持有、而标记里又没有可用的进程条目 → 拒绝删除并
-   要求先退出主程序。宁可拒删（用户重试一次即可）也不误删正在播放的素材。
-4. 读不到标记（不存在/损坏/条目全死）不等于"没人用"，见第 3 条；写标记失败只留
-   一行日志，绝不影响起库。
+**结论**：跨进程能可靠回答的只有一件事——**桌宠主程序还活着吗**。判据降到这一条：
 
-标记文件位置与 ``characters_root()`` 同级（默认就是配置目录：用户数据目录下的
-``characters/`` 的上一级；``PET_PACK_DIR`` 覆盖时落在它同级），主进程与设置进程
-用同一个解析口径，测试因此天然隔离在临时目录里。
+- 主程序活着 → 所有角色包一律拒删（没法确认它正在读哪一套，保守到底）；
+- 主程序不在（锁文件缺失、持有者已退出、或那个 pid 已被别的进程复用）→ 允许
+  删除，``active.json`` 的指针保护照旧（启用中的那套另有一条拒绝理由）；
+- 锁文件在、但读不出持有者（内容损坏、权限读不到）→ **保守拒删并说明白**：
+  宁可让用户重试一次，也不假装"没人用"。
+
+用户目标"绝不误删运行中的素材"优先于"少拒几次"，所以这里刻意不看包、只看进程。
+
+**锁在哪里**：``_default_base() / APP_DIR_NAME / overlay-instance.lock``
+（= ``app.main`` 的 ``config_dir``，主进程启动时全程持有），与 ``PET_PACK_DIR``
+（角色根）无关——角色根可以被覆盖，主程序的锁目录不会。``_default_base`` 与
+``APP_DIR_NAME`` 在模块顶层 import：测试据此把目录钉到临时目录（见
+``tests/conftest.py`` 的 ``_isolate_main_process_lock``），与
+``overlay_settings_command`` 同一手法。
+
+**诚实边界**：配置文件目录若被重定向到跨机共享位置，pid 存活判定只对本机有意义
+（``QLockFile`` 本身也只有单机语义）；本模块不做跨机推断——不假装安全，也不
+假装不安全。进程创建时刻只用来识别 pid 复用（锁写入时刻早于该进程启动 ⇒ 它不
+可能是当初的持有者）。
+
+**下次启动删除（本模块的第二半职责）**：主程序活着时设置页删不掉包，而设置页只能
+由主程序拉起——如果只能拒删，用户永远走不到"可删"的状态。所以主程序活着时的删除
+改成**用户请求**：``request_delete`` 在包目录里写 ``.delete-requested.json``
+（路径 + 自己的时间/pid），``cleanup_requested`` 在**下一次主程序启动时、任何素材库
+或角色枚举之前**把这个目录整个删掉。标记是"用户意图"，不是"运行时事实"——它不需要
+跨进程推断，也不会像运行标记那样被别的库关闭动作改写；写失败一律如实报错（绝不
+谎报已安排）。
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import shutil
+import time
 from pathlib import Path
+
+# 目录口径复用 config 的既有解析（``app.main`` 的
+# ``config_dir = _default_base() / APP_DIR_NAME`` 同源）。模块级导入是有意的：
+# 测试要把这条解析钉到临时目录，函数内 ``from .config import ...`` 会绕开注入。
+from .config import APP_DIR_NAME, _default_base
 
 logger = logging.getLogger(__name__)
 
-MARKER_NAME = "pack-in-use.json"
-MARKER_VERSION = 1
-#: 角色包索引文件名（与 ``character_pack.INDEX_NAME`` 同值；本模块保持纯 stdlib，
-#: 不在顶层 import 角色包链）。
-INDEX_NAME = "character.json"
+#: pid 复用判定的容差：锁文件写入与该进程启动之间夹着启动链的几十毫秒。
+_PID_REUSE_SLACK_S = 1.0
 
-#: 本进程实际加载的角色包版本目录（``_norm`` 后的字符串）。
-_loaded: set[str] = set()
-#: 本进程已经写过"我还活着"的标记文件（``_norm`` 后的路径）。
-_registered: set[str] = set()
-_create_time: float | None = None
-_atexit_hooked = False
+#: 判据结论：没有主程序 / 主程序活着 / 判断不出（锁读不出来）。
+VERDICT_NONE = "none"
+VERDICT_ALIVE = "alive"
+VERDICT_UNKNOWN = "unknown"
 
+#: 「下次启动删除」标记：放在**包目录自己的**目录里（每包一份，没有跨进程共享
+#: 文件，也就没有读改写竞态）；主程序启动早期按它清理。
+REQUEST_NAME = ".delete-requested.json"
+REQUEST_VERSION = 1
 
-# --------------------------------------------------------------------- 路径口径
-def _norm(path) -> str:
-    """跨进程比较用的路径身份：绝对路径 + 大小写归一（Windows 大小写不敏感）。"""
-    return os.path.normcase(os.path.abspath(str(path)))
+#: 角色包的活动指针（与 ``character_packs_page._is_active`` 同义）。清理时用它做
+#: 最后一道保险：标记写完之后标记的目录又被启用（手改文件等），不许在启动时删掉。
+_ACTIVE_POINTER = "active.json"
 
 
-def default_data_dir() -> Path:
-    """标记文件所在目录：角色根同级（默认 = 配置目录）。
-
-    与 ``character_packs_page.characters_root`` 同一优先级（``PET_PACK_DIR`` 覆盖
-    → 用户数据目录下的 ``characters/``），再取"同级"：名字是 ``characters`` 就用
-    它的父目录，否则就用它自己（测试把角色根放在任意命名的临时目录里时，标记
-    仍然落在那个临时目录内，不会写到真实配置目录）。
-    """
-    override = os.environ.get("PET_PACK_DIR", "").strip()
-    if override:
-        root = Path(override)
-    else:
-        from .catalog import user_characters_dir
-        root = user_characters_dir()
-    return root.parent if root.name == "characters" else root
+# --------------------------------------------------------------------- 锁的位置
+def instance_lock_path(config_dir=None) -> Path:
+    """桌宠单实例门（= 主进程存活凭据）在配置目录里的路径。"""
+    base = Path(config_dir) if config_dir is not None else Path(_default_base()) / APP_DIR_NAME
+    from .overlay_instance_gate import LOCK_NAME
+    return base / LOCK_NAME
 
 
-def marker_path(data_dir=None) -> Path:
-    base = Path(data_dir) if data_dir is not None else default_data_dir()
-    return base / MARKER_NAME
-
-
-def _version_dir(pack_dir) -> Path | None:
-    """``<角色根>/<id>/<版本>`` 且带 ``character.json`` 才算角色包版本目录。
-
-    内置素材树（``assets/characters/<id>/videos``）与老布局没有索引文件，直接
-    跳过：它们不是「可停用/可删除的角色包」，写标记只会制造噪声。
-    """
-    pack = Path(pack_dir)
+def _holder_info(config_dir=None) -> tuple[int, str, str]:
+    """锁文件里记录的 (pid, hostname, appname)；读不出/异常一律 (0, '', '')。"""
+    base = Path(config_dir) if config_dir is not None else Path(_default_base()) / APP_DIR_NAME
     try:
-        if not (pack / INDEX_NAME).is_file():
-            return None
-    except OSError:
-        return None
-    if pack.parent.parent == pack.parent:
-        return None
-    return pack
+        from .overlay_instance_gate import OverlayInstanceGate
+        return OverlayInstanceGate(base).holder_info()
+    except Exception:      # noqa: BLE001 - 锁读不出来由调用方按"判断不出"处理
+        return 0, "", ""
 
 
 # ------------------------------------------------------------------- 存活判定
-def _process_alive(pid, create_time=None) -> bool:
-    """pid 是否仍活着；给了 ``create_time`` 时还必须对得上（防 pid 复用）。
-
-    查不到进程 → 假；进程在但查不到细节（权限）→ 按活着处理（保守）。
-    """
+def _process_alive(pid) -> bool:
+    """pid 现在是否活着（查不到进程 → 假；进程在但细节读不到 → 真，保守）。"""
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -111,20 +112,17 @@ def _process_alive(pid, create_time=None) -> bool:
         import psutil
     except Exception:      # noqa: BLE001 - 环境缺 psutil：走 stdlib 兜底
         return _pid_alive_stdlib(pid)
+    # 刻意**不查** status()（Windows 上一次 10.5ms，实测 200 次中位数）：构造
+    # Process 本身就会对不存在的 pid 抛 NoSuchProcess（0.007ms），足够了。僵尸
+    # 进程（只在 POSIX 有、且已经不能读帧）在回收前被判"活着"——偏保守的方向：
+    # 多拒删一次，而不是冒删掉正在播放素材的风险。
     try:
-        proc = psutil.Process(pid)
-    except Exception:      # noqa: BLE001 - NoSuchProcess 等：进程不在
+        psutil.Process(pid)
+    except psutil.NoSuchProcess:
         return False
-    try:
-        if create_time and abs(float(proc.create_time()) - float(create_time)) > 1.0:
-            return False      # pid 已被复用：当初那个进程早退出了
+    except Exception:      # noqa: BLE001 - 权限/未知异常：按活着处理（保守）
         return True
-    except Exception:         # noqa: BLE001 - AccessDenied：存在但细节读不到
-        return True
-    # 刻意**不查** proc.status()（Windows 上一次 10.5ms，实测 200 次中位数）：
-    # Process() 构造本身就会对不存在的 pid 抛 NoSuchProcess（0.007ms），足够了。
-    # 僵尸进程（只在 POSIX 有、且已经不能读帧）在回收前会被判"活着"——偏保守的
-    # 方向：多拒删一次，而不是冒删掉正在播放素材的风险。
+    return True
 
 
 def _pid_alive_stdlib(pid: int) -> bool:
@@ -158,186 +156,178 @@ def _pid_alive_stdlib(pid: int) -> bool:
         kernel32.CloseHandle(handle)
 
 
-def _own_create_time() -> float | None:
-    """本进程的创建时刻（写进标记，供对方做过期判定）；取不到就留空。"""
-    global _create_time
-    if _create_time is not None:
-        return _create_time
+def _started_after(pid: int, stamp: float) -> bool:
+    """pid 对应的进程是否在 ``stamp`` 之后才创建（= 它不可能是当时的持锁进程）。
+
+    拿不到创建时刻就返回假：无法断定是复用，就按"还活着"处理（保守方向）。
+    """
     try:
         import psutil
-        _create_time = float(psutil.Process(os.getpid()).create_time())
-    except Exception:      # noqa: BLE001 - 缺 psutil/查不到：留空（只按 pid 判活）
-        _create_time = 0.0
-    return _create_time or None
+        created = float(psutil.Process(int(pid)).create_time())
+    except Exception:      # noqa: BLE001 - 缺 psutil / 权限 / 进程刚没了
+        return False
+    return created > float(stamp) + _PID_REUSE_SLACK_S
 
 
-# --------------------------------------------------------------------- 标记读写
-def _read_entries(path: Path) -> list[dict]:
-    """读标记里的进程条目；坏文件/坏条目一律丢弃（读不懂 ≠ 有人用）。"""
+# ------------------------------------------------------------------- 判据本体
+def _verdict(config_dir=None) -> tuple[str, int]:
+    """（结论, 活着的持有者 pid）。结论见 ``VERDICT_NONE/ALIVE/UNKNOWN``。"""
+    path = instance_lock_path(config_dir)
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(doc, dict):
-        return []
-    raw = doc.get("processes")
-    if not isinstance(raw, list):
-        return []
-    out: list[dict] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            continue
-        try:
-            pid = int(item.get("pid"))
-        except (TypeError, ValueError):
-            continue
-        if pid <= 0:
-            continue
-        packs = item.get("packs")
-        out.append({
-            "pid": pid,
-            "create_time": item.get("create_time") or None,
-            "packs": [str(p) for p in packs if isinstance(p, str)] if isinstance(packs, list) else [],
-        })
-    return out
+        if not path.exists():
+            return VERDICT_NONE, 0   # 根本没锁文件：没有主进程（环境错误也归这里）
+        written = path.stat().st_mtime
+    except OSError:
+        return VERDICT_UNKNOWN, 0    # 连文件状态都读不到：不猜
+    pid, _host, _app = _holder_info(config_dir)
+    if pid <= 0:
+        return VERDICT_UNKNOWN, 0    # 文件在但读不出持有者：不猜
+    if not _process_alive(pid):
+        return VERDICT_NONE, 0       # 崩溃残留的陈旧锁：持有者早就没了
+    if _started_after(pid, written):
+        return VERDICT_NONE, 0       # pid 被复用：原持有者已退出
+    return VERDICT_ALIVE, pid
 
 
-def _write_entries(path: Path, entries) -> None:
-    """原子写标记；失败只留日志（运行标记绝不挡住起库/退出）。
-
-    Windows 上 ``os.replace`` 遇到"另一进程正打开目标文件读"会失败（Python 的
-    ``open`` 不带 delete 共享），所以碰撞时立刻重试一次：读侧只读几微秒，第二次
-    必定落得下去。
-    """
-    payload = {"version": MARKER_VERSION, "processes": list(entries)}
-    text = json.dumps(payload, ensure_ascii=False)
-    for attempt in (1, 2):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, path)
-            return
-        except OSError:
-            if attempt == 2:
-                logger.debug("角色包运行标记写入失败: %s", path, exc_info=True)
+def main_process_verdict(config_dir=None) -> str:
+    """主程序存活结论：``VERDICT_NONE`` / ``VERDICT_ALIVE`` / ``VERDICT_UNKNOWN``。"""
+    return _verdict(config_dir)[0]
 
 
-def _live_entries(path: Path) -> list[dict]:
-    """标记里**当前仍活着**的进程条目（死进程/pid 复用一律剔除）。"""
-    return [entry for entry in _read_entries(path)
-            if _process_alive(entry["pid"], entry.get("create_time"))]
-
-
-def _own_entry() -> dict:
-    return {"pid": os.getpid(), "create_time": _own_create_time(),
-            "packs": sorted(_loaded)}
-
-
-def _rewrite(data_dir: Path, *, drop_self: bool = False) -> None:
-    """重写标记：保留其它活着的进程条目，本进程条目换成最新的事实。"""
-    path = marker_path(data_dir)
-    others = [entry for entry in _live_entries(path) if entry["pid"] != os.getpid()]
-    entries = others if drop_self else others + [_own_entry()]
-    if not entries:
-        try:
-            path.unlink()
-        except OSError:
-            pass
-        _registered.discard(_norm(data_dir))
-        return
-    _write_entries(path, entries)
-    _registered.add(_norm(data_dir))
-
-
-def _hook_atexit() -> None:
-    global _atexit_hooked
-    if _atexit_hooked:
-        return
-    _atexit_hooked = True
-    import atexit
-    atexit.register(release_all)
-
-
-# ------------------------------------------------------------------ 主进程侧 API
-def mark_in_use(pack_dir) -> None:
-    """主进程加载角色包时调用：登记「本进程正持有这个版本目录」。
-
-    非角色包目录（内置素材树/老布局）只做一次"本进程还活着"的登记——那一条让
-    设置进程能区分「标记体系里的进程没在用这套」与「根本没有标记可看」，从而
-    不必在每次删除前都要求用户退出主程序。
-    """
-    data_dir = default_data_dir()
-    pack = _version_dir(pack_dir)
-    if pack is not None:
-        _loaded.add(_norm(pack))
-    elif _norm(data_dir) in _registered:
-        return          # 已经登记过，且这次也没有新包：零 I/O
-    _hook_atexit()
-    _rewrite(data_dir)
-
-
-def release(pack_dir) -> None:
-    """主进程退出/切换角色时调用：把这套从"正在使用"里摘掉（幂等）。"""
-    if not pack_dir:
-        return
-    key = _norm(pack_dir)
-    if key not in _loaded:
-        return
-    _loaded.discard(key)
-    _rewrite(default_data_dir())
-
-
-def release_all() -> None:
-    """进程退出：连同"我还活着"的登记一起摘掉（幂等；atexit 也走这里）。"""
-    try:
-        data_dir = default_data_dir()
-        if _norm(data_dir) not in _registered and not _loaded:
-            return
-        _loaded.clear()
-        _rewrite(data_dir, drop_self=True)
-    except Exception:      # noqa: BLE001 - 解释器退出阶段失败绝不冒泡
-        logger.debug("角色包运行标记收尾失败", exc_info=True)
-
-
-# ------------------------------------------------------------------ 设置进程侧 API
-def main_process_pid(data_dir=None) -> int:
-    """实例锁持有者的 pid（0 = 没有活着的桌宠主进程）。
+def main_process_pid(config_dir=None) -> int:
+    """活着的桌宠主程序 pid（0 = 没有 / 判断不出）。
 
     只读锁文件里的持有者信息（``QLockFile.getLockInfo``），不抢锁、不改锁。
     """
-    base = Path(data_dir) if data_dir is not None else default_data_dir()
-    try:
-        from .overlay_instance_gate import OverlayInstanceGate
-        pid = OverlayInstanceGate(base).holder_pid()
-    except Exception:      # noqa: BLE001 - 锁读不出来就当没有主进程（精确判据仍在）
-        return 0
-    return pid if _process_alive(pid) else 0
+    verdict, pid = _verdict(config_dir)
+    return pid if verdict == VERDICT_ALIVE else 0
 
 
-def in_use_reason(pack_dir, *, data_dir=None) -> str:
-    """这套素材是否正被一个活着的进程播放/持有；是则返回**用户能读的原因**。
+def in_use_reason(pack_dir, *, config_dir=None) -> str:
+    """该包为什么**不能现在就删**；返回用户能读的原因（空字符串 = 没有这层原因）。
 
-    空字符串 = 可以安全删除。判定顺序（精确 → 粗）：
-    1. 标记里有活着的进程条目，且它登记了这套 → 拒删（指名进程）；
-    2. 标记里有活着的进程条目、但没登记这套 → 放行（那条进程是标记体系里的，
-       它的清单就是权威答案）；
-    3. 标记缺失/损坏/条目全死 → 看实例锁：持有者活着就拒删并请用户退出主程序。
+    判据与 ``pack_dir`` 无关（参数保留给调用点表达意图）：主程序活着时它正在读
+    哪一套跨进程答不准。三种结论对应三条文案——活着 → 删除安排到下次启动；
+    判断不出 → 保守拒删（连安排也不做）；没有主程序 → 立即删。
     """
-    pack = Path(pack_dir)
-    if not pack.name:
+    if not str(pack_dir or "").strip():
         return ""
-    base = Path(data_dir) if data_dir is not None else default_data_dir()
-    key = _norm(pack)
-    live = _live_entries(marker_path(base))
-    for entry in live:
-        if key in entry["packs"]:
-            return (f"这套素材正在主程序（进程 {entry['pid']}）里播放："
-                    "先退出主程序，再删除。")
-    if live:
-        return ""
-    pid = main_process_pid(base)
-    if pid:
-        return (f"主程序（进程 {pid}）正在运行，暂时无法确认这套素材是否正在播放："
-                "先退出主程序，再删除。")
+    verdict, pid = _verdict(config_dir)
+    if verdict == VERDICT_ALIVE:
+        return f"主程序（进程 {pid}）正在运行：删除会安排在下次启动生效。"
+    if verdict == VERDICT_UNKNOWN:
+        logger.debug("实例锁读不出持有者，按保守口径拒删: %s",
+                     instance_lock_path(config_dir))
+        return ("无法确认主程序是否在运行（实例锁读不出来）：不做猜测，"
+                "先关闭桌宠主程序再删除。")
     return ""
+
+
+# --------------------------------------------------------------- 角色根（安装目录）
+def characters_root() -> Path:
+    """角色包安装根目录（与 ``character_packs_page.characters_root`` 同一优先级）。
+
+    优先级：``PET_PACK_DIR`` 环境变量（测试/自定义）→ 用户数据目录下的
+    ``characters/``（``catalog.user_characters_dir()``）。角色根可以覆盖，
+    主程序的**锁目录**不会（见模块 docstring），两者刻意分开。
+    """
+    override = os.environ.get("PET_PACK_DIR", "").strip()
+    if override:
+        return Path(override)
+    from .catalog import user_characters_dir
+    return user_characters_dir()
+
+
+# ------------------------------------------------------- 「下次启动删除」标记
+def request_path(pack_dir) -> Path:
+    """该版本目录的「下次启动删除」标记路径。"""
+    return Path(pack_dir) / REQUEST_NAME
+
+
+def is_delete_requested(pack_dir) -> bool:
+    """这套素材是否已被用户安排删除（下次启动生效）。"""
+    try:
+        return request_path(pack_dir).is_file()
+    except OSError:
+        return False
+
+
+def request_delete(pack_dir) -> None:
+    """写「下次启动删除」标记（原子写；写不进去就抛 ``OSError``）。
+
+    绝不吞异常：调用方必须能把"没安排成功"如实告诉用户（谎报比拒删更糟）。
+    每包一份文件，没有跨进程共享内容的读改写，所以不需要锁。
+    """
+    path = request_path(pack_dir)
+    doc = {"version": REQUEST_VERSION, "requested_at": time.time(),
+           "pid": os.getpid(), "app": "dsh-pet"}
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def cancel_delete(pack_dir) -> bool:
+    """撤销「下次启动删除」（幂等）。返回是否真的撤掉了一个已有请求。"""
+    try:
+        request_path(pack_dir).unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("撤销安排删除失败: %s (%s)", pack_dir, exc)
+        return False
+    return True
+
+
+def _is_active_folder(folder: Path) -> bool:
+    """该版本目录是否是所在角色的活动包（坏指针一律 False）。"""
+    try:
+        doc = json.loads((folder.parent / _ACTIVE_POINTER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("use") == folder.name
+
+
+def cleanup_requested(root=None) -> list[str]:
+    """主程序启动早期调用：删掉上次安排的包，返回被删目录（``<id>/<版本>``）。
+
+    只在素材库/角色枚举**之前**跑一次（接线点见 ``pet/app.py::main``）。失败语义
+    只有两条，都是为了"下次还能重试"：
+
+    - ``rmtree`` 抛错（含删到一半失败）→ **保留标记** + 一条 warning，下次启动再来；
+      绝不允许"删了一半就把标记清掉当成功"；
+    - 标记目录在标记之后又被设成了活动包（手改文件等）→ 跳过删除并保留标记：
+      启动时删掉正在用的那套，比多留一个包糟得多。
+    """
+    base = Path(root) if root is not None else characters_root()
+    removed: list[str] = []
+    try:
+        markers = sorted(base.glob(f"*/*/{REQUEST_NAME}"))
+    except OSError:
+        logger.warning("枚举待删角色包失败（保留全部标记）: %s", base, exc_info=True)
+        return removed
+    for marker in markers:
+        folder = marker.parent
+        try:
+            rel = folder.relative_to(base)
+        except ValueError:
+            continue                      # 越界（符号链接等）：不碰
+        if len(rel.parts) != 2:
+            continue                      # 只认 <角色根>/<id>/<版本>
+        if _is_active_folder(folder):
+            logger.warning("已安排删除的包又是当前启用包：跳过清理并保留标记 %s", folder)
+            continue
+        try:
+            shutil.rmtree(folder)
+        except OSError as exc:
+            logger.warning("清理已安排删除的角色包失败（保留标记，下次启动重试）: %s (%s)",
+                           folder, exc)
+            continue
+        removed.append(f"{rel.parts[0]}/{rel.parts[1]}")
+    return removed
