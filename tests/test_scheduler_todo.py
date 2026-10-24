@@ -890,3 +890,63 @@ def test_p2c_a_todo_added_inside_the_grace_window_is_delivered_at_once(qt_app, t
     service.replan_now()
     service.replan_now()
     assert len(host.win.bubbles) == 1, "同一个 occurrence 不许再发一次"
+
+
+# ------------------------------- P2-D：挂起期间的条目变更只能"重排"，不能当场交付
+#
+# 缺陷现场（第四轮）：`on_todo_source_changed()` 只看 `_started` / `_todo_source`，于是
+# **锁屏/挂起期间**改一条已经进窗的待办，它会当场补一拍并把戳盖掉——绕过了"挂起 = 不派发、
+# 恢复后按 catchup 补"的既有不变量（`on_presence_change(True)` 明明撤了在途确认、停了表）。
+# 用户侧的形态：锁屏时点不到面板，但设置页/外部写入同样会走到这里；戳一盖，恢复后也没有
+# 那一条了。
+
+def test_p2d_a_change_while_suspended_waits_for_resume(qt_app, tmp_path):
+    """挂起期间新增一条**已经在窗内**的待办：不许交付、不许盖戳，恢复后补发一次。"""
+    local = datetime.now().astimezone()
+    due = (local + timedelta(minutes=5)).replace(second=0, microsecond=0)
+    clock = MutableClock(due + timedelta(minutes=2))  # 正点档过了 2 分钟，仍在 10 分钟宽限内
+    TodoStore(todo_items_path(tmp_path)).save([])
+    host = _assemble(tmp_path, clock)
+    service, reminder = host.scheduler_service, host.todo_service
+
+    service.on_presence_change(True, "lock")  # 锁屏/挂起
+    assert service.timer.isActive() is False
+
+    assert reminder.set_items([new_todo_item("站会", "daily", due.strftime("%H:%M"))]) is True
+
+    assert host.win.bubbles == [], "挂起期间不许当场交付（挂起 = 不派发）"
+    assert reminder.items()[0]["fired_due_slot"] is None, "挂起期间不许盖戳（盖了恢复后就没这一条了）"
+    assert service.timer.isActive() is False, "挂起期间不排表（恢复时走既有的 catchup）"
+
+    service.on_presence_change(False, "resume")  # 恢复
+
+    assert len(host.win.bubbles) == 1, "恢复后要按 catchup 补发这一次"
+    assert reminder.items()[0]["fired_due_slot"] is not None
+    assert service.timer.isActive() is True
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "补发只有一次（不许双发）"
+
+
+def test_p2d_a_future_todo_added_while_suspended_keeps_its_wakeup(qt_app, tmp_path):
+    """挂起期间新增一条**未来**待办：当时零交付，恢复后照旧排到那一刻并只响一次。"""
+    host, clock, due = _boot_empty(tmp_path)  # 时钟停在 due 前 1 秒
+    service, reminder = host.scheduler_service, host.todo_service
+    service.on_presence_change(True, "lock")
+
+    assert reminder.set_items([new_todo_item("站会", "daily", due.strftime("%H:%M"))]) is True
+    assert host.win.bubbles == []
+    assert service.timer.isActive() is False, "挂起期间不排表"
+
+    service.on_presence_change(False, "resume")
+    assert host.win.bubbles == [], "还没到点，恢复时不该提前发"
+    assert service.timer.isActive() is True
+    delay = service.armed_delay_ms()
+    assert 900 <= delay <= 1100, f"恢复后没排到这条待办的到点（{delay}ms）"
+
+    clock.moment = due + timedelta(seconds=2)
+    assert _pump_until(qt_app, lambda: bool(host.win.bubbles)), "恢复后到点仍然没有提醒"
+    assert len(host.win.bubbles) == 1
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "同一个 occurrence 不许再发一次"
