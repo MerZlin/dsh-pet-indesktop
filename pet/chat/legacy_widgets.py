@@ -42,7 +42,6 @@ from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
 from .roleplay_state import explicit_clear, guard_fragments, sync_session, thread_fragments
-from .thought_style import thought_mode
 from .service import ChatService
 from .session_store import SessionStore
 from .utils import _short_title
@@ -1354,9 +1353,6 @@ class ChatWindow(QDialog):
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
             roleplay_turn_id=turn_id,
-            # 与现代窗同一口径（`thought_style.thought_mode`）：扮演 → 角色的心里话，
-            # 否则 → 大肥鱼干活的嘀咕。经典窗只把它进 system，不新增任何请求。
-            thought_style=thought_mode(roleplay_on),
         )
         # 与 widgets.py 同款：id 必须先落本窗在途状态再 send（`started` 在
         # send() 内同步发出，晚赋值会让 `_started` 的 id 过滤恒命中）。

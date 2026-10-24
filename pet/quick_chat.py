@@ -32,7 +32,6 @@ from .chat.prompt import PromptBuilder, roleplay_inputs
 from .chat.roleplay_state import sync_session
 from .chat.service import ChatService
 from .chat.session_store import SessionStore
-from .chat.thought_style import thought_mode
 
 _PAGE_SIZE = 500
 
@@ -429,9 +428,6 @@ class QuickChatBubble(QFrame):
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
             roleplay_turn_id=turn_id,
-            # 与两个聊天窗同一口径：扮演 → 角色的心里话，否则 → 大肥鱼干活的嘀咕。
-            # 气泡只显示状态提示、不显示思维链折叠面板，但提示词三面一致。
-            thought_style=thought_mode(roleplay_on),
         )
         self._request_pet_window = self.pet_window
         self._active_request_id = self.service.send(messages, config)
