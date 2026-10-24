@@ -892,6 +892,7 @@ def test_modern_context_menu_has_compact_semantic_groups(monkeypatch):
     expected_labels = [
         "厉害了我的鲸",
         "AI 对话",
+        "肥鱼助手",
         "看看屏幕",
         "截图提问",
         "播放动画",
