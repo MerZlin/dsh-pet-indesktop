@@ -370,6 +370,25 @@ STATIC_FEATURES: dict[str, FeatureSpec] = {
         batch=BATCH_THIRD,
         entry_names=("「AI 对话」聊天窗口与快捷聊天",),
     ),
+    # 肥鱼助手 assistant（4.5.0 助手分离）—— 声明层在 pet/assistant/module.toml，
+    # 两处必须逐字段一致。硬依赖 chat：provider / 工具循环 / 确认卡 / 审计都在那边。
+    # 六项工具权限复用 chat_agent_*（历史命名债），只声明新增的 assistant_persona。
+    "assistant": FeatureSpec(
+        id="assistant",
+        name="肥鱼助手",
+        desc="让桌宠替你干活：读写文件、查资料、定时任务，每一步都可查。",
+        category=CATEGORY_INTELLIGENCE,
+        search_aliases=("助手", "agent", "干活", "任务", "assistant"),
+        requires=("chat",),
+        optional_deps=("vision", "voice"),
+        menu_action_ids=("assistant",),
+        config_keys=("assistant_persona",),
+        needs_network=True,
+        needs_paid=True,  # 复用 chat 的 provider 与凭据
+        needs_external_process=False,
+        batch=BATCH_THIRD,
+        entry_names=("「肥鱼助手」面板与设置抽屉",),
+    ),
     # 文件解读 file_interpret —— ENTRY-INVENTORY §文件解读
     #   菜单：**无**（唯一入口是拖文件，见 MENU_LESS_FEATURES）
     #   配置：config.py:397-404（`file_interpret` 字典：enabled / progress_interval_seconds）
@@ -786,6 +805,10 @@ MIGRATION_BASELINE: tuple[str, ...] = (
     "voice",
     "music",
     "chat",
+    # 肥鱼助手（4.5.0）：**升级用户继承**——它是 chat 那套既有能力的去处
+    # （AI 对话不再挂 Agent 工具），升级后若默认关，老用户的"能干活"会凭空消失。
+    # 它硬依赖 chat，所以只有开着 chat 的用户真的会看到它。
+    "assistant",
     "file_interpret",
     "vision",
     "proactive",

@@ -1,0 +1,171 @@
+/* 肥鱼助手面板（4.5.0 S4）。根 objectName 是 #assistant-window：**不复用**
+ * `pet/chat/modern_styles.qss` 的 #chat-window 规则（那套是聊天窗的两栏布局，
+ * 直接继承会打架）。
+ *
+ * `__ACCENT__` 是主题强调色占位符：面板打开时用 `pet/chat/themes` 的取色结果替换，
+ * 所以换主题（modern_chat_background=builtin:<key>）时助手跟着变色。
+ */
+
+QDialog#assistant-window {
+    background: palette(window);
+}
+
+QFrame#assistant-header {
+    background: rgba(255, 255, 255, 0.72);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+QLabel#assistant-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: __ACCENT__;
+}
+
+QLabel#assistant-status {
+    font-size: 12px;
+    color: rgba(90, 96, 108, 0.95);
+}
+
+QLabel#assistant-state {
+    font-size: 12px;
+    color: rgba(90, 96, 108, 0.95);
+}
+
+QLabel#assistant-state[state="failed"] {
+    color: #c0392b;
+}
+
+QLabel#assistant-state[state="stopped"] {
+    color: #b9770e;
+}
+
+QFrame#assistant-sidebar {
+    background: rgba(246, 247, 250, 0.9);
+    border-right: 1px solid rgba(0, 0, 0, 0.07);
+}
+
+QListWidget#assistant-session-list {
+    background: transparent;
+    border: none;
+    font-size: 12px;
+    outline: none;
+}
+
+QListWidget#assistant-session-list::item {
+    padding: 7px 8px;
+    border-radius: 7px;
+    color: rgba(40, 44, 52, 0.92);
+}
+
+QListWidget#assistant-session-list::item:selected {
+    background: rgba(0, 0, 0, 0.06);
+    color: __ACCENT__;
+}
+
+QPushButton#assistant-new-session {
+    border: 1px solid __ACCENT__;
+    border-radius: 7px;
+    padding: 6px 10px;
+    color: __ACCENT__;
+    background: transparent;
+    font-size: 12px;
+}
+
+QPushButton#assistant-new-session:hover {
+    background: rgba(74, 95, 168, 0.10);
+}
+
+QScrollArea#assistant-conversation {
+    border: none;
+    background: transparent;
+}
+
+QWidget#assistant-conversation-body {
+    background: transparent;
+}
+
+QFrame#assistant-bubble {
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(0, 0, 0, 0.07);
+    border-radius: 10px;
+}
+
+QFrame#assistant-bubble[role="user"] {
+    background: rgba(74, 95, 168, 0.10);
+    border: 1px solid rgba(74, 95, 168, 0.18);
+}
+
+QFrame#assistant-bubble[state="streaming"] {
+    border: 1px solid __ACCENT__;
+}
+
+QFrame#assistant-bubble[state="failed"] {
+    border: 1px solid rgba(192, 57, 43, 0.55);
+}
+
+QFrame#assistant-bubble[state="stopped"] {
+    border: 1px solid rgba(185, 119, 14, 0.55);
+}
+
+QLabel#assistant-bubble-body {
+    font-size: 13px;
+    color: rgba(28, 31, 38, 0.96);
+}
+
+QLabel#assistant-steps {
+    font-size: 12px;
+    color: rgba(96, 104, 118, 0.95);
+}
+
+QFrame#assistant-exec-host {
+    background: transparent;
+}
+
+QFrame#execTaskCard {
+    background: rgba(245, 246, 249, 0.95);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 8px;
+}
+
+QLabel#execTaskSummary {
+    font-size: 12px;
+    color: rgba(40, 44, 52, 0.92);
+}
+
+QPlainTextEdit#execTaskBody {
+    font-family: 'Consolas', 'Courier New', monospace;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.9);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+    border-radius: 6px;
+}
+
+QFrame#assistant-composer {
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(0, 0, 0, 0.09);
+    border-radius: 12px;
+}
+
+QPlainTextEdit#assistant-input {
+    border: none;
+    background: transparent;
+    font-size: 13px;
+    color: rgba(28, 31, 38, 0.96);
+}
+
+QPushButton#assistant-send, QPushButton#assistant-stop {
+    border: none;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font-size: 12px;
+    color: #ffffff;
+    background: __ACCENT__;
+}
+
+QPushButton#assistant-stop {
+    background: #c0392b;
+}
+
+QPushButton#assistant-send:disabled {
+    background: rgba(120, 128, 140, 0.45);
+}

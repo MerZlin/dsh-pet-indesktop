@@ -68,7 +68,8 @@ from .shared import (
 
 
 ACTION_LABELS = {
-    "ojingjing": "厉害了我的鲸", "chat": "AI 对话", "look_screen": "看看屏幕",
+    "ojingjing": "厉害了我的鲸", "chat": "AI 对话", "assistant": "肥鱼助手",
+    "look_screen": "看看屏幕",
     "screen_capture": "截图提问",
     "animations_hub": "播放动画", "character": "切换角色", "playback_speed": "播放速率",
     "size": "大小", "drag_physics": "拖动物理", "no_move": "不移动",
@@ -104,7 +105,7 @@ Enablement = Callable[[object], bool]
 
 
 ACTION_ICONS = {
-    "ojingjing": "pet", "chat": "chat", "look_screen": "screen",
+    "ojingjing": "pet", "chat": "chat", "assistant": "automation", "look_screen": "screen",
     "screen_capture": "size",
     "animations_hub": "play", "character": "character", "playback_speed": "speed",
     "size": "size", "drag_physics": "physics", "no_move": "pause",
@@ -194,6 +195,13 @@ def _music_align_ready(pet) -> bool:
 
 def _build_chat(menu, pet):
     return add_action(menu, "AI 对话", "chat", pet.on_open_chat, close_on_trigger=True)
+
+
+def _build_assistant(menu, pet):
+    """「肥鱼助手」：独立面板（4.5.0 起唯一的 Agent 工具消费者）。"""
+    return add_action(
+        menu, "肥鱼助手", "automation", pet.on_open_assistant, close_on_trigger=True
+    )
 
 
 def _build_animations(menu, pet):
@@ -310,6 +318,9 @@ class MenuActionRegistry:
                 disabled_reason="彩蛋入口已在设置中停用",
             ),
             "chat": MenuActionSpec(_build_chat, _callback_available("on_open_chat")),
+            "assistant": MenuActionSpec(
+                _build_assistant, _callback_available("on_open_assistant")
+            ),
             "look_screen": MenuActionSpec(add_look_screen, _callback_available("on_look_screen")),
             # 「截图」单一入口（框选识屏）：动作在覆盖层松手后的动作条上选，
             # 注册表这一层只表达"宿主有没有这套面"。
@@ -434,6 +445,10 @@ class MenuActionRegistry:
     @property
     def ids(self) -> frozenset[str]:
         return frozenset(self._specs)
+
+    def get(self, action_id: str) -> "MenuActionSpec | None":
+        """单个动作的规格（未知 id 返回 None）：只读访问器，不打 ``_specs``。"""
+        return self._specs.get(str(action_id))
 
     def available_ids(self, pet) -> frozenset[str]:
         # 功能模块投影：未激活模块的动作直接从「可用集」剔除——布局解析会

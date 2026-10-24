@@ -39,9 +39,13 @@ FORBIDDEN_CHAT_MODULES = (
     "ai_settings_page",
 )
 
-#: 允许出现命名空间字面量的文件（助手侧唯一来源 + 核心侧保留集）。
+#: 允许出现命名空间字面量的文件：助手侧唯一来源、助手侧**消息角色**常量、核心侧保留集。
+#: `ROLE_ASSISTANT = "assistant"`（`pet/assistant/cards.py`）是**消息角色**，与存储
+#: 命名空间是两个概念（前者是 `ChatMessage.role` 的取值，后者是 `sessions/<character_id>/`
+#: 的目录名）；放在 cards.py 是为了让助手包内只有一处写这个字符串。
 NAMESPACE_LITERAL_FILES = (
     PET / "assistant" / "namespace.py",
+    PET / "assistant" / "cards.py",
     PET / "catalog.py",
 )
 
@@ -116,15 +120,43 @@ def _character_context_literals(tree: ast.AST):
                     yield keyword.value.lineno
 
 
+def _feature_gate_lines(tree: ast.AST) -> set[int]:
+    """`is_active("assistant")` 这类**功能模块 id 位置**的行号。
+
+    那里的 `"assistant"` 是 feature id（门控守卫要求字面量，见
+    `tests/test_feature_gate_guards.py::test_every_feature_has_a_gate_landing`），
+    与存储命名空间（`sessions/<character_id>/`）是两个概念。
+    """
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = ""
+        if isinstance(func, ast.Name):
+            name = func.id
+        elif isinstance(func, ast.Attribute):
+            name = func.attr
+        if name != "is_active" or not node.args:
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+            lines.add(first.lineno)
+    return lines
+
+
 def test_namespace_literal_is_confined_to_the_two_sources():
     offenders: list[str] = []
-    # (a) 助手包内：除 namespace.py 外不许出现这个字面量（严格——包内没有 role 用法）
+    # (a) 助手包内：除 namespace.py / cards.py 外不许出现这个字面量（严格）
     for path in _python_files(ASSISTANT):
-        if path == PET / "assistant" / "namespace.py":
+        if path in NAMESPACE_LITERAL_FILES:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        gate_lines = _feature_gate_lines(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and node.value == "assistant":
+                if node.lineno in gate_lines:
+                    continue        # 功能模块 id 位置（见 _feature_gate_lines）
                 offenders.append(f"{path.relative_to(ROOT).as_posix()}:{node.lineno}")
     # (b) 全仓：不许把保留 id 硬写进 character 位置（字典值 / 关键字参数）
     for path in _python_files(PET):
@@ -264,3 +296,29 @@ def test_sessions_root_is_not_enumerated_globally():
 def test_builtin_assets_have_no_reserved_character_dir():
     assert not (ROOT / "assets" / "characters" / "assistant").exists()
     assert (ROOT / "assets" / "characters" / "shenshen").is_dir()
+
+
+def test_only_the_three_assistant_sources_carry_the_literal():
+    """守卫自证：助手包内写这个字面量的文件必须恰好是三个，各有各的理由。
+
+    - `namespace.py`：存储命名空间（唯一来源）
+    - `cards.py`：消息角色常量（`ChatMessage.role` 的取值）
+    - `entry.py`：功能模块 id（`is_active("assistant")`，门控守卫要求字面量）
+
+    多一处意味着有人绕过了常量（例如在新模块里手写 `"assistant"` 当地址用）。
+    """
+    carriers = []
+    for path in _python_files(ASSISTANT):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        gate_lines = _feature_gate_lines(tree)
+        has = any(
+            isinstance(node, ast.Constant) and node.value == "assistant"
+            and node.lineno not in gate_lines
+            for node in ast.walk(tree)
+        ) or any(node.lineno in gate_lines for node in ast.walk(tree)
+                 if isinstance(node, ast.Constant))
+        if has:
+            carriers.append(path.relative_to(PET).as_posix())
+    carriers.sort()
+    assert carriers == ["assistant/cards.py", "assistant/entry.py",
+                        "assistant/namespace.py"], carriers

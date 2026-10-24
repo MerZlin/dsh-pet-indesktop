@@ -108,20 +108,9 @@ def build_ai_domain(
                 # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
                 # include_ai=False 时 ai_page 不存在、这里整段不构造）。
                 ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage", "chat_memory_dream_enabled", "chat_memory_dream_idle_hours", "chat_memory_dream_min_interval_hours", "chat_memory_dream_fact_archive_days", "chat_memory_dream_manage")),
-                # 「工具（Agent）」组：随 chat 模块挂出（与「记忆」同一条门控）
-                (
-                    "工具（Agent）",
-                    claim(
-                        "chat_agent_tools",
-                        "chat_agent_tool_rounds",
-                        "chat_agent_fs_roots",
-                        "chat_agent_write_enabled",
-                        "chat_agent_write_root",
-                        "chat_agent_exec",
-                        "chat_agent_exec_status",
-                        "chat_agent_timeline",
-                    ),
-                ),
+                # 「工具（Agent）」六行已随 4.5.0 助手分离搬到
+                # `pet/assistant/settings.py` 的助手设置抽屉；AI 域不再 claim 它们
+                # （行本体已从 `_AiSettingsPage` 删除，这里再 claim 会指到不存在的行）。
                 # 余额是灵动岛模块的子能力：岛未激活时不挂出（行已 claim 防
                 # 「待分类」），运行时查询链也已被 show_balance 挡住
                 *([("余额与服务状态", balance_rows)]

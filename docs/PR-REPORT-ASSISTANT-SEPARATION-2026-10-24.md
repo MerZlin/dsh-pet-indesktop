@@ -1,0 +1,233 @@
+# 肥鱼助手分离（4.5.0 S0–S6）：从 AI 对话里搬出 Agent 工具面
+
+> 基线：分支 `feat/45-assistant-ui` @ `ab1bbe40`（S0–S2 `c21afcdc` + S3–S4 `ab1bbe40` 之后的本刀）。
+> 设计稿：[`ASSISTANT-SEPARATION-DESIGN-2026-10-24.md`](ASSISTANT-SEPARATION-DESIGN-2026-10-24.md)。
+> 本报告覆盖 S5–S6 与整线收口；S0–S4 的口径与实测分别写在设计稿 §4–§9 与本文 §2/§3 的对照里。
+
+## 〇、这一刀改了什么（给用户看的一句话）
+
+**AI 对话不再自己读写文件 / 执行命令 / 建定时任务**：这些"干活"能力整搬到新的
+**肥鱼助手**入口（右键菜单一级，紧跟「AI 对话」）。AI 对话保留聊天、场景扮演、
+记忆注入、「记住：…」、只读联网问答与朗读；助手的权限在它自己的设置抽屉里配。
+
+这是一处**产品行为变更**（4.5 口径），不是重构：老用户升级后，原本在 AI 对话里
+能用的文件/执行工具会出现在「肥鱼助手」里，两个入口同时存在、互不串会话与记忆。
+
+## 一、修改文件说明
+
+### 1.1 新增
+
+| 文件 | 行数 | 改了什么 / 为什么 |
+|---|---:|---|
+| `pet/assistant/module.toml` | 27 | 模块声明：`requires=["chat"]`、`menu_action_ids=["assistant"]`、`config_keys=["assistant_persona"]`。只声明**新增**的键；六项权限继续复用 `chat_agent_*`（历史命名债，见设计稿 §7.4） |
+| `pet/assistant/entry.py` | 96 | 助手面板装配入口（从 `app.py` 拆出）。双闸：`enable_chat` + `module_present` 各包 + **`is_active("assistant")` 执行接缝落点**（菜单投影之外的硬门） |
+| `pet/assistant/settings.py` | 380 | 助手设置抽屉：六项工具权限 + `assistant_persona` + 两个只读入口。行文案含 SETTINGS-CHANGE-GATES 要求的全部披露（120 秒/60 秒/5 分钟/git 读仓库配置/真正移走/仅限工作区） |
+| `pet/assistant/task_log.py` | 218 | 任务记录抽屉：只读 `load_day(character_id="assistant")`，只显示助手自己的条目，空态安静，失败原因原样显示 |
+| `pet/assistant/notes.py` | 78 | 两条手动记忆写入口：「记住：…」与「钉为记忆」，写助手自己的 `memory.json`，凭据闸拒写要说清原因 |
+| `pet/services/window_wiring.py` | 78 | **每窗回调接线**从 `pet/app.py` 拆出（见 1.4 结构预算）。零行为变化：方法体逐字节搬出、`self` → `instance` |
+
+### 1.2 修改（产品代码）
+
+| 文件 | 增/删 | 改了什么 / 为什么 |
+|---|---:|---|
+| `pet/chat/widgets.py` | +7/−23 | **不再构造 `AgentRuntime`**（`config.agent = None`），移除 `build_agent_runtime` import 与两档播报 guard 的下传。联网搜索仍由 `build_registry` 按 `web_search.enabled` 挂载 |
+| `pet/chat/legacy_widgets.py` | +5/−17 | 同上（经典窗同一口径） |
+| `pet/chat/ai_settings_page.py` | +6/−127 | 删「工具（Agent）」整组 8 行 + 3 组控件构造 + `save()` 里六项写回 + 两个入口方法。**写回必须一起删**：否则每次保存 AI 设置都会用页面构造期的旧快照覆盖助手设置 |
+| `pet/settings_domains/ai.py` | +3/−14 | AI 域不再 claim 那六行（行本体已删，claim 会指向不存在行） |
+| `pet/features.py` | +27/−0 | `FeatureSpec("assistant")`（与 manifest 逐字段一致）+ `MIGRATION_BASELINE` 在 `chat` 后插入 `assistant`（**升级用户继承**，见 §4.1） |
+| `pet/context_menus/registry.py` | +17/−1 | 菜单动作全链：`ACTION_LABELS["assistant"]="肥鱼助手"`、图标 `automation`、builder `_build_assistant`、`MENU_ACTIONS` 注册、`get()` 只读访问器 |
+| `pet/menu_templates/modern-default-v1.json` | +1/−0 | 默认布局：`assistant` 动作叶子紧跟 `chat`（`section: interaction`，一级可达） |
+| `pet/sprite_menu_facade.py` | +12/−0 | overlay 拓扑的 `on_open_assistant`（与 `on_open_chat` 同一道聊天闸） |
+| `pet/__main__.py` | +16/−0 | `_assistant_available()`：`module_present("pet.assistant") and module_present("pet.chat")`（构建期对账，不靠目录） |
+| `pet/services/window_wiring.py`（新，79 行）+ `pet/app.py`（+3/−62） | app.py 净 **−59** | `_wire_window` 55 行纯赋值接线搬到 `services/`，`app.py` 留 4 行转发；新回调 `win.on_open_assistant` 写在 services 侧 |
+| `pet/assistant/panel.py` | +203/−6 | S4 面板 + S5/S6 接入：设置/任务记录抽屉（**懒建**）、「记住：」指令、`pin_last_reply`、关闭时发布回合失效、摘要调度 |
+| `pet/assistant/turn.py` | +49/−0 | `TurnPlan` 增 `summary_text`/`covered`；`status_summary`；`schedule_compaction_for`（`roleplay_active=False`） |
+| `pet/assistant/assistant_styles.qss` | +41/−0 |（S4 就位，本刀补抽屉/任务记录样式） 抽屉/任务记录/设置行样式（沿用主题 accent 占位符） |
+| `scripts/build_onedir.ps1` / `build_macos.sh` / `build_linux.sh` | +12/−1 / +8/−2 / +8/−2 | no-chat 分支**同时**排除 `pet.assistant`；`module.toml` 与 `assistant_styles.qss` 用与 `$chatData` 同款的变体闸（否则 PEP 420 命名空间包会把声明判死） |
+
+### 1.3 测试
+
+新增 4 个文件（`test_assistant_wiring.py` 16、`test_assistant_settings.py` 10、
+`test_chat_without_agent_tools.py` 6、`test_assistant_s6.py` 11）+ `test_assistant_panel.py` 增 4 条抽屉用例；
+改 8 个既有文件——其中 6 处是**随产品口径更新不变量**（不是放宽断言）：
+
+| 文件 | 为什么改 |
+|---|---|
+| `test_menu_layout.py` | 默认布局快照新增 `assistant` 叶子；"聊天下移一格"的邻居从 `look_screen` 变成 `assistant` |
+| `test_features.py` | 模块清单 16 → 17，批次 3 集合加 `assistant` |
+| `test_settings_features.py` | 功能卡 16 → 17；`no_resettable_rows` 加 `assistant`（它的行在助手抽屉里，不在设置页行集合） |
+| `test_agent_exec_settings.py` / `test_agent_write.py` / `test_agent_timeline_dialog.py` | 行的**归属面**从 AI 设置页搬到助手抽屉；断言的默认值/文案/保存往返一条没减 |
+| `test_chat_roleplay_state.py`（4 处）/ `test_chat_agent_progress.py`（2 处） | 原不变量是"场景卡/人物卡作为禁播片段进 `AgentRuntime`"。工具面搬走后对话侧**没有播报面**，改钉新不变量：`provider_config.agent is None`、`agent_status_guard_strict` 不存在，而场景卡/人物卡/扮演状态照旧进 system |
+
+### 1.4 结构行预算（`pet/app.py`）
+
+本刀需要给窗口挂 `on_open_assistant`。`pet/app.py` 当时 **4988/4988（零余量）**，
+按 `AGENTS.md`「新职责先拆进对应职责模块」：先把 `_wire_window`（55 行纯赋值接线，
+创建与角色切换共用）逐字节搬到 `pet/services/window_wiring.py`（`self` → `instance`，
+赋值顺序与注释原样），`app.py` 只留 4 行转发。结果 **4988 → 4929（净 −59）**，
+回调写在 services 侧。**没有上调预算、没有压行、没有删注释。**
+
+##、二、性能分析（实测）
+
+### 2.1 面板构造（Python 侧，`tracemalloc`，本机 Windows 13代 i7 / offscreen）
+
+| 场景 | 构造耗时 | Python 堆峰值 | 控件数 |
+|---|---:|---:|---:|
+| 助手面板（抽屉**懒建**，本刀最终） | **49.9 ms** | **1 180 KiB** | **30** |
+| 助手面板（抽屉**常建**，本刀中间态） | 290.3 ms | 4 597.8 KiB | 131 |
+| 现代聊天窗（对照，S4 测） | 269.4 ms | 2 408.4 KiB | 60 |
+
+**这是实测发现并修掉的一处回归**：抽屉（设置 9 行 + 任务记录滚动区）一起构造把面板从
+29 ms/28 控件抬到 290 ms/131 控件（≈10×）。改成首次打开才建之后回到 49.9 ms/30 控件
+（比 S4 的 29 ms 多的是标题栏两个按钮与状态行）。
+
+- 稳态开销：没有新增定时器/线程/轮询；任务记录抽屉只在打开时同步读一次审计尾部
+  （`AUDIT_TAIL_BYTES` = 512 KB 上限，与既有 `load_day` 同一预算）。
+- 新增路径成本与频率：`prepare_turn` 每次发送多两次配置读取（`assistant_persona`、
+  `chat_agent_*`）；`schedule_compaction_for` 走既有护栏（特性门/开关/阈值）后才起线程。
+- 新的系统调用/网络/磁盘/线程：发送路径与 S4 相同（一个 `QThread` + 一次 HTTP）；
+  抽屉打开读一次审计文件（≤512 KB）；关闭时一次 `request_turn_supersede`（只取协调器锁）。
+
+### 2.2 一个真实回合（假模型 + **真**工具内核，本机）
+
+`fs_write → fs_edit → fs_undo → fs_read`（隔离工作区 + 隔离只读目录）：
+
+| 指标 | 值 |
+|---|---:|
+| 端到端耗时（5 个 planner 轮） | 531 ms |
+| 工具结果 | 4 个全部 `ok`，`codes` 全空 |
+| 撤销后文件内容 | `九月前的截图共 12 个。`（`fs_edit` 的改动被撤销，回到写入初值） |
+| 审计行 | 4 行，`character` 全为 `assistant`，工具名 `fs_write/fs_edit/fs_undo/fs_read` |
+| 会话落盘 | 1 个文件，2 条消息，末条 `activity` 记 8 行步骤 |
+
+### 2.3 冻结产物（onedir，两变体，`-SkipZip`）
+
+| 变体 | 构建 | 主窗出窗 | 主窗 RSS / private | `--settings` 出窗 | `--settings` RSS / private |
+|---|---:|---:|---|---:|---|
+| `webm-chat` | 684 s（含素材/OCR/TTS/Qt 全部构建期门） | **2.3 s** | **172.5 MB / 109.8 MB** | 2.3 s | 162.9 MB / 116.9 MB |
+| `webm`（no-chat） | 795 s | **1.9 s** | **200.4 MB / 112.7 MB** | 2.6 s | 164.1 MB / 119.2 MB |
+
+| 变体 | 产物大小 | 文件数 | exe SHA-256 |
+|---|---:|---:|---|
+| `webm-chat` | 1,872.4 MB | 26,771 | `7C812D53A3992AAEE91E494A70DC767E3B44DE91DEE1B410D56D7F5353094248` |
+| `webm`（no-chat） | 1,871.6 MB | 26,766 | `247DA372807EB5AA8D16D704E74A4F8D94BD0B88D1D495813C2B775DD0B61326` |
+
+两变体**都带** `assets/characters`（1.8 GB 是素材），所以体积差异只有 0.8 MB：
+被排掉的 `pet.chat` / `pet.assistant` 的 `.py` 本来就在 PYZ 里、`module.toml`+qss 只有几十 KB。
+
+## 三、实机运行记录（本机，非 CI、非 mock）
+
+### 3.1 GUI smoke：菜单 → 助手 → 真回合 → 真工具 → 截图
+
+脚本 `C:/Users/me/AppData/Local/Temp/assistant_s6_smoke.py`（**不入库**，一次性探测）。
+它把"模型那一步"换成脚本化的 `tool_calls`，`_tool_rounds` / 注册表 / 审计 / 播报全是
+产品代码（`OpenAICompatibleProvider` 子类只覆盖 `_complete_json` 与 `_stream_answer`）。
+
+```
+construct: 49.9 ms / 1180 KiB / 30 widgets
+header:    模型 deepseek-v4-flash · 工作区 …\ws · 权限 可写
+turn:      finished=True  state=完成  531 ms  planner_rounds=5
+steps:     写完 结论.txt / 改完 结论.txt / 撤回完 结论.txt / 读完 笔记.txt / 已获取资料…
+workspace: target_exists=True  content_after_undo=九月前的截图共 12 个。
+audit:     4 行, characters=['assistant']
+session:   1 文件, role_dir_exists=False        ← 助手写入没碰角色目录
+task_log:  page=task_log count=1 首次条目 "✓ 完成"
+settings:  page=settings rows=[assistant_persona, chat_agent_exec, chat_agent_exec_status,
+                                chat_agent_fs_roots, chat_agent_timeline, chat_agent_tool_rounds,
+                                chat_agent_tools, chat_agent_write_enabled, chat_agent_write_root]
+screenshot: 900×640, 8.9 KB（离屏渲染；缺中文字形是本机字体回退，不是布局问题）
+closed_valid: False（关窗即销毁）
+```
+
+截图（一次干净重跑，`…/assistant-s6-f0e_jkrm/assistant_s6.png`）可见：顶部两行摘要 +
+右上「设置 / 任务记录」；左栏「+ 新对话」与会话条目；中间用户格 + 助手格（含 8 行工具状态）；
+右侧抽屉（设置页：标题、摘要、保存按钮、若干行）。
+
+**诚实边界**：截图里的中文是豆腐块——offscreen 平台没有中文字体回退。**真机可见窗口的
+字形与点击感没有人工确认过**（本刀只做了离屏渲染 + 窗口对象级验证）。
+
+### 3.2 冻结产物启动 smoke（由构建脚本执行）
+
+`webm-chat` 构建尾段自带的 smoke：DLL 链 OK（Shiboken/QtCore/QtGui/QtWidgets）、
+主窗 **3.7 s** 出现、`--settings` **4.5 s** 出现（脚本内计时，冷启动含杀毒首扫）。
+我再独立启一次测得 2.3 s / 2.3 s（热盘），RSS 见 §2.3。
+
+**顺带证明的事**：产物里 `_internal/pet/assistant/{module.toml,assistant_styles.qss}` 存在，
+且主进程与 `--settings` 都能起来——而 `features.load_declared` 对**坏声明**是 import 期
+硬失败（`ModuleManifestError`）。所以这两次启动同时证明 `pet.assistant` 在冻结模块表里
+是真模块（不是只剩一份 `<dir>` + manifest 的命名空间包）。
+
+### 3.3 测试与静态检查（本机，聚焦，非全量）
+
+```
+QT_QPA_PLATFORM=offscreen python -m pytest -q <34 个聚焦文件>   → 1502 passed, 1 skipped (238.44 s)
+python -m ruff check pet tests tools                            → All checks passed
+python -m py_compile <12 个改动产品文件>                          → OK
+git diff --check                                                → 无空白错误
+```
+
+聚焦文件覆盖：11 个助手测试文件 + 聊天口径（roleplay/roleplay_state/agent_progress/
+thinking_web_search/window_lifecycle）+ 模块与菜单（features/feature_gate_guards/
+feature_modules_gating/module_manifest/menu_layout/sprite_menu_facade）+ 设置面
+（settings_features/settings_default_marks/agent_exec_settings/agent_write/
+agent_timeline_dialog）+ 内核（agent_timeline/agent_tools/agent_exec_turn_origin/
+background_service_gates）+ 工程门（config_schema/architecture/pr_report_discipline）。
+**没有跑全量 pytest**（按任务约束；最终总装时再跑）。
+
+### 3.3.1 no-chat 变体（构建与启动）
+
+`pwsh scripts/build_onedir.ps1 -Variant webm -SkipZip` → **EXIT=0**，795 s（与 chat 变体同量级；
+同样跑齐素材/OCR/TTS/Qt/编码全部构建期门）。
+
+- **`pet.chat` 与 `pet.assistant` 都不在产物里**：`_internal/pet/` 下两个目录都不存在
+  （`--exclude-module` 生效，且 `$assistantData` 在 no-chat 分支为空 → 没有只带
+  `module.toml` 的命名空间包，也就没有"坏声明起不来"）。
+- **启动 smoke**（脚本自带）：主窗 3.1 s 出现、`--settings` 1.9 s 出现；独立复测 1.9 s / 2.6 s。
+- 结论：**no-chat 变体真的没有助手**（不是"装着但不可用"），而且 chat 变体里那份
+  `module.toml` 也确实只在 chat 变体出现。
+
+### 3.4 关闭/退出/在途工具的验证链
+
+- **面板发布回合失效**：`tests/test_assistant_s6.py::test_close_supersedes_the_in_flight_turn`
+  ——关窗时真的调 `coordinator.request_turn_supersede(...)`（假协调器记录调用）。
+- **协调器侧硬拒**：既有 `tests/test_agent_exec_turn_origin.py::test_supersede_still_tears_down_its_own_pending_request`
+  ——发布失效之后，旧的待确认请求以 `("denied", "turn_superseded")` 收尾。
+  两条合起来覆盖"关掉助手后迟到的执行请求会被硬拒"。
+- **已落盘消息不丢**：`test_close_keeps_the_already_persisted_user_message`（关窗后从磁盘读回用户那条）。
+- **在飞不销毁**：`test_close_while_busy_defers_destruction_until_the_worker_ends`。
+
+## 四、未验证与残余风险
+
+1. **真机可见窗口未人工验收**：只有离屏渲染（中文字形缺失）+ 冻结产物出窗计时。
+   弹窗层级、DPI、输入法、确认框在助手窗口上的模态归属都**没有**人工看过。
+2. **模型自选的完整往返没有在冻结产物里跑**：§3.1 的 smoke 用的是脚本化 tool_calls
+   （真注册表、真审计、真工具），没有连真实 provider 端点。
+3. **`--settings` 里现在看不到六项权限**：它们只在助手面板的抽屉里。若用户从"设置→功能"
+   想找执行开关，需要先进助手面板——这是裁决 2 的取舍，**文案层没有跨入口引导**（未做）。
+4. **`assistant_persona` 没有独立的"恢复默认"按钮**：清空文本框即回内置简版（行文案已写）；
+   设置页功能卡的模块重置对它不生效（`no_resettable_rows` 里登记了原因）。
+5. **助手不做回复朗读**（裁决 5）：`chat_reply_voice_enabled` 只作用于 AI 对话。
+6. **后台自动提炼（`chat_memory_auto_extract`）没有接给助手**：理由写在 `pet/assistant/notes.py`
+   的模块 docstring（助手回复里大量是工具输出，自动提炼会把"工具看到的东西"当事实写进记忆）。
+   这条待办**没有**写进 `D:/dsh-pet-src/.scratch/BACKLOG.md`——那是主树的文件，本 worktree
+   不允许改主树；请主线代登记（或在本刀合入后由主线补一条）。
+7. **梦境整理（dream）没有接给助手**：`chat_memory_dream_*` 的行为完全没变，助手记忆不参与。
+8. **`reject_notice` 的文案复用**：助手记忆写失败时复用 chat 的同一函数，没有助手专属文案。
+9. **`schedule_list` 工具面仍返回全量任务**（设计 §4.5 已登记的风险），助手模型能看到
+   历史任务；本刀未加 owner 过滤。
+10. **构建用了 `assets/characters/shenshen/frameseq` 的目录联接（junction）**：该目录是
+    `.gitignore` 的派生产物，干净 worktree 天然没有；本刀从主树 `D:/dsh-pet-wt-main` **只读**
+    联接过来完成构建，**主树未被写入**，联接已随构建结束保留（未提交，git 不跟踪）。
+    ⇒ 本刀的构建**没有**覆盖"构建机自带素材源"这条路径之外的情况。
+11. **两变体都用 `-SkipZip`**：只验证了 onedir 目录 + 启动，没有生成 portable zip 与安装包。
+
+## 五、需要主线拍的三个决策
+
+1. **升级用户的助手默认是否开着**：本刀按"与 chat 同进退"把它写进 `MIGRATION_BASELINE`
+   （老用户升级后「肥鱼助手」直接出现、关着 chat 的用户看不到）。若不希望升级即出现，
+   把它从 baseline 拿掉即可（新装仍在推荐套件里）。
+2. **六项权限的发现性**：它们从设置页搬进助手抽屉后，从"设置→功能"看不到入口。
+   可选：(a) 保持（本刀）；(b) 在功能卡片上加一句"权限在助手面板里"；(c) 在 AI 设置页留一行
+   只读跳转。
+3. **助手是否要接后台自动提炼与 dream**：本刀明确不接（理由见 §4.6），若产品要接，
+   需要先定"哪些段落允许进记忆"的裁剪规则。

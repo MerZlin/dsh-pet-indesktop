@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""设置面归属（S5-2）：六项工具权限从 AI 对话搬家到助手自己的设置抽屉。
+
+三条口径：
+1. **搬干净**：AI 设置页不再构造这六项（连同两个入口按钮），AI 自己的联网/记忆/
+   扮演设置一条都不许动；搬走后不许留下"待分类（开发期）"的行。
+2. **搬到助手**：助手设置抽屉里六项都在，且 `assistant_persona` 一行写明
+   "留空 = 内置简版大肥鱼助手"。
+3. **作用域与默认值写清楚**：每行都有说明文字，默认值与 `Config` 出厂默认一致
+   （`docs/SETTINGS-CHANGE-GATES.md` 的准入要求）。
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from pet.config import Config  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+AGENT_ROWS = (
+    "chat_agent_tools",
+    "chat_agent_tool_rounds",
+    "chat_agent_fs_roots",
+    "chat_agent_write_enabled",
+    "chat_agent_write_root",
+    "chat_agent_exec",
+    "chat_agent_exec_status",
+    "chat_agent_timeline",
+)
+
+
+def _cfg(tmp_path):
+    return Config(base=tmp_path)
+
+
+# ------------------------------------------------------------------ 搬干净
+def test_ai_settings_page_no_longer_builds_the_agent_rows(tmp_path):
+    from pet.chat.ai_settings_page import _AiSettingsPage
+
+    page = _AiSettingsPage(_cfg(tmp_path))
+    try:
+        for key in AGENT_ROWS:
+            assert page.findChild(object, f"settingRow_{key}") is None, (
+                f"AI 设置页仍挂着 {key}（本版应搬到助手设置）")
+    finally:
+        page.deleteLater()
+
+
+def test_ai_domain_no_longer_claims_the_agent_rows():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "pet" / "settings_domains" / "ai.py").read_text(
+        encoding="utf-8")
+    for key in AGENT_ROWS:
+        assert key not in text, f"settings_domains/ai.py 仍在 claim {key}"
+
+
+def test_ai_settings_keeps_its_own_rows(tmp_path):
+    """搬家不能顺手带走 AI 自己的东西：联网、记忆、扮演、对话历史都还在。"""
+    from pet.chat.ai_settings_page import _AiSettingsPage
+
+    page = _AiSettingsPage(_cfg(tmp_path))
+    try:
+        for key in ("web_search_enabled", "chat_memory_enabled", "roleplay_enabled",
+                    "chat_auto_compact"):
+            assert page.findChild(object, f"settingRow_{key}") is not None, key
+    finally:
+        page.deleteLater()
+
+
+def test_settings_dialog_has_no_uncategorized_rows(tmp_path):
+    """搬走后不许有行掉进「待分类（开发期）」。"""
+    import pet.modern_settings_dialog as dlg_mod
+
+    dialog = dlg_mod.ModernSettingsDialog(_cfg(tmp_path))
+    try:
+        text = dialog.findChild(object, "settingsDomain_uncategorized")
+        assert text is None
+        labels = [child.text() for child in dialog.findChildren(object)
+                  if hasattr(child, "text") and callable(getattr(child, "text"))]
+        assert not any("待分类" in str(label) for label in labels)
+    finally:
+        dialog.deleteLater()
+
+
+# ------------------------------------------------------------------ 搬到助手
+def test_assistant_settings_drawer_has_all_permission_rows(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        for key in AGENT_ROWS:
+            assert key in drawer.rows, f"助手设置缺 {key}"
+    finally:
+        drawer.deleteLater()
+
+
+def test_assistant_persona_row_explains_the_empty_fallback(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        assert "assistant_persona" in drawer.rows
+        hint = drawer.hint_for("assistant_persona")
+        assert "留空" in hint and "内置简版" in hint
+    finally:
+        drawer.deleteLater()
+
+
+def test_rows_carry_defaults_matching_the_config(tmp_path):
+    """六项权限都是真实配置键（有出厂默认值可比）——SETTINGS-CHANGE-GATES 的准入要求。"""
+    from pet.assistant.settings import PERMISSION_KEYS, AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        for key in PERMISSION_KEYS:
+            assert key in cfg.data, f"{key} 没有出厂默认值"
+        # assistant_persona 也是配置键（默认空 = 内置简版）
+        assert "assistant_persona" in cfg.data
+        assert cfg.get("assistant_persona") == ""
+    finally:
+        drawer.deleteLater()
+
+
+def test_drawer_saves_values_into_the_config(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        drawer.rows["chat_agent_write_enabled"].setChecked(True)
+        drawer.rows["chat_agent_write_root"].setText(str(tmp_path / "ws"))
+        drawer.rows["chat_agent_tool_rounds"].setValue(3)
+        drawer.persona_edit.setPlainText("  你是我的助理  ")
+        assert drawer.save() is True
+        assert cfg.get("chat_agent_write_enabled") is True
+        assert cfg.get("chat_agent_write_root").endswith("ws")
+        assert cfg.get("chat_agent_tool_rounds") == 3
+        assert cfg.get("assistant_persona") == "你是我的助理"
+
+        reloaded = Config(base=tmp_path)
+        reloaded.reload()
+        assert reloaded.get("assistant_persona") == "你是我的助理"
+    finally:
+        drawer.deleteLater()
+
+
+def test_drawer_has_the_two_entry_buttons(tmp_path):
+    """「可用配方与执行状态」「任务记录」两个入口跟着工具权限一起搬。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        assert drawer.rows["chat_agent_exec_status"] is not None
+        assert drawer.rows["chat_agent_timeline"] is not None
+    finally:
+        drawer.deleteLater()
+
+
+def test_drawer_shows_the_model_and_permission_summary(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        summary = drawer.summary_text()
+        assert cfg.chat_settings().active_config.model in summary
+        assert "权限" in summary
+    finally:
+        drawer.deleteLater()

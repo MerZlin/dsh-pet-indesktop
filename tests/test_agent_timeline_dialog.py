@@ -88,23 +88,33 @@ def test_dialog_open_is_under_time_budget(tmp_path):
         dialog.deleteLater()
 
 
-def test_settings_row_is_claimed_and_not_leftover(tmp_path, monkeypatch):
+def test_settings_row_lives_in_the_assistant_drawer(tmp_path, monkeypatch):
+    """4.5.0 助手分离：任务记录入口搬到**助手设置抽屉**（AI 设置页不再有这一行）。
+
+    原用例钉的是"行被某个域认领、不掉进待分类"；搬走之后同一件事变成
+    "助手抽屉里有这一行、AI 设置页没有"——两侧都验，防止搬家搬到一半。
+    """
     import pet.modern_settings_dialog as settings_mod
+    from pet.assistant.settings import AssistantSettingsDrawer
     from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
 
     _qapp()
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+
+    drawer = AssistantSettingsDrawer(Config(base=tmp_path))
+    try:
+        row = drawer.findChild(SettingRow, "settingRow_chat_agent_timeline")
+        assert row is not None, "助手设置抽屉必须有「任务记录」这一行"
+        button = drawer.findChild(QPushButton, "assistantTaskLogBtn")
+        assert button is not None and button.text() == "打开任务记录"
+    finally:
+        drawer.deleteLater()
+
     dialog = ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
     try:
-        row = dialog.findChild(SettingRow, "settingRow_chat_agent_timeline")
-        assert row is not None
-        pages = [dialog.pages.widget(index) for index in range(dialog.pages.count())]
-        assert any(page.isAncestorOf(row) for page in pages), "时间线行必须落在域页里"
+        assert dialog.findChild(SettingRow, "settingRow_chat_agent_timeline") is None
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert "待分类（开发期）" not in labels
-        button = dialog.findChild(QPushButton, "chatAgentTimelineBtn")
-        assert button is not None
-        assert button.text() == "查看…"
     finally:
         dialog.close()
         dialog.deleteLater()

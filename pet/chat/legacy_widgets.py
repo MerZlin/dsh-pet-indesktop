@@ -31,7 +31,6 @@ from PySide6.QtWidgets import (
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
-from .agent_tools import build_agent_runtime
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次）。
 EXEC_CARD_INTERVAL_MS = 100
 from .memory import (
@@ -1328,21 +1327,10 @@ class ChatWindow(QDialog):
         pending_history = self.session.messages[:anchor_index]
         turn_id = (self.session.messages[anchor_index].message_id
                    if anchor_index is not None else "")
-        # v4 播报：与现代窗同款——场景卡/人物卡只作为「播报里不许出现」的片段下传，
-        # 完整私人 system prompt 不进 agent 运行环境。扮演状态本身也不进 agent
-        # （红线）；它对 agent 的唯一形态是下面两档 guard。
-        config.agent = build_agent_runtime(
-            self.config, self.character_id, screen_access=self._screen_access,
-            turn=turn_id, session=self.session.session_id,
-            # 线索走宽松档（整串命中、拆开要 ≥4 字）：它是句子，进严格档会被拆出
-            # 「文件」这类通用词，把正常播报一起杀光（见 roleplay_state.thread_fragments）。
-            status_guard=(roleplay_scene, roleplay_cast, *thread_fragments(roleplay_state)))
-        # 人物卡与场景卡的**敏感度不同**：人物姓名通常 2-3 个字，走场景卡那条 4 字阈值
-        # 等于把真名放行。场景卡走宽松一档（guard），人物卡另走严格一档
-        # （`agent_status_guard_strict`，任何非空片段都算命中）。经典窗漏了这一步时，
-        # 启用工具后模型播报复述人物姓名会一路放行（默认空 guard）。
-        # 状态里的在场人物姓名（v2）与人物卡同一档。
-        config.agent_status_guard_strict = (roleplay_cast, *guard_fragments(roleplay_state))
+        # 4.5.0 助手分离：与现代窗同款——AI 对话不再构造 `AgentRuntime`（现实工具
+        # 搬到「肥鱼助手」），只保留只读联网问答。没有 agent 面就没有播报，
+        # 场景卡/人物卡的禁播 guard 也无处可去。
+        config.agent = None
         messages = self.prompt_builder.build_messages(
             self.settings, self.character_id, pending_history, text,
             memory_payload=self._memory_injection(),

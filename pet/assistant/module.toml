@@ -1,0 +1,31 @@
+# 肥鱼助手（4.5.0 S5）：独立入口、独立会话/记忆/任务归属。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# requires = ["chat"] 是诚实的：助手的 provider / 工具循环 / 确认卡 / 审计 / Markdown
+# 全在 pet.chat 里，关掉 chat 模块助手就没有引擎（`tests/test_feature_modules_gating.py`
+# 有"依赖缺失自动消失"的守卫）。no-chat 构建变体里两个包一起被排除。
+#
+# config_keys 只登记**新增**的 `assistant_persona`。六项工具权限继续复用
+# `chat_agent_*`（历史命名债：键名带 chat_ 前缀，4.5 内不改名，插件化阶段再迁移），
+# 它们的读取点在 pet/chat/agent_tools.py，把所有权写在助手名下会与代码位置矛盾。
+schema_version = 1
+
+[module]
+id = "assistant"
+name = "肥鱼助手"
+desc = "让桌宠替你干活：读写文件、查资料、定时任务，每一步都可查。"
+category = "智能"
+batch = 3
+entry = "pet.assistant"
+
+search_aliases = ["助手", "agent", "干活", "任务", "assistant"]
+requires = ["chat"]
+optional_deps = ["vision", "voice"]
+menu_action_ids = ["assistant"]
+config_keys = ["assistant_persona"]
+needs_network = true
+needs_paid = true
+needs_external_process = false
+entry_names = ["「肥鱼助手」面板与设置抽屉"]
