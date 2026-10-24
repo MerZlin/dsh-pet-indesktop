@@ -38,11 +38,22 @@
 （``QLockFile`` 本身也只有单机语义）；本模块不做跨机推断——不假装安全，也不
 假装不安全。进程创建时刻只用来识别 pid 复用（锁写入时刻早于该进程启动 ⇒ 它不
 可能是当初的持有者）。
+
+**下次启动删除（本模块的第二半职责）**：主程序活着时设置页删不掉包，而设置页只能
+由主程序拉起——如果只能拒删，用户永远走不到"可删"的状态。所以主程序活着时的删除
+改成**用户请求**：``request_delete`` 在包目录里写 ``.delete-requested.json``
+（路径 + 自己的时间/pid），``cleanup_requested`` 在**下一次主程序启动时、任何素材库
+或角色枚举之前**把这个目录整个删掉。标记是"用户意图"，不是"运行时事实"——它不需要
+跨进程推断，也不会像运行标记那样被别的库关闭动作改写；写失败一律如实报错（绝不
+谎报已安排）。
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import shutil
+import time
 from pathlib import Path
 
 # 目录口径复用 config 的既有解析（``app.main`` 的
@@ -56,9 +67,18 @@ logger = logging.getLogger(__name__)
 _PID_REUSE_SLACK_S = 1.0
 
 #: 判据结论：没有主程序 / 主程序活着 / 判断不出（锁读不出来）。
-_NONE = "none"
-_ALIVE = "alive"
-_UNKNOWN = "unknown"
+VERDICT_NONE = "none"
+VERDICT_ALIVE = "alive"
+VERDICT_UNKNOWN = "unknown"
+
+#: 「下次启动删除」标记：放在**包目录自己的**目录里（每包一份，没有跨进程共享
+#: 文件，也就没有读改写竞态）；主程序启动早期按它清理。
+REQUEST_NAME = ".delete-requested.json"
+REQUEST_VERSION = 1
+
+#: 角色包的活动指针（与 ``character_packs_page._is_active`` 同义）。清理时用它做
+#: 最后一道保险：标记写完之后标记的目录又被启用（手改文件等），不许在启动时删掉。
+_ACTIVE_POINTER = "active.json"
 
 
 # --------------------------------------------------------------------- 锁的位置
@@ -151,22 +171,27 @@ def _started_after(pid: int, stamp: float) -> bool:
 
 # ------------------------------------------------------------------- 判据本体
 def _verdict(config_dir=None) -> tuple[str, int]:
-    """（结论, 活着的持有者 pid）。结论见 ``_NONE`` / ``_ALIVE`` / ``_UNKNOWN``。"""
+    """（结论, 活着的持有者 pid）。结论见 ``VERDICT_NONE/ALIVE/UNKNOWN``。"""
     path = instance_lock_path(config_dir)
     try:
         if not path.exists():
-            return _NONE, 0          # 根本没锁文件：没有主进程（环境错误也归这里）
+            return VERDICT_NONE, 0   # 根本没锁文件：没有主进程（环境错误也归这里）
         written = path.stat().st_mtime
     except OSError:
-        return _UNKNOWN, 0           # 连文件状态都读不到：不猜
+        return VERDICT_UNKNOWN, 0    # 连文件状态都读不到：不猜
     pid, _host, _app = _holder_info(config_dir)
     if pid <= 0:
-        return _UNKNOWN, 0           # 文件在但读不出持有者：不猜
+        return VERDICT_UNKNOWN, 0    # 文件在但读不出持有者：不猜
     if not _process_alive(pid):
-        return _NONE, 0              # 崩溃残留的陈旧锁：持有者早就没了
+        return VERDICT_NONE, 0       # 崩溃残留的陈旧锁：持有者早就没了
     if _started_after(pid, written):
-        return _NONE, 0              # pid 被复用：原持有者已退出
-    return _ALIVE, pid
+        return VERDICT_NONE, 0       # pid 被复用：原持有者已退出
+    return VERDICT_ALIVE, pid
+
+
+def main_process_verdict(config_dir=None) -> str:
+    """主程序存活结论：``VERDICT_NONE`` / ``VERDICT_ALIVE`` / ``VERDICT_UNKNOWN``。"""
+    return _verdict(config_dir)[0]
 
 
 def main_process_pid(config_dir=None) -> int:
@@ -175,25 +200,134 @@ def main_process_pid(config_dir=None) -> int:
     只读锁文件里的持有者信息（``QLockFile.getLockInfo``），不抢锁、不改锁。
     """
     verdict, pid = _verdict(config_dir)
-    return pid if verdict == _ALIVE else 0
+    return pid if verdict == VERDICT_ALIVE else 0
 
 
 def in_use_reason(pack_dir, *, config_dir=None) -> str:
-    """该角色包是否**不许删**；不许删时返回用户能读的原因（空字符串 = 可以删）。
+    """该包为什么**不能现在就删**；返回用户能读的原因（空字符串 = 没有这层原因）。
 
     判据与 ``pack_dir`` 无关（参数保留给调用点表达意图）：主程序活着时它正在读
-    哪一套跨进程答不准，所以一律拒删。三种结论分别对应三条文案——
-    活着 → 先退出主程序；判断不出 → 保守拒删并说明；没有主程序 → 放行。
+    哪一套跨进程答不准。三种结论对应三条文案——活着 → 删除安排到下次启动；
+    判断不出 → 保守拒删（连安排也不做）；没有主程序 → 立即删。
     """
     if not str(pack_dir or "").strip():
         return ""
     verdict, pid = _verdict(config_dir)
-    if verdict == _ALIVE:
-        return (f"主程序（进程 {pid}）正在运行：先退出主程序，再删除。"
-                "运行期间无法确认哪一套素材正在被读取。")
-    if verdict == _UNKNOWN:
+    if verdict == VERDICT_ALIVE:
+        return f"主程序（进程 {pid}）正在运行：删除会安排在下次启动生效。"
+    if verdict == VERDICT_UNKNOWN:
         logger.debug("实例锁读不出持有者，按保守口径拒删: %s",
                      instance_lock_path(config_dir))
         return ("无法确认主程序是否在运行（实例锁读不出来）：不做猜测，"
                 "先关闭桌宠主程序再删除。")
     return ""
+
+
+# --------------------------------------------------------------- 角色根（安装目录）
+def characters_root() -> Path:
+    """角色包安装根目录（与 ``character_packs_page.characters_root`` 同一优先级）。
+
+    优先级：``PET_PACK_DIR`` 环境变量（测试/自定义）→ 用户数据目录下的
+    ``characters/``（``catalog.user_characters_dir()``）。角色根可以覆盖，
+    主程序的**锁目录**不会（见模块 docstring），两者刻意分开。
+    """
+    override = os.environ.get("PET_PACK_DIR", "").strip()
+    if override:
+        return Path(override)
+    from .catalog import user_characters_dir
+    return user_characters_dir()
+
+
+# ------------------------------------------------------- 「下次启动删除」标记
+def request_path(pack_dir) -> Path:
+    """该版本目录的「下次启动删除」标记路径。"""
+    return Path(pack_dir) / REQUEST_NAME
+
+
+def is_delete_requested(pack_dir) -> bool:
+    """这套素材是否已被用户安排删除（下次启动生效）。"""
+    try:
+        return request_path(pack_dir).is_file()
+    except OSError:
+        return False
+
+
+def request_delete(pack_dir) -> None:
+    """写「下次启动删除」标记（原子写；写不进去就抛 ``OSError``）。
+
+    绝不吞异常：调用方必须能把"没安排成功"如实告诉用户（谎报比拒删更糟）。
+    每包一份文件，没有跨进程共享内容的读改写，所以不需要锁。
+    """
+    path = request_path(pack_dir)
+    doc = {"version": REQUEST_VERSION, "requested_at": time.time(),
+           "pid": os.getpid(), "app": "dsh-pet"}
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def cancel_delete(pack_dir) -> bool:
+    """撤销「下次启动删除」（幂等）。返回是否真的撤掉了一个已有请求。"""
+    try:
+        request_path(pack_dir).unlink()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        logger.warning("撤销安排删除失败: %s (%s)", pack_dir, exc)
+        return False
+    return True
+
+
+def _is_active_folder(folder: Path) -> bool:
+    """该版本目录是否是所在角色的活动包（坏指针一律 False）。"""
+    try:
+        doc = json.loads((folder.parent / _ACTIVE_POINTER).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(doc, dict) and doc.get("use") == folder.name
+
+
+def cleanup_requested(root=None) -> list[str]:
+    """主程序启动早期调用：删掉上次安排的包，返回被删目录（``<id>/<版本>``）。
+
+    只在素材库/角色枚举**之前**跑一次（接线点见 ``pet/app.py::main``）。失败语义
+    只有两条，都是为了"下次还能重试"：
+
+    - ``rmtree`` 抛错（含删到一半失败）→ **保留标记** + 一条 warning，下次启动再来；
+      绝不允许"删了一半就把标记清掉当成功"；
+    - 标记目录在标记之后又被设成了活动包（手改文件等）→ 跳过删除并保留标记：
+      启动时删掉正在用的那套，比多留一个包糟得多。
+    """
+    base = Path(root) if root is not None else characters_root()
+    removed: list[str] = []
+    try:
+        markers = sorted(base.glob(f"*/*/{REQUEST_NAME}"))
+    except OSError:
+        logger.warning("枚举待删角色包失败（保留全部标记）: %s", base, exc_info=True)
+        return removed
+    for marker in markers:
+        folder = marker.parent
+        try:
+            rel = folder.relative_to(base)
+        except ValueError:
+            continue                      # 越界（符号链接等）：不碰
+        if len(rel.parts) != 2:
+            continue                      # 只认 <角色根>/<id>/<版本>
+        if _is_active_folder(folder):
+            logger.warning("已安排删除的包又是当前启用包：跳过清理并保留标记 %s", folder)
+            continue
+        try:
+            shutil.rmtree(folder)
+        except OSError as exc:
+            logger.warning("清理已安排删除的角色包失败（保留标记，下次启动重试）: %s (%s)",
+                           folder, exc)
+            continue
+        removed.append(f"{rel.parts[0]}/{rel.parts[1]}")
+    return removed

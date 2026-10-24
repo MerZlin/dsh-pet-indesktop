@@ -41,6 +41,7 @@ from . import catalog
 from . import click_sound
 from . import feature_activation as feature_activation_mod
 from . import overlay_instance_gate as overlay_gate_mod
+from . import pack_runtime
 from . import slot_manager as slot_manager_mod
 from . import updater
 from . import webm_clip as webm_clip_mod
@@ -424,6 +425,27 @@ def _cleanup_stale_runtime_dirs() -> None:
         logging.info("已清理遗留 PyInstaller 缓存目录: %s", directory)
     for directory, error in result.failed.items():
         logging.warning("清理 PyInstaller 缓存目录失败: %s (%s)", directory, error)
+
+
+def _cleanup_requested_pack_deletions() -> list[str]:
+    """主程序启动：落实上次安排的"下次启动删除"（返回删掉的 ``<id>/<版本>``）。
+
+    必须在**任何素材库/角色枚举之前**跑（接线在 :func:`main` 里，紧跟日志就绪、
+    早于 ``AppShell`` 构造）：主进程里第一处读角色包的是
+    ``MovieLibrary.__init__``（``catalog.character_pack_pending_dirs`` →
+    ``recover_installs`` → ``resolve_character_video_dir`` →
+    ``load_character_manifest``），等它读过一个马上要被删掉的目录再删，就会出现
+    "本次启动用了一套已经不存在的素材"。失败只记日志、保留标记（下次再试），
+    绝不让清理挡住起库。
+    """
+    try:
+        removed = pack_runtime.cleanup_requested()
+    except Exception:      # noqa: BLE001 - 清理失败绝不能挡住起库
+        logging.getLogger(__name__).warning("清理已安排删除的角色包失败", exc_info=True)
+        return []
+    if removed:
+        logging.info("已删除 %d 个安排删除的角色包: %s", len(removed), ", ".join(removed))
+    return removed
 
 
 def _read_spawn_offset_env() -> int:
@@ -4898,6 +4920,10 @@ def main(argv: list[str] | None = None, enable_chat: bool = True) -> int:
         config = Config(instance_id="")
         _mac_set_dock_icon_visible(bool(config.get("show_dock_icon", True)))
         _setup_logging(config)
+        # 上次安排的「下次启动删除」在这里落实：**早于 AppShell 构造**，也就是早于
+        # 任何素材库/角色枚举（第一处读角色包在 MovieLibrary.__init__）。只在这个
+        # 位置做——设置独立进程根本不 import pet.app，天然不会替主程序删包。
+        _cleanup_requested_pack_deletions()
         # 功能模块激活：在创建任何可选服务（AppShell 及其服务树）之前完成
         # 一次性迁移判定并冻结本次运行快照；功能页写盘只影响下次启动。
         feature_activation_mod.decide_and_freeze(config)

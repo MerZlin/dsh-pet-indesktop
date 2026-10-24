@@ -408,21 +408,33 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   anchor (`pet/catalog.py character_body_box`); measure it at alpha≥128 to
   match the mask/visual edge, and omit it to fall back to full-canvas behavior.
 - Character-pack deletion is guarded by **main-process liveness**, not by
-  `active.json` alone and no longer by a per-pack marker (2026-10-24 second review
-  round: the `pack-in-use.json` marker plus `MovieLibrary`'s load/release wiring
-  were removed — one path set shared by two libraries, an unlocked shared JSON, an
-  fs path compared as a string so junctions/aliases missed, and a lock path that
-  followed `PET_PACK_DIR` all let it answer "nobody is using this" while frames
-  were being read). `pet/pack_runtime.in_use_reason` asks one question: does a live
-  pet main process hold the instance gate in the **config dir**
+  `active.json` alone and no longer by a per-pack runtime marker (2026-10-24 second
+  review round: the `pack-in-use.json` marker plus `MovieLibrary`'s load/release
+  wiring were removed — one path set shared by two libraries, an unlocked shared
+  JSON, an fs path compared as a string so junctions/aliases missed, and a lock path
+  that followed `PET_PACK_DIR` all let it answer "nobody is using this" while frames
+  were being read). `pet/pack_runtime.main_process_verdict` asks one question: does a
+  live pet main process hold the instance gate in the **config dir**
   (`_default_base()/APP_DIR_NAME/overlay-instance.lock`, never the pack root)?
-  Alive → every pack is refused with "先退出主程序"; holder pid dead, pid reused
-  (process created after the lock file was written), or no lock file → deletion is
-  allowed and `active.json` still refuses the enabled pack; lock file present but
-  unparseable → conservative refusal, never a silent "safe". Both seams are pinned
-  in `tests/conftest.py::_isolate_main_process_lock`; keep
-  `tests/test_pack_in_use_guard.py` green when touching deletion or that lock.
-  Known usability cost: deletion is now only possible while the pet is not running.
+  Two deletion paths follow from it, and both must stay: no main process (no lock
+  file, dead holder, or pid reused because the process started after the lock file
+  was written) → `character_packs_page.delete_pack` removes the directory **now**
+  (`active.json` still refuses the enabled pack); main process alive → it writes
+  `characters_root/<id>/<version>/.delete-requested.json` and reports
+  "已安排删除：退出并下次启动后生效" (a marker write failure must be reported as a
+  failure, never as "arranged"), and the **main process start** deletes those
+  directories in `pet/app.py::_cleanup_requested_pack_deletions`, called from
+  `main()` right after `_setup_logging` and before `AppShell` — i.e. before the first
+  character-pack read in the process (`MovieLibrary.__init__` →
+  `catalog.character_pack_pending_dirs` / `resolve_character_video_dir` /
+  `load_character_manifest`). Cleanup never runs anywhere else (the settings process
+  does not even import `pet.app`); a failed cleanup keeps the marker so the next
+  start retries, and a marked pack that became active is skipped instead of deleted.
+  While marked, the pack refuses "使用这套" and `pack_download.install_part`, and the
+  card offers only "取消删除". Lock-dir and cleanup seams are pinned in
+  `tests/conftest.py::_isolate_main_process_lock`; keep
+  `tests/test_pack_in_use_guard.py` green when touching deletion, that marker, or
+  the lock.
 - Action-sound priority (`pet/action_sound.py`) is resolved by one `decide`
   implementation; queued playback re-checks enabled/quiet/speech/music/click before
   emitting and returns its throttle reservation when blocked. The speech-busy

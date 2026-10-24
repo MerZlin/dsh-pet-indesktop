@@ -1123,6 +1123,13 @@ def install_part(archive: str | os.PathLike, target_dir: str | os.PathLike, *,
     """
     archive = Path(archive)
     target_dir = Path(target_dir)
+    # 已安排删除的包不许再装/更新：装进去的内容会在下次启动连同目录一起被删掉，
+    # 白下一次（页面上也把这条路挡住了，这里是**唯一**的兜底缝——手动装分件、
+    # 批量下载、单件下载都经过它）。检查放在 mkdir 之前：不留下副作用。
+    from . import pack_runtime
+    if pack_runtime.is_delete_requested(target_dir):
+        raise DownloadError(
+            "这套已安排删除（下次启动生效）：先取消删除，再安装或更新分件")
     target_dir.mkdir(parents=True, exist_ok=True)
     with _TargetLock(target_dir):
         recover_target(target_dir)
