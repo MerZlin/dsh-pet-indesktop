@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from dataclasses import dataclass
@@ -35,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..chat.exec_confirm import _GuardedButton, sanitize_display
+from ..chat.exec_confirm import _GuardedButton, sanitize_display, widget_parent
 from . import model
 
 __all__ = ["DECISION_VALUES", "QtScheduleConfirm", "ScheduleConfirmDialog"]
@@ -292,8 +293,16 @@ class QtScheduleConfirm(QObject):
         try:
             parent = self._parent_provider() if self._parent_provider is not None else None
         except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("定时任务确认卡的父窗取用失败（按无父窗展示）")
             parent = None
-        dialog = ScheduleConfirmDialog(pending.card, parent=parent)
+        # parent 必须是 QWidget：overlay 拓扑下 `app.win` 是 sprite 壳（QObject），直接当
+        # parent 会在 QDialog 构造期 TypeError，而这里跑在 queued 槽里（同一先例见 app.py）。
+        parent = widget_parent(parent)
+        try:
+            dialog = ScheduleConfirmDialog(pending.card, parent=parent)
+        except Exception:  # noqa: BLE001 - 建窗在 queued 槽里：抛出去会被 Qt 吞掉，只留得下这条日志
+            logging.getLogger(__name__).exception("定时任务确认卡建不出来（本次按不可展示处理）")
+            return
         pending.dialog = dialog
 
         def _on_decided(decision: str) -> None:
