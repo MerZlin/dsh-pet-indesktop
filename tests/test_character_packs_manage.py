@@ -77,14 +77,22 @@ def test_disable_pack_without_pointer_is_honest(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------- 删除
-def test_delete_pack_removes_directory(tmp_path, monkeypatch):
+def test_delete_pack_schedules_and_startup_cleans_it(tmp_path, monkeypatch):
+    """删除是"安排"：当场只写标记，下次启动清理时才真的删目录。"""
+    from pet import app as app_mod
+
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "1.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
     ok, text = page.delete_pack(pack)
-    assert ok is True and "删除" in text
+    assert ok is True and "已安排删除" in text and "下次启动" in text, text
+    assert pack.is_dir(), "当场绝不删素材"
+    assert page.installed_packs(root) and page.pending_deletions(root)
+
+    assert app_mod._cleanup_requested_pack_deletions() == ["shenshen/1.0.0-base-640x360"]
     assert not pack.exists()
     assert page.installed_packs(root) == []
+    assert page.pending_deletions(root) == []
 
 
 def test_delete_pack_refuses_active_one(tmp_path, monkeypatch):
@@ -113,19 +121,19 @@ def test_delete_pack_refuses_path_outside_characters_root(tmp_path, monkeypatch)
     assert outside.is_dir(), "越界目标绝不许被删"
 
 
-def test_delete_pack_reports_failure(tmp_path, monkeypatch):
-    """删不掉（占用/权限）必须如实返回失败，不许当成功。"""
+def test_delete_pack_reports_marker_write_failure(tmp_path, monkeypatch):
+    """标记写不进去（占用/权限）必须如实返回失败，不许当"已安排"。"""
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "1.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
+    marker = page.pack_runtime.request_path(pack)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.mkdir()          # 文件位置被目录占了 → 真实写入错误
 
-    def boom(*_a, **_k):
-        raise OSError("占用中")
-
-    monkeypatch.setattr(shutil, "rmtree", boom)
     ok, text = page.delete_pack(pack)
     assert ok is False
-    assert "失败" in text
+    assert "失败" in text and "已安排" not in text, text
+    assert pack.is_dir()
 
 
 # ----------------------------------------------------------------------- 更新提示

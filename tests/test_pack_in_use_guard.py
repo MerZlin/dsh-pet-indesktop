@@ -115,24 +115,62 @@ def _dead_pid() -> int:
     return proc.pid
 
 
-# ------------------------------------------------ 主程序不在：立即删（今天的行为）
-def test_no_main_process_deletes_immediately_and_leaves_no_request(
-        tmp_path, monkeypatch, lock_dir):
-    """普通（非活动、主程序不在）的包立刻删掉，且不留安排删除标记。"""
+# ------------------------------ 删除一律延迟：锁的四种状态都**不影响**"安排"
+def _arrange(pack) -> tuple[bool, str]:
+    ok, text = page.delete_pack(pack)
+    assert ok is True, text
+    assert "已安排删除" in text and "下次启动" in text, text
+    assert pack.is_dir(), "当场绝不删素材"
+    assert pack_runtime.is_delete_requested(pack)
+    return ok, text
+
+
+def test_lock_missing_still_only_arranges(tmp_path, monkeypatch, lock_dir):
+    """没有锁文件（没有主程序）也不当场删：唯一 rmtree 路径是启动清理。"""
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
     assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
     assert pack_runtime.in_use_reason(pack) == ""
-
-    ok, text = page.delete_pack(pack)
-    assert ok is True and not pack.exists()
-    assert "已删除" in text, text
-    assert not pack_runtime.is_delete_requested(pack)
+    _arrange(pack)
 
 
-def test_no_main_process_allows_delete_after_disable(tmp_path, monkeypatch, lock_dir):
-    """停用只删指针（素材留着）；主程序不在时随后立即删除。"""
+def test_dead_lock_holder_still_only_arranges(tmp_path, monkeypatch, lock_dir):
+    """锁里的持有者已退出（陈旧锁）→ 仍然只安排，不当场删。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    _write_lock(lock_dir, _dead_pid(), age_s=5.0)
+    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
+    _arrange(pack)
+
+
+def test_reused_pid_still_only_arranges(tmp_path, monkeypatch, lock_dir):
+    """锁里那个 pid 被别的进程复用（创建时刻晚于锁写入）→ 仍然只安排。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    _write_lock(lock_dir, os.getpid(), age_s=3600.0)
+    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
+    _arrange(pack)
+
+
+def test_unreadable_lock_still_only_arranges(tmp_path, monkeypatch, lock_dir):
+    """锁文件读不出持有者 → 只影响提示文案，不影响"安排"（不再当拒删理由）。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    (lock_dir / "overlay-instance.lock").write_bytes(b"\x00\xff garbage \x00")
+
+    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_UNKNOWN
+    hint = pack_runtime.in_use_reason(pack)
+    assert hint and "只影响这句提示" in hint, hint
+    assert page.delete_refusal(pack) == "", "锁状态不再是拒绝理由"
+    _arrange(pack)
+
+
+def test_disable_then_arrange(tmp_path, monkeypatch, lock_dir):
+    """停用只删指针（素材留着）；停用后可安排删除。"""
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
@@ -145,47 +183,7 @@ def test_no_main_process_allows_delete_after_disable(tmp_path, monkeypatch, lock
     ok, _text = page.disable_pack("shenshen")
     assert ok is True and pack.is_dir(), "停用不许删素材"
 
-    ok, _text = page.delete_pack(pack)
-    assert ok is True and not pack.exists(), "主程序不在时应当删得掉"
-
-
-def test_dead_lock_holder_allows_immediate_delete(tmp_path, monkeypatch, lock_dir):
-    """锁里的持有者已经退出（pid 死了）→ 陈旧锁，立即删。"""
-    root = tmp_path / "chars"
-    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
-    monkeypatch.setenv("PET_PACK_DIR", str(root))
-    _write_lock(lock_dir, _dead_pid(), age_s=5.0)
-
-    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
-    ok, _text = page.delete_pack(pack)
-    assert ok is True and not pack.exists()
-
-
-def test_reused_pid_does_not_block_delete(tmp_path, monkeypatch, lock_dir):
-    """锁里那个 pid 被别的进程复用了（创建时刻晚于锁写入）→ 视为陈旧，立即删。"""
-    root = tmp_path / "chars"
-    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
-    monkeypatch.setenv("PET_PACK_DIR", str(root))
-    _write_lock(lock_dir, os.getpid(), age_s=3600.0)
-
-    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_NONE
-    ok, _text = page.delete_pack(pack)
-    assert ok is True and not pack.exists()
-
-
-def test_unreadable_lock_refuses_and_writes_no_request(tmp_path, monkeypatch, lock_dir):
-    """锁文件在、但读不出持有者 → 保守拒删并明说；连"安排"也不做（不猜）。"""
-    root = tmp_path / "chars"
-    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
-    monkeypatch.setenv("PET_PACK_DIR", str(root))
-    (lock_dir / "overlay-instance.lock").write_bytes(b"\x00\xff garbage \x00")
-
-    assert pack_runtime.main_process_verdict() == pack_runtime.VERDICT_UNKNOWN
-    reason = pack_runtime.in_use_reason(pack)
-    assert reason and "无法确认" in reason, reason
-    ok, text = page.delete_pack(pack)
-    assert ok is False and "无法确认" in text, text
-    assert pack.is_dir() and not pack_runtime.is_delete_requested(pack)
+    _arrange(pack)
 
 
 # ------------------------------------------ 主程序活着：安排删除（下次启动生效）
@@ -383,6 +381,206 @@ def test_orphan_marker_is_cleaned_when_pack_is_already_gone(tmp_path, monkeypatc
     assert not (pack.parent / pack_runtime.REQUEST_DIR).exists()
 
 
+def test_arranging_twice_is_idempotent(tmp_path, monkeypatch, main_process):
+    """连点几次删除：同一份标记、同一个 requested_at，不产生第二个请求。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+
+    first = page.delete_pack(pack)
+    stamp = json.loads(pack_runtime.request_path(pack).read_text(encoding="utf-8"))
+    second = page.delete_pack(pack)
+    again = json.loads(pack_runtime.request_path(pack).read_text(encoding="utf-8"))
+
+    assert first[0] is True and second[0] is True
+    assert second[1] == first[1], "重复安排给同样的答复"
+    assert again["requested_at"] == stamp["requested_at"], "时间戳不许被重写"
+    assert len(list((pack.parent / pack_runtime.REQUEST_DIR).iterdir())) == 1
+    assert pack.is_dir()
+
+
+# ------------------------------------- active 指针三态：读不懂既不能删也不能清
+def test_active_pointer_unreadable_blocks_arranging(tmp_path, monkeypatch, main_process):
+    """active.json 存在但坏掉 → 不知是否在用，先拒绝安排（不许当"不活动"）。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    (pack.parent / "active.json").write_text("{ half json", encoding="utf-8")
+
+    assert pack_runtime.active_state(pack) == pack_runtime.ACTIVE_UNKNOWN
+    refusal = page.delete_refusal(pack)
+    assert refusal and "active.json" in refusal, refusal
+    ok, text = page.delete_pack(pack)
+    assert ok is False and text == refusal
+    assert pack.is_dir() and not pack_runtime.is_delete_requested(pack)
+
+
+def test_active_pointer_not_a_dict_also_blocks(tmp_path, monkeypatch, main_process):
+    """active.json 是合法 JSON 但不是对象 / use 不是字符串 → 同样按未知处理。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    for bad in ('["use", "x"]', '{"use": 3}', '{"use": "../escape"}'):
+        (pack.parent / "active.json").write_text(bad, encoding="utf-8")
+        assert pack_runtime.active_state(pack) == pack_runtime.ACTIVE_UNKNOWN, bad
+        assert page.delete_pack(pack)[0] is False, bad
+    assert pack.is_dir() and not pack_runtime.is_delete_requested(pack)
+
+
+def test_cleanup_keeps_marker_when_active_pointer_is_unreadable(tmp_path, monkeypatch,
+                                                              lock_dir):
+    """清理侧同样：指针读不懂就跳过（保留标记与目录），下次修好后再说。"""
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    pack_runtime.request_delete(pack)
+    (pack.parent / "active.json").write_text("not json", encoding="utf-8")
+
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert pack.is_dir() and pack_runtime.is_delete_requested(pack)
+
+
+def test_cleanup_deletes_when_active_pointer_points_elsewhere(tmp_path, monkeypatch,
+                                                             lock_dir):
+    """指针明确指向**别的**版本 → 这套不是活动包，照常清理。"""
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    other = _make_pack(root, "shenshen", "1.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    pack_runtime.request_delete(pack)
+    (pack.parent / "active.json").write_text(
+        json.dumps({"use": other.name}), encoding="utf-8")
+
+    assert pack_runtime.active_state(pack) == pack_runtime.ACTIVE_NO
+    assert app_mod._cleanup_requested_pack_deletions() == ["shenshen/2.0.0-base-640x360"]
+    assert not pack.exists() and other.is_dir()
+
+
+# --------------------------- 清理边界：junction/软链越界与解析失败一律不删
+def _make_junction(link: Path, target: Path) -> bool:
+    """目录联接（Windows 不需要管理员；POSIX 用软链）。造不出来返回 False。"""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        proc = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)],
+                              capture_output=True, text=True)
+        return proc.returncode == 0
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        return False
+    return True
+
+
+def test_cleanup_refuses_target_that_is_a_junction_to_outside(tmp_path, monkeypatch,
+                                                              lock_dir):
+    """``<id>/<版本>`` 被换成指向根外的 junction → 拒绝删除，标记与根外目录都留着。
+
+    同时断言 ``rmtree`` **一次都没被调用**：光靠 rmtree 自己拒绝是不够的——
+    我们要在动手之前就把它挡在门外（拒绝后保留标记，下次也不会误判成孤儿）。
+    """
+    import shutil as _shutil
+
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    pack_runtime.request_delete(pack)
+
+    outside = tmp_path / "outside-pack"
+    outside.mkdir()
+    (outside / "character.json").write_text("{}", encoding="utf-8")
+    (outside / "important.txt").write_text("别删我", encoding="utf-8")
+    _shutil.rmtree(pack)
+    if not _make_junction(pack, outside):
+        pytest.skip("本机不支持目录联接")
+
+    calls: list[str] = []
+    real_rmtree = pack_runtime.shutil.rmtree
+
+    def record(path, *a, **k):
+        calls.append(str(path))
+        return real_rmtree(path, *a, **k)
+
+    monkeypatch.setattr(pack_runtime.shutil, "rmtree", record)
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert calls == [], "越界目标不许进入 rmtree"
+    assert (outside / "important.txt").is_file(), "根外的东西绝不许删"
+    assert pack_runtime.is_delete_requested(pack), "越界就保留标记，别当孤儿清掉"
+
+
+def test_cleanup_refuses_when_the_id_directory_is_a_junction(tmp_path, monkeypatch,
+                                                             lock_dir):
+    """``<角色根>/<id>`` 本身是 junction → 标记与目标都在根外，一律不碰。"""
+    import shutil as _shutil
+
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    root.mkdir(parents=True)
+    outside_char = tmp_path / "outside-char"
+    pack = _make_pack(outside_char, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    if not _make_junction(root / "shenshen", outside_char / "shenshen"):
+        pytest.skip("本机不支持目录联接")
+    # 标记经 junction 落到根外（这条路径在设置侧是"合法形状"）
+    pack_runtime.request_delete(root / "shenshen" / pack.name)
+    assert (outside_char / "shenshen" / pack_runtime.REQUEST_DIR).is_dir()
+
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert pack.is_dir(), "根外的包不许删"
+    assert (outside_char / "shenshen" / pack_runtime.REQUEST_DIR).is_dir(), "标记保留"
+
+
+def test_cleanup_refuses_marker_whose_directory_escapes_the_root(tmp_path, monkeypatch,
+                                                                 lock_dir):
+    """标记目录本身被换成指向根外的 junction → 不认这个标记，更不删根外目录。"""
+    import shutil as _shutil
+
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+
+    outside = tmp_path / "outside-markers"
+    outside.mkdir()
+    if not _make_junction(pack.parent / pack_runtime.REQUEST_DIR, outside):
+        pytest.skip("本机不支持目录联接")
+    (outside / f"{pack.name}{pack_runtime.REQUEST_SUFFIX}").write_text(
+        json.dumps({"version": 1, "folder": pack.name}), encoding="utf-8")
+
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert pack.is_dir(), "根外的标记不许驱动删除"
+    assert (outside / f"{pack.name}{pack_runtime.REQUEST_SUFFIX}").is_file()
+
+
+def test_cleanup_keeps_marker_for_a_dangling_link_target(tmp_path, monkeypatch, lock_dir):
+    """目标是指向已消失目录的悬空联接 → "解析不了"，保留标记（不当孤儿清掉）。"""
+    import shutil as _shutil
+
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    pack_runtime.request_delete(pack)
+
+    gone = tmp_path / "vanishing"
+    gone.mkdir()
+    _shutil.rmtree(pack)
+    if not _make_junction(pack, gone):
+        pytest.skip("本机不支持目录联接")
+    _shutil.rmtree(gone)                       # 目标没了，联接悬空
+
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert pack_runtime.is_delete_requested(pack), "悬空 ≠ 包已删干净，标记要留着"
+
+
 def test_cleanup_skips_pack_that_became_active(tmp_path, monkeypatch, lock_dir):
     """标记写完之后这套又被设成活动包 → 启动时不许删（保留标记 + 目录）。"""
     from pet import app as app_mod
@@ -465,6 +663,59 @@ def test_installed_packs_flags_pending_delete(tmp_path, monkeypatch, main_proces
     assert rows[requested.name]["pending_delete"] is True
     assert rows[plain.name]["pending_delete"] is False
     assert "下次启动" in rows[requested.name]["in_use"]
+
+
+def test_residue_pack_still_has_a_pending_entry_and_cancel_entry(tmp_path, monkeypatch,
+                                                                qapp, main_process):
+    """删到一半的残包（没有 character.json）也要看得见、也能取消（终审 Astra）。
+
+    残包在 ``installed_packs`` 里整个消失（那里按索引枚举），如果待删列表也从那里
+    派生，"已安排删除"的取消入口就没了——标记成了 UI 上的黑洞。
+    """
+    from PySide6.QtWidgets import QLabel
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    assert page.delete_pack(pack)[0] is True
+    (pack / "character.json").unlink()          # 模拟上次删除删到一半
+
+    assert page.installed_packs(root) == [], "前提：残包不在已安装列表里"
+    rows = page.pending_deletions(root)
+    assert len(rows) == 1 and rows[0]["residue"] is True, rows
+    assert rows[0]["path"] == pack and rows[0]["pack_exists"] is True
+
+    w = _page(tmp_path, monkeypatch)
+    try:
+        assert _buttons(w, "取消删除"), "残包也必须给取消入口"
+        labels = [label.text() for label in w.findChildren(QLabel)]
+        assert any("已安排删除（残包）" in text for text in labels), labels
+        card = page._PackCard("角色包残留 · 2.0.0", "", "")
+        page._on_cancel_delete_clicked(pack, card)
+        assert "已取消删除" in card._info.text(), card._info.text()
+        assert not pack_runtime.is_delete_requested(pack) and pack.is_dir()
+    finally:
+        w.deleteLater()
+        qapp.processEvents()
+
+
+def test_legacy_in_pack_marker_is_not_auto_handled(tmp_path, monkeypatch, lock_dir):
+    """包里残留旧版（未发布）包内标记 → 不当待删，也不自动删；请人手动处理。"""
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    legacy = pack_runtime.legacy_marker_path(pack)
+    legacy.write_text(json.dumps({"version": 1}), encoding="utf-8")
+
+    refusal = page.delete_refusal(pack)
+    assert refusal and "手动" in refusal, refusal
+    ok, text = page.delete_pack(pack)
+    assert ok is False and text == refusal
+    assert not pack_runtime.is_delete_requested(pack), "包内标记不算新协议的待删请求"
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert pack.is_dir() and legacy.is_file()
 
 
 # ----------------------------------------- 跨进程：真实主进程 / 两个素材库
@@ -550,8 +801,10 @@ def test_cross_process_two_libraries_same_pack_one_closed_still_defers(
     assert not pack.exists()
 
 
-def test_cross_process_exit_allows_immediate_delete(tmp_path, monkeypatch, lock_dir):
-    """真实跨进程：主程序活着只能安排；它正常退出后立即删（锁随之释放）。"""
+def test_cross_process_exit_then_cleanup_deletes(tmp_path, monkeypatch, lock_dir):
+    """真实跨进程：删除永远只是安排；主程序退出后再启动（＝清理）才真的删掉。"""
+    from pet import app as app_mod
+
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
@@ -566,13 +819,18 @@ def test_cross_process_exit_allows_immediate_delete(tmp_path, monkeypatch, lock_
 
     assert not (lock_dir / "overlay-instance.lock").exists(), "正常退出必须解锁"
     ok, text = page.delete_pack(pack)
-    assert ok is True and "已删除" in text, text
+    assert ok is True and "已安排删除" in text, "主程序退出后也不再当场删"
+    assert pack.is_dir()
+
+    assert app_mod._cleanup_requested_pack_deletions() == ["shenshen/2.0.0-base-640x360"]
     assert not pack.exists()
 
 
-def test_cross_process_hard_killed_main_leaves_stale_lock_that_does_not_block(
-        tmp_path, monkeypatch, lock_dir):
-    """主程序被硬杀（没走到解锁）→ 锁里的 pid 已死，删除不许被永久锁死。"""
+def test_cross_process_hard_killed_main_then_cleanup_deletes(tmp_path, monkeypatch,
+                                                             lock_dir):
+    """主程序被硬杀（残留锁）也不影响：删除只排队，清理照样删得掉。"""
+    from pet import app as app_mod
+
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
@@ -583,8 +841,7 @@ def test_cross_process_hard_killed_main_leaves_stale_lock_that_does_not_block(
     proc.wait(timeout=120)
     assert (lock_dir / "overlay-instance.lock").exists(), "前提：残留锁文件还在"
 
-    ok, text = page.delete_pack(pack)
-    assert ok is True and "已删除" in text, text
+    assert app_mod._cleanup_requested_pack_deletions() == ["shenshen/2.0.0-base-640x360"]
     assert not pack.exists()
 
 
