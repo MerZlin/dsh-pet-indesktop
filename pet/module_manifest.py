@@ -326,23 +326,28 @@ def _is_frozen_bundle() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
-def _frozen_entry_exists(entry: str) -> bool:
-    """冻结产物里的入口存在性：查模块表，**不执行**入口模块。
+def module_present(name: str) -> bool:
+    """``find_spec(name)`` 是否指向一个**真实存在**的模块（查表，不 import、不执行）。
 
-    ``entry`` 已被形状层限死为 ``pet.<包名>``（见 :func:`_entry_shape_problems`），
-    它的父包只有 ``pet``，而装载器自己就住在 ``pet`` 包里——``pet`` 必然已在
-    ``sys.modules``，于是 ``find_spec`` 不会为了查这个点号路径去导入任何东西。
-    这一点与冻结前的文件级检查是同一个承诺，只是换了查表的地方；多级路径会让
-    ``find_spec`` 先导入中间的父包（执行它的 ``__init__``），所以那种形态连
-    schema 都过不去，不会走到这里。
+    ``spec`` 不是 None **不等于**模块存在：``--add-data`` 会把 ``pet/<包>/`` 目录
+    建出来，于是 PEP 420 命名空间包也会返回一个 spec——``origin`` 与 ``loader``
+    都是 None，``submodule_search_locations`` 指向那个目录，里面根本没有模块代码。
+    按「spec 不是 None 就算存在」判，两种判断都会恒真：冻结产物里的入口检查对
+    每一份带声明的包都放过（等于没查），可用性探测则把「只剩一份 ``module.toml``
+    的目录」当成真模块（no-chat 产物里就是这样）。
 
-    ``spec.origin`` 必须非空：``--add-data`` 会把 ``pet/<包>/`` 目录建出来，于是
-    PEP 420 命名空间包也会返回一个 spec（``origin is None``、``loader is None``），
-    那里面根本没有模块代码——按「spec 不是 None 就算存在」判，冻结检查对每一份带
-    声明的包都恒真，等于没查。
+    真实模块/包的 spec 一定带 ``origin``（源码路径，或 PYZ 里的冻结路径），命名
+    空间包的 ``origin`` 恒为 None——所以判据是「有 spec 且有 origin」。这一处是
+    该判据的唯一定义，调用方见 :func:`entry_problems`（冻结产物入口检查）与
+    ``pet/__main__._chat_available``（设置进程的 ``include_ai``）。
+
+    冻结产物里它查的是 PYZ 模块表：``entry`` 已被形状层限死为 ``pet.<包名>``
+    （见 :func:`_entry_shape_problems`），父包只有 ``pet``，而装载器自己就住在
+    ``pet`` 包里——``pet`` 必然已在 ``sys.modules``，于是 ``find_spec`` 不会为了
+    查这个点号路径去导入任何东西。
     """
     try:
-        spec = _FIND_SPEC(entry)
+        spec = _FIND_SPEC(name)
     except (ImportError, ValueError, AttributeError):
         return False
     return spec is not None and spec.origin is not None
@@ -369,7 +374,7 @@ def entry_problems(manifest: ModuleManifest, root: str | Path) -> tuple[str, ...
     if parts[0] != root.name:
         return [f"entry {manifest.entry!r} 不在 {root.name} 包下（必须以 {root.name}. 开头）"]
     if _is_frozen_bundle():
-        if _frozen_entry_exists(manifest.entry):
+        if module_present(manifest.entry):
             return []
         return [
             f"entry {manifest.entry!r} 不在冻结产物的模块表里"

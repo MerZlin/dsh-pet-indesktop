@@ -13,9 +13,17 @@
    建出来的那份对象（这条是**活性断言**：删掉声明层装载，它就红）；
 4. **门控等价**：``is_active`` 走声明路径的结果与静态路径逐 id 相同——本轮不改
    任何门控语义。
-
-另有两格守卫：三端构建脚本都得把每一份 ``module.toml`` 打进产物（onedir 把
-``.py`` 打进 PYZ，磁盘上没有这些目录，漏了只会静默回退）；装载器必须零 Qt。
+打包面的守卫一共四条。三端构建脚本都得把每一份 ``module.toml`` 打进产物
+（onedir 把 ``.py`` 打进 PYZ，磁盘上没有这些目录，漏了只会静默回退）；反过来，
+**chat 的声明只许挂在 chat 变体分支上**——no-chat 变体 ``--exclude-module
+pet.chat`` 之后，``--add-data`` 建出来的 ``pet/chat/`` 目录里只剩一份 module.toml，
+那是 PEP 420 命名空间包而不是模块，装载期会把它判成「入口不在模块表里」的坏声明，
+主进程与 ``--settings`` 都起不来（2026-10-24 的构建阻断）。同一根因的另一面是
+``pet/__main__._chat_available``：判「这个变体有没有 chat」必须看**真实模块**
+（spec 带 origin），不能看「``find_spec`` 不是 None」——命名空间 spec 会骗过它，
+让设置进程带着 ``include_ai=True`` 去构造一个不存在的模块。最后两条守在装载面上：
+no-chat 变体那 15 份声明能正常装载，而「声明在、模块不在」照旧必须抛错（修的是
+构建输入，不是让装载器宽恕坏声明）。装载器必须零 Qt 那条另算。
 """
 from __future__ import annotations
 
@@ -97,6 +105,38 @@ def _with(body: str, line: str) -> str:
     key = line.split("=", 1)[0].strip()
     kept = [old for old in body.splitlines() if old.split("=", 1)[0].strip() != key]
     return "\n".join([*kept, line]) + "\n"
+
+
+def _enclosing_shell_if(lines: list[str], index: int) -> str:
+    """``index`` 那一行所在的最近一层 shell ``if`` 条件；不在任何块里返回空串。
+
+    往回扫，先遇到 ``fi`` 说明这一行在某个块**之外**（块已经关掉了），先遇到
+    ``if … then`` 说明在它里面。够用即可——要判的是「这条 --add-data 是不是只
+    挂在 chat 变体那个分支上」，不是解析 shell。
+    """
+    for line in reversed(lines[:index]):
+        stripped = line.strip()
+        if stripped.startswith("fi"):
+            return ""
+        if stripped.startswith("if "):
+            return stripped
+    return ""
+
+
+def _inside_windows_chat_data(lines: list[str], index: int) -> bool:
+    """``index`` 是否落在 ``$chatData = if ($noChat) { @() } else { … }`` 里。
+
+    PowerShell 的赋值块没有可读的块尾标记，按缩进判：从列 0 的 ``$chatData =``
+    起、到下一个列 0 的 ``}`` 止（块内每一行都缩进）。顺带把条件本身也钉住：
+    只有 ``if ($noChat) { @() }`` 这种写法才意味着「no-chat 变体拿到空数组」。
+    """
+    start = next(
+        (i for i, line in enumerate(lines) if line.startswith("$chatData = ")), None
+    )
+    if start is None or index <= start or "if ($noChat) { @() }" not in lines[start]:
+        return False
+    end = next((i for i in range(start + 1, len(lines)) if lines[i] == "}"), None)
+    return end is not None and index < end
 
 
 # ==================================================== 一、schema（形状校验）
@@ -664,6 +704,147 @@ class TestPackaging:
                 else:
                     expected = f"pet/{package}/module.toml:pet/{package}"
                 assert expected in text, f"{name} 构建脚本缺少 {expected}"
+
+    def test_chat_manifest_only_reaches_chat_variants(self):
+        """chat 的声明只许挂在 chat 变体分支上——no-chat 变体排掉了 ``pet.chat``。
+
+        两边对着干的后果是构建全绿、产物起不来：``--exclude-module pet.chat``
+        之后 ``--add-data`` 又把 ``pet/chat/`` 目录建出来，里面只有
+        ``module.toml``、没有 ``__init__.py`` ⇒ PEP 420 命名空间包 ⇒ 冻结模块表
+        里没有 ``pet.chat`` ⇒ ``features.load_declared`` 判声明是坏声明
+        （``ModuleManifestError``），主进程与 ``--settings`` 都起不来。
+        所以这条不只要求「chat 变体有这一行」，还要求**只有** chat 变体会拿到它。
+        """
+        for name, script in BUILD_SCRIPTS.items():
+            lines = script.read_text(encoding="utf-8-sig").splitlines()
+            token = (
+                "pet\\chat\\module.toml" if name == "windows" else "pet/chat/module.toml"
+            )
+            hits = [index for index, line in enumerate(lines) if token in line]
+            assert len(hits) == 1, (
+                f"{name} 构建脚本里 chat 的声明行必须恰好一处（只在 chat 变体分支）："
+                f"实际 {len(hits)} 处，行号 {[n + 1 for n in hits]}"
+            )
+            index = hits[0]
+            if name == "windows":
+                assert _inside_windows_chat_data(lines, index), (
+                    f"{name} 第 {index + 1} 行的 chat 声明不在 $chatData 的 "
+                    "`if ($noChat) { @() }` 分支里——no-chat 变体会把它打进产物"
+                )
+            else:
+                guard = _enclosing_shell_if(lines, index)
+                assert "*-chat" in guard, (
+                    f"{name} 第 {index + 1} 行的 chat 声明不在 `*-chat` 分支里"
+                    f"（所在条件：{guard or '无条件'}）——no-chat 变体会把它打进产物"
+                )
+
+
+class TestChatBuildProbe:
+    """``_chat_available`` 回答的是「产物里真有 chat 模块」，不是「pet/chat 目录在」。
+
+    设置进程用它决定 ``include_ai``（AI 设置页要不要构造）。真实缺陷现场：no-chat
+    产物里 ``--add-data`` 只带进了 ``pet/chat/module.toml``，``pet/chat/__init__.py``
+    在 PYZ 之外根本不存在；``find_spec`` 照样返回一个 spec（PEP 420 命名空间包，
+    ``origin``/``loader`` 都是 None），旧判据「spec 不是 None」于是把缺模块的产物
+    判成「有 chat」。
+    """
+
+    def _namespace_tree(self, tmp_path: Path) -> Path:
+        """造一份「no-chat 产物」的 pet/chat：目录里只有 module.toml，没有代码。"""
+        tmp_pet = tmp_path / "pet"
+        (tmp_pet / "chat").mkdir(parents=True)
+        (tmp_pet / "chat" / module_manifest.MANIFEST_NAME).write_text(
+            _MINIMAL.format(feature_id="chat"), encoding="utf-8"
+        )
+        return tmp_pet
+
+    def test_namespace_only_directory_is_not_a_chat_build(self, tmp_path, monkeypatch):
+        import pet as pet_package
+
+        from pet.__main__ import _chat_available
+
+        tmp_pet = self._namespace_tree(tmp_path)
+        monkeypatch.setattr(pet_package, "__path__", [str(tmp_pet)])
+        monkeypatch.delitem(sys.modules, "pet.chat", raising=False)
+        # 先证明这就是缺陷现场：查表拿到的是命名空间 spec（origin 为空）
+        spec = importlib.util.find_spec("pet.chat")
+        assert spec is not None and spec.origin is None
+        assert _chat_available() is False
+
+    def test_a_real_chat_package_is_a_chat_build(self, tmp_path, monkeypatch):
+        import pet as pet_package
+
+        from pet.__main__ import _chat_available
+
+        tmp_pet = self._namespace_tree(tmp_path)
+        (tmp_pet / "chat" / "__init__.py").write_text("", encoding="utf-8")
+        monkeypatch.setattr(pet_package, "__path__", [str(tmp_pet)])
+        monkeypatch.delitem(sys.modules, "pet.chat", raising=False)
+        assert _chat_available() is True
+
+    def test_missing_package_is_not_a_chat_build(self, monkeypatch):
+        from pet.__main__ import _chat_available
+
+        monkeypatch.setattr(module_manifest, "_FIND_SPEC", lambda name: None)
+        assert _chat_available() is False
+
+
+class TestNoChatProductBoot:
+    """no-chat 产物能不能起得来：装载面（主进程与 --settings 都先过它）。
+
+    这是本 PR 那个构建阻断的正面回归。修的是**构建输入**（no-chat 变体不再带 chat
+    的声明），不是装载面的异常策略：一份指向「模块表里没有的入口」的声明，装载期
+    照旧必须抛错——那才是真正的坏声明，吞掉它等于把「点了没反应」藏起来。
+    """
+
+    def _product_tree(self, tmp_path: Path, *, with_chat_manifest: bool) -> Path:
+        """按某个变体实际打进去的声明造一份产物目录（文件内容是仓里那 16 份原样）。
+
+        chat 变体带 16 份，no-chat 变体带 15 份——后者正是修复后的构建参数。
+        """
+        product_root = tmp_path / "pet"
+        for manifest in MANIFESTS:
+            if manifest.id == "chat" and not with_chat_manifest:
+                continue
+            target = product_root / manifest.id
+            target.mkdir(parents=True)
+            (target / module_manifest.MANIFEST_NAME).write_bytes(
+                (PACKAGE_ROOT / manifest.id / module_manifest.MANIFEST_NAME).read_bytes()
+            )
+        return product_root
+
+    def _freeze_without_chat(self, monkeypatch):
+        """冻结产物里除 ``pet.chat`` 外的每个入口都在模块表里（no-chat 变体的 PYZ）。"""
+        table = {manifest.entry for manifest in MANIFESTS if manifest.id != "chat"}
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(
+            module_manifest,
+            "_FIND_SPEC",
+            lambda name: types.SimpleNamespace(origin=f"{name}/__init__.py")
+            if name in table
+            else None,
+        )
+
+    def test_no_chat_product_loads_its_declarations(self, monkeypatch, tmp_path):
+        self._freeze_without_chat(monkeypatch)
+        root = self._product_tree(tmp_path, with_chat_manifest=False)
+        loaded, specs = features.load_declared(STATIC_FEATURES, root)
+        assert "chat" not in {manifest.id for manifest in loaded}
+        assert "chat" not in specs
+        # 静态层仍在：运行期模块表照旧有 chat（它只是打不进这个变体）
+        assert "chat" in STATIC_FEATURES
+
+    def test_shipping_the_chat_declaration_still_fails_loudly(self, monkeypatch, tmp_path):
+        """复现修复前的产物：chat 的声明在、``pet.chat`` 不在模块表里 ⇒ 装载期抛错。
+
+        这条钉的是「别把异常策略一起改掉」：本 PR 的修法是**不把声明打进去**，
+        不是让装载器宽恕坏声明。若哪天它变绿，说明 declared 入口检查被放松了，
+        而那种放松会让"打包漏了模块"永久静默。
+        """
+        self._freeze_without_chat(monkeypatch)
+        root = self._product_tree(tmp_path, with_chat_manifest=True)
+        problems = _problems(features.load_declared, STATIC_FEATURES, root)
+        assert "不在冻结产物的模块表里" in problems and "chat" in problems
 
 
 def test_loader_module_imports_no_qt():

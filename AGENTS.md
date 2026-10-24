@@ -195,8 +195,14 @@ from deep nesting — are aggregated as `ModuleManifestError` with the file path
 truth, so `all_features`/`get`/`feature_for_action`/`resolve_dependencies` keep their
 signatures and semantics: this is not a new gate. Bundles need one `--add-data` line
 per manifest (onedir packs `.py` into PYZ, so manifests are absent otherwise and the
-static layer silently takes over); `tests/test_module_manifest.py` guards the schema,
-the static reconciliation, the frozen entry check and all three build scripts.
+static layer silently takes over) — **except `chat`, whose manifest follows the chat
+variant only**: a no-chat bundle (`--exclude-module pet.chat`) that still ships
+`pet/chat/module.toml` ends up with a PEP 420 namespace package instead of a module,
+so `load_declared` refuses the declaration and the frozen app cannot start at all
+(2026-10-24 build blocker; `module_manifest.module_present` is the one criterion for
+"this module really exists", shared with `pet/__main__._chat_available` which must
+not be fooled by that namespace spec). `tests/test_module_manifest.py` guards the
+schema, the static reconciliation, the frozen entry check and all three build scripts.
 Deliberately **not** a plugin
 surface: no external/plugin search path, permissions wait for agent v2.
 

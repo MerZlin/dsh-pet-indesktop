@@ -41,7 +41,7 @@
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
 | [`ANDROID.md`](ANDROID.md) | Android 0.2.1 原生悬浮桌宠的安装、工具链、音效试听、Q 弹留白、碰撞坐标、设置兼容与设备验收入口。 | 修改 Android 客户端、资源导出、SDK/Gradle 构建或准备手机测试包时必读。 |
-| [`ONEDIR_PACKAGING.md`](ONEDIR_PACKAGING.md) | onedir 打包流水线：绿色版 zip + Inno Setup 安装包，目标是运行期零解压、不产生 `_MEI` 缓存；含随包资产三块（`resources/presentmon/` 第三方后端、帧序列素材）各自的构建门与诚实边界，以及帧率采集权限为何不随包任何提权组件、`keyring` 为何四个变体都要带、`LICENSE`/`THIRD_PARTY_NOTICES.md` 怎么随包。 | **改 edge-tts 版本门禁、排查打包后语音失效、改 PyInstaller spec、打包资源、`--exclude-module`/`--collect-all`/`--add-data` 清单、或平台构建脚本（`scripts/build_onedir.ps1` / `build_macos.sh` / `build_linux.sh`）时必读**（AGENTS.md 口径）。**「no-chat 变体到底排掉了什么」以本文第四节为准**（2026-10-17 起只排 `pet.chat`）。 |
+| [`ONEDIR_PACKAGING.md`](ONEDIR_PACKAGING.md) | onedir 打包流水线：绿色版 zip + Inno Setup 安装包，目标是运行期零解压、不产生 `_MEI` 缓存；含随包资产三块（`resources/presentmon/` 第三方后端、帧序列素材）各自的构建门与诚实边界，以及帧率采集权限为何不随包任何提权组件、`keyring` 为何四个变体都要带、`LICENSE`/`THIRD_PARTY_NOTICES.md` 怎么随包。 | **改 edge-tts 版本门禁、排查打包后语音失效、改 PyInstaller spec、打包资源、`--exclude-module`/`--collect-all`/`--add-data` 清单、或平台构建脚本（`scripts/build_onedir.ps1` / `build_macos.sh` / `build_linux.sh`）时必读**（AGENTS.md 口径）。**「no-chat 变体到底排掉了什么」以本文第四节为准**（2026-10-17 起只排 `pet.chat`；2026-10-24 起 chat 的 `module.toml` 也只随 chat 变体打入——带上它会让 no-chat 产物因坏声明起不来，见 [`PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md`](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)）。 |
 | [`ASSET-PIPELINE.md`](ASSET-PIPELINE.md) | 动画素材流水线：素材在仓库里的位置与几何/清单约定（`body_box`、脚底 `y=330`）、参考项目「三件套」生成链（提示词绿幕规范 → 抠像/归一化 → 640×360 透明 WebM）、GIF 变体重生成、新角色入库流程与素材授权同步要求。 | **做/替换动画素材、跑 `scripts/convert_to_gif.py`、或新增角色入库时必读**；用户侧「换角色/热加载」在 [`../README.md`](../README.md)「动画素材与自定义角色」。 |
 | [`STABLE_BUILDS.md`](STABLE_BUILDS.md) | 稳定版构建冻结记录：受保护文件名、构建隔离规则、防止误覆盖稳定版产物。 | **改发布/构建工作流时必读**（AGENTS.md 口径）。注意其冻结对象是 onefile 时代的 `dist/*.exe`，现行发布形态已是 onedir（见文末过时清单）。 |
 | [`BUILD-CI-FAILURE-NOTES-2026-08.md`](BUILD-CI-FAILURE-NOTES-2026-08.md) | 三平台打包/CI 反复踩坑与最终解法汇总（持续更新）：脚本统一入口、资源漏收集、依赖只在叶子模块导入导致整族用例红等。 | CI 连续两轮红、或遇到"本机红 CI 绿"的依赖类假红时；动手重试之前先查这里是否已有同类记录。 |
@@ -146,6 +146,8 @@
 ---
 
 ## PR 报告存档
+
+- [no-chat 变体的 chat 声明与可用性判据（2026-10-24）](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)：修一个**构建全绿、产物起不来**的阻断（基线 `ca64cc39`，7 文件：实现 3 / 脚本 3 / 测试 1）——三个构建脚本无条件 `--add-data pet/chat/module.toml`，no-chat 变体又 `--exclude-module pet.chat`，产物里遂出现只剩 module.toml 的 `pet/chat/` 目录（PEP 420 命名空间包，不是模块）⇒ `features.load_declared` 在冻结态判 `pet.chat` 不在模块表 ⇒ `ModuleManifestError`，主进程与 `--settings` 都起不来；同一根因让 `__main__._chat_available()`（旧判据「`find_spec` 不是 None」）把缺模块的产物判成「有 chat」，设置进程带 `include_ai=True` 构造不存在的 AI 页。修法只动**构建输入**与**可用性判据**，不动装载面的异常策略：① chat 的声明搬进 `$chatData` / `*-chat` 分支（与两份 qss 同条件），② 判据统一为 `module_manifest.module_present`（有 spec **且** `origin` 非空，冻结入口检查与可用性探测共用一份定义）。守卫 6 例：脚本里 chat 声明**恰好一处且落在 chat 分支**（计数 + 落位都判）、真命名空间现场（临时目录只有 module.toml）必须判 False、真包对照组必须 True、no-chat 产物的 15 份声明能装载、**声明在而模块不在照旧必须抛错**。先红后绿：`3 failed / 2 passed` → `78 passed`；四次消融（分别回退判据、恢复无条件行、POSIX 落位错、Windows 落位错）逐条变红。`ruff` / `py_compile` / `bash -n` / PowerShell 解析通过；`_chat_available` 实测 327.8 → 322.4 µs（噪声内，构造设置进程调 2 次），零新增系统调用/线程。**未验**：真实 PyInstaller 打包（按指令由主代理统一构建）、产物里 `_internal/pet/chat/` 是否真消失、`--settings` 里 AI 分组未目视、macOS/Linux 未实机；全量 pytest 未跑。
 
 - [chat widgets 职责拆分（2026-10-24）](PR-REPORT-CHAT-WIDGETS-SPLIT-2026-10-24.md)：activity 展示、附件预算/校验、抓屏 GUI 适配器三块叶子职责搬出 `widgets.py`，3231→2767（−464）；控件树快照逐字节相同，扮演状态 seam 零改动、受影响族 739 passed。
 

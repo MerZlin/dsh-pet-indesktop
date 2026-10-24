@@ -13,15 +13,18 @@ _sanitize_plugin_path()
 def _chat_available() -> bool:
     """打包变体是否带 AI 聊天（no-chat 变体 excludes=['pet.chat']）。
 
-    只做 find_spec 探测，不 import pet.chat——设置进程启动不该白付聊天模块的
-    导入成本；真的缺模块时 include_ai 传 False，避免设置页在构造期炸掉。
-    """
-    import importlib.util
+    只做查表探测，不 import pet.chat——设置进程启动不该白付聊天模块的导入成本。
 
-    try:
-        return importlib.util.find_spec("pet.chat") is not None
-    except (ImportError, ValueError):
-        return False
+    「``find_spec`` 不是 None」不足以回答这个问题：no-chat 产物里 ``--add-data``
+    会把 ``pet/chat/`` 目录建出来，``pet/chat/__init__.py`` 却不在 PYZ 里，查到的
+    于是是 **PEP 420 命名空间包**（``origin``/``loader`` 都为空壳）。按它判「有
+    chat」会让设置进程带着 ``include_ai=True`` 去构造 AI 设置页，而那个模块根本
+    不存在。真实存在的判据只有一条，与冻结产物里的声明入口检查共用同一个定义
+    （``module_manifest.module_present``）。
+    """
+    from .module_manifest import module_present
+
+    return module_present("pet.chat")
 
 
 def _exec_settings(app, config, *, include_ai: bool = True, initial_page: str = "",

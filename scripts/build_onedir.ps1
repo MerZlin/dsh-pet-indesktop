@@ -231,8 +231,15 @@ $keyringCollect += @('--collect-all', 'win32ctypes')
 # 不分发许可。两份都落在 _internal（onedir 的数据根），安装包整目录拷贝即随分发。
 # 这两行刻意写成内联的 --add-data（同 assets\icon.ico 那行）：漏掉不报错，只在产物里
 # 静默少一份声明，所以它要待在参数段里一眼看得见（守卫：tests/test_packaging_keyring_notices.py）。
+# chat 子系统自己带的数据行（样式表 + 模块声明）**必须跟着 chat 变体走**：no-chat
+# 变体 `--exclude-module pet.chat` 之后，`--add-data` 又会把 `pet\chat\` 目录建出来，
+# 里面只剩 module.toml、没有 `__init__.py` ⇒ PEP 420 命名空间包 ⇒ 冻结模块表里没有
+# `pet.chat` ⇒ `features.load_declared` 判这份声明是坏声明（ModuleManifestError），
+# 主进程和 `--settings` 都起不来（2026-10-24 构建阻断的根因）。守卫：
+# tests/test_module_manifest.py::test_chat_manifest_only_reaches_chat_variants。
 $chatData = if ($noChat) { @() } else {
     @(
+        '--add-data', 'pet\chat\module.toml;pet\chat',
         '--add-data', 'pet\chat\legacy_styles.qss;pet\chat',
         '--add-data', 'pet\chat\modern_styles.qss;pet\chat'
     )
@@ -396,7 +403,6 @@ if (-not $SkipBuild) {
         --add-data "pet\persona_presets;pet\persona_presets" `
         --add-data "pet\menu_templates;pet\menu_templates" `
         --add-data "pet\agent_link\module.toml;pet\agent_link" `
-        --add-data "pet\chat\module.toml;pet\chat" `
         --add-data "pet\cross_screen\module.toml;pet\cross_screen" `
         --add-data "pet\divination\module.toml;pet\divination" `
         --add-data "pet\dynamic_island\module.toml;pet\dynamic_island" `

@@ -336,6 +336,28 @@ E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeN
 `Config._migrate_plaintext_keys_to_keyring()` 对缺失的 `pet.chat` 只跳过迁移，
 不能让配置加载失败；除该明确缺失模块外的导入错误仍应抛出。
 
+### chat 的 `module.toml` 只随 chat 变体（2026-10-24 修正）
+
+排除模块与带上数据是两件对着干的事：`--exclude-module pet.chat` 之后若还
+`--add-data "pet/chat/module.toml;pet/chat"`，产物里会出现一个**只有 module.toml、
+没有 `__init__.py`** 的 `pet/chat/` 目录——那是 PEP 420 命名空间包而不是模块。
+冻结态下 `pet.features.load_declared` 查的是 PYZ 模块表（`pet.chat` 不在里面），
+于是这份声明被判成「入口不存在」的坏声明并在 import 期抛
+`ModuleManifestError`：**主进程和 `--settings` 都起不来**。同一根因还让
+`pet/__main__._chat_available()` 把缺模块的产物判成「有 chat」（旧判据是
+`find_spec(...) is not None`，命名空间 spec 会骗过它），设置进程于是带
+`include_ai=True` 去构造不存在的 AI 设置页。
+
+现在：chat 的声明行在 Windows 跟着 `$chatData`（`if ($noChat) { @() }` 分支）、在
+Linux/macOS 跟着 `if [[ "$name" == *-chat ]]`（与两份 qss 同处）；可用性判据统一为
+`pet/module_manifest.py::module_present`（有 spec **且** `spec.origin` 非空，与冻结
+产物的入口检查共用一份定义）。**异常策略没有放松**：声明在、模块不在照旧抛错，
+修的是构建输入。守卫：`tests/test_module_manifest.py` 的
+`test_chat_manifest_only_reaches_chat_variants`、`TestChatBuildProbe`、
+`TestNoChatProductBoot`。完整证据见
+[`PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md`](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)。
+注意已经发出去的旧 no-chat 包仍是坏的（带声明的产物一启动就抛），只能靠重发修。
+
 ### `keyring` 四个变体都带（2026-10-17 修正）
 
 2026-10-17 之前，三个构建脚本把 `keyring` 与 `pet.chat` 一起排除在 no-chat 变体之外
