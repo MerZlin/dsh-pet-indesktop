@@ -452,17 +452,21 @@ def _assemble(tmp_path, clock, *, scheduler_enabled: bool = True):
     return host
 
 
-def _boot(tmp_path, *, scheduler_enabled: bool):
+def _boot(tmp_path, *, scheduler_enabled: bool, items=None):
     """按 `AppShell` 的启动顺序装配；返回"到点前 1 秒"的可注入时钟与那一刻。
 
     待办时间就是本地墙钟的 `HH:MM`（本函数从同一份墙钟推出 `due`），所以断言与时区
     无关；时钟只比 `due` 早 1 秒，接管后 `armed_delay_ms()` 应是 ≈1000ms（不用等 30s）。
+
+    `items` 给空清单 = 空态接管（一条候选都没有的现场，见 P2-C）。
     """
     local_now = datetime.now().astimezone()
     due = (local_now + timedelta(minutes=10)).replace(second=0, microsecond=0)
     clock = MutableClock(due - timedelta(seconds=1))
     TodoStore(todo_items_path(tmp_path)).save(
         [new_todo_item("站会", "daily", due.strftime("%H:%M"))]
+        if items is None
+        else list(items)
     )
     return _assemble(tmp_path, clock, scheduler_enabled=scheduler_enabled), clock, due
 
@@ -713,3 +717,176 @@ def test_p2b_the_panel_open_door_also_retires_the_source(qt_app, tmp_path):
     service.replan_now()
     assert host.win.bubbles == []
     assert retained.items()[0]["fired_due_slot"] is None
+
+
+# -------------------------------------- P2-C：改动待办条目必须唤醒当前 tick 宿主
+#
+# 缺陷现场（「空态接管之后新增的未来待办永远等不到唤醒」）：定时任务开着、没有任何
+# schedule 任务、没有在途确认、待办为空（或没有未来候选）→ 接管**成功**，但
+# `TodoSource.next_fire()` 返回 None ⇒ `rearm()` 零候选 ⇒ 调度器 `timer.stop()`；装配层
+# 认定接管成功，于是待办自己的 30s 表也被停掉。此时用户在待办面板里新建一条未来待办：
+# `set_items()` 只落盘并更新 `_items`（面板只刷新列表），**没有任何人重排**——保存成功、
+# 界面显示"下一条"，到点却什么都不响（静默漏提醒）。
+#
+# 修法方向：待办族只提供"我变了"的通知口（**不 import 调度器**），由调度侧适配器
+# （`TodoSource`，装配层构造）接到当前 tick 宿主，让它重算下一次唤醒。
+
+
+def _boot_empty(tmp_path, *, scheduler_enabled: bool = True):
+    """空态接管：接管成功但一条候选都没有（零唤醒）。"""
+    return _boot(tmp_path, scheduler_enabled=scheduler_enabled, items=[])
+
+
+def _spy_rearm(service) -> list:
+    """给 `rearm()` 套一层计数（真实方法照常执行，只多记一次调用）。"""
+    calls: list = []
+    original = service.rearm
+
+    def _counted():
+        calls.append(True)
+        return original()
+
+    service.rearm = _counted  # type: ignore[method-assign]
+    return calls
+
+
+def test_p2c_adding_a_future_todo_after_an_empty_takeover_wakes_the_scheduler(qt_app, tmp_path):
+    """空态接管 → 新增一条未来待办（**不重建服务**）→ 表要立刻排上并准时响一次。"""
+    host, clock, due = _boot_empty(tmp_path)
+    service = host.scheduler_service
+    reminder = host.todo_service
+    assert host.todo_tick_owner == "scheduler"
+    assert service._todo_source is not None  # noqa: SLF001
+    assert reminder._timer.isActive() is False  # noqa: SLF001 - 接管后待办不再自己跑表
+    assert service.timer.isActive() is False, "空态：零候选 → 零唤醒（这是现场，不是缺陷）"
+
+    # 用户新建一条未来待办（真保存路径：面板 → `TodoReminderService.set_items`）
+    item = new_todo_item("站会", "daily", due.strftime("%H:%M"))
+    assert reminder.set_items([item]) is True
+
+    assert service.timer.isActive() is True, "新增待办之后必须有人真的会醒来"
+    delay = service.armed_delay_ms()
+    assert 900 <= delay <= 1100, f"排到的不是这条新待办的到点（{delay}ms）"
+    assert reminder._timer.isActive() is False, "唤醒归调度器，待办自己的表仍然停着"  # noqa: SLF001
+
+    clock.moment = due + timedelta(seconds=2)
+    assert _pump_until(qt_app, lambda: bool(host.win.bubbles)), "新增的待办到点了却没有提醒"
+    assert len(host.win.bubbles) == 1
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "同一个 occurrence 不许再发一次"
+
+
+def test_p2c_add_edit_disable_delete_and_clear_each_rearm_once(qt_app, tmp_path):
+    """新增/编辑/停用/启用/删除/清空：每一种**各**重排一次，且排到的时刻正确。
+
+    计数用一层薄 spy（真实 `rearm()` 照常执行）：要断言的正是"一次"，只看到排到哪一刻
+    断不出"重排了两次"。
+    """
+    local = datetime.now().astimezone()
+    soon = (local + timedelta(minutes=1)).replace(second=0, microsecond=0)
+    far = soon + timedelta(minutes=30)
+    TodoStore(todo_items_path(tmp_path)).save([])
+    host = _assemble(tmp_path, MutableClock(soon - timedelta(seconds=5)))
+    reminder, service = host.todo_service, host.scheduler_service
+    assert host.todo_tick_owner == "scheduler"
+    assert service.timer.isActive() is False
+    rearms = _spy_rearm(service)
+
+    first = new_todo_item("站会", "daily", soon.strftime("%H:%M"))
+    reminder.set_items([first])  # 新增
+    assert len(rearms) == 1
+    assert 4500 <= service.armed_delay_ms() <= 5500
+
+    second = new_todo_item("午饭", "daily", far.strftime("%H:%M"))
+    reminder.set_items([first, second])  # 再加一条（更晚的）
+    assert len(rearms) == 2
+    assert 4500 <= service.armed_delay_ms() <= 5500, "更晚的条目不许把唤醒推后"
+
+    reminder.set_items([dict(first, enabled=False), second])  # 停用最近的那条
+    assert len(rearms) == 3
+    assert service.armed_delay_ms() == model.MAX_REARM_MS, "只剩远处那条：按上限睡，不是停表"
+
+    reminder.set_items([first, second])  # 重新启用
+    assert len(rearms) == 4
+    assert 4500 <= service.armed_delay_ms() <= 5500
+
+    moved = dict(first, time=far.strftime("%H:%M"))
+    reminder.set_items([moved, second])  # 编辑时间（推到远处）
+    assert len(rearms) == 5
+    assert service.armed_delay_ms() == model.MAX_REARM_MS
+
+    reminder.set_items([moved])  # 删除一条
+    assert len(rearms) == 6
+    assert service.armed_delay_ms() == model.MAX_REARM_MS
+
+    reminder.set_items([])  # 清空
+    assert len(rearms) == 7
+    assert service.timer.isActive() is False, "清空之后零候选 → 零唤醒"
+    assert service.armed_delay_ms() == 0
+
+    assert host.win.bubbles == [], "一路都没有到点，不该有提醒"
+    assert reminder._timer.isActive() is False, "全程待办自己的表都停着"  # noqa: SLF001
+
+
+def test_p2c_the_internal_stamp_write_does_not_trigger_another_rearm(qt_app, tmp_path):
+    """`TodoSource.tick` 盖戳时的 `set_items` 不是**用户可见变化**：不许再触发重排。
+
+    不做这个区分就是自我递归：`set_items` → 通知 → replan → tick → `set_items` → …
+    """
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    rearms = _spy_rearm(service)
+
+    clock.moment = due + timedelta(seconds=2)
+    service.replan_now()
+
+    assert len(host.win.bubbles) == 1
+    assert host.todo_service.items()[0]["fired_due_slot"] is not None, "盖戳要照常写回"
+    assert rearms == [], "盖戳写回触发了重排（tick 里自我递归）"
+
+
+def test_p2c_after_handing_the_tick_back_item_changes_do_not_wake_the_scheduler(qt_app, tmp_path):
+    """消融方向：交还之后改条目**不许**把调度器叫醒（那是两套 tick 的前奏）。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    reminder = host.todo_service
+
+    host.config.set("scheduler_enabled", False)
+    service.on_enabled_changed(False)  # 同面板顺序：先落盘、再动内核
+    assert host.todo_tick_owner == "todo"
+    assert reminder._timer.isActive() is True  # noqa: SLF001
+
+    rearms = _spy_rearm(service)
+    later = (due + timedelta(minutes=5)).strftime("%H:%M")
+    assert reminder.set_items([new_todo_item("站会", "daily", later)]) is True
+
+    assert rearms == [], "交还之后调度器不许再被条目变更叫醒"
+    assert service.timer.isActive() is False, "调度器自己的表保持停着"
+    assert reminder._timer.isActive() is True, "跑表的是待办自己"  # noqa: SLF001
+
+
+def test_p2c_a_todo_added_inside_the_grace_window_is_delivered_at_once(qt_app, tmp_path):
+    """宽限窗内新增（或改到刚过一点）的待办要**当场交付**，不许等到明天。
+
+    `next_fire()` 只返回严格晚于 now 的时刻（把"已经到点"塞回候选会被 `MIN_ARM_MS`
+    钳成忙等），所以只重排不补一拍，这一次 occurrence 就永远发不出去。
+    """
+    local = datetime.now().astimezone()
+    due = (local + timedelta(minutes=5)).replace(second=0, microsecond=0)
+    clock = MutableClock(due + timedelta(minutes=2))  # 正点档过了 2 分钟，仍在 10 分钟宽限内
+    TodoStore(todo_items_path(tmp_path)).save([])
+    host = _assemble(tmp_path, clock)
+    reminder, service = host.todo_service, host.scheduler_service
+    assert service.timer.isActive() is False
+
+    assert reminder.set_items([new_todo_item("站会", "daily", due.strftime("%H:%M"))]) is True
+
+    assert len(host.win.bubbles) == 1, "窗内那一档要当场交付"
+    assert reminder.items()[0]["fired_due_slot"] is not None, "交付过就要盖戳"
+    assert service.timer.isActive() is True
+    assert service.armed_delay_ms() == model.MAX_REARM_MS, "下一次是明天的正点档"
+
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "同一个 occurrence 不许再发一次"

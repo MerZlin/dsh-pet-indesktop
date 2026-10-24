@@ -438,6 +438,22 @@ class SchedulerService(QObject):
             self.rearm()
         return True
 
+    def on_todo_source_changed(self) -> None:
+        """待办条目/启用状态被用户改了：重算下一次唤醒（接管之后唯一的唤醒来源）。
+
+        动作与 :meth:`attach_todo_source` 的成功路径**同一套**（先补一拍、再重排），
+        区别只在触发者：那里是"刚接管"，这里是"数据变了"。空态接管（候选集为空 ⇒
+        `rearm()` 停表）之后新增一条未来待办，只有这里重排才能把表排到那个时刻——
+        不重排的形态是「保存成功、界面显示下一条、到点什么都不响」。
+
+        补那一拍的理由同接管：新条目可能**当场就在窗内**（宽限窗里新建/改到刚过一点），
+        只重排的话 `next_fire()` 返回的是严格晚于 now 的时刻，这一次就永远发不出去。
+        """
+        if not self._started or self._todo_source is None:
+            return
+        self._tick_todo_source(self._now())
+        self.rearm()
+
     def detach_todo_source(self, reason: str = "scheduler_disabled") -> None:
         """松开待办数据源：之后本服务的 tick 不再驱动待办。
 
