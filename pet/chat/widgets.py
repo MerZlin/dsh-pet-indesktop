@@ -2321,10 +2321,9 @@ class ChatWindow(QDialog):
         self.service.send(messages, config, request_id=request_id)
         if auto_compact:
             # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
-            # scene_anchor 把待摘要历史钉在本场戏上（第二轮复核缺陷 B，判据见
-            # compaction.plan_compaction）；没有扮演状态时是空串 ⇒ 旧行为逐字不变。
-            # 旧摘要退役时它的 covered 也必须跟着退役（第四轮缺陷 A，见 covered_for_scene）。
-            prev_summary, prev_dropped = previous_summary(summary_data, roleplay_state)
+            # 边界与旧摘要都取**会话真实状态**（关掉扮演也不清）：按真实场景隔离；
+            # 抽不抽取只由 roleplay_on 决定（第五轮缺陷 A，判据见 roleplay_active）。
+            prev_summary, prev_dropped = previous_summary(summary_data, self.session.roleplay)
             schedule_compaction(
                 config=self.config,
                 store=self.store,
@@ -2334,10 +2333,11 @@ class ChatWindow(QDialog):
                 covered_ids=covered,
                 prev_summary=prev_summary,
                 prev_summary_dropped=prev_dropped,
+                roleplay_active=bool(roleplay_on),
                 provider=self.service.provider,
                 provider_config=config,
                 on_summary=self.compaction_applied.emit,
-                scene_anchor=str((roleplay_state or {}).get("anchor") or ""),
+                scene_anchor=str(self.session.roleplay.get("anchor") or ""),
             )
         self._bottom()
 

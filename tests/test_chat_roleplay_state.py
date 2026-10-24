@@ -502,7 +502,7 @@ def _compaction_config(tmp_path):
 
 def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
                     scene_anchor="", messages=None, prev_summary="", covered_ids=(),
-                    prev_summary_dropped=False):
+                    prev_summary_dropped=False, roleplay_active=True):
     import threading
 
     from pet.chat.compaction import schedule_compaction
@@ -531,6 +531,7 @@ def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
         provider_config=cfg.chat_settings().active_config, on_summary=_on_summary,
         scene_anchor=scene_anchor,
         prev_summary_dropped=prev_summary_dropped,
+        roleplay_active=roleplay_active,
     )
     assert scheduled is True
     assert done.wait(20), "后台压缩未在时限内完成"
@@ -1677,7 +1678,7 @@ def test_a_late_compaction_cannot_overwrite_the_new_anchor_after_a_b_a(tmp_path)
 
 
 def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatch):
-    """真装配：现代窗把本场锚点交给压缩（非扮演会话仍然是空边界 = 旧行为）。"""
+    """真装配：边界取**会话真实状态**——关掉扮演也还有边界，真没状态才是空边界。"""
     from pet.chat import widgets as chat_widgets
     from pet.chat.widgets import ChatWindow
     from pet.config import Config
@@ -1695,12 +1696,22 @@ def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatc
         assert calls, "自动压缩开着就该尝试排一次"
         assert calls[0]["scene_anchor"] == window.session.roleplay["anchor"]
         assert calls[0]["scene_anchor"] == window.session.messages[-1].message_id
+        assert calls[0]["roleplay_active"] is True
 
-        # 非扮演会话：没有边界，压缩行为与旧版本逐字相同
+        # 关掉扮演：状态按设计保留 ⇒ 边界还在（只是不再抽取），这是第五轮缺陷 A 的契约
         config.set("roleplay_enabled", False)
         window.input.setPlainText("不演了")
         window.send_message()
-        assert calls[1]["scene_anchor"] == ""
+        assert calls[1]["scene_anchor"] == window.session.roleplay["anchor"] != ""
+        assert calls[1]["roleplay_active"] is False
+
+        # 真的没有状态（非扮演会话）：空边界，压缩行为与旧版本逐字相同
+        window.session.roleplay = {}
+        assert window.store.save(window.session) and window.store.flush(timeout=10)
+        window.input.setPlainText("本来就没演")
+        window.send_message()
+        assert calls[2]["scene_anchor"] == ""
+        assert calls[2]["roleplay_active"] is False
     finally:
         window.close()
         window.deleteLater()
@@ -2271,3 +2282,187 @@ def test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict(tm
         window.close()
         window.deleteLater()
         _qapp().processEvents()
+
+
+# ---------------------------------------------------------------- 15. 第五轮复核缺陷 A
+# 关掉扮演之后：压缩仍要按**会话真实状态**隔离摘要，但既不发 STATE_PROMPT、也不动状态。
+def test_compaction_with_roleplay_off_isolates_the_scene_and_stops_extraction(tmp_path):
+    """A 有摘要 → 换 B → 关扮演 → 压缩：A 摘要 0 处、无 STATE_PROMPT、摘要盖 B 身份、状态不动。"""
+    from pet.chat.compaction import SUMMARY_PROMPT, STATE_PROMPT, previous_summary
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)  # trigger 20 / keep 4
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    state_a = _state(anchor="m1")
+    session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
+    session.messages.extend(_scene_messages("B场景", 24, 23))  # m24..m46
+    state_b = next_state(state_a, scene=SCENE_B, cast="", anchor="m23")
+    session.roleplay = state_b
+    session.summary = _summary_block(A_SUMMARY, state_a, covered=[f"m{i}" for i in range(1, 19)])
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 扮演关着：装配口手里没有局部状态，但**会话里的真实状态**还是 B
+    prev_text, dropped = previous_summary(session.summary, session.roleplay)
+    assert (prev_text, dropped) == ("", True), "关掉扮演不等于没有状态"
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session, "关掉扮演之后的摘要\n【状态】\n在场人物：不该出现的人物：x",
+            captured, scene_anchor=state_b["anchor"], messages=session.messages[:-1],
+            prev_summary=prev_text, prev_summary_dropped=dropped,
+            covered_ids=tuple(session.summary["covered"]), roleplay_active=False)
+    finally:
+        store.flush(timeout=20)
+
+    request = captured["requests"][0]["messages"]
+    assert request[0]["content"] == SUMMARY_PROMPT, "关掉扮演时不许追加 STATE_PROMPT"
+    assert STATE_PROMPT not in request[0]["content"]
+    assert A_SUMMARY not in request[1]["content"], "上一场的摘要正文进了这一场的抽取请求"
+    assert "A场景" not in request[1]["content"]
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "关掉扮演之后的摘要"
+    assert fresh.summary["scene_rev"] == state_b["scene_rev"], "摘要仍要盖当前场景身份"
+    assert fresh.summary["scene_anchor"] == state_b["anchor"]
+    assert fresh.roleplay == state_b, "关掉扮演时压缩一个字节都不许动状态"
+
+
+def test_a_session_without_state_is_byte_identical_even_with_roleplay_off(tmp_path):
+    """非扮演且没有状态：`roleplay_active=False` 不许改变请求与摘要形状（逐字节旧行为）。"""
+    from pet.chat.compaction import SUMMARY_PROMPT
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(22)
+    session.summary = _summary_block(A_SUMMARY, covered=["m1"])
+    assert store.save(session) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "普通摘要", captured,
+                        messages=session.messages, prev_summary=A_SUMMARY,
+                        covered_ids=("m1",), roleplay_active=False)
+    finally:
+        store.flush(timeout=20)
+
+    request = captured["requests"][0]["messages"]
+    assert request[0]["content"] == SUMMARY_PROMPT
+    assert "【已有摘要】" in request[1]["content"] and A_SUMMARY in request[1]["content"]
+    fresh = store.load(session.session_id, "shenshen")
+    assert set(fresh.summary) == {"text", "covered", "updated_at"}
+    assert fresh.roleplay == {}
+
+
+def test_turning_roleplay_off_isolates_the_summary_and_keeps_the_state_untouched(tmp_path, monkeypatch):
+    """真装配：A 摘要 → 换 B → 关闭扮演 → 聊到阈值 → 压缩。
+
+    修前：装配口手里只有 `roleplay_state={}`（扮演关着），于是 `previous_summary` 认为
+    "没有状态"、把 A 的摘要正文原样传下去，`scene_anchor` 也是空串（不触发边界）；后台
+    线程却读盘上的 B 状态、照样追加 STATE_PROMPT —— A 的摘要进了 B 的抽取，还被盖成 B 的
+    身份。重新打开扮演之后，A 的人物/线索就挂在 B 上了。
+    """
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.compaction import SUMMARY_PROMPT
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)                       # A 场
+    config.set("chat_compact_trigger_messages", 20)
+    config.set("chat_compact_keep_recent", 4)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    sent: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction",
+                        lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(
+        window.service, "send",
+        lambda messages, provider_config=None, request_id=None:
+        sent.append(messages) or (request_id or "r"))
+    try:
+        window.input.setPlainText("A 场第一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        state_a = dict(window.session.roleplay)
+        first_id = window.session.messages[0].message_id
+
+        # A 场的压缩产出：摘要（带 A 的身份）+ 覆盖第一条
+        window.session.summary = _summary_block(A_SUMMARY, state_a, covered=[first_id])
+        assert window.store.save(window.session) and window.store.flush(timeout=20)
+
+        # 换卡为 B（状态落盘）
+        config.set("roleplay_scene", SCENE_B)
+        config.set("roleplay_cast", "")
+        window.input.setPlainText("B 场第一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        state_b = dict(window.session.roleplay)
+        assert state_b["scene_rev"] != state_a["scene_rev"]
+
+        # 用户关掉扮演，继续聊到阈值
+        config.set("roleplay_enabled", False)
+        for index in range(22):
+            window.input.setPlainText(f"关掉扮演之后第{index}句")
+            window.send_message()
+        assert window.store.flush(timeout=20)
+        assert STATE_HEADER not in sent[-1][0]["content"], "关掉扮演就不该注入状态"
+
+        last = calls[-1]
+        assert last["scene_anchor"] == state_b["anchor"], "边界必须按会话里的真实状态算"
+        assert last["prev_summary"] == "" and last["prev_summary_dropped"] is True, \
+            "关掉扮演不等于没有状态：上一场的摘要照样要退役"
+        assert last["roleplay_active"] is False, "关掉扮演就不许抽取/更新状态"
+
+        captured: dict = {}
+        try:
+            _run_compaction(
+                config, window.store, window.session, "关掉扮演之后的摘要", captured,
+                scene_anchor=last["scene_anchor"], messages=window.session.messages[:-1],
+                prev_summary=last["prev_summary"],
+                prev_summary_dropped=last["prev_summary_dropped"],
+                covered_ids=tuple(last["covered_ids"]),
+                roleplay_active=last["roleplay_active"])
+        finally:
+            window.store.flush(timeout=20)
+
+        request = captured["requests"][0]["messages"]
+        assert request[0]["content"] == SUMMARY_PROMPT, "关掉扮演时不许追加 STATE_PROMPT"
+        assert A_SUMMARY not in request[1]["content"]
+        fresh = window.store.load(window.session.session_id, "shenshen")
+        assert fresh.summary["scene_rev"] == state_b["scene_rev"], "摘要要盖当前场景身份"
+        assert fresh.summary["scene_anchor"] == state_b["anchor"]
+        assert fresh.roleplay == state_b, "关掉扮演时压缩不许动状态"
+
+        # 重新打开扮演：B 的状态里没有 A 的人物/线索
+        _enable_roleplay(config, scene=SCENE_B, cast="")
+        window.input.setPlainText("重新打开扮演")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        system = sent[-1][0]["content"]
+        assert STATE_HEADER in system, "重新打开后状态要接着注入"
+        for text in (NAME, THREAD, SCENE_A):
+            assert text not in system, f"A 场的状态污染了 B：{text}"
+        after = window.store.load(window.session.session_id, "shenshen")
+        assert "cast" not in after.roleplay and "threads" not in after.roleplay
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+# ---------------------------------------------------------------- 16. 第五轮 P3
+def test_covered_for_scene_scales_and_keeps_the_message_order():
+    """退役分支的规模用例：锚点靠尾（要扫几乎整段历史）+ 顺序/去重都不许变。"""
+    from pet.chat.compaction import covered_for_scene
+
+    messages = _messages(400)
+    expected = tuple(f"m{i}" for i in range(1, 390))
+    assert covered_for_scene(
+        messages, ["m1"], scene_anchor="m390", summary_dropped=True) == expected
+    # 原样返回分支（旧摘要保留 / 没有锚点）仍然一个字节都不动
+    assert covered_for_scene(messages, ["m1"], scene_anchor="m390") == ("m1",)
+    assert covered_for_scene(messages, ["m1"], summary_dropped=True) == ("m1",)

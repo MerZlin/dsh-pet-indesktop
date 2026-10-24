@@ -8,7 +8,10 @@
   ``pet/chat/memory_extract.schedule_extraction`` 同款：功能模块未激活、开关关、
   阈值未到、同会话已有一次在途压缩 → 直接 False，不阻塞对话路径；
 - 任何异常只写日志，绝不抛给 GUI；成功后才写 ``session.summary``，被摘要消息
-  的 ``message_id`` 记入 ``covered``，供发送侧过滤；
+  的 ``message_id`` 记入 ``covered``，供发送侧过滤。**``covered`` 的语义是"不可见"，
+  不是"被摘要正文描述过"**：换场之后 anchor 之前的旧场消息也会进 ``covered``（它们
+  既不进本场请求、也不发送，见 :func:`covered_for_scene`），其中可能包含从未被任何
+  摘要描述过的尾部消息——这是"旧场退出本场上下文"的有意取舍；
 - **不改会话 JSON 的 messages 顺序与内容**：后台只在 ``_io_lock_for`` 内
   load → 写 summary → save，跑在 GUI 线程的 append 不会被覆盖。
 """
@@ -40,7 +43,7 @@ PER_MESSAGE_CHAR_CAP = 600
 SUMMARY_HEADER = "【前情提要】"
 #: 摘要块里的**场景身份**（第三轮复核缺陷 A）：写出这段摘要的是哪一场戏。
 #: `scene_rev` = 哪一版场景卡，`scene_anchor` = 这一场的入场消息（同卡演两场的区分）。
-#: 键缺失 = 未知（写这两个键之前的旧摘要），见 :func:`summary_for_scene`。
+#: 键缺失 = 未知（写这两个键之前的旧摘要），见 :func:`previous_summary`。
 SUMMARY_SCENE_REV_KEY = "scene_rev"
 SUMMARY_SCENE_ANCHOR_KEY = "scene_anchor"
 
@@ -299,9 +302,11 @@ def covered_for_scene(messages, covered_ids, *, scene_anchor="", summary_dropped
     if boundary is None:
         return tuple(covered_ids or ())
     finished: list[str] = []
+    seen: set[str] = set()
     for message in items[:boundary]:
         token = _message_id(message)
-        if token and token not in finished:
+        if token and token not in seen:
+            seen.add(token)
             finished.append(token)
     return tuple(finished)
 
@@ -369,6 +374,7 @@ def schedule_compaction(
     on_summary: Callable[[str, dict[str, Any], str], None] | None = None,
     scene_anchor: str = "",
     prev_summary_dropped: bool = False,
+    roleplay_active: bool = True,
 ) -> bool:
     """护栏全过后在**后台线程**安排一次滚动摘要；返回这次有没有真的安排上。
 
@@ -385,6 +391,13 @@ def schedule_compaction(
     正文，后者是"旧摘要属于别的场/没有身份、正文已退役"。`dropped=True` 时正文一律
     清空，并且 `covered` 按 :func:`covered_for_scene` 收回上一场的 id——否则那批消息
     会既不在摘要里也不在请求里（第四轮复核缺陷 A）。非扮演会话两个默认值就是旧行为。
+
+    ``roleplay_active`` 是"**此刻**扮演开着吗"，只决定**要不要抽取/更新状态**
+    （`STATE_PROMPT` 与 `merge_extraction`），**不**决定场景身份与边界：那两个一律按
+    后台读到的**会话真实状态**算。两者必须分开（第五轮复核缺陷 A）：用户关掉扮演后
+    会话里的状态还在（按设计保留，关掉再开接着演），若把"没有局部状态"当成"没有状态"，
+    上一场的摘要就会被当成可复用正文塞进这一场的抽取请求，还被盖成这一场的身份——
+    重新打开扮演时，上一场的人物与线索已经挂在这一次的场景上了。默认 True = 旧行为。
     """
     try:
         if not _fa.is_active("chat"):
@@ -429,6 +442,7 @@ def schedule_compaction(
                     store,
                     on_summary,
                     str(scene_anchor or ""),
+                    bool(roleplay_active),
                 ),
                 daemon=True,
                 name=f"chat-compact-{sid[:8]}",
@@ -455,11 +469,13 @@ def _run_safely(
     store,
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
     scene_anchor: str = "",
+    roleplay_active: bool = True,
 ) -> None:
     """后台线程入口：失败只写日志，异常绝不穿出线程；出口必清在途标记。"""
     try:
         _run(session_id, character_id, to_summarize, covered_ids,
-             prev_summary, provider, provider_config, store, on_summary, scene_anchor)
+             prev_summary, provider, provider_config, store, on_summary, scene_anchor,
+             roleplay_active)
     except Exception:
         log.exception("对话压缩失败（已静默）: %s", session_id)
     finally:
@@ -478,12 +494,14 @@ def _run(
     store,
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
     scene_anchor: str = "",
+    roleplay_active: bool = True,
 ) -> None:
-    # v2（扮演状态）：本会话**已经有**扮演状态时，才让这次压缩顺手产出结构化状态段。
-    # 决策完全由数据决定（没有状态 = 请求逐字节等于旧行为），不新增配置键、不新增
-    # 参数、不新增 LLM 调用。读快照在后台线程，与写回的那一次 load 是两次独立读。
+    # 场景身份/边界一律按**会话真实状态**算（`_session_roleplay` 读盘上那份）：扮演关着
+    # 时它依然在（关掉再开接着演），不许被当成"没有状态"（第五轮复核缺陷 A）。
+    # `roleplay_active` 只决定**要不要抽取/更新状态**：关着 = 不发 STATE_PROMPT、不合并。
     base_state = _session_roleplay(store, character_id, session_id)
     identity = scene_identity(base_state)
+    extract = bool(base_state) and bool(roleplay_active)
     bound = str(scene_anchor or "").strip()
     if bound and identity[1] != bound:
         # 发起时按"锚点之后的历史"挑好了一批消息，可盘上那一场戏已经不是它了
@@ -494,15 +512,15 @@ def _run(
     # 旧摘要能不能复用由调度口按**同一次会话快照**判定（`previous_summary`，与它一起
     # 决定 covered 要不要退役），这里只负责把它放进请求：正文为空 = 这一轮从本场重新
     # 开始（第四轮复核缺陷 A 的 covered 侧已在 `covered_for_scene` 处理）。
-    request = build_summary_request(prev_summary, to_summarize, roleplay=bool(base_state))
-    raw = _complete(provider, request, provider_config, max_tokens=800 if base_state else 600)
+    request = build_summary_request(prev_summary, to_summarize, roleplay=extract)
+    raw = _complete(provider, request, provider_config, max_tokens=800 if extract else 600)
     # 无论有没有扮演状态都切掉状态段：摘要正文会被注入 system，混进一个【状态】块
-    # 就是第二类垃圾。字段只在**已有状态**时才用（v2 不替 v1 起头）。
+    # 就是第二类垃圾。字段只在**这一轮允许抽取**时才用（v2 不替 v1 起头，关掉扮演也不收）。
     text, fields = split_summary_response(raw)
     text = _cap_summary(text)
     if not text:
         return
-    roleplay = merge_extraction(base_state, fields) if base_state else {}
+    roleplay = merge_extraction(base_state, fields) if extract else {}
     summary = {"text": text, "covered": list(covered_ids), "updated_at": utc_now()}
     _stamp_scene_identity(summary, identity)
     session_updated_at = _commit_summary(
