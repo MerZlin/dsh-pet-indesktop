@@ -448,10 +448,17 @@ class SchedulerService(QObject):
 
         补那一拍的理由同接管：新条目可能**当场就在窗内**（宽限窗里新建/改到刚过一点），
         只重排的话 `next_fire()` 返回的是严格晚于 now 的时刻，这一次就永远发不出去。
+
+        **挂起期间（锁屏/睡眠）不补这一拍**：`on_presence_change(True)` 的语义是"不派发
+        任何新动作、撤回在途确认、停表，恢复后按 `catchup` 补"。在这里当场交付会绕过
+        那条不变量——屏幕锁着却把提醒发掉、戳也盖掉，恢复之后连 catchup 都没有那一条。
+        所以挂起时只走 `rearm()`（`_suspended` 让它保持停表 = 保留唤醒决定），补发仍然
+        只发生在恢复的 `replan_now(catchup=True)` 或恢复后的下一次 tick。
         """
         if not self._started or self._todo_source is None:
             return
-        self._tick_todo_source(self._now())
+        if not self._suspended:
+            self._tick_todo_source(self._now())
         self.rearm()
 
     def detach_todo_source(self, reason: str = "scheduler_disabled") -> None:

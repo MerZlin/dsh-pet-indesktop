@@ -591,3 +591,168 @@ E       assert 0 == 1
   下一档唤醒点会比新的提前档晚。它属于**偏好**变更而不是条目变更，本轮按要求不扩散；
   修法同构（在 `apply_config` 之后走一次 `on_todo_source_changed()`），需要先确认
   启动期 `apply_config`（此时还没有源、没有钩子）不会被顺带触发。
+- **本节的 `on_todo_source_changed()` 在挂起期间会绕过"挂起 = 不派发"的不变量**（第四轮
+  审查指出：锁屏时改条目不只会当场交付，还会把戳盖掉，恢复后连 catchup 都没有那一条）。
+  已在 §十一 修掉。
+
+## 十一、第四轮：挂起期间的条目变更只重排，不当场交付
+
+> 第四轮审查（ds）指出的 P3：`on_todo_source_changed()`（§10.2 新增）只看 `_started` /
+> `_todo_source`，**锁屏/挂起期间**改一条已经进窗的待办也会当场补一拍、把戳盖掉——
+> 绕过了"挂起 = 不派发、恢复后按 catchup 补"的既有不变量。**基线** `cc3933dc`。
+
+### 11.1 缺陷与现场复现
+
+`on_presence_change(True)` 的语义是明确的（§2.3.4 第二行）：撤在途确认、停表、**不派发
+任何新动作**；恢复时 `replan_now(catchup=True)` 按宽限窗补一次。第三轮新增的通知路径
+把"补一拍"无条件放在了 `_started` 之后，于是挂起期间改条目会：
+
+1. 当场交付（屏幕锁着，提醒发给了没在看的人——恢复后也看不到了）；
+2. 把 `fired_due_slot` / 调度器 `__todo__` 的 occurrence 盖掉 ⇒ 恢复时 catchup 认为
+   "这一档已经发过"，那一条就彻底没了。
+
+探针（`%TEMP%\probe_p2d.py`：真装配族 + 真服务 + 真 `TodoStore` + 真 `QTimer`，只注入
+墙钟；改动**前**原样输出，`stamp=` 是条目上的 `fired_due_slot`）：
+
+```
+=== A 挂起期间新增一条已经在窗内的待办（正点档过了 2 分钟）===
+1 装配后            : sched_timer=False armed_ms=     0 suspended=False bubbles= 0 stamp=None
+2 锁屏后            : sched_timer=False armed_ms=     0 suspended=True  bubbles= 0 stamp=None
+3 set_items(...)    : True
+4 挂起期间改条目      : sched_timer=False armed_ms=     0 suspended=True  bubbles= 1 stamp=2026-10-24T10:32#due
+5 恢复后            : sched_timer=True  armed_ms= 60000 suspended=False bubbles= 1 stamp=2026-10-24T10:32#due
+```
+
+第 4 行就是缺陷本体：`suspended=True` 却 `bubbles=1`、戳已经盖上；到第 5 行恢复时
+没有任何东西可补（"恢复后按 catchup 补"这条路径被提前消费掉了）。
+
+### 11.2 修法（一行守卫，非挂起路径逐字节不变）
+
+```python
+        if not self._started or self._todo_source is None:
+            return
+        if not self._suspended:
+            self._tick_todo_source(self._now())
+        self.rearm()
+```
+
+- 挂起时**只走 `rearm()`**：`_suspended` 下 `rearm()` 保持停表（§2.3.3 的既有分支），
+  也就是"保留唤醒决定"——不做任何交付、不写任何戳；
+- 补发仍然只发生在既有两条路径：恢复的 `replan_now(catchup=True)`，或恢复后的下一次
+  tick；宽限窗外的到点照旧按 `catchup` 语义处理（本批不碰）；
+- 非挂起时执行的就是第三轮那两行，一个字没动。
+
+修后同一探针：
+
+```
+2 锁屏后            : sched_timer=False armed_ms=     0 suspended=True  bubbles= 0 stamp=None
+3 set_items(...)    : True
+4 挂起期间改条目      : sched_timer=False armed_ms=     0 suspended=True  bubbles= 0 stamp=None
+5 恢复后            : sched_timer=True  armed_ms= 60000 suspended=False bubbles= 1 stamp=2026-10-24T10:32#due
+6 再复算两拍         : sched_timer=True  armed_ms= 60000 suspended=False bubbles= 1 stamp=2026-10-24T10:32#due
+```
+
+挂起期间零交付零盖戳；恢复后**恰好补发一次**，复算两拍不双发。未来档的形态（探针 B）：
+
+```
+1 锁屏后            : sched_timer=False armed_ms=     0 suspended=True  bubbles= 0 stamp=None
+3 挂起期间改条目      : sched_timer=False armed_ms=     0 suspended=True  bubbles= 0 stamp=None
+4 恢复后            : sched_timer=True  armed_ms=  1000 suspended=False bubbles= 0 stamp=None
+5 到点(10:37)泵事件 : 有提醒=True
+6 到点之后           : sched_timer=True  armed_ms= 60000 suspended=False bubbles= 1 stamp=2026-10-24T10:37#due
+```
+
+### 11.3 修改文件说明
+
+`git diff --numstat`（相对 `cc3933dc`）：
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/scheduler/service.py` | +8 / −1 | `on_todo_source_changed()` 的补拍加 `if not self._suspended:` 守卫；docstring 补出"为什么挂起不补拍"与"补发仍在既有两条路径" |
+| `tests/test_scheduler_todo.py` | +60 / −0 | P2-D 两条用例（§11.4） |
+| `docs/PR-REPORT-SCHEDULER-TODO-WAKEUP-2026-10-24.md` | 本节 + §10.9 指针 | 第四轮记录 |
+| `docs/INDEX.md` | 1 行 | 既有条目的后续轮次摘要补上第四轮 |
+
+**只动了 `pet/scheduler/service.py`**：`pet/todo/reminder.py`、`pet/scheduler/todo_adapter.py`、
+`pet/services/{todo,scheduler}.py`、`pet/todo/panel.py`、`app.py`、overlay / settings /
+构建脚本、行数预算常量一行未碰。零新增配置键、线程、timer、网络/系统调用。
+
+### 11.4 红→绿
+
+先红（改动前，`pytest -q tests/test_scheduler_todo.py -k p2d`）：
+
+```
+>       assert host.win.bubbles == [], "挂起期间不许当场交付（挂起 = 不派发）"
+E       AssertionError: 挂起期间不许当场交付（挂起 = 不派发）
+E       assert ['⏰ 待办提醒：站会（10:30）'] == []
+1 failed, 1 passed
+```
+
+两条用例：
+
+1. `test_p2d_a_change_while_suspended_waits_for_resume`：挂起 → 新增一条**已经在宽限窗内**
+   的待办 → 零气泡、`fired_due_slot is None`、表停着（挂起期间不排表）→ 恢复 → **恰好一条**、
+   戳写回、表排到下一次；复算两拍仍是一条。这一条是缺陷的红点。
+2. `test_p2d_a_future_todo_added_while_suspended_keeps_its_wakeup`：挂起 → 新增一条**未来**
+   待办 → 零气泡、表停 → 恢复 → 不提前发、排到 ≈1000ms（正是那条待办的到点）→ 真事件循环里
+   到点响一次、复算两拍不双发。这一条在改动前也是绿的（未来档本来就不在窗内），它的作用是
+   把"恢复后仍然只发一次、且不提前发"钉死，防止修法改成"挂起时干脆不重排"或"恢复时补两拍"。
+
+### 11.5 消融
+
+| 回退的东西 | 结果 |
+|---|---|
+| 守卫改回无条件补拍（= 缺陷现场） | **1 failed**（第 1 条：挂起期间 `bubbles=1`） |
+| 挂起时直接 `return`（不 `rearm()`） | 全绿——见 11.6 的诚实说明 |
+
+### 11.6 诚实说明：挂起期间的 `rearm()` 在当前状态机里是 no-op
+
+`on_presence_change(True)` 已经把表停了，挂起期间没有任何路径能把表重新排上，所以
+"挂起时 `rearm()`"与"挂起时直接 return"在当前实现里**行为不可区分**，没有测试能区分
+它们。保留 `rearm()` 的理由是它让这条通知**只有一条出口**（永远经过 `rearm()` 的既有
+判据，包括 `_suspended` / `_degraded` / 候选集），将来若"挂起时保留已排的唤醒"落地，
+这里不用再改一次。这一条按"不可观测"登记，不当成有测试背书的结论。
+
+### 11.7 性能分析（实测）
+
+**方法**：同 §10.7（`%TEMP%\bench_p2c.py`，`timeit.repeat(number=300, repeat=5)` 取最优）。
+
+| 指标 | 0 条 | 5 条 | 100 条（条目上限） |
+|---|---:|---:|---:|
+| `on_todo_source_changed()`（本轮改动后） | **10.16 µs** | **92.02 µs** | **1308.73 µs** |
+| 同一函数（第三轮，改动前） | 10.04 µs | 91.05 µs | 1354.37 µs |
+
+1. **稳态开销**：**零**。新代码是一次属性读取（`self._suspended`），且只在用户保存条目
+   这条非周期路径上执行；周期路径（`_on_tick` / `replan_now` / `rearm`）一行未动。
+2. **新增路径成本与频率**：与第三轮同档（差异在取样噪声内，**没有可测出的增量**）；
+   频率 = 一次用户保存一次。
+3. **系统调用 / 磁盘 / 线程**：零新增。挂起期间实际**少**了一次 `tick`（不读条目、
+   不写盘），所以这条路径的磁盘写从"可能 1 次盖戳写回"变成 0 次。
+4. **内存**：零增长（没有新字段）。
+
+### 11.8 测试与验证
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet/ tests/` | **All checks passed** |
+| 编译 | `python -m py_compile pet/scheduler/service.py tests/test_scheduler_todo.py` | 通过 |
+| 待办 / 单一内核 | `pytest -q tests/test_scheduler_todo.py` | **28 passed**（7.9 s） |
+| 待办提醒族 | `pytest -q tests/test_todo_reminder.py` | **55 passed** |
+| 两族合并 | `pytest -q tests/test_scheduler_todo.py tests/test_todo_reminder.py` | **83 passed**（10.2 s） |
+| 调度器族 | `pytest -q tests/test_scheduler_{engine,model,panel,runtime,service,timeline,tools}.py tests/test_scheduler_no_chat_confirm.py` | **217 passed** |
+| 架构 / 报告纪律 | `pytest -q tests/test_architecture.py tests/test_pr_report_discipline.py` | **306 passed** |
+| 调度器族 + 架构/纪律合并 | 一条命令 | **523 passed**（17.3 s） |
+
+### 11.9 本轮未验 / 相邻观察
+
+- **真可见窗口 / 真锁屏仍未验**：证据是 offscreen 下的真 `QApplication` + 真服务 +
+  真 `QTimer` + `on_presence_change()` 注入面（`session_watcher` 的同一入口），不是真的
+  锁屏再点面板（锁屏时点不到面板——这也是本缺陷更现实的入口：设置页保存、外部写入、
+  以及将来任何非面板的保存路径都会经过 `set_items`）。
+- 全量 pytest 未跑（按指令）。
+- **相邻观察（未修，登记）**：`attach_todo_source()` 成功后的那一拍同样不看 `_suspended`。
+  接管发生在锁屏期间（例如锁屏时通过对话/工具改了开关）时，它也会当场交付并盖戳，绕过
+  同一条不变量。它与本轮的缺陷**同族但不同入口**，且属于第三轮之前的既有行为；本轮
+  按要求只改 `on_todo_source_changed()` 不扩散。修法同构（`_suspended` 时不补拍，
+  交给恢复时的 catchup），但需要先确认"接管那一刻窗内那一档"在挂起场景下的期望语义
+  （接管文档写的是"那一档本来就该响"）。
