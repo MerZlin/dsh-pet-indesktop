@@ -59,7 +59,7 @@ from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
-from .roleplay_state import explicit_clear, guard_fragments, sync_session, thread_fragments
+from .roleplay_state import explicit_clear, guard_fragments, live_anchor, sync_session, thread_fragments
 from .screen_access import QtScreenAccess
 from . import themes as chat_themes
 from .service import ChatService
@@ -2337,7 +2337,7 @@ class ChatWindow(QDialog):
                 provider=self.service.provider,
                 provider_config=config,
                 on_summary=self.compaction_applied.emit,
-                scene_anchor=str(self.session.roleplay.get("anchor") or ""),
+                scene_anchor=live_anchor(self.session),
             )
         self._bottom()
 

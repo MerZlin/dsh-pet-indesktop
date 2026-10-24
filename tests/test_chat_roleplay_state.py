@@ -2466,3 +2466,142 @@ def test_covered_for_scene_scales_and_keeps_the_message_order():
     # 原样返回分支（旧摘要保留 / 没有锚点）仍然一个字节都不动
     assert covered_for_scene(messages, ["m1"], scene_anchor="m390") == ("m1",)
     assert covered_for_scene(messages, ["m1"], summary_dropped=True) == ("m1",)
+
+
+# ---------------------------------------------------------------- 17. 第六轮复核缺陷 A
+# 关闭扮演态清空聊天记录之后，状态里的锚点永远找不到：边界要降级成"无边界"，不许停摆。
+def test_live_anchor_degrades_when_the_anchor_message_is_gone():
+    """压缩用的边界：锚点还在会话里才算数；找不到就空串（无边界 = 从头可摘要）。"""
+    from pet.chat.roleplay_state import live_anchor
+
+    session = ChatSession("s1", "shenshen", "p", "sys",
+                          messages=[ChatMessage("user", "第一句", message_id="m1")])
+    session.roleplay = _state(anchor="m1")
+    assert live_anchor(session) == "m1"
+
+    # 没有状态（非扮演会话）：空串，与旧行为一致
+    assert live_anchor(ChatSession("s1", "shenshen", "p", "sys")) == ""
+
+    # 清空聊天记录（只清 messages、状态留着）：锚点已经不是边界了
+    session.messages.clear()
+    assert live_anchor(session) == ""
+
+    # 手工删掉锚点那条消息（极端情形）：同样降级，不许返回一条"找不到的边界"
+    session.messages.append(ChatMessage("user", "第二句", message_id="m2"))
+    assert live_anchor(session) == ""
+
+    # 锚点还在（未被清空/未被删）：照旧返回它
+    session.messages.insert(0, ChatMessage("user", "第零句", message_id="m0"))
+    session.roleplay = _state(anchor="m0")
+    assert live_anchor(session) == "m0"
+
+    # 状态里没有锚点（只有场景卡信息）：空串
+    session.roleplay = {key: value for key, value in _state(anchor="m0").items() if key != "anchor"}
+    assert live_anchor(session) == ""
+
+
+def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, monkeypatch):
+    """真装配：扮演**关着**清空聊天记录 → 压缩必须照常排上并写摘要。
+
+    修前：关闭态不调 `sync_session` ⇒ 失效锚点不重绑 ⇒ 压缩按 `session.roleplay` 传旧
+    锚点 ⇒ `_scene_boundary` 永远找不到那条消息 ⇒ 计划为空 ⇒ 从此不再压缩（永久停摆）。
+    """
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    config.set("chat_compact_trigger_messages", 20)
+    config.set("chat_compact_keep_recent", 4)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction",
+                        lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    try:
+        window.input.setPlainText("清空前唯一一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        dead_anchor = window.session.roleplay["anchor"]
+        assert dead_anchor
+
+        config.set("roleplay_enabled", False)   # 关掉扮演（状态按设计保留）
+        window.clear_session()                  # 清空聊天记录：只清 messages
+        assert window.session.messages == []
+        assert window.session.roleplay["anchor"] == dead_anchor
+
+        for index in range(22):
+            window.input.setPlainText(f"清空之后第{index}句")
+            window.send_message()
+        assert window.store.flush(timeout=20)
+
+        last = calls[-1]
+        assert last["roleplay_active"] is False
+        assert last["scene_anchor"] == "", "失效锚点要降级成「无边界」，否则压缩永久停摆"
+
+        captured: dict = {}
+        try:
+            _run_compaction(
+                config, window.store, window.session, "关着扮演清空之后的摘要", captured,
+                scene_anchor=last["scene_anchor"], messages=window.session.messages[:-1],
+                prev_summary=last["prev_summary"],
+                prev_summary_dropped=last["prev_summary_dropped"],
+                covered_ids=tuple(last["covered_ids"]),
+                roleplay_active=last["roleplay_active"])
+        finally:
+            window.store.flush(timeout=20)
+
+        body = captured["requests"][0]["messages"][1]["content"]
+        assert "清空之后第0句" in body, "本场的消息必须进摘要请求"
+        assert "清空前唯一一句" not in body, "已删掉的旧消息不许出现在请求里"
+        assert dead_anchor not in body
+
+        fresh = window.store.load(window.session.session_id, "shenshen")
+        assert fresh.summary["text"] == "关着扮演清空之后的摘要"
+        assert fresh.summary["covered"], "本场的消息要被这次摘要覆盖"
+        assert dead_anchor not in fresh.summary["covered"], "死锚点的 id 不该再进 covered"
+        assert fresh.roleplay["anchor"] == dead_anchor, "关着扮演时压缩不许动状态"
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+def test_clearing_the_chat_record_with_roleplay_on_still_rebinds_the_anchor(tmp_path, monkeypatch):
+    """对照：扮演开着清空聊天记录，走的仍是 `sync_session` 重绑那条老路（不降级）。"""
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    config.set("chat_compact_trigger_messages", 20)
+    config.set("chat_compact_keep_recent", 4)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction",
+                        lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    try:
+        window.input.setPlainText("清空前唯一一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        dead_anchor = window.session.roleplay["anchor"]
+
+        window.clear_session()
+        window.input.setPlainText("清空之后第一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+
+        rebound = window.session.roleplay["anchor"]
+        assert rebound != dead_anchor, "扮演开着时锚点必须重绑"
+        assert any(m.message_id == rebound for m in window.session.messages)
+        assert calls[-1]["scene_anchor"] == rebound, "重绑后的边界照旧交给压缩"
+        assert calls[-1]["roleplay_active"] is True
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()

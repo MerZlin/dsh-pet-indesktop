@@ -567,6 +567,14 @@ def merge_with_disk(memory_state, disk_state, *, cleared=False) -> dict:
     return fresh if _identity(fresh) == _identity(current) else current
 
 
+def _anchor_present(anchor: str, messages) -> bool:
+    """消息序列里还有没有这条 id（`_anchor_still_there` 与 `live_anchor` 共用一份口径）。"""
+    for message in messages or ():
+        if str(getattr(message, "message_id", "") or "") == anchor:
+            return True
+    return False
+
+
 def _anchor_still_there(state, session) -> bool:
     """状态里的锚点还在这个会话的消息里吗（`False` = 那场戏的正文已经没了）。
 
@@ -586,7 +594,37 @@ def _anchor_still_there(state, session) -> bool:
     messages = getattr(session, "messages", None) or ()
     if not messages:
         return True
-    return any(str(getattr(message, "message_id", "") or "") == anchor for message in messages)
+    return _anchor_present(anchor, messages)
+
+
+def live_anchor(session) -> str:
+    """交给压缩的 `scene_anchor`：锚点**还在会话里**才算边界，否则空串（无边界）。
+
+    两种失效方式，同一个方向（宁可"从头可摘要"，也不许停摆）：
+
+    - **扮演开着**：`sync_session` 会在锚点失效时把状态重建成新的一场（第三轮复核
+      缺陷 B），本函数只是再确认一次；重绑后锚点一定在消息里，因此照旧返回它；
+    - **扮演关着**：按设计不调 `sync_session`（关掉再开接着演），于是**没人重绑**。
+      用户这时清空聊天记录，状态里的锚点就永远找不到那条消息——把它当边界会让
+      `compaction._scene_boundary` 每一轮都判"边界不可知"、计划恒空、自动压缩彻底
+      停摆（第六轮复核缺陷 A）。所以这里返回空串 = 没有边界，压缩走"从窗口开头挑
+      未覆盖消息"的老路（与非扮演会话同一条路径）。
+
+    失败方向说明：边界降级只影响"从哪条消息开始摘要"。清空聊天记录之后本来就没有
+    旧消息可被带进本场；手工删掉锚点消息这种极端情形下，之前的消息可能被并进本次
+    摘要——这与"整段历史本来就在同一个窗口里"一致，代价远小于压缩永久停摆，也不会
+    把别的场景的 `cast`/`threads` 挂到本场（那由 `(scene_rev, anchor)` 提交闸守）。
+    """
+    state = getattr(session, "roleplay", None)
+    if not isinstance(state, dict):
+        return ""
+    anchor = str(state.get("anchor") or "")
+    if not anchor:
+        return ""
+    messages = getattr(session, "messages", None) or ()
+    if not messages:
+        return ""
+    return anchor if _anchor_present(anchor, messages) else ""
 
 
 def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bool]:
