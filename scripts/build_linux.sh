@@ -154,7 +154,6 @@ for variant in "${variant_list[@]}"; do
         # 功能模块自带声明：漏了不报错，只在产物里静默回退静态清单
         # （守卫：tests/test_module_manifest.py 核对三端构建参数）
         --add-data "pet/agent_link/module.toml:pet/agent_link"
-        --add-data "pet/chat/module.toml:pet/chat"
         --add-data "pet/cross_screen/module.toml:pet/cross_screen"
         --add-data "pet/divination/module.toml:pet/divination"
         --add-data "pet/dynamic_island/module.toml:pet/dynamic_island"
@@ -177,8 +176,15 @@ for variant in "${variant_list[@]}"; do
         --add-data "$RAPIDOCR_DIR/default_models.yaml:rapidocr"
         "${RAPIDOCR_HIDDEN[@]}"
     )
-    # 设置页样式表：已在 modern_settings_dialog.py 内联（_settings_stylesheet）
+    # chat 子系统自己带的数据行（样式表 + 模块声明）**必须跟着 chat 变体走**：
+    # no-chat 变体 `--exclude-module pet.chat` 之后，--add-data 又会把 `pet/chat/`
+    # 目录建出来、里面只剩 module.toml、没有 __init__.py ⇒ PEP 420 命名空间包
+    # ⇒ 冻结模块表里没有 pet.chat ⇒ features.load_declared 判这份声明是坏声明
+    # （ModuleManifestError），主进程和 --settings 都起不来（2026-10-24 构建阻断的
+    # 根因）。守卫：tests/test_module_manifest.py::test_chat_manifest_only_reaches_chat_variants。
+    # 设置页样式表本身已在 modern_settings_dialog.py 内联（_settings_stylesheet）。
     if [[ "$name" == *-chat ]]; then
+        args+=(--add-data "pet/chat/module.toml:pet/chat")
         args+=(--add-data "pet/chat/legacy_styles.qss:pet/chat")
         args+=(--add-data "pet/chat/modern_styles.qss:pet/chat")
     fi
