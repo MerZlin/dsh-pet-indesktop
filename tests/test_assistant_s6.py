@@ -147,8 +147,51 @@ def test_task_log_empty_state_is_quiet(tmp_path):
         drawer.refresh()
         assert drawer.task_count() == 0
         assert drawer.empty_hint_visible()
+        # 视觉第二版：空态就是列表最上面一行安静的小字
+        assert drawer.empty_label.text() == "今天还没有任务"
+        assert drawer.day_headers() == []
         assert drawer.error_label.isHidden(), "空态不该显示错误提示"
     finally:
+        drawer.deleteLater()
+
+
+def test_task_log_groups_its_rows_by_day(tmp_path):
+    """任务行按日期分组：组头是「今天 / 昨天」，失败行带非颜色的 ✗ 标记。
+
+    `load_day` 平时只回一天，分组是**呈现契约**（它不该假设"永远只有今天"）；
+    这里直接给它两天的任务，钉住组头与不合并的行为。
+    """
+    from datetime import datetime, timedelta
+
+    from pet.assistant import task_log as task_log_mod
+    from pet.assistant.task_log import TaskLogDrawer
+    from pet.chat.agent_timeline import TimelineDay, TimelineTask, TimelineTool
+
+    cfg = _cfg(tmp_path)
+    now = datetime.now().astimezone()
+    tasks = (
+        TimelineTask(
+            kind="turn", started=now, title="今天整理下载",
+            tools=(TimelineTool(name="fs_list", ok=True, duration_ms=3.0),)),
+        TimelineTask(
+            kind="turn", started=now - timedelta(days=1), title="昨天跑测试",
+            tools=(TimelineTool(name="exec", ok=False, duration_ms=9.0,
+                                code="exec_denied_by_user"),)),
+    )
+    original = task_log_mod.load_day
+    task_log_mod.load_day = lambda *a, **k: TimelineDay(day=now.date(), tasks=tasks)
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh(now=now)
+        assert drawer.day_headers() == ["今天", "昨天"]
+        labels = drawer.labels()
+        assert len(labels) == 2
+        assert "今天整理下载" in labels[0]
+        assert "昨天跑测试" in labels[1]
+        assert "✗" in labels[1] and "exec_denied_by_user" in labels[1]
+        assert not drawer.empty_hint_visible()
+    finally:
+        task_log_mod.load_day = original
         drawer.deleteLater()
 
 

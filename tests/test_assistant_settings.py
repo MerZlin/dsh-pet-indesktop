@@ -204,20 +204,25 @@ def test_drawer_shows_the_model_and_workspace_summary(tmp_path):
         drawer.deleteLater()
 
 
-def test_drawer_groups_its_rows_into_three_light_cards(tmp_path):
-    """抽屉是三张轻卡片（能力 / 工作区 / 人设与记忆），不是一列长墙。"""
-    from pet.assistant.settings import AssistantSettingsDrawer
-    from pet.settings_widgets import SettingsSection
+def test_drawer_groups_its_rows_into_three_fine_rule_groups(tmp_path):
+    """抽屉是三组**细线分区**（执行与文件 / 助手身份 / 记忆），不是三张一样的卡片。
+
+    视觉第二版改的是分区方式：行贴着同一条左基线，组头是一枚小字 + 一条发丝线；
+    `settingsCard` 那种白底盒子在这一版里一个都不该有。
+    """
+    from pet.assistant.settings import GROUP_TITLES, AssistantSettingsDrawer
 
     drawer = AssistantSettingsDrawer(_cfg(tmp_path))
     try:
-        assert drawer.section_titles() == ["能力", "工作区", "人设与记忆"]
-        sections = drawer.findChildren(SettingsSection)
-        assert len(sections) == 3
-        for section in sections:
-            # 每张卡片都是既有 SettingsCard 令牌（白底细边 + 行间分隔线）
-            assert section.findChild(object, "settingsCard") is not None
-        # 六项权限键都还在这三张卡片里（一个都没丢）
+        assert drawer.section_titles() == list(GROUP_TITLES)
+        assert drawer.section_titles() == ["执行与文件", "助手身份", "记忆"]
+        assert len(drawer.sections) == 3
+        for group in drawer.sections:
+            # 每组一条发丝线（不是一张卡片盒子）
+            rule = group.findChild(object, "assistant-group-rule")
+            assert rule is not None and rule.height() <= 2
+            assert group.findChild(object, "settingsCard") is None
+        # 六项权限键 + 两个只读入口都还在这三组里（一个都没丢）
         for key in AGENT_ROWS:
             assert key in drawer.rows, key
     finally:

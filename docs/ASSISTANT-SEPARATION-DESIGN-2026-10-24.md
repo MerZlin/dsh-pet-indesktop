@@ -748,6 +748,65 @@ messages = [system] + 历史（用户消息带时间戳）+ [本轮用户消息]
   `pet/assistant/assistant_styles.qss`（只在取色时 import `themes`）。打包时该 qss 必须进 `--add-data`
   （与 `pet/chat/*.qss` 同一纪律，`scripts/build_onedir.ps1:242-244`）。
 
+### 7.7 视觉方向（第二版）：Deep-Sea Workbench / 深蓝工作台【事实】
+
+§7.2 的 ASCII 布局是**首版信息架构**（裁决 6 的五个保留面 + 一个抽屉，不变）；本节只换
+**呈现**，不改 IA、不改任何配置键、不改授权面。触发原因是第一版上机后用户的原话：
+"死板、廉价、低级"，并且**不要鲸蛙 logo**。
+
+**构图**：深色侧轨（220）一整列 + 暖纸主区。一块面只做一件事——侧轨是身份与会话，
+主区是内容与输入。**空态是唯一的视觉主角**：左对齐的 kicker → 大字导语 → 一行说明 →
+三条**编号意图行**；其余区域安静（细头、无卡片阵、无同款盒子）。
+
+**品牌**：字体印记，不是图片。36px 圆角方形，米色面 + 深蓝「鱼」字（衬线），旁边
+wordmark「肥鱼助手」15px/600 与 kicker「桌面工作台」9px 大字距（`QFont` 的
+`AbsoluteSpacing`，QSS 没有 letter-spacing）。**包内不得出现鲸蛙/鲸鱼位图或取图入口**
+（守卫：`tests/test_assistant_guards.py::test_assistant_brand_is_a_type_imprint_not_a_raster_logo`）。
+
+**令牌**（唯一真值在 `pet/assistant/theme.py`；QSS 只写 `__TOKEN__` 占位符，由
+`theme.stylesheet()` 在打开面板时替换，因此两边不会各有一份色号）：
+
+| 用途 | 令牌 | 值 |
+|---|---|---|
+| 侧轨面 / 深一档 | `RAIL_BG` / `RAIL_BG_DEEP` | `#132033` / `#0E1928` |
+| 侧轨文字 / 次级 / 线 | `RAIL_TEXT` / `RAIL_MUTED` / `RAIL_LINE` | `#F3F1E8` / `#93A0B4` / `#28374D` |
+| 主区纸 / 表面 | `PAPER` / `SURFACE` | `#F7F5EF` / `#FFFFFF` |
+| 正文 / 次文 / 极次 | `INK` / `INK_MUTED` / `INK_FAINT` | `#1B2330` / `#6E7787` / `#98A0AD` |
+| 发丝线 / 更淡 | `HAIRLINE` / `HAIRLINE_SOFT` | `#DDD9CE` / `#EBE7DE` |
+| 失败 / 停止（低饱和） | `FAIL` / `STOP` | `#A84A3D` / `#9A6A28` |
+| 强调（**仍取主题**） | `ACCENT` | `theme.accent_for(config)`（默认 `#4D63C8`） |
+| 强调浅底 / 深一档 | `ACCENT_SOFT` / `ACCENT_DEEP` | 由 ACCENT 按 HLS 推出（默认 `#E9EBF7` ≈ 参考值 `#E9EDFB`） |
+
+几何：窗口 940×680、最小 860×580；侧轨 220；细头 64；抽屉 400；输入外壳 56；
+主区最小宽 360（抽屉打开时侧轨自动收起让位）；消息宽度上限 用户 500 / 助手 620。
+
+**字体层级**：H1 31px（中文衬线优先：Noto Serif SC → Source Han Serif SC → STSong →
+SimSun → 雅黑回退）；页面标题 17/600；正文 13；控件与说明 12；元信息 11；kicker 9 +
+字距 1.5–2px。**不下载外部字体**：取不到衬线就回退系统黑体，层级不变、不出豆腐。
+
+**组件纪律（与首版的差异）**：
+- 侧轨：品牌印记、整宽半透明「新对话」、选中 = 浅色高亮条 + 左侧 2px 竖条（自绘
+  `RailItemDelegate`，QSS 的 `::item` 画不出来）、底部「设置 / 任务记录」两个语义矢量
+  图标导航项（不挤在顶栏）；
+- 细头：当前会话标题 + 右侧模型名与状态小圆点。**撤掉常驻「命令需确认」chip**：
+  "每条命令都要确认"这件事留在设置说明（`chat_agent_exec` 那一行，测试钉住）与真实的
+  确认卡里，细头只在悬停时给一句说明；
+- 消息：用户右对齐（强调色块面 + 白字、无重边）；助手左对齐、**没有整块白卡**，改为
+  「小字印 + 左侧 2px 发丝线 + 正文」；步骤是竖线 + 圆点/勾的时间线（不铺灰底）；
+  终态另有**文字**标记「未完成 / 已停下」（不单靠颜色）；
+- 输入：工作台命令行（56px 外壳 + 左侧「指令」小字 + 36px 深色圆形矢量发送键）；
+- 抽屉：自带页头（标题 + 关闭）——侧轨让位后它是唯一出口；内容按「执行与文件 /
+  助手身份 / 记忆」三组**细线分区**（不是三张一样的大卡片），行贴同一条左基线。
+
+**窗口是无边框的**（自定义拖动区 = 侧轨品牌块 + 主区细头，右上最小化/关闭，右下
+`QSizeGrip`）。**关闭按钮不新开收口路径**：仍然 `closeEvent → release_window_when_idle`，
+在途 worker 未退出前不销毁（``tests/test_assistant_panel.py`` 的
+``test_close_button_releases_the_window_through_close_event`` 钉住）。
+
+**验收**：真实 Windows QPA 截图（不是 offscreen），各状态 × 940×680 与 860×580 两档，
+见 `.scratch/assistant-surface-v2/`（空态 / 有消息 / 设置抽屉 / 任务记录 / 失败态 /
+停止态 / 空白任务记录）。
+
 ---
 
 ## 八、入口 / 菜单 / 设置 / feature module / no-chat（⑦）

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""助手设置抽屉（S5-2 + 4.5.0 UX 返工）：能力 / 工作区 / 人设与记忆。
+"""助手设置抽屉（S5-2 + 视觉第二版）：执行与文件 / 助手身份 / 记忆。
 
 **为什么这些行在助手这里、不在 AI 设置里**（4.5 产品裁决）：AI 对话不再是 Agent
 工具消费者，它那六个 `chat_agent_*` 开关留着只会让用户改一处、两处都不生效。
@@ -9,10 +9,10 @@
 **行怎么写**（4.5.0 UX 返工，用户："抽屉别再是一堵字墙"）：
 
 - 按 `docs/SETTINGS-CHANGE-GATES.md` 的准入要求，每行仍要说清"它是什么、默认值"，
-  但只留**一句话到两句话**；「全局设置 / 不随角色变化」这类重复大字墙整段删掉
-  （作用域在该键自己的说明里一句带过，不再单独刷屏）；
-- 三张轻卡片：**能力**（工具总开关 / 轮数 / 执行 / 执行状态）、**工作区**（写权限 /
-  写入目录 / 追加可读目录）、**人设与记忆**（人设 / 记忆说明 / 任务记录）；
+  但只留**一句话到两句话**；「全局设置 / 不随角色变化」这类重复大字墙整段删掉；
+- **视觉第二版改的是分区方式**：不再是三张一样的白卡，改成三组**细线分区**
+  （执行与文件 / 助手身份 / 记忆）——行贴着同一条左基线，组与组之间只有一条发丝线。
+  分组是内容的分组，不是三个同款盒子；
 - 真实副作用一个字都不省：写入会备份、能撤销；移动会把源文件真正移走；执行用的是
   当前用户权限、**每次都要过一次确认框**。默认值也都写明白（写/执行为开，工作区
   默认桌面）。
@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -42,9 +43,9 @@ from PySide6.QtWidgets import (
 from ..settings_widgets import (
     BrowserSpinBox,
     SettingRow,
-    SettingsSection,
     ToggleSwitch,
 )
+from . import theme
 from . import turn as turn_mod
 from .persona import PERSONA_MAX_CHARS, resolve_persona
 
@@ -57,6 +58,67 @@ PERMISSION_KEYS = (
     "chat_agent_write_root",
     "chat_agent_exec",
 )
+
+#: 三组标题（视觉与内容的同一份分组真值）。
+GROUP_TITLES = ("执行与文件", "助手身份", "记忆")
+
+
+class _AccentToggle(ToggleSwitch):
+    """开关用本面板的强调色（共享 `ToggleSwitch` 的选中色是设置页那支系统蓝）。
+
+    只覆盖 paintEvent 的配色：几何（38×22）、点击行为、`isChecked()`、可访问性
+    与共享控件逐位一致，设置页里的开关一个像素都不动。
+    """
+
+    def __init__(self, parent=None, *, color: str | None = None) -> None:
+        super().__init__(parent)
+        self._on = QColor(color or theme.DEFAULT_ACCENT)
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        checked = self.isChecked()
+        track = self._on if checked else QColor(theme.HAIRLINE)
+        if checked and not self.isEnabled():
+            track = QColor(theme.INK_FAINT)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(track)
+        painter.drawRoundedRect(QRectF(0, 1, 38, 20), 10, 10)
+        knob_x = 19.0 if checked else 2.0
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.setPen(QPen(QColor(theme.HAIRLINE), 0.5))
+        painter.drawEllipse(QRectF(knob_x, 2, 18, 18))
+        painter.end()
+
+
+class _Group(QWidget):
+    """一组设置：小标题 + 一条发丝线 + 若干行（**不是**一张卡片）。"""
+
+    def __init__(self, title: str, rows: list[QWidget], parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-group")
+        self._title = str(title)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.title_label = QLabel(self._title, self)
+        self.title_label.setObjectName("assistant-group-title")
+        self.title_label.setFont(
+            theme.letter_spaced_font(9, 1.6, QFont.Weight.Medium))
+        layout.addWidget(self.title_label)
+        layout.addSpacing(9)
+        rule = QFrame(self)
+        rule.setObjectName("assistant-group-rule")
+        rule.setFixedHeight(1)
+        layout.addWidget(rule)
+        layout.addSpacing(2)
+        self.rows = list(rows)
+        for row in self.rows:
+            layout.addWidget(row)
+        layout.addSpacing(22)
+
+    def title(self) -> str:
+        return self._title
 
 
 class AssistantSettingsDrawer(QFrame):
@@ -72,10 +134,11 @@ class AssistantSettingsDrawer(QFrame):
         super().__init__(parent)
         self.config = config
         self.setObjectName("assistant-settings")
+        self._accent = theme.accent_for(config)
         self.rows: dict[str, QWidget] = {}
         self._hints: dict[str, str] = {}
-        #: 三张卡片（能力 / 工作区 / 人设与记忆）——分组是视觉契约的一部分
-        self.sections: list[SettingsSection] = []
+        #: 三组（执行与文件 / 助手身份 / 记忆）——分组是视觉契约的一部分
+        self.sections: list[_Group] = []
         #: 还没成功落盘的改动说明（空串 = 没有未保存状态）。`refresh()` 不许清它：
         #: 面板每次重开抽屉都会 refresh，而 `Config.set()` 已经改过**内存**，磁盘
         #: 仍是旧值——回读只是让控件对齐那份草稿，不构成"已经存好了"。
@@ -86,36 +149,37 @@ class AssistantSettingsDrawer(QFrame):
     # ------------------------------------------------------------ 构建
     def _row(self, key: str, title: str, hint: str,
              control: QWidget, *, stacked: bool = False) -> SettingRow:
-        """造一行（登记控件与说明），由调用方放进某一张卡片。"""
+        """造一行（登记控件与说明），由调用方放进某一组。"""
         self.rows[key] = control
         self._hints[key] = hint
         row = SettingRow(key, title, hint, control, self, stacked=stacked)
         row.setObjectName(f"settingRow_{key}")
+        # 行贴着同一条左基线：SettingRow 默认带 16px 内缩（那是给卡片内边距用的），
+        # 这一版没有卡片面，留着会平白多出一层缩进。
+        layout = row.layout()
+        if layout is not None:
+            layout.setContentsMargins(0, 9, 0, 9)
         return row
 
-    def _section(self, title: str, rows: list[QWidget]) -> SettingsSection:
-        section = SettingsSection(title, rows, self)
-        section.setObjectName(f"assistantSection_{title}")
-        self.sections.append(section)
-        return section
+    def _group(self, title: str, rows: list[QWidget]) -> _Group:
+        group = _Group(title, rows, self)
+        self.sections.append(group)
+        return group
 
     def _build(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 14, 16)
-        root.setSpacing(14)
+        root.setContentsMargins(20, 14, 16, 20)
+        root.setSpacing(0)
 
-        title = QLabel("助手设置", self)
-        title.setObjectName("assistant-drawer-title")
-        root.addWidget(title)
-
-        # 一行事实（模型 · 工作区）：从顶部搬过来的一行，不是第二面警告墙。
+        # 一行事实（模型 · 工作区）：抽屉顶部的事实条，不是第二面警告墙。
         self.summary_label = QLabel("", self)
         self.summary_label.setObjectName("assistant-drawer-summary")
         self.summary_label.setWordWrap(True)
         root.addWidget(self.summary_label)
+        root.addSpacing(18)
 
-        # ---- 卡片一：能力 -------------------------------------------------
-        self._tools = ToggleSwitch(self)
+        # ---- 组一：执行与文件 ---------------------------------------------
+        self._tools = _AccentToggle(self, color=self._accent)
         self._tools.setObjectName("assistantChatAgentTools")
 
         # 既有的 BrowserSpinBox：共享字段几何、聚焦样式与自绘箭头（不自造字段）
@@ -123,7 +187,7 @@ class AssistantSettingsDrawer(QFrame):
         self._rounds.setObjectName("assistantChatAgentRounds")
         self._rounds.setRange(1, 8)
 
-        self._exec_enabled = ToggleSwitch(self)
+        self._exec_enabled = _AccentToggle(self, color=self._accent)
         self._exec_enabled.setObjectName("assistantChatAgentExec")
 
         status_row = QHBoxLayout()
@@ -139,7 +203,18 @@ class AssistantSettingsDrawer(QFrame):
         status_holder = QWidget(self)
         status_holder.setLayout(status_row)
 
-        root.addWidget(self._section("能力", [
+        self._write_enabled = _AccentToggle(self, color=self._accent)
+        self._write_enabled.setObjectName("assistantChatAgentWrite")
+
+        self._write_root = QLineEdit(self)
+        self._write_root.setObjectName("assistantChatAgentWriteRoot")
+        self._write_root.setPlaceholderText("默认：桌面")
+
+        self._fs_roots = QLineEdit(self)
+        self._fs_roots.setObjectName("assistantChatAgentFsRoots")
+        self._fs_roots.setPlaceholderText("追加目录，分号分隔；留空即可")
+
+        root.addWidget(self._group(GROUP_TITLES[0], [
             self._row(
                 "chat_agent_tools", "允许助手干活",
                 "开关一开，它就能读写工作区、跑命令、建定时任务；关掉只剩聊天与联网。默认开启。",
@@ -158,21 +233,6 @@ class AssistantSettingsDrawer(QFrame):
                 "chat_agent_exec_status", "配方与执行状态",
                 "只读查看 8 条内置配方、当前是否被禁用。",
                 status_holder),
-        ]))
-
-        # ---- 卡片二：工作区 -----------------------------------------------
-        self._write_enabled = ToggleSwitch(self)
-        self._write_enabled.setObjectName("assistantChatAgentWrite")
-
-        self._write_root = QLineEdit(self)
-        self._write_root.setObjectName("assistantChatAgentWriteRoot")
-        self._write_root.setPlaceholderText("默认：桌面")
-
-        self._fs_roots = QLineEdit(self)
-        self._fs_roots.setObjectName("assistantChatAgentFsRoots")
-        self._fs_roots.setPlaceholderText("追加目录，分号分隔；留空即可")
-
-        root.addWidget(self._section("工作区", [
             self._row(
                 "chat_agent_write_enabled", "允许写文件",
                 "在工作区里新建或改写文本文件（有备份、能撤销），也能把可读目录里的一个文件"
@@ -182,14 +242,14 @@ class AssistantSettingsDrawer(QFrame):
             self._row(
                 "chat_agent_write_root", "写入目录",
                 "默认就是桌面，可以换成别的文件夹；系统目录会被拒绝并回落到桌面。",
-                self._write_root),
+                self._write_root, stacked=True),
             self._row(
                 "chat_agent_fs_roots", "额外可读目录",
                 "桌面、文档、下载三个目录恒可读；这里可以再追加，分号分隔。默认空。",
-                self._fs_roots),
+                self._fs_roots, stacked=True),
         ]))
 
-        # ---- 卡片三：人设与记忆 -------------------------------------------
+        # ---- 组二：助手身份 -------------------------------------------------
         self.persona_edit = QPlainTextEdit(self)
         self.persona_edit.setObjectName("assistantPersona")
         self.persona_edit.setFixedHeight(96)
@@ -209,6 +269,19 @@ class AssistantSettingsDrawer(QFrame):
         log_holder = QWidget(self)
         log_holder.setLayout(log_row)
 
+        root.addWidget(self._group(GROUP_TITLES[1], [
+            self._row(
+                "assistant_persona", "助手人设",
+                f"留空 = 内置简版大肥鱼助手。填了就用这段话当人设（最长 {PERSONA_MAX_CHARS} 字），"
+                "只影响助手，不影响对话角色。",
+                self.persona_edit, stacked=True),
+            self._row(
+                "chat_agent_timeline", "任务记录",
+                "按天查看助手调用过哪些工具、结果如何。只读、只在本机，最多回看 7 天。",
+                log_holder),
+        ]))
+
+        # ---- 组三：记忆 -----------------------------------------------------
         # 记忆：**只读说明**（4.5.0 助手记忆提炼）。刻意不加控件、不加配置键——
         # 开关语义与 AI 对话完全相同（`chat_memory_enabled` / `chat_memory_auto_extract`），
         # 再放一个同名开关只会制造"两处开关各说一套"的老问题。
@@ -222,20 +295,11 @@ class AssistantSettingsDrawer(QFrame):
         memory_layout.setContentsMargins(0, 0, 0, 0)
         memory_layout.addWidget(self.memory_note)
 
-        root.addWidget(self._section("人设与记忆", [
-            self._row(
-                "assistant_persona", "助手人设",
-                f"留空 = 内置简版大肥鱼助手。填了就用这段话当人设（最长 {PERSONA_MAX_CHARS} 字），"
-                "只影响助手，不影响对话角色。",
-                self.persona_edit, stacked=True),
+        root.addWidget(self._group(GROUP_TITLES[2], [
             self._row(
                 "assistant_memory", "记忆",
                 "后台整理的记忆只在助手自己的目录里。",
                 memory_holder),
-            self._row(
-                "chat_agent_timeline", "任务记录",
-                "按天查看助手调用过哪些工具、结果如何。只读、只在本机，最多回看 7 天。",
-                log_holder),
         ]))
 
         actions = QHBoxLayout()
@@ -262,6 +326,7 @@ class AssistantSettingsDrawer(QFrame):
         self.save_status.setObjectName("assistantSettingsSaveStatus")
         self.save_status.setWordWrap(True)
         self.save_status.hide()
+        root.addSpacing(8)
         root.addWidget(self.save_status)
         root.addStretch(1)
 
@@ -270,17 +335,8 @@ class AssistantSettingsDrawer(QFrame):
         return self._hints.get(str(key), "")
 
     def section_titles(self) -> list[str]:
-        """三张卡片的标题（行为测试与视觉自审读分组）。"""
-        titles = []
-        for section in self.sections:
-            label = section.findChild(QLabel, "sectionTitle")
-            if label is not None:
-                titles.append(label.text())
-                continue
-            titles.append("".join(
-                child.text() for child in section.findChildren(QLabel)
-                if child.objectName() == "advancedSectionToggle") or "")
-        return titles
+        """三组标题（行为测试与视觉自审读分组）。"""
+        return [group.title() for group in self.sections]
 
     def summary_text(self) -> str:
         return turn_mod.status_summary(self.config)
@@ -372,4 +428,4 @@ class AssistantSettingsDrawer(QFrame):
         return resolve_persona(self.persona_edit.toPlainText())
 
 
-__all__ = ["AssistantSettingsDrawer", "PERMISSION_KEYS"]
+__all__ = ["AssistantSettingsDrawer", "GROUP_TITLES", "PERMISSION_KEYS"]

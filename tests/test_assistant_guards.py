@@ -335,3 +335,23 @@ def test_only_the_three_assistant_sources_carry_the_literal():
     carriers.sort()
     assert carriers == ["assistant/cards.py", "assistant/entry.py",
                         "assistant/namespace.py", "assistant/panel.py"], carriers
+
+
+def test_assistant_brand_is_a_type_imprint_not_a_raster_logo():
+    """品牌是**字体印记**，不是位图 logo：助手包里不许再出现鲸蛙素材或取图入口。
+
+    用户明确不要鲸蛙 logo（视觉第二版）。这条守卫盯的是"以后有人又把它加回来"：
+    包内任何模块都不许引用 `jingwa` 素材名，也不许再有 `brand_pixmap` /
+    `circular_pixmap` 这类位图品牌入口。
+    """
+    banned = ("jingwa", "brand_pixmap", "circular_pixmap")
+    offenders = {}
+    for path in _python_files(ASSISTANT):
+        text = path.read_text(encoding="utf-8").lower()
+        hits = [token for token in banned if token in text]
+        if hits:
+            offenders[path.relative_to(PET).as_posix()] = hits
+    assert not offenders, f"助手包里还有位图品牌入口：{offenders}"
+
+    styles = ASSISTANT / "assistant_styles.qss"
+    assert "image:" not in styles.read_text(encoding="utf-8"), "QSS 里不该引用图片"
