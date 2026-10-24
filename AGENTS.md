@@ -386,7 +386,16 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   `payload` 与 `reload()` 读到的 `raw` 更新——不复用编辑差异基线（`save()` 成功后基线被
   内存覆盖，会把别的进程已经改掉的旧授权复制回去）；主配置有未保存草稿时
   `SlotRoutedConfig.reload()` 跳过整份重读，但仍调
-  `Config.refresh_persisted_authorization()` 单独刷新授权快照，撤权不被草稿挡住。执行器是
+  `Config.refresh_persisted_authorization()` 单独刷新授权快照，撤权不被草稿挡住。
+  **读不到就是没授权**：`reload()`/`refresh_persisted_authorization()` 撞锁或读到不可信
+  内容时先 `Config._withdraw_persisted_authorization()`（已提交快照按 `confirm` 记，绝不
+  留用上一次的 `always`）再返回 `False`；`AppShell._on_config_change_debounced` 因此**不推进**
+  "已应用"签名、只补一次有界重试（同一个去抖定时器），`SlotRoutedConfig.reload()` 把这条
+  结果交给 `publish_to_open_panels`（读取失败如实记警告，不当成发布成功）。reset 的授权快照
+  在**主配置原子替换成功后立刻**更新，代次侧车失败也照样撤权（reset 仍如实报未完全完成）。
+  `Config.set()` 会记下**显式提交键**（`_explicit_keys`）：合并时这些键即使等于编辑基线也要
+  以本地提交值为准（成功落盘即清空），否则"用户点了开关、保存报成功、磁盘没变"；抽屉的授权
+  行回显只读 `persisted_get`，不把入参当结果。执行器是
   **进程级**的，且**执行工作区在本次进程内固定**：装配过之后改工作区既不换实例、也不新建
   协调器（要换必须重启应用，设置页如实写"重启后生效"），latch 与恢复扫描都是进程级状态；
   助手「停止」只走协调器的**原子**入口 `cancel_turn(turn_uid, origin)`——同一把锁内先永久

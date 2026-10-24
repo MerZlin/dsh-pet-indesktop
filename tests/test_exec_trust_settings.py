@@ -531,3 +531,73 @@ def test_p1_3_the_trust_row_own_failure_clears_after_a_later_success(tmp_path, m
         assert drawer.save_status.isHidden(), "自己的失败提示要随这次成功消失"
     finally:
         drawer.deleteLater()
+
+
+# ---------------------------------------------------------------- P1-1：显式提交不许被基线吞掉
+def _other_writer(tmp_path, mode: str) -> None:
+    """另一个入口（独立设置进程）直接改盘上那一份授权档位。"""
+    other = Config(base=tmp_path)
+    other.set(ROW_KEY, mode)
+    assert other.save() is True
+
+
+def test_p1_1_an_explicit_submission_equal_to_a_stale_baseline_still_lands(tmp_path, monkeypatch):
+    """用户点了「开」，磁盘就必须是开：显式提交过这一键时不能当成"没改过"。
+
+    复现（复审三审给的六步）：
+    ① 本进程把档位开成 ``always`` 并落盘（基线因此也是 always）；
+    ② 外部入口把盘上改成 ``confirm``；
+    ③ 本进程只刷新授权快照（`refresh_persisted_authorization`，草稿路径用的就是它）——
+       于是"已提交档位"= confirm，而**编辑基线仍停在 always**；
+    ④ 抽屉按已提交值显示"关"，用户点开；
+    ⑤ `set(always) + save()`：旧实现看 `before == after`（基线 always == 本地 always）就
+       判"没改过"，合并时保留磁盘那份 confirm —— 保存**成功**但一点也没生效；
+    ⑥ 界面却按入参回显成"开"：开关开着、磁盘与 broker 都是关。
+    """
+    cfg = _cfg(tmp_path)
+    cfg.set(ROW_KEY, "always")          # ①
+    assert cfg.save() is True
+    _other_writer(tmp_path, "confirm")  # ②
+    assert cfg.refresh_persisted_authorization() is True   # ③
+    assert cfg.persisted_get(ROW_KEY) == "confirm"
+    assert cfg._save_baseline.get(ROW_KEY) == "always", "用例前提：编辑基线还停在 always"
+
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        assert drawer.rows[ROW_KEY].isChecked() is False, "用例前提：抽屉按已提交值显示关"
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        drawer.rows[ROW_KEY].click()    # ④⑤
+        assert drawer.rows[ROW_KEY].isChecked() is True
+    finally:
+        drawer.deleteLater()
+
+    assert _disk_values(tmp_path).get(ROW_KEY) == "always", (
+        "用户显式点了开、保存也报了成功，磁盘却还是 confirm")
+    assert trust_module.trust_active(cfg) is True, "运行态必须跟上已落盘的 always"
+    assert drawer.rows[ROW_KEY].isChecked() is trust_module.trust_active(cfg), (
+        "回显必须读已提交值，不许把入参当成结果")
+
+
+def test_p1_1_a_persona_only_save_does_not_rewrite_the_stale_authorization(tmp_path):
+    """反例：用户没动授权行、只保存人设 → 授权行一个字节都不写。
+
+    显式写集合只收**这次真的被 set 过**的键，不许把"内存里还留着旧 always"当成提交意愿，
+    否则一次人设保存就会把外部刚撤掉的免确认重新写回磁盘。
+    """
+    cfg = _cfg(tmp_path)
+    cfg.set(ROW_KEY, "always")
+    assert cfg.save() is True
+    _other_writer(tmp_path, "confirm")
+    assert cfg.refresh_persisted_authorization() is True
+    assert cfg.get(ROW_KEY) == "always", "用例前提：内存与编辑基线还停在 always"
+
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        drawer.persona_edit.setPlainText("只改人设，不碰授权行")
+        assert drawer.save() is True
+    finally:
+        drawer.deleteLater()
+
+    assert _disk_values(tmp_path).get(ROW_KEY) == "confirm", (
+        "没动授权行，旧 always 却被当成显式提交写回磁盘")
+    assert trust_module.trust_active(cfg) is False

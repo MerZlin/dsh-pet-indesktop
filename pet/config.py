@@ -1115,14 +1115,28 @@ def _keep_config_deletions(baseline: dict, local: dict, normalized: dict) -> Non
             _keep_config_deletions(baseline[key], local[key], normalized[key])
 
 
-def _merge_config_changes(baseline: dict, local: dict, latest: dict) -> dict:
+def _merge_config_changes(baseline: dict, local: dict, latest: dict,
+                          explicit=frozenset()) -> dict:
+    """三方合并：``latest``（盘上）为底，只提交 ``local`` 相对 ``baseline`` 的差异。
+
+    ``explicit`` = **显式提交**过的顶层键（``Config.set()`` 的调用方点名要写的键，
+    见 ``Config._explicit_keys``）。这类键即使 ``local`` 等于 ``baseline`` 也要以本地
+    提交值为准：基线回答的是"本地改了什么"，而"用户刚刚又提交了同一档"不是"没改"——
+    另一个写者已经把盘上那份改掉时（本进程没 reload，基线还停在旧值），把显式提交
+    当成"没动过"就是**保存成功却没生效**：用户点了开关、界面答应了、磁盘与运行态都
+    还是另一档（复审三审 P1-1）。
+
+    只对**标量/叶子**生效：显式提交的是 dict 时仍走下面的递归合并（``local`` 与
+     ``baseline`` 相同的子键继续按"未改动"处理），否则整字典提交会把同字典里**别的
+    进程刚改掉的兄弟叶**按本进程旧快照盖回去——那是复审第二轮盯过的丢更新。
+    """
     result = copy.deepcopy(latest)
     for key in baseline.keys() | local.keys():
         before = baseline.get(key, _MISSING)
         after = local.get(key, _MISSING)
         if after is _MISSING:
             result.pop(key, None)
-        elif before == after:
+        elif before == after and key not in explicit:
             continue
         elif isinstance(after, dict) and (isinstance(before, dict) or before is _MISSING):
             disk = result.get(key)
@@ -1226,6 +1240,9 @@ class Config:
         # 授权键的**已提交快照**（见 `_AUTHORIZATION_KEYS` / `persisted_get`）：只在
         # `reload()` 拿到可信快照、`save()` 真的写完 payload、以及显式刷新时更新。
         self._persisted_auth: dict = {}
+        # 本次编辑里**显式提交**过的键（`set()` 的调用方要求这一键以本地值为准，见
+        # `_merge_config_changes`）。成功落盘后清空；失败保留，草稿下一次一起重试。
+        self._explicit_keys: set[str] = set()
         self._reset_generation = None
         self._full_reset = False
         self.reload()
@@ -1591,11 +1608,16 @@ class Config:
             pass
 
     def reload(self) -> bool:
-        """从磁盘重读一份可信快照进内存；返回**这次有没有真的拿到**（既有调用方一律忽略）。
+        """从磁盘重读一份可信快照进内存；返回**这次有没有真的拿到**。
 
         ``False`` = 没拿到（目录锁抢不到 / 文件读不到 / 内容不可信 / 明确不是对象），
-        内存保持原样——这条返回值只有 :meth:`discard_unsaved_drafts` 用：它需要知道
-        "退回基线之后有没有与磁盘核对过"，好在拿不到的时候如实告诉用户。
+        内存保持原样。返回值的两个用处：:meth:`discard_unsaved_drafts` 据此如实告诉
+        用户"退回基线后有没有与磁盘核对过"；`AppShell` 的 watcher 据此**不把这次**
+        **变更记成已应用**（否则读不出来的那一份会被去重门当成已经应用过）。
+
+        **读不到就必须撤权（复审三审 P0-1）**：授权档位是运行态输入，而"读不出来"绝
+        不等于"还有授权"。所以每条失败出口都先 :meth:`_withdraw_persisted_authorization`
+        ——运行态回落到逐条确认，直到下一次真的读到可信快照。
         """
         if not self.path.is_file():
             # 盘上还没有这份配置：没有可核对的快照，内存里那份就是基线（不是失败）。
@@ -1614,16 +1636,19 @@ class Config:
                     raise cwl.JsonStateError("reset 前的未保存草稿不能绑定到新代次")
         except cwl.ConfigWriteError as exc:
             logging.warning("重读配置未取得可信快照: %s (%s)", self.path, exc)
+            self._withdraw_persisted_authorization(f"重读配置失败（{exc}）")
             return False
         except (OSError, ValueError):
             from . import slot_manager as slot_manager_mod
 
             slot_manager_mod.backup_corrupt_config(self.path)
+            self._withdraw_persisted_authorization("配置不可读")
             return False
         if not isinstance(raw, dict):
             from . import slot_manager as slot_manager_mod
 
             slot_manager_mod.backup_corrupt_config(self.path)
+            self._withdraw_persisted_authorization("配置不是 JSON 对象")
             return False
         old_version = _pet_profile_version(raw)
         chat = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
@@ -1942,6 +1967,22 @@ class Config:
         self._persisted_auth = {
             key: _clean_exec_trust_mode(source.get(key)) for key in _AUTHORIZATION_KEYS}
 
+    def _withdraw_persisted_authorization(self, reason: str) -> None:
+        """读不到可信授权 → 把运行态授权**撤销**成 ``confirm``（复审三审 P0-1）。
+
+        这里换掉的是"读不出来就当没授权"，不是新增一档状态：确认面只回答"此刻免不免
+        确认"，而"读不出来"不构成授权——与 ``reload()`` 缺键、显式 ``null`` 是同一条
+        fail-closed 口径。留着上一次的 ``always`` 是最坏的一种"借用"：磁盘已经被外部
+        改成 ``confirm``，本进程刷新撞上锁超时，于是运行态继续免确认执行，而这一档再也
+        不会自己回来（下一次读到的值与"已提交"相同，没人会再动它）。
+
+        下一次成功读盘/写盘由 :meth:`_record_persisted_authorization` 覆盖回去；
+        ``reason`` 只进日志，界面读的是 ``persisted_get``（因此天然显示"关"）。
+        """
+        self._persisted_auth = {
+            key: _clean_exec_trust_mode(None) for key in _AUTHORIZATION_KEYS}
+        logging.warning("授权状态读不到可信快照，运行态回落逐条确认: %s", reason)
+
     def refresh_persisted_authorization(self) -> bool:
         """只把授权键的已提交快照更新成**磁盘上那一份**；草稿与编辑基线一个字节不动。
 
@@ -1953,8 +1994,9 @@ class Config:
 
         返回是否拿到一份可信快照：盘上没有这份配置（含被删）按**撤销**处理（照
         ``reload()`` 缺键的口径收回 `confirm`，那是 fail-closed 方向）；锁抢不到/内容
-        损坏 → ``False``，快照保持上一次的已提交值（不把"读不出来"当成"没授权"，也不当成
-        "仍有授权"）。
+        损坏 → 先撤权（:meth:`_withdraw_persisted_authorization`，运行态断然按逐条确认）
+        再返回 ``False``，调用方据此**不得**把这次刷新当成已生效（复审三审 P0-1：
+        "读不出来"既不是"仍有授权"，也不是可以悄悄留用的上一次值）。
         """
         if not self.path.is_file():
             self._record_persisted_authorization(None)
@@ -1966,12 +2008,14 @@ class Config:
                 raw, status = cwl.read_json_dict(self.path)
         except (OSError, ValueError, cwl.ConfigWriteError) as exc:
             logging.warning("刷新已落盘授权快照失败: %s (%s)", self.path, exc)
+            self._withdraw_persisted_authorization(f"刷新授权快照失败（{exc}）")
             return False
         if status == "missing":
             self._record_persisted_authorization(None)
             return True
         if status != "ok" or not isinstance(raw, dict):
             logging.warning("刷新已落盘授权快照时配置不可信: %s (%s)", self.path, status)
+            self._withdraw_persisted_authorization(f"刷新授权快照时配置不可信（{status}）")
             return False
         self._record_persisted_authorization(raw)
         return True
@@ -2030,10 +2074,14 @@ class Config:
         新值顺带吸收进来），读不到就停在基线上——两条路上"被放弃的值不会再被写回"都
         成立（基线与草稿的差异已经归零）。
 
+        **显式写集合一起作废**：被放弃的草稿里那些"点名要写"的键不能活着等到下一次
+        无关保存（那正是"明确放弃过的改动被后续保存重新提交"的同一条毛病）。
+
         返回 ``(是否与磁盘核对过, 没能核对时的配置文件路径)``：``False`` 时调用方必须
         把"草稿作废了、但没能核对磁盘"如实告诉用户，不许假称放弃完全成功。
         """
         self.data = copy.deepcopy(self._save_baseline)
+        self._explicit_keys.clear()
         if self.reload():
             return True, ""
         return False, str(self.path)
@@ -2607,6 +2655,9 @@ class Config:
 
     def set(self, key, value):
         self.data[key] = value
+        # 调用方**点名要写**这一键（与"内存碰巧等于基线"是两回事）：合并时以本地提交值
+        # 为准，见 `_merge_config_changes` 的 ``explicit``。
+        self._explicit_keys.add(key)
         before_normalize = copy.deepcopy(self.data)
         if key in {
             "playback_speed",
@@ -2817,7 +2868,8 @@ class Config:
                         baseline = self._redacted_data()
                     finally:
                         self.data = previous
-                    payload = _merge_config_changes(baseline, local, latest)
+                    payload = _merge_config_changes(baseline, local, latest,
+                                                    self._explicit_keys)
                 if not self.instance_id:
                     from . import pet_profiles
 
@@ -2859,16 +2911,23 @@ class Config:
                         self.dir / ".config-reset-generations.json",
                         {"version": 2, "generations": generations})
                 self._write_save_payload(self.path, payload)
+                # 授权键的已提交快照来自**这次真的写出去的 payload**（复审第二轮 P0-1），
+                # 而且必须在**主配置原子替换成功的那一刻**就更新（复审三审 P0-2）：reset
+                # 之后的收尾（写代次侧车 pending=False）可能失败，那时磁盘上已经是默认
+                # `confirm`，而旧内存里还是 `always` —— 把授权快照拖在侧车后面，就等于
+                # "盘上撤权了、运行态仍按免确认执行"，且 `reset_to_defaults` 回滚内存后
+                # 没人再纠正它。侧车失败照旧如实返回 False（reset 未完全完成）。
+                self._record_persisted_authorization(payload)
                 if self._full_reset:
                     generations[self.path.name]["pending"] = False
                     cwl.atomic_write_json(
                         self.dir / ".config-reset-generations.json",
                         {"version": 2, "generations": generations})
                 self._save_baseline = copy.deepcopy(self.data)
-                # 授权键的已提交快照来自**这次真的写出去的 payload**（复审第二轮 P0-1）：
-                # 基线刚被内存覆盖，而内存里可能还留着别的进程已经改掉的旧授权值。
-                self._record_persisted_authorization(payload)
                 self._reset_generation = generation
+                # 这次提交成功：显式写集合已经兑现，不能留到下一次保存去重放（那会把
+                # 用户这次的选择当成"以后每次都要写的东西"）。
+                self._explicit_keys.clear()
         except (OSError, ValueError, TypeError, cwl.ConfigWriteError) as exc:
             self.data = original
             logging.warning("保存配置失败: %s (%s)", self.path, exc)

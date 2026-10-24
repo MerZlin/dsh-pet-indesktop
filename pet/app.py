@@ -470,6 +470,10 @@ _MUSIC_PLAYER_WARM_DELAY_MS = 2500
 #: ``hotkey_open_chat`` 不在此列：chat 的闸在 enable_chat 单源上。
 _VISION_HOTKEY_ACTIONS = frozenset({"look_screen", "screen_capture"})
 
+#: 外部配置重读失败（撞锁/内容损坏）后的重试上限：复用 300ms 去抖定时器，最多再试这么
+#: 多次就停（不建轮询源、不刷屏）；期间运行态授权已按撤销处理，下一次外部变更照常触发。
+_CONFIG_RELOAD_RETRY_LIMIT = 2
+
 
 def _warm_music_player_paths() -> None:
     """后台线程暖音乐播放器路径缓存（幂等，可重复调用）。
@@ -1443,6 +1447,8 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
         self._config_reload_timer = None
         self._settings_watch_timer = None
         self._last_config_signature = None
+        # 外部重读连续失败次数（见 `_on_config_change_debounced` 的有界重试）。
+        self._config_reload_attempts = 0
         from . import pet_profiles
         from .settings_slot_config import SlotRoutedConfig
         from types import SimpleNamespace
@@ -2184,6 +2190,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
         # 首轮应用之后（mac 实测一次保存两次应用链），无门就会再应用一次。
         # 签名口径与目录侧（_on_config_dir_changed）同源；新内容照常进窗口。
         if self._config_signature() != getattr(self, "_last_config_signature", None):
+            self._config_reload_attempts = 0   # 新的外部变更 = 新的重试预算
             self._arm_config_reload()
 
     def _on_config_dir_changed(self, path: str) -> None:
@@ -2192,6 +2199,7 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
         # 4.4a：D12 指令通道的目录侧消费（原子 os.replace 会在目录里产生事件）。
         self._consume_settings_command()
         if self._config_signature() != getattr(self, "_last_config_signature", None):
+            self._config_reload_attempts = 0
             self._arm_config_reload()
         # 锁文件出现 = 设置进程已起来（启动窗口结束）；锁文件消失 = 设置进程
         # 退出（QLockFile 解锁即删文件）→ 立即解除气泡抑制。
@@ -2203,17 +2211,32 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
             self._mark_settings_child(False)
 
     def _on_config_change_debounced(self) -> None:
-        # 先采样再 reload，finally 记**采样值**：应用期间外部落盘的第二次保存不能
+        # 先采样再 reload，最后记**采样值**：应用期间外部落盘的第二次保存不能
         # 被算成"已应用"（那会让它随后的通知全被去重门吞掉）。采样只会偏旧 →
         # 失效方向只可能是多应用一次，不可能是漏。
         sampled = self._config_signature()
-        self.config.reload()
+        ok = self.config.reload()
         try:
             self._apply_external_config_change()
         except Exception:
             logging.exception("应用外部配置变更失败")
-        finally:
-            self._last_config_signature = sampled
+        if ok is False:
+            # **读不出来 ≠ 已经应用**（复审三审 P0-1）：签名停在旧值，下一次通知照旧
+            # 触发应用；再补一次**有界**重试（复用同一个去抖定时器，不新增轮询源，
+            # 也不在失败时刷屏）。运行态授权在这一刻已经被 `Config` 撤成逐条确认。
+            attempts = int(getattr(self, "_config_reload_attempts", 0)) + 1
+            self._config_reload_attempts = attempts
+            if attempts <= _CONFIG_RELOAD_RETRY_LIMIT:
+                logging.warning("外部配置重读没拿到可信快照，第 %d 次重试: %s",
+                                attempts, self.config.path)
+                self._arm_config_reload()
+            else:
+                logging.warning("外部配置重读连续 %d 次没拿到可信快照，停止重试；"
+                                "运行态授权已按撤销处理，等下一次外部变更: %s",
+                                attempts, self.config.path)
+            return
+        self._config_reload_attempts = 0
+        self._last_config_signature = sampled
 
     def _teardown_config_watcher(self) -> None:
         """释放 watcher 与两个定时器（退出/测试收口共用）。"""

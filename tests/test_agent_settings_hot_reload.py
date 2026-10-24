@@ -25,7 +25,9 @@ OBS-1）实测：overlay 拓扑下外部（独立设置进程 / 手改）把 ``c
 """
 from __future__ import annotations
 
+import json
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -411,3 +413,74 @@ def test_legacy_external_change_applies_shared_manager_once(tmp_path, monkeypatc
     _wait_until(lambda: _dsh_monitor(shell)._running is False, what="legacy 关读方")
     assert len(win.applies) == 1, f"legacy 窗链应恰好应用一次，实为 {len(win.applies)}"
     assert_no_process_side_effects(out_of_box)
+
+
+# --------------------------------------------------- 复审三审 P0-1：读不出来不算已应用
+TRUST_KEY = "chat_agent_exec_trust_mode"
+
+
+def _rewrite_trust_on_disk(config, mode: str) -> None:
+    """不经目录锁直接改盘上那一份（等价于"别的进程刚写完、我们此刻读不到"）。
+
+    走 临时文件 + ``atomic_replace_with_retry``，与 ``Config.save`` 同一落盘形态（换
+    inode → 目录与文件两侧都会通知 watcher），只是不抢目录锁：这一拍我们本来就读不到锁。
+    换名必须走同一条有界重试（Windows 上 watcher 的瞬时 read 会拒绝 replace）。
+    """
+    from pet.config import atomic_replace_with_retry
+
+    path = config.path
+    data = json.loads(path.read_text(encoding='utf-8'))
+    data[TRUST_KEY] = mode
+    temp = path.with_name(f'{path.name}.poison.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    atomic_replace_with_retry(temp, path)
+
+
+def test_a_failed_reload_is_not_recorded_as_applied_and_is_retried(overlay_shell, monkeypatch):
+    """外部变更这一拍**没读到**就不许记成"已应用"，运行态当场撤权，且自己重试。
+
+    签名推进的含义是"这份内容已经进运行期"；读失败时它一个字节都没进。推进了它，随后
+    的通知全被去重门吞掉——而这一档（撤权）再没有下一次机会（下一次读到的值与
+    "已提交"相同，没人会再动它）。所以失败时：签名停在旧值 + 有界重试 + 运行态按
+    逐条确认。锁一放开，重试自己就该收敛，不用等下一次外部写入。
+    """
+    import pet.config_write_lock as cwl
+    from pet.chat.exec_trust import trust_active
+
+    shell, config = overlay_shell.shell, overlay_shell.config
+    # 前置：磁盘与运行态都是 always
+    _rewrite_trust_on_disk(config, 'always')
+    _wait_until(lambda: trust_active(config) is True, what="外部写 always 后运行态跟上")
+    before = shell._last_config_signature
+
+    # 另一个进程占着目录锁（我们读不到），盘上同时被改成 confirm
+    real_lock = cwl.config_write_lock
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with real_lock(config.dir):
+            held.set()
+            release.wait(30.0)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    try:
+        assert held.wait(10.0), "用例前置：持锁线程没起来"
+        monkeypatch.setattr(
+            cwl, 'config_write_lock',
+            lambda directory, **kw: real_lock(directory, timeout=0.05, poll=0.01))
+        _rewrite_trust_on_disk(config, 'confirm')
+        _wait_until(lambda: shell._config_reload_attempts >= 1, what="第一次重读撞锁失败")
+
+        assert shell._last_config_signature == before, "读失败被记成了已应用（下一次通知会被吞）"
+        assert config.get(TRUST_KEY) == 'always', "用例前提：这一拍确实没读到新内容"
+        assert trust_active(config) is False, "读不到授权就得按逐条确认（不许留用旧 always）"
+        assert shell._config_reload_attempts == 1, "失败必须进有界重试，而不是等下一次外部写入"
+    finally:
+        release.set()
+        holder.join(10.0)
+
+    # 锁放开：重试自己收敛（不需要新的外部通知）
+    _wait_until(lambda: config.get(TRUST_KEY) == 'confirm', what="有界重试读到 confirm")
+    _wait_until(lambda: shell._last_config_signature != before, what="成功后签名推进")
+    assert shell._config_reload_attempts == 0, "成功一次就把重试计数清零"

@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -447,3 +448,167 @@ def test_persisted_authorization_keeps_the_committed_value_after_a_failed_save(t
     assert cfg.save() is False
     assert cfg.persisted_get(TRUST_KEY) == 'confirm'
     assert cfg.get(TRUST_KEY) == 'always', "失败要保留草稿供重试"
+
+
+# ------------------------------------------------------------ 复审三审 P0-1：读不到就撤权
+def _hold_write_lock(monkeypatch, config_dir, *, budget=10.0):
+    """让**另一个线程**真的占住目录写锁，并把被测代码的等锁上限压到 50ms。
+
+    为什么不是替身锁：这里要验证的正是"撞上锁超时"这条真实失败路径（同进程另一个
+    线程不是重入，内核锁照常冲突）。只改 timeout/poll，锁语义一个字没动。
+    返回一个释放函数（用例必须调用，否则持锁线程会挂住）。
+    """
+    real_lock = cwl.config_write_lock
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with real_lock(config_dir):
+            held.set()
+            release.wait(budget)
+
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    assert held.wait(budget), "用例前置：持锁线程没起来"
+    monkeypatch.setattr(
+        cwl, 'config_write_lock',
+        lambda directory, **kw: real_lock(directory, timeout=0.05, poll=0.01))
+
+    def stop():
+        release.set()
+        thread.join(budget)
+
+    return stop
+
+
+def _auto_approved(config) -> bool:
+    """跑一次生产形态的确认面，返回"这次执行**没弹卡**、被自动批准了"。
+
+    ``TrustConfirmBroker`` 每次 ``ask()`` 现读 ``trust_active(config)``：档位是 always
+    就直接返回 allow（内层卡片一次都不会被弹到），否则原样转发给内层。所以"内层卡片
+    有没有被弹到"就是"有没有走确认卡"的机器判据，不靠读私有状态。弹了卡就替用户答
+    allow，让后台线程收尾。
+    """
+    from pet.agent_exec import confirm as confirm_module
+    from pet.chat import exec_trust as trust_module
+
+    inner = confirm_module.ManualConfirmBroker()
+    broker = trust_module.TrustConfirmBroker(
+        inner, trust_provider=lambda: trust_module.trust_active(config),
+        config_dir=str(config.dir))
+    presentation = confirm_module.ConfirmPresentation(
+        request_id='req-withdrawn', recipe_id='py_run_file', effective_tier=3,
+        argv_display=('python.exe', '-B', 'slow.py'), cwd_role='workspace_root',
+        timeout_s=60, title='确认执行', risk_lines=confirm_module.risk_lines_for(3))
+    box: dict = {}
+
+    def run() -> None:
+        box['decision'] = broker.ask(
+            presentation, request_digest='digest-withdrawn',
+            window=confirm_module.ConfirmDeadline(10.0), on_shown=lambda: None)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(5.0)
+    if thread.is_alive():      # 弹了卡，正等用户：答 allow 放行
+        assert inner.ask_count == 1, "确认卡应当恰好弹一次"
+        assert inner.answer(presentation.request_id, confirm_module.DECISION_ALLOW)
+        thread.join(20.0)
+    assert not thread.is_alive(), "确认面没有被放行（ask 卡住了）"
+    decision = box.get('decision')
+    return inner.ask_count == 0 and decision is not None and \
+        decision.decision == confirm_module.DECISION_ALLOW
+
+
+def test_an_authorization_refresh_failure_withdraws_the_old_always(tmp_path, monkeypatch):
+    """刷新撞锁失败 = 授权**不可确认** → 运行态回落到确认卡，不许借用旧 always。
+
+    复现：磁盘已经被外部改成 ``confirm``，本进程刷新撞上锁超时。旧实现返回 False 却
+    把 ``always`` 快照留着，于是 broker 继续自动批准；等锁放开也没有下一次机会——下一次
+    读到的值与"已提交"相同，没人会再动它。
+    """
+    from pet.chat.exec_trust import trust_active
+
+    cfg = Config(base=tmp_path)
+    cfg.set(TRUST_KEY, 'always')
+    assert cfg.save() is True
+    assert trust_active(cfg) is True
+    assert _auto_approved(cfg) is True, "用例对照：always 档下这次执行不弹卡"
+
+    other = Config(base=tmp_path)
+    other.set(TRUST_KEY, 'confirm')
+    assert other.save() is True
+
+    stop = _hold_write_lock(monkeypatch, cfg.dir)
+    try:
+        assert cfg.refresh_persisted_authorization() is False, "撞锁必须如实返回失败"
+    finally:
+        stop()
+
+    assert cfg.persisted_get(TRUST_KEY) == 'confirm', "读不出来就不算授权（不许留用旧 always）"
+    assert trust_active(cfg) is False, "运行态必须回落到逐条确认（下一次 ask 走确认卡）"
+    assert _auto_approved(cfg) is False, "撤权之后下一次 ask 仍然被自动批准了（等于没撤）"
+    # 锁放开后再读一次：撤销是"读不到"的后果，不是永久降级
+    assert cfg.refresh_persisted_authorization() is True
+    assert cfg.persisted_get(TRUST_KEY) == 'confirm'
+    assert trust_active(cfg) is False
+
+
+def test_a_failed_reload_withdraws_the_authorization_as_well(tmp_path, monkeypatch):
+    """普通 ``reload()`` 的失败出口同一条规则：不撤权就等于"读不出来=仍有授权"。"""
+    from pet.chat.exec_trust import trust_active
+
+    cfg = Config(base=tmp_path)
+    cfg.set(TRUST_KEY, 'always')
+    assert cfg.save() is True
+    assert trust_active(cfg) is True
+
+    stop = _hold_write_lock(monkeypatch, cfg.dir)
+    try:
+        assert cfg.reload() is False
+    finally:
+        stop()
+
+    assert cfg.persisted_get(TRUST_KEY) == 'confirm'
+    assert trust_active(cfg) is False
+
+    assert cfg.reload() is True
+    assert cfg.persisted_get(TRUST_KEY) == 'always', (
+        '撤销只跟「这次读不到」走：锁放开读到 always，运行态照实恢复')
+
+
+# ------------------------------------------------------------ 复审三审 P0-2：reset 部分成功
+def test_a_partial_reset_still_records_the_default_authorization(tmp_path, monkeypatch):
+    """reset 的授权快照必须跟着**主配置原子替换**更新，不能等代次侧车收尾。
+
+    侧车（``pending=False``）写在主配置之后：它失败时磁盘上已经是默认 ``confirm``，
+    而 ``reset_to_defaults`` 会把内存回滚成旧的 ``always``。旧实现把授权快照也拖在
+    侧车后面，于是这次失败留下"盘上撤权、运行态仍免确认"。侧车失败照样如实报告
+    reset 未完全完成。
+    """
+    from pet.chat.exec_trust import trust_active
+
+    cfg = Config(base=tmp_path)
+    cfg.set(TRUST_KEY, 'always')
+    assert cfg.save() is True
+    assert trust_active(cfg) is True
+
+    real_write = cwl.atomic_write_json
+    sidecar_failures = []
+
+    def failing_sidecar(path, data):
+        pending = [g.get('pending') for g in data['generations'].values()] \
+            if isinstance(data, dict) and isinstance(data.get('generations'), dict) else []
+        if pending and not any(pending):
+            sidecar_failures.append(str(path))
+            raise OSError('测试：代次侧车写失败')
+        return real_write(path, data)
+
+    monkeypatch.setattr(cwl, 'atomic_write_json', failing_sidecar)
+
+    assert cfg.reset_to_defaults() is False, "侧车失败必须如实报告 reset 未完全完成"
+    assert len(sidecar_failures) == 1, "用例前提：失败点是 reset 的收尾那次侧车写"
+    assert _disk(cfg)[TRUST_KEY] == 'confirm', "主配置已经原子替换成默认"
+    assert cfg.persisted_get(TRUST_KEY) == 'confirm', (
+        "磁盘上已是默认 confirm，授权快照却还停在 reset 前的 always")
+    assert trust_active(cfg) is False

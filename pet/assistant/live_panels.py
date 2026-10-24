@@ -77,14 +77,33 @@ def publish_to_open_panels(instances=()) -> int:
     2. 再通知已存在的面板**只刷新状态**（`refresh_all`）。绝不碰设置抽屉的控件，否则
        用户还没保存的草稿会被按配置重填吞掉。
 
+    **读取失败不许当成发布成功（复审三审 P0-1）**：`reload` 返回 `False` = 这次没拿到
+    可信快照（撞锁/内容损坏）。以前这里把返回值扔掉了，于是"源文件已被外部改成 confirm、
+    本进程刷新撞上锁超时"与"刷新成功"在调用方看起来一模一样。现在如实记一条警告并计入
+    失败数；运行态那一侧的撤权由 `Config` 自己完成（`_withdraw_persisted_authorization`
+    → `trust_active()` 为 False → 确认卡照常弹），这里**再刷新一次面板**就是让徽标跟上
+    那个"关"——绝不静默宣称已经应用。
+
     没有任何面板/实例时是纯空操作（no-chat 打包变体里这条链也不会被 import 到坏东西）。
     """
+    failed = 0
     for inst in tuple(instances or ()):
+        identity = str(getattr(inst, "instance_id", "") or "")
         reload_config = getattr(getattr(inst, "config", None), "reload", None)
         if not callable(reload_config):
             continue
         try:
-            reload_config()
+            ok = reload_config()
         except Exception:  # noqa: BLE001 - 单个实例重读失败不许拖累发布
-            log.exception("实例配置外部重读失败")
+            log.exception("实例配置外部重读失败（实例 %s）", identity or "主身份")
+            failed += 1
+            continue
+        if ok is False:
+            log.warning(
+                "实例配置外部重读没拿到可信快照，本次发布按未生效处理、运行态授权已撤销"
+                "（实例 %s）", identity or "主身份")
+            failed += 1
+    if failed:
+        log.warning("本次发布有 %d 个实例没拿到可信快照（这些实例的运行态授权已按撤销处理）",
+                    failed)
     return refresh_all()

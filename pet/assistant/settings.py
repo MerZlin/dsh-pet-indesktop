@@ -895,6 +895,11 @@ class AssistantSettingsDrawer(QFrame):
 
         写不进去就回退开关**并回退内存值**（否则下次启动仍是逐条确认，而界面说了开），
         提示语按**退回后的真实档位**生成（关闭失败时真实状态仍是免确认执行）。
+
+        **回显读已提交值，不读入参（复审三审 P1-1）**：`save()` 返回 True 只说明"这次
+        提交没报错"，不说明"用户点的那一档真的成了盘上那一档"。以前这里按入参
+        `setChecked(bool(always))`，于是出现界面显示开、磁盘与 broker 都是关的自相矛盾。
+        现在和 `refresh_trust_toggle()` 同一条口径：显示的就是 `persisted_get` 那一份。
         """
         from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM
 
@@ -917,7 +922,7 @@ class AssistantSettingsDrawer(QFrame):
         # 只收**自己**那条反馈（复审 P1-3）：别的行还没保存的草稿与提示照旧留着——
         # 以前这里清整个 `_unsaved_reason`，用户会以为"都存好了"。
         self._trust_reason = ""
-        self._exec_trust.setChecked(bool(always))
+        self.refresh_trust_toggle()
         self._render_status()
         self.settings_saved.emit()
 

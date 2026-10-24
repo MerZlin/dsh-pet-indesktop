@@ -280,8 +280,8 @@ class SlotRoutedConfig:
         self._pending_main["character_profiles"] = self._main.data.get("character_profiles")
         self._flush_main()
 
-    def reload(self):
-        """从磁盘重读两份配置（主配置 + 这只宠的档案快照）。
+    def reload(self) -> bool:
+        """从磁盘重读两份配置（主配置 + 这只宠的档案快照）；返回**有没有拿到可信授权**。
 
         主配置有草稿时保留编辑基线；Config.save 自行吸收最新磁盘。
 
@@ -289,14 +289,22 @@ class SlotRoutedConfig:
         被挡住——外部入口已经把免确认关掉，而 broker 与徽标读的正是 `persisted_get`。
         所以跳过主配置整份重读时，单独把授权键的已提交快照从磁盘刷新一次（只动授权快照，
         不碰草稿、不碰编辑基线）。
+
+        返回值（复审三审 P0-1）：`False` = 授权快照**没有被成功刷新**（读盘撞锁/内容不
+        可信）。这不是"内部细节"——发布方以前把它扔掉了，于是"刷新失败"与"刷新成功"
+        在调用方看起来一模一样。刷新失败时主配置自己已经把运行态授权撤成 `confirm`
+        （见 `Config._withdraw_persisted_authorization`），调用方据此**不得**把这次发布
+        当成已生效。
         """
         if not self._pending_main:
-            self._main.reload()
+            ok = self._main.reload()
         else:
             refresh = getattr(self._main, "refresh_persisted_authorization", None)
-            if callable(refresh):
-                refresh()
+            ok = bool(refresh()) if callable(refresh) else True
         self._invalidate_slot_snapshot()
+        # 只有明确的 `False` 算"没拿到"：`Config.reload` 之外的重载实现可能没有返回值
+        # （测试替身/每宠快照视图没有这一档），那不构成失败证据，不许据此谎报失败。
+        return ok is not False
 
     def save(self) -> bool:
         """落盘：每宠键一批写档案，主配置按原编辑基线递归合并。
