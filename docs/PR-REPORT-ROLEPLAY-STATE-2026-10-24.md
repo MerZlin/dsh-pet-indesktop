@@ -821,3 +821,173 @@ B 自己的第二次压缩**正常接续**；③ 没有场景身份的老摘要�
 为什么没被机器拦住：`tests/test_pr_report_discipline.py` 只校验四个必备章节**标题**与
 `docs/INDEX.md` 登记，不校验正文里混进了代码（它本来就是"规范还在不在"的检查）。
 教训记在这里：往文档里追加长篇内容不要用"脚本自己改自己"的方式，写完必须 `grep` 目录标题确认。
+
+## 十二、复核轮（2026-10-24 R4）：旧摘要退役了，它的 `covered` 没退役
+
+> 第十一节（R3-2）保持原样。本节追加**第四轮**审查（astra 确认）的 P2 与修复证据。
+> 同一分支的第四段：`fix/45-roleplay-state-consistency-3`，基于 `main` @ `93459ced`。
+
+### 12.1 缺陷、修法与回归
+
+| 项 | 缺陷（复现链） | 修法 | 回归用例 |
+|---|---|---|---|
+| A | **摘要退役了，`covered` 没退役**：`previous_summary` 判出"旧摘要属于别的场/没有身份"时正文不再进请求，可 `covered` 还是旧的 → 那批消息既不在摘要里（正文被丢）、也不会被重摘（`plan_compaction` 按 `covered` 跳过）、还不会发送（`uncovered_messages` 按 `covered` 过滤）⇒ **永久退出上下文**。两条真实路径：① 升级后同一场戏的第一次压缩（旧摘要没身份，却覆盖了本场一大段，计划甚至直接为空 → 这一轮连压缩都排不上）；② 换场之后本场已经积累的剧情（旧 `covered` 跨过了新锚点） | 按"**锚点就是场景边界**"把两者绑在一起：新增 `compaction.covered_for_scene(messages, covered_ids, *, scene_anchor, summary_dropped)` —— 旧摘要**退役**且有锚点时，`covered` 只保留 **anchor 之前**的消息 id（属于旧场，保持不可见：不进本场请求、也不进发送侧历史），anchor 之后的本场消息**重新进入待摘要范围**；旧摘要保留 / 没有锚点（非扮演）/ 锚点不在这批消息里 → **原样返回**（逐字节旧行为）。`previous_summary` 改成返回 `(正文, 是否退役)`，**两个值必须出自同一次会话快照**：正文与它的 `covered` 一起退役，谁也不许单独留下。`schedule_compaction(..., prev_summary_dropped=)` 用这个声明算 `covered`（`should_compact` 与 `plan_compaction` 用同一份），`dropped=True` 时正文一律清空；提交的 `covered` = 「anchor 前旧消息 + 本次本场摘要覆盖的消息」 | `test_covered_for_scene_keeps_only_the_finished_scenes_ids`（真值表）、`test_upgrading_a_scene_resummarizes_what_the_stale_covered_hid`（同场升级首压）、`test_a_card_switch_keeps_the_old_scene_invisible_and_the_new_one_summarizable`（A→B + 发送侧）、`test_a_b_a_does_not_reuse_the_first_scenes_summary_or_its_covered`（A→B→A）、`test_an_old_summary_covering_past_the_anchor_is_summarized_again`（旧覆盖跨 anchor）、`test_a_plain_session_keeps_its_covered_chain_verbatim`（非扮演 covered 链逐字不变，pin）、`test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict`（真装配的三个分支） |
+
+**契约（写进 docstring，契约就是判据）**：
+
+| 情形 | `previous_summary` | `covered` | 谁负责 |
+|---|---|---|---|
+| 摘要属于本场（身份完全一致） | `(正文, False)` | 原样 | `schedule_compaction` 不看退役分支 |
+| 摘要属于上一场 / A→B→A 的第二场 / 没有身份 | `("", True)` | 只留 anchor 之前的 id | `covered_for_scene` |
+| 还没有摘要正文 / 摘要没有 `text` | `("", False)` | 原样（没有东西可退役） | `previous_summary` 早返回 |
+| 非扮演会话（没有 `scene_rev`） | `(正文, False)` | 原样 | 同上 |
+| 扮演会话但锚点不在这批消息里 | 按身份判 | 原样（`plan_compaction` 本来就给空计划，这一轮不压也不写盘） | `covered_for_scene` + `_scene_boundary` |
+
+**为什么判据要挪到装配口那一份快照上**（R3-2 曾把摘要正文的判定放在后台线程、读盘上的摘要）：`covered` 是**计划**的输入，计划在 `schedule_compaction` 里同步算；而调度口只有 `covered_ids`（装配口的内存快照）与锚点。把正文判定留在后台线程，就会出现"计划按 A 的 covered 挑消息、正文却按盘上 B 的身份判退役"两台账。现在正文、身份、`covered` 全部来自**同一次会话读**（装配口的 `self.session.summary` + `roleplay_state`），一个决定两处用；后台线程仍然读盘上状态做 `(scene_rev, anchor)` 边界闸与提交闸，那两道闸一秒没松。
+
+**不新增**：LLM 调用、配置键、写盘通道、线程；`covered` 的写入口仍是那一次 `save`。
+
+### 12.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/compaction.py` | +82 / −33 | 缺陷 A：`summary_for_scene` → `previous_summary(summary, state) -> (正文, 是否退役)`（补"没有正文 → 不退役"）；新增 `covered_for_scene(...)`（退役时把 `covered` 收到 anchor 之前，其余情形原样返回）；`schedule_compaction(..., prev_summary_dropped=False)` 用它算 `covered` 并让 `should_compact`/`plan_compaction` 共用，`dropped` 时清空正文；`_run` 不再读盘上摘要（判定与计划同源），`_session_snapshot` 回退为 `_session_roleplay` |
+| `pet/chat/widgets.py` | +5 / −2 | 装配口：`prev_summary, prev_dropped = previous_summary(summary_data, roleplay_state)`，两个值一起交给调度口（**2768 → 2771 行 = 预算上限**，见 12.4） |
+| `tests/test_chat_roleplay_state.py` | +285 / −13 | 7 条新用例（covered 链真值表 + 同场升级 + A→B + A→B→A + 跨 anchor + 非扮演 pin + 真装配三分支）；`_run_compaction` 替身支持 `covered_ids` / `prev_summary_dropped`；上一轮的两条摘要身份用例改用真实生产者 `previous_summary`（不再手拼字符串） |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | +170 / −0 | 追加本节（缺陷、契约、实测、消融、实机记录、已知边界） |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +4 / −1 | §四 补一句"旧摘要退役时 covered 一起退役，锚点就是边界"；§五 生命周期表把压缩一行写全 |
+| `docs/INDEX.md` | +1 / −1 | 同一条报告条目追加一句 R4 内容（仍是一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/roleplay_state.py`、`pet/chat/session_store.py`、`pet/chat/models.py`、`pet/chat/legacy_widgets.py`、`pet/quick_chat.py`（经典窗与快捷气泡不排压缩，本轮无需改动）、`pet/chat/agent_tools.py`、`pet/chat/providers.py`（`AgentRuntime`）、scheduler / overlay / settings / app services、构建脚本。
+
+### 12.3 性能分析（本轮新增路径，实测）
+
+**方法**：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/bench_rpstate_r5.py`
+（每项 2000 次 × 3 轮取最好值）。环境：Windows 11 / CPython **3.13.7** / 本机桌面会话。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `previous_summary`（本场摘要，v2 状态） | **37.0 µs** | 每条消息一次（**扮演会话且有摘要**时） |
+| `previous_summary`（上一场摘要） | **37.1 µs** | 同上 |
+| `previous_summary`（还没有摘要） | **0.2 µs** | 同上（常见路径，早返回，不跑 `clean_state`） |
+| `previous_summary`（非扮演会话） | **0.6 µs** | 同上 |
+| `covered_for_scene`（原样，20 条） | **0.2 µs** | 每条消息一次（压缩护栏内） |
+| `covered_for_scene`（原样，400 条） | **0.8 µs** | 同上 |
+| `covered_for_scene`（退役，20 / 400 条） | **0.7 / 1.4 µs** | 仅旧摘要退役 + 换场后的首次压缩 |
+
+**逐条回答**：
+
+1. **稳态开销变化**：每条消息的发送路径 **+37 µs**（扮演且已有摘要时）或 **+0.2 µs**（还没有摘要 / 非扮演）——
+   这就是 R3-2 那一次 `summary_for_scene`（38 µs）从**后台压缩线程**挪到了**发送路径**：
+   计划与正文判定必须同源，代价如实记在上面。对照同一路径既有的 `sync_session` 39 µs、
+   `render_state` 86 µs、`merge_with_disk` 74 µs，这是既有扮演开销（≈0.3 ms）里的又一份，
+   仍然远小于以秒计的模型请求。`covered_for_scene` 在护栏内是 **0.2–0.8 µs**（原样返回分支
+   不做去重/清洗，`uncovered_messages` / `plan_compaction` 本来就会去重）。
+2. **新增路径的绝对成本与触发频率**：退役分支（唯一的 O(n) 扫描）只在"旧摘要被判成别的场
+   且有锚点"时跑，1–1.4 µs；`should_compact` 与 `plan_compaction` 因此共用同一份 `covered`，
+   没有多算一遍计划。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。反而少了一次读：`_run` 不再
+   `store.load` 取摘要（只留既有的那一次读状态），`covered` 仍写在既有的那次 `save` 里。
+4. **内存**：无新缓存；`covered` 在退役时从"旧摘要那一批"缩到"旧场 id"（更短）。
+
+### 12.4 行数预算
+
+`pet/chat/widgets.py` **2768 → 2771**（= `CHAT_WIDGETS_PY_LINE_BUDGET` 上限，**余量 0**）。
+本轮只加了三行：两值解包 + 一个 `prev_summary_dropped=` 关键字 + 一行注释。按预算表的口径，
+**下一次再改这个装配口必须先按既定方向把「扮演/压缩装配」抽成 `pet/chat/` 下的责任模块**，
+而不是继续在这个文件里加行。`test_c_line_structural_line_budgets` 仍绿（等于上限，不超）。
+
+### 12.5 测试与消融（先红后绿，真实 covered 链）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 基线（改动前，R3-2 提交） | `pytest tests/test_chat_roleplay_state.py -q` | 71 passed |
+| 红（新用例 + 上一轮实现） | 同上 | **22 failed / 56 passed**：9 条既有用例红在新契约参数上（`prev_summary_dropped` 还不存在，`TypeError`），13 条是行为红 —— 本轮 7 条 + 上一轮摘要身份用例（改成真实生产者后需要新 API） |
+| 绿 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **106 passed**（78 + 28） |
+| 绿（连跑） | `pytest tests/test_chat_roleplay_state.py -q` ×3 | 78 passed / 4.94 s、5.04 s、4.89 s |
+
+**逐条消融**（`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/ablate_rpstate_r5.py`：
+临时回退一条修复 → 跑它的用例 → 按字节恢复）：
+
+| 消融 | 回退后 | 恢复后 |
+|---|---|---|
+| A：`covered` 不随旧摘要退役（恒返回原 `covered`） | **5 failed**（真值表 + 同场升级 + A→B + A→B→A + 跨 anchor） | 5 passed |
+| A：调度口绕开 `covered_for_scene`（计划仍用旧 `covered`） | **4 failed / 1 passed**（纯函数自己仍对，故真值表那条绿） | 5 passed |
+| A：`previous_summary` 不判场景身份（正文永远复用） | **4 failed**（隔离面：真值表 / 跨场请求 / 无身份旧摘要 / 真装配） | 4 passed |
+| A：装配口不传退役声明（`prev_summary_dropped=False`） | **1 failed**（真装配三分支） | 1 passed |
+| 全部恢复 | — | **78 passed** |
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet tests scripts` | All checks passed |
+| 编译 | `python -m py_compile pet/chat/{compaction,roleplay_state,widgets}.py tests/test_chat_roleplay_state.py` | 通过 |
+| 新用例 + 压缩族 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **106 passed** |
+| 全部 chat 族 + 快捷 + 会话存储 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py -q` | **732 passed / 1 skipped**（78.51 s） |
+| 架构红线 + 报告纪律 | `pytest tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **306 passed** |
+| 全量 | 未跑（按指令只跑聚焦族） | — |
+
+### 12.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r5.py`
+（真 `Config` → 真 `ChatWindow` → 真 `SessionStore` 落盘 → 真 `schedule_compaction` 后台线程；
+`service.send` 与压缩 `_complete_json` 只拦在网络边界上）。探针每一段都跑**两遍**：
+先按现在的实现，再把 `covered_for_scene` 换回"原样返回"的旧行为，直接对比修复前后。
+
+```text
+== A-1. 同场景升级后首次压缩（旧摘要无身份、covered 覆盖本场前 18 条）==
+  [reset 开（现在的实现）] 旧摘要退役: True / 压缩已安排: True
+      请求里出现 本场第1条（被旧 covered 藏掉的 18 条之一）: True
+      新摘要 covered 条数: 18 / 其中本场消息: 18
+      这 18 条现在在摘要正文里有没有人描述: 有（正文由这 18 条复写）
+      盘上 summary: {"text": "重写摘要", "covered": ["m1", …]}
+  [reset 关（修前）] 旧摘要退役: True / 压缩已安排: False
+      请求里出现 本场第1条: False
+      新摘要 covered 条数: 0
+      这 18 条现在在摘要正文里有没有人描述: 没有（永久退出上下文）
+      盘上 summary: {"text": "升级前的旧摘要", "covered": ["m1", …]}
+== A-2. A→B（旧摘要带 A 的身份、covered 覆盖 A 的一部分）==
+  [reset 开（现在的实现）] 旧摘要退役: True / 压缩已安排: True / 请求里出现 A 的正文: False
+      covered 条数: 41 / A 的消息(≤m22)被 covered: 22
+      发送侧还会发出 A 的消息: []
+      盘上 roleplay cast/threads: None / None
+  [reset 关（修前）] … covered 条数: 37 / A 的消息被 covered: 18
+      发送侧还会发出 A 的消息: ['m19', 'm20', 'm21', 'm22']
+== A-3. 真窗口：装配口交给压缩的（正文，退役声明）==
+  第一次（还没有摘要）: prev_summary='' / dropped=False
+  第二次（上一场的摘要）: prev_summary='' / dropped=True
+  第三次（本场摘要）    : prev_summary='本场摘要' / dropped=False
+```
+
+这一段同时证明了本轮的六件事：① 修前那条路径里压缩**根本没排上**（`scheduled=False`），
+那 18 条消息既没有摘要也没有请求，永久退出上下文；修后 `scheduled=True`，请求里就是那 18 条，
+`covered` 的 18 条**全部被这次的摘要正文描述**（`covered` 与摘要语义一致）。② A→B 时
+修前发送侧还会把 A 的 m19–m22 当成本场历史发出去；修后 `covered=41`（m1–m22 旧场 + m23–m41
+本次摘要），发送侧一条 A 的消息都不剩，`cast`/`threads` 也没有被旧场污染。
+③ 真装配上，装配口交出的三元组与契约一致：没摘要 → `('', False)`；上一场的摘要 →
+`('', True)`；本场摘要 → `('本场摘要', False)`。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen），"升级后第一次压缩之后模型表现如何"
+这类要人眼/真模型才能看的部分本轮**没有人眼验收记录**。
+
+**无法自动验证的能力（如实登记）**：升级后第一次压缩时，真实模型面对"18 条原始对话、
+没有旧摘要"能不能写出不比旧摘要差的剧情摘要——本机**没有发过真实压缩请求**（探针与用例的
+provider 都是替身）。本轮修的是"这 18 条还在不在上下文里"，不是"重写的质量"。
+
+### 12.7 本轮确认的已知边界
+
+1. **升级后第一次压缩会重写一遍本场摘要**：旧摘要（没有身份）被判成别的场，正文丢弃、那批
+   消息重新进摘要请求——一次性的额外 token（那批消息本来就在历史里，实际是"原本该在摘要里的
+   内容重新过一遍模型"）。方向是"宁可多花一次，也不让剧情从上下文里消失"。
+2. **旧场消息从此不再发送**：退役之后旧场的 id 进了 `covered`，发送侧不再把它们当本场历史
+   （这与 R3 的已登记边界 §10.7.1「上一场的未覆盖历史会一直留在会话里、仍进 history 窗口」
+   **方向相反**，是本轮有意收紧：旧场内容留在会话 JSON 里，但不参与本场请求）。
+3. **发送侧的 `【前情提要】` 仍按会话级摘要注入**（§11.7.2 未变）：换场后到第一次压缩之间，
+   B 的 system 里仍可能看到 A 的摘要正文。现在压缩侧、`covered` 侧都已按场景隔离，**发送侧是
+   剩下唯一还没接这条判据的地方**；要改它得同时把发送侧的 `covered` 也换成退役后的那一份，
+   是独立一轮的改动。
+4. **锚点不在这批消息里时不重置**（换卡第一轮，装配口传的历史切掉了待答消息）：这一轮本来
+   就不压（`plan_compaction` 给空计划），`covered` 保持原样，下一轮锚点进历史后自然恢复。
+5. **`covered` 会增长**：退役时把 anchor 之前的旧场 id 全部收进 `covered`，长会话里这个列表
+   会跟着历史长度增长（与摘要正文无关，仍是一个字符串数组，400 条消息约 13 KB 级 JSON 的
+   一小部分）。要压它需要"旧场消息物理裁剪"这个独立设计，不在本轮。

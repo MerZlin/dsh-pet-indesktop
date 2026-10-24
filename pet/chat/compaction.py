@@ -227,8 +227,8 @@ def _cap_summary(text) -> str:
     return body
 
 
-def summary_for_scene(summary, state) -> str:
-    """这段旧摘要能不能作为**这一场戏**的压缩输入；能给才返回正文，否则空串。
+def previous_summary(summary, state) -> tuple[str, bool]:
+    """这次压缩能复用的旧摘要正文 + 旧摘要是否被判成"别的场"（`dropped`）。
 
     为什么需要（第三轮复核缺陷 A）：摘要请求里"已有摘要"那一段会原样作为模型输入，
     而同一个请求还要求它抽取**本场**的在场人物与未收束线索。会话级摘要不认场景，
@@ -238,24 +238,72 @@ def summary_for_scene(summary, state) -> str:
 
     判据是**摘要自己记下的场景身份**（写入时由 :func:`_stamp_scene_identity` 盖上）：
 
-    - 当前状态没有 `scene_rev`（非扮演会话 / 没有状态）→ 原样返回正文：这些会话
+    - 当前状态没有 `scene_rev`（非扮演会话 / 没有状态）→ `(正文, False)`：这些会话
       没有"场"的概念，行为与旧版本逐字节相同，也不产生任何额外判断；
-    - 身份与当前这一场完全一致（`scene_rev` + `anchor` 都比）→ 复用正文，摘要接续；
-    - 身份不同（上一场、A→B→A 的第二场）或**没有身份**（旧摘要）→ 空串：这一轮
-      摘要从本场重新开始。宁可丢一次连续性，也不许把上一场的正文喂进本场的抽取。
+    - 身份与当前这一场完全一致（`scene_rev` + `anchor` 都比）→ `(正文, False)`，摘要接续；
+    - 身份不同（上一场、A→B→A 的第二场）或**没有身份**（旧摘要）→ `("", True)`：
+      这一轮摘要从本场重新开始。宁可丢一次连续性，也不许把上一场的正文喂进本场的抽取；
+    - 压根没有摘要正文（这个会话还没摘要过）→ `("", False)`：没有东西可退役，
+      `covered` 也就不该被动（空摘要的 `covered` 本来就是空的）。
+
+    **`dropped` 必须与正文一起往下传**：旧摘要的 `covered` 描述的是它自己那一批消息，
+    正文一旦退役，那些 id 也必须退役，否则会出现"既不在摘要里、也不在请求里"的消息
+    （第四轮复核缺陷 A，见 :func:`covered_for_scene`）。
 
     这是**数据隔离**，不是提示词层面的"请忽略旧摘要"——那种约束没法验证，模型照做
     与否取决于它自己。
     """
     if not isinstance(summary, dict):
-        return ""
+        return "", False
     text = str(summary.get("text") or "").strip()
+    if not text:
+        return "", False
     current = scene_identity(state)
     if not current[0]:
-        return text
+        return text, False
     recorded = (str(summary.get(SUMMARY_SCENE_REV_KEY) or ""),
                 str(summary.get(SUMMARY_SCENE_ANCHOR_KEY) or ""))
-    return text if recorded == current else ""
+    if recorded == current:
+        return text, False
+    return "", True
+
+
+def covered_for_scene(messages, covered_ids, *, scene_anchor="", summary_dropped=False) -> tuple[str, ...]:
+    """这次压缩该用的 `covered`：旧摘要退役时，它那个 covered 也跟着退役。
+
+    为什么需要（第四轮复核缺陷 A）：:func:`previous_summary` 判出"旧摘要属于别的场/
+    没有身份"时，摘要正文不再进请求，可 `covered` 还是旧的——那批消息既不在摘要里
+    （正文被丢了）、也不会被重摘（plan 按 covered 跳过它们）、还不会被发送（发送侧
+    `uncovered_messages` 按 covered 过滤）：**永久退出上下文**。两个真实路径都会踩到：
+    升级后同一场戏的第一次压缩（旧摘要没身份、却覆盖了本场一大段）、以及换场之后
+    本场已经积累的剧情（旧摘要的 covered 跨过新锚点）。
+
+    规矩（与"锚点就是场景边界"一致）：
+
+    - 旧摘要**退役**（`summary_dropped=True`）且有锚点 → 只保留 **anchor 之前**的消息
+      id：那些属于上一场/更早的场，应当保持不可见（既不进本场请求、也不进发送侧
+      历史）；anchor 之后的本场消息**重新进入待摘要范围**，不许被旧 covered 跳过；
+    - 旧摘要保留 / 没有锚点（非扮演会话）→ 原样返回（逐字节旧行为，连顺序都不动）；
+    - 锚点不在这一批消息里 → 原样返回：边界判不清时 :func:`plan_compaction` 本来就会
+      给出空计划，这一轮不压也不写盘。
+
+    返回**有序**的 id 序列（沿用 `covered` 的既有顺序语义）。原样返回的分支不做
+    去重/清洗——`uncovered_messages` / `plan_compaction` 本来就会去重，多跑一遍只是
+    白花发送路径上的时间。
+    """
+    anchor = str(scene_anchor or "").strip()
+    if not anchor or not summary_dropped:
+        return tuple(covered_ids or ())
+    items = list(messages or ())
+    boundary = _scene_boundary(items, anchor)
+    if boundary is None:
+        return tuple(covered_ids or ())
+    finished: list[str] = []
+    for message in items[:boundary]:
+        token = _message_id(message)
+        if token and token not in finished:
+            finished.append(token)
+    return tuple(finished)
 
 
 def _stamp_scene_identity(summary: dict, identity) -> None:
@@ -320,6 +368,7 @@ def schedule_compaction(
     provider_config,
     on_summary: Callable[[str, dict[str, Any], str], None] | None = None,
     scene_anchor: str = "",
+    prev_summary_dropped: bool = False,
 ) -> bool:
     """护栏全过后在**后台线程**安排一次滚动摘要；返回这次有没有真的安排上。
 
@@ -330,6 +379,12 @@ def schedule_compaction(
     它把这一批待摘要历史钉在**当前的这一场戏**上（第二轮复核缺陷 B）：换卡之后
     A 的历史既不进请求也不进 covered；本场还没有可摘要的历史时直接返回 False，
     **一个请求都不发**（不是发一个空请求）。
+
+    ``prev_summary`` / ``prev_summary_dropped`` 必须是**同一次会话快照**的两个产物
+    （`previous_summary(summary, state)`，装配口就是这么算的）：前者是能复用的旧摘要
+    正文，后者是"旧摘要属于别的场/没有身份、正文已退役"。`dropped=True` 时正文一律
+    清空，并且 `covered` 按 :func:`covered_for_scene` 收回上一场的 id——否则那批消息
+    会既不在摘要里也不在请求里（第四轮复核缺陷 A）。非扮演会话两个默认值就是旧行为。
     """
     try:
         if not _fa.is_active("chat"):
@@ -345,12 +400,15 @@ def schedule_compaction(
             config, "chat_compact_trigger_chars", DEFAULT_TRIGGER_CHARS, *TRIGGER_CHARS_RANGE)
         keep_recent = _setting_int(
             config, "chat_compact_keep_recent", DEFAULT_KEEP_RECENT, *KEEP_RECENT_RANGE)
-        uncovered = uncovered_messages(messages, covered_ids)
+        dropped = bool(prev_summary_dropped)
+        covered = covered_for_scene(
+            messages, covered_ids, scene_anchor=scene_anchor, summary_dropped=dropped)
+        uncovered = uncovered_messages(messages, covered)
         if not should_compact(
             uncovered, trigger_messages=trigger_messages, trigger_chars=trigger_chars):
             return False
         plan = plan_compaction(
-            messages, covered_ids, keep_recent=keep_recent, scene_anchor=scene_anchor)
+            messages, covered, keep_recent=keep_recent, scene_anchor=scene_anchor)
         if not plan.to_summarize:
             return False
         with _inflight_lock:
@@ -365,7 +423,7 @@ def schedule_compaction(
                     character_id,
                     plan.to_summarize,
                     plan.covered_ids,
-                    str(prev_summary or ""),
+                    "" if dropped else str(prev_summary or ""),
                     provider,
                     provider_config,
                     store,
@@ -424,7 +482,7 @@ def _run(
     # v2（扮演状态）：本会话**已经有**扮演状态时，才让这次压缩顺手产出结构化状态段。
     # 决策完全由数据决定（没有状态 = 请求逐字节等于旧行为），不新增配置键、不新增
     # 参数、不新增 LLM 调用。读快照在后台线程，与写回的那一次 load 是两次独立读。
-    disk_summary, base_state = _session_snapshot(store, character_id, session_id)
+    base_state = _session_roleplay(store, character_id, session_id)
     identity = scene_identity(base_state)
     bound = str(scene_anchor or "").strip()
     if bound and identity[1] != bound:
@@ -433,13 +491,10 @@ def _run(
         # 摘要是后台动作，下一轮会重新按新边界挑历史。
         log.info("对话压缩跳过（场景边界与盘上状态不一致）: %s", session_id)
         return
-    # 上一场的摘要不许当这一场的抽取输入（第三轮复核缺陷 A）：这条判据需要摘要自己
-    # 记下的场景身份，所以扮演会话用**盘上那一份**摘要（身份与正文是同一次写入，
-    # 只有它能被验证；调用方传下来的只是一个字符串）。非扮演会话继续用调用方那份，
-    # 行为逐字节不变。
-    previous = (summary_for_scene(disk_summary, base_state) if base_state
-                else str(prev_summary or ""))
-    request = build_summary_request(previous, to_summarize, roleplay=bool(base_state))
+    # 旧摘要能不能复用由调度口按**同一次会话快照**判定（`previous_summary`，与它一起
+    # 决定 covered 要不要退役），这里只负责把它放进请求：正文为空 = 这一轮从本场重新
+    # 开始（第四轮复核缺陷 A 的 covered 侧已在 `covered_for_scene` 处理）。
+    request = build_summary_request(prev_summary, to_summarize, roleplay=bool(base_state))
     raw = _complete(provider, request, provider_config, max_tokens=800 if base_state else 600)
     # 无论有没有扮演状态都切掉状态段：摘要正文会被注入 system，混进一个【状态】块
     # 就是第二类垃圾。字段只在**已有状态**时才用（v2 不替 v1 起头）。
@@ -463,27 +518,21 @@ def _run(
             log.exception("对话压缩回调失败（已静默）: %s", session_id)
 
 
-def _session_snapshot(store, character_id: str, session_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """读当前会话的 `summary` 与扮演状态（后台线程里**一次** load；读不到/读失败一律空）。
+def _session_roleplay(store, character_id: str, session_id: str) -> dict[str, Any]:
+    """读当前会话的扮演状态（后台线程里读；读不到/读失败一律空）。
 
-    摘要要连**场景身份**一起读（第三轮复核缺陷 A）：这个会话的摘要是不是这一场写的，
-    只能看摘要自己记下的那一份，所以它与状态必须在同一次读里拿到。
-    状态为空 = 这个会话没有扮演状态 = 这次压缩按旧行为跑（请求不带状态段）。
+    空 = 这个会话没有扮演状态 = 这次压缩按旧行为跑（请求不带状态段）。
     状态本身由 `ChatSession.from_dict` 走 `roleplay_state.clean_state` 清洗过，
     这里再 `clean_state` 一次是为了挡住"调用方自己塞进去的 dict"（真源仍是同一个）。
     """
     try:
         session = store.load(session_id, character_id)
     except Exception:  # noqa: BLE001 - 读会话失败不该让这次压缩整批失败
-        log.exception("压缩前读取会话快照失败（已静默）: %s", session_id)
-        return {}, {}
+        log.exception("压缩前读取扮演状态失败（已静默）: %s", session_id)
+        return {}
     if session is None:
-        return {}, {}
-    summary = getattr(session, "summary", None)
-    return (
-        dict(summary) if isinstance(summary, dict) else {},
-        clean_state(getattr(session, "roleplay", None)),
-    )
+        return {}
+    return clean_state(getattr(session, "roleplay", None))
 
 
 def _commit_summary(
