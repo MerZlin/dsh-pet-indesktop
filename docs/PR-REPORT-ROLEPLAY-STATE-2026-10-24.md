@@ -1056,7 +1056,7 @@ provider 都是替身）。本轮修的是"这 18 条还在不在上下文里"�
 | 指标 | 实测 | 触发频率 |
 |---|---:|---|
 | `covered_for_scene`（原样返回，20 / 400 条） | **0.21 / 0.88 µs** | 每条消息一次（压缩护栏内） |
-| `covered_for_scene`（退役，20 条，锚点在首部） | **0.77 µs** | 仅换场/升级那一刻 |
+| `covered_for_scene`（退役，20 条，锚点在首部） | **0.77 µs** | **每轮一次**，直到新摘要落盘替换旧摘要为止 |
 | `covered_for_scene`（退役，20 条，**锚点靠尾**） | **5.84 µs** | 同上（最坏路径 = 扫满整段历史） |
 | `covered_for_scene`（退役，400 条，锚点在首部） | **1.48 µs** | 同上（扫描长度 0，不代表最坏） |
 | `covered_for_scene`（退役，400 条，**锚点靠尾 m390**） | **114.1 µs** | 同上（最坏路径） |
@@ -1069,10 +1069,13 @@ provider 都是替身）。本轮修的是"这 18 条还在不在上下文里"�
    （局部 `roleplay_state` → `self.session.roleplay`，同一次调用、同一个对象），
    `roleplay_active` 是一个布尔参数；`covered_for_scene` 的 `set` 只让退役分支更快。
    扮演关着时的那条路径原本也要跑这些判定，成本不变。
-2. **新增路径的绝对成本与触发频率**：退役分支的 O(n) 扫描只在"旧摘要被判成别的场且有锚点"
-   时跑一次（换场/升级那一刻）：20 条历史 5.8 µs、400 条历史 **114 µs**（上一版 1018 µs）。
+2. **新增路径的绝对成本与触发频率**：退役分支的 O(n) 扫描**不是一次性的**——只要
+   `previous_summary` 还判"旧摘要属于别的场"（即新摘要还没落盘替换掉旧摘要），`schedule_compaction`
+   **每一轮都会重跑**这次扫描（`should_compact` 未达阈值时也一样，因为 `covered` 要在护栏之前算）。
+   20 条历史 5.8 µs、400 条历史 **114 µs**（上一版 1018 µs）；扫到新摘要写成为止，通常 1–2 轮
+   （达到阈值的那一轮就压），但**低活跃会话可能持续多轮**，所以这一档要按"每轮"记账。
    **本节同时修正了 §12.3 的口径**：那里原来用的是"锚点在 m1"的样本（扫描长度 0），
-   不能当作最坏路径。
+   不能当作最坏路径；§14.3 也据此补了"重复扫描"的口径。
 3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。`roleplay_active` 只是线程参数；
    关掉扮演时**反而少**一次 `STATE_PROMPT`（~150 字的提示）与一次 `merge_extraction`，
    请求 `max_tokens` 也用回 600。
@@ -1170,3 +1173,166 @@ A 的摘要正文进了请求、B 的状态被塞进 A 的人物与线索。
 5. **关掉扮演期间的 `covered` 链仍会推进**（退役 + 本场覆盖）：重新打开扮演后，旧的 A 摘要
    不会回来——这是对的（摘要已经重写成 B 场的），但意味着"关掉扮演期间聊的内容"一旦被摘要，
    就只在摘要正文里，原文仍在会话 JSON（可回看，不再发送）。
+
+## 十四、复核轮（2026-10-24 R6）：关闭扮演态清空聊天记录后，压缩永久停摆
+
+> 第十三节（R5）保持原样（除 13.3 的触发频率口径按本轮要求改准，见 14.1 的 P3 项）。
+> 本节追加**第六轮**审查确认的 P2。同一分支第六段，基于 `main` @ `93459ced`。
+
+### 14.1 缺陷、修法
+
+| 项 | 缺陷（复现链） | 修法 | 回归用例 |
+|---|---|---|---|
+| **P2** | **关闭态的清空让边界永久失效**：会话曾开扮演并保存了非空 `anchor` → 关掉扮演 → 清空聊天记录（`SessionStore.clear` 只清 `messages`、保留 `roleplay`）→ 关闭态按设计不调 `sync_session`，失效锚点**没人重绑** → 压缩仍按 `session.roleplay` 传那个旧锚点（R5 刚改成取真实状态）→ `compaction._scene_boundary` 永远找不到那条消息 → `plan_compaction` 计划恒空 → **从此不再压缩**。（R5 之前的基线在关闭态传空锚点，所以没这个问题。） | **边界不可知降级成"无边界"，而不是"这一轮不压"**：新增 `roleplay_state.live_anchor(session)` —— 锚点**还在会话消息里**才返回它，否则返回空串。装配口把 `scene_anchor=live_anchor(self.session)` 交给压缩：空串 = 没有边界，`plan_compaction` 走"从窗口开头挑未覆盖消息"的老路（与非扮演会话同一条路径），`covered_for_scene` 也不会误退役/误保留。**扮演开启时**仍走 `sync_session` 的重绑老路（一行未改）：重绑后锚点一定在消息里，`live_anchor` 只是确认。摘要身份判定仍用真实状态（`previous_summary(summary, self.session.roleplay)`），旧摘要若身份不符照旧退役。 | `test_live_anchor_degrades_when_the_anchor_message_is_gone`（真值表：还在 / 清空 / 手删 / 状态无锚点 / 非扮演）、`test_clearing_the_chat_record_with_roleplay_off_still_compacts`（**真装配**：扮演关 → 清聊天 → 22 轮真实发送 → 压缩排上并写摘要、请求里只有新消息、死锚点不进 `covered`、状态不被改动）、`test_clearing_the_chat_record_with_roleplay_on_still_rebinds_the_anchor`（对照：扮演开着仍走重绑，pin） |
+| P3 | §13.3 把退役扫描写成"只在换场/升级那一刻跑一次"——**不准确**：只要旧摘要还没被新摘要替换，`schedule_compaction` 每一轮都会重算 `covered`（`should_compact` 未达阈值时也一样，因为 `covered` 要在护栏之前算） | 改正 §13.3 的表格触发频率与"逐条回答 2"：按**每轮**记账，通常 1–2 轮（到阈值那轮就压），低活跃会话可能持续多轮；本节 14.3 同样按"每轮"写 | 文档改动 |
+
+**为什么降级在装配口、而不是把 `_scene_boundary` 的 `None` 直接改成 `0`**（本次消融的第 3 条就是这种错误修法）：
+
+- `plan_compaction` 收到的 `messages` 是 `session.messages[:-1]`（不含待答消息），所以**换卡第一轮**的锚点必然"找不到"——那是 R3 刻意用 `None` 保护的场景：这一轮不压，下一轮锚点进历史后自然恢复。把 `None` 一律当 `0`，换卡首轮就会把上一场的历史摘进本场摘要（R3/R4 的跨场缺陷复活，消融里 `test_a_card_switch_stops_the_old_scene_from_being_summarized` 会红）。
+- 二者能不能区分，取决于"锚点是否还在**会话**里"（含待答那条），这只有装配口/unload 全量消息的一侧知道。所以判据放在装配口：**会话里没有这条消息** = 边界真的失效 → 空串（无边界）；**会话里有、只是不在这一批** = 这一轮不压（R3 行为不变）。
+
+**契约（写进 docstring）**：
+
+| 情形 | `live_anchor` | 压缩行为 |
+|---|---|---|
+| 锚点还在会话消息里（含只是不在 `messages[:-1]` 的待答消息） | 返回锚点 | 与 R3 相同（边界正常；待答那条排除在外时这一轮不压） |
+| 锚点已不在会话里（清空聊天记录 / 手删那条消息） | `""` | **无边界**：从窗口开头挑未覆盖消息，摘要照写，身份仍按真实状态盖 |
+| 状态没有锚点 / 没有状态 / 会话一条消息都没有 | `""` | 非扮演会话的旧行为，逐字节不变 |
+| 扮演开着（`sync_session` 已经重绑） | 新锚点 | 与 R3 完全相同，重绑路径一行未改 |
+
+**不新增**：LLM 调用、配置键、写盘通道、线程。
+
+### 14.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/roleplay_state.py` | +39 / −1 | 新增公开 `live_anchor(session)`（锚点还在会话里才算边界，否则空串）；`_anchor_still_there` 与它共用新的 `_anchor_present`（同一份口径，`sync_session` 的重绑判据行为不变） |
+| `pet/chat/widgets.py` | +2 / −2 | 装配口 `scene_anchor=live_anchor(self.session)`（一行，导入名 +1）；**2771 → 2771 行（仍等于预算上限）** |
+| `tests/test_chat_roleplay_state.py` | +139 / −0 | 3 条新用例（`live_anchor` 真值表、关闭态清空后仍能压缩的真装配、开启态重绑的对照 pin） |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | +170 / −4 | 追加本节；把 §13.3 的退役扫描触发频率改准（每轮 vs 一次性） |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +1 / −1 | §五 生命周期表「清空聊天记录」一行补关闭态：边界降级成无边界，压缩不停摆 |
+| `docs/INDEX.md` | +1 / −1 | 同一条报告条目追加一句 R6 内容（仍是一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/compaction.py`（本轮零改动——降级在边界取值处，计划/请求/提交三条判据都不动）、`pet/chat/session_store.py`、`pet/chat/models.py`、`pet/chat/legacy_widgets.py`、`pet/quick_chat.py`、`pet/chat/agent_tools.py`、`pet/chat/providers.py`（`AgentRuntime` 一行未改）、scheduler / overlay / settings / app services、构建脚本、`CHAT_WIDGETS_PY_LINE_BUDGET`。
+
+### 14.3 性能分析（本轮）
+
+**方法**：`live_anchor` 是一次 O(n) 的 id 扫描（与既有的 `_anchor_still_there` 同形状，同一份实现
+被 `sync_session` 与装配口共用），复用 §13.3 已测的同一形状数据：
+
+**方法**：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/bench_rpstate_r7.py`
+（每项 2000 次 × 3 轮取最好值）。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `live_anchor`（20 条历史，锚点在首部 / 靠尾） | **0.37 / 1.57 µs** | 每条消息一次（装配口；扮演关着也要算，因为边界按真实状态取） |
+| `live_anchor`（40 条历史，锚点在首部） | **0.44 µs** | 同上 |
+| `live_anchor`（400 条历史，锚点在首部 / 靠尾 m390） | **0.37 / 26.9 µs** | 同上（靠尾 = 扫满整段历史） |
+| `live_anchor`（400 条，锚点**已失效** = 扫满才回答） | **27.7 µs** | 清空聊天记录之后的每一轮 |
+| `_anchor_present`（`live_anchor` / `_anchor_still_there` 共用实现，400 条命中尾部） | **27.3 µs** | 同上 |
+
+**逐条回答**：
+
+1. **稳态开销变化**：扮演关着时，原来传 `str(self.session.roleplay.get("anchor") or "")`（O(1)），
+   现在传 `live_anchor(self.session)`（O(锚点位置) 扫描：40 条历史 0.44 µs、400 条历史
+   0.37–27.7 µs，命中越靠前越快）。扮演开着时 `sync_session` 本来就在做同一份扫描
+   （`_anchor_still_there`），现在这一条路径上多算一次同样的 O(n)——`_anchor_present` 抽出来
+   两处共用，没有第二套逻辑。对照同一路径既有的 `sync_session` 39 µs / `previous_summary` 38 µs，
+   这一档在噪声里（最坏 27.7 µs），远小于以秒计的模型请求。
+2. **新增路径的绝对成本与触发频率**：没有新路径——只是把"锚点还在不在"这一问多问了一处。
+   **顺带纠正 §13.3 的口径**：`covered_for_scene` 的退役扫描**不是一次性**的，旧摘要没被替换前
+   每一轮都会重算（20 条 5.8 µs / 400 条 114 µs，按"每轮"记账，不只是换场那一刻）。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。`live_anchor` 只读内存里的会话对象。
+4. **内存**：无新缓存、无新结构。
+
+### 14.4 行数预算
+
+`pet/chat/widgets.py` **2771 → 2771**（仍等于 `CHAT_WIDGETS_PY_LINE_BUDGET` 上限，**余量 0**）：
+本轮只是把一个表达式换成一次函数调用（`+1` 行留给注释/导入名的替换空间由注释压缩抵掉）。
+按预算表口径，**下一次再改这个装配口必须先抽「扮演/压缩装配」责任模块**。
+
+### 14.5 测试与消融（先红后绿，真装配优先）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 基线（改动前，R5 提交） | `pytest tests/test_chat_roleplay_state.py -q` | 82 passed |
+| 红（新用例 + 上一轮实现） | 同上 | **2 failed / 1 passed**：`live_anchor` 还不存在（ImportError）；真装配那条红的断言原文是 `assert '25b8d806…' == ''`（装配口把失效锚点当边界传下去）；对照那条（扮演开着重绑）本来就该绿（pin） |
+| 绿 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **113 passed**（85 + 28） |
+| 绿（连跑） | `pytest tests/test_chat_roleplay_state.py -q` ×3 | 85 passed / 5.80 s、5.72 s、5.75 s |
+
+**逐条消融**（`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/ablate_rpstate_r7.py`：
+临时回退一条修复 → 跑它的用例 → 按字节恢复）：
+
+| 消融 | 回退后 | 恢复后 |
+|---|---|---|
+| P2：`live_anchor` 不判存活（修前：直接返回状态里的锚点） | **2 failed / 1 passed** | 3 passed |
+| P2：装配口回退成直接取状态里的锚点 | **1 failed / 2 passed**（真装配） | 3 passed |
+| （错误修法对照）把 `_scene_boundary` 的"不可知"直接当成 `0` = 从头摘要 | **1 failed / 2 passed**——红的是 R3 的换卡保护 `test_a_card_switch_stops_the_old_scene_from_being_summarized` | 3 passed |
+| 全部恢复 | — | **85 passed** |
+
+消融第 3 条就是"为什么不把 `None` 改成 `0`"的机器证据：那条路会让换卡首轮把上一场的历史
+摘进本场（R3/R4 已修过的缺陷复活）。
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet tests scripts` | All checks passed |
+| 编译 | `python -m py_compile pet/chat/{roleplay_state,widgets}.py tests/test_chat_roleplay_state.py` | 通过 |
+| 新用例 + 压缩族 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **113 passed** |
+| 全部 chat 族 + 快捷 + 会话存储 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py -q` | **740 passed / 1 skipped**（79.91 s） |
+| 架构红线 + 报告纪律 | `pytest tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **306 passed** |
+| 全量 | 未跑（按指令只跑聚焦族） | — |
+
+### 14.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r7.py`
+（真 `Config` → 真 `ChatWindow` → 真 `SessionStore` → 真 `schedule_compaction` 后台线程；
+`service.send` 与压缩 `_complete_json` 只拦在网络边界上）。第 2 段把**修前装配口会传的那个
+失效锚点**原样喂给同一个真调度口，用作对照。
+
+```text
+== 1. 扮演关着 + 清空聊天记录（本轮修的路径）==
+  状态里的锚点（已失效）: f5e441e4db9d472191d19ca3a524abc5
+  装配口交给压缩的 scene_anchor: '' （降级成空串 = 无边界）
+  roleplay_active: False
+  压缩已安排: True / 请求里出现新消息: True
+  请求里出现已删的旧消息: False
+  盘上 summary: {"text": "关着扮演清空之后的摘要", "covered": ["727cd092…", "5cad84bf…", …]}
+  盘上 roleplay 的锚点仍是失效值（关着扮演不许动状态）: True
+== 2. 修前：把失效锚点当边界传下去（等价复现）==
+  压缩已安排: False / 请求条数: 0
+  盘上 summary（空 = 一轮都没压过，永久停摆）: {}
+== 3. 对照：扮演开着 + 清空聊天记录（重绑那条老路不变）==
+  装配口交给压缩的 scene_anchor: '3a45be9514ab40cc94919e1e51403b6b'
+  换了锚点（重绑）: True
+  锚点是当前会话里的消息: True
+  roleplay_active: True
+```
+
+这一段证明了本轮的六件事：① 关闭态清空之后装配口交出的边界是**空串**（降级），不再是那个
+失效的锚点；② 压缩**照常排上**并写出摘要，`covered` 是本场新消息的 id；③ 请求里只有清空之后
+的新消息，**没有**已删的旧消息；④ 关着扮演时压缩**没有**动状态（锚点仍是那个失效值）；⑤ 修前
+的入参在同一台机器、同一条真链上复现了停摆（`scheduled=False`、0 个请求、`summary` 一直是空）；
+⑥ 扮演开着时走的仍是重绑老路（新锚点、在消息里、`roleplay_active=True`）。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen）；"清空聊天记录之后压缩出来的摘要好不好"
+要真模型才能看，本轮**没有人眼验收记录**。
+
+**无法自动验证的能力（如实登记）**：真实模型在"边界降级、从头摘要"的请求上给出的摘要质量——
+本机**没有发过真实压缩请求**（探针与用例的 provider 都是替身）。
+
+### 14.7 本轮确认的已知边界
+
+1. **边界失效后"从头摘要"**：降级路径下 `plan_compaction` 从窗口开头挑未覆盖消息。清空聊天记录
+   之后本来就没有旧消息，等价于"整段都是本场"；手工删掉锚点消息这种极端情形下，之前的消息
+   可能被并进本次摘要——这与"整段历史本来就在同一个窗口里"一致，代价远小于永久停摆，也**不会**
+   把别的场景的 `cast`/`threads` 挂到本场（`(scene_rev, anchor)` 提交闸还在）。
+2. **关闭态清空之后状态里的锚点仍然是失效值**（本轮不重绑、不清状态）：这是"关掉扮演不清状态"
+   的既有约定；重新打开扮演时 `sync_session` 会重绑并（按 R3 的规则）丢弃旧 `cast`/`threads`。
+3. **摘要身份在关闭态清空后可能"看起来仍匹配"**：关闭态不重绑锚点，摘要记的身份与状态一致，
+   所以旧摘要不会被判成"别的场"（`previous_summary` 保留它）。这是"清空不清摘要"这条既有 quirk
+   的延续（摘要正文会继续注入，见 §11.7.2）；扮演开着时则会因为重绑而退役旧摘要。
+4. **`live_anchor` 不改变 R3 的"待答消息"延迟**：锚点就是本轮待答消息时，它仍在会话里但不在
+   `messages[:-1]` 里，这一轮照样不压（下一轮自然恢复）——两件事用不同的判据，互不替代。
+5. **只有现代窗排压缩**：经典窗与快捷气泡不调用 `schedule_compaction`，所以本轮的 P2 只可能
+   出现在现代窗（三面一致的是注入/落盘那条 seam）。
