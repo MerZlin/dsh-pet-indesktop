@@ -1,5 +1,18 @@
 # 人设化思维链呈现（4.5.0 漏排任务）
 
+> ## ⚠️ 已撤回 / 历史快照（2026-10-24，分支 `fix/45-neutral-thinking`）
+>
+> **本文描述的功能已经整体撤回，不再是当前行为。** 产品口径（`肥鱼Agent-4.5.0规划.md`
+> §1.4）决定撤销人设化思维链：`pet/chat/thought_style.py` 已删除，`build_messages` 不再
+> 接受 `thought_style=`，三个聊天面不再下传口吻形态，思考面板标题统一为中性
+> 「思考过程 / 思考中…」。保留下来的是 provider 原始 `reasoning_content` 的接收/流式/
+> 历史回显、`activity_view.safe_reasoning` 的凭据硬闸、"没有 reasoning 不造内容"。
+>
+> 撤回记录与当前行为的唯一依据：
+> [`PR-REPORT-NEUTRAL-THINKING-2026-10-24.md`](PR-REPORT-NEUTRAL-THINKING-2026-10-24.md)。
+> **下文全部内容仅作历史对照**（问题背景、两轮复核的取舍、实测数字），其中的命令输出按
+> 纪律原样保留、不做改写；不要再按本文接线，也不要把本文的"当前功能"口径当真。
+
 - **第一轮**：分支 `feat/45-persona-thought`（worktree `D:/dsh-pet-wt-thought`，基线 main `cd210c14`）
 - **第二轮（P2 复核修复，2026-10-25）**：分支 `fix/45-thought-style-safety`（worktree
   `D:/dsh-pet-wt-thought-fix`，基线 main `3383dae9`）。两路独立审查确认四类 P2：口吻段
