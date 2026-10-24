@@ -54,6 +54,7 @@ from .cards import (
     ROLE_ASSISTANT,
     ROLE_USER,
     STATE_FAILED,
+    STATE_STOPPED,
     STATE_STREAMING,
     AssistantBubble,
 )
@@ -66,6 +67,22 @@ DEFAULT_ACCENT = "#4a5fa8"
 
 #: 会话列表里一条的标题长度上限（长标题会把侧栏挤宽）。
 TITLE_CHARS = 28
+
+#: 失败/停止终态的**正文标记**：一屏与落盘同源，重开会话一眼看出这轮没做完。
+#: 失败/停止是助手会话的一部分（只留在当前窗口会让重开的历史只剩用户问题），
+#: 但它们绝不能读成一条完整回复——所以标记写进正文，而不是只挂在消息格状态上。
+TERMINAL_FAILED_MARK = "（本轮失败，未完成）"
+TERMINAL_STOPPED_MARK = "（本轮已按用户要求停下，未完成）"
+
+
+def terminal_state_of(text: str) -> str:
+    """从（落盘或屏上）正文认出终态：失败/停止 → 消息格状态，正常回复 → 空串。"""
+    value = str(text or "")
+    if TERMINAL_FAILED_MARK in value:
+        return STATE_FAILED
+    if TERMINAL_STOPPED_MARK in value:
+        return STATE_STOPPED
+    return ""
 
 
 def accent_for(config) -> str:
@@ -117,6 +134,14 @@ class AssistantPanel(QDialog):
         self.store = session_view.store(config)
         self.session = self._get_session()
         self.service = service if service is not None else ChatService(parent=self)
+        # 助手任务正文**不进**进程级「回复完成」广播（4.5.0 终审阻断 B）：那条广播的
+        # 消费者是 AI 回复朗读与灵动岛的 AI 预览/动效，两者都以"这是一条 AI 对话回复"
+        # 为前提。助手沿用同一个 ChatService 实现（不复制第二套网络层），只在构造后
+        # 关掉广播；自己的 finished 信号、会话落盘、档 B 提炼都不受影响。
+        # 注入的 service 也照关：它同样是助手的会话（不是 AI 三前端之一）。
+        _mute = getattr(self.service, "set_broadcast_finished", None)
+        if callable(_mute):
+            _mute(False)
         # 档 B 静默记忆提炼（4.5.0）：与 AI 对话同一套实现、同一套护栏，只有两点不同——
         # 记忆文件是助手自己的 `sessions[-inst]/assistant/memory.json`，模块闸读
         # `feature_id="assistant"`（关掉助手就不提炼）。
@@ -486,8 +511,15 @@ class AssistantPanel(QDialog):
         self._clear_bubbles()
         for message in getattr(self.session, "messages", ()):
             bubble = self._add_bubble(message.role, message.content)
-            if message.role == ROLE_ASSISTANT and (message.reasoning or message.activity):
+            if message.role != ROLE_ASSISTANT:
+                continue
+            if message.reasoning or message.activity:
                 bubble.thinking.restore(message.reasoning, list(message.activity or ()))
+            # 落盘的终态要恢复成终态：重开时"这轮失败了/被停下了"仍看得见，
+            # 不会被画成一条正常完成的回复。
+            state = terminal_state_of(message.content)
+            if state:
+                bubble.set_state(state)
         self._scroll_to_bottom()
 
     def _scroll_to_bottom(self) -> None:
@@ -634,8 +666,7 @@ class AssistantPanel(QDialog):
         reasoning, activity = "", []
         if bubble is not None:
             bubble.finish(text)
-            reasoning, activity = bubble.thinking.record
-            activity = list(activity) + [line for line in bubble.steps_text().splitlines()]
+            reasoning, activity = self._bubble_records(bubble)
         self._persist_assistant_message(text, reasoning, activity)
         self._active_request_id = None
         self._active_runtime = None
@@ -647,8 +678,14 @@ class AssistantPanel(QDialog):
         if not self._is_current(request_id):
             return
         bubble = self._active_bubble()
+        reasoning, activity = "", []
         if bubble is not None:
             bubble.fail(text)
+            reasoning, activity = self._bubble_records(bubble)
+        # 失败也是会话的一部分：落盘一条**明确标着未完成**的助手消息。只留在当前窗口
+        # 的话，重开会话就只剩用户那句问题，用户会以为回复丢了（或做完了）。
+        self._persist_assistant_message(
+            self._terminal_content(bubble, TERMINAL_FAILED_MARK, text), reasoning, activity)
         self._active_request_id = None
         self._active_runtime = None
         self._set_busy(False)
@@ -660,13 +697,34 @@ class AssistantPanel(QDialog):
         if not self._is_current(request_id):
             return
         bubble = self._active_bubble()
+        reasoning, activity = "", []
         if bubble is not None:
             bubble.stopped()
+            reasoning, activity = self._bubble_records(bubble)
+        # 停下同理：落盘并标成"未完成"，不把半截正文当成一条完整回复。
+        self._persist_assistant_message(
+            self._terminal_content(bubble, TERMINAL_STOPPED_MARK), reasoning, activity)
         self._active_request_id = None
         self._active_runtime = None
         self._set_busy(False)
         self._set_state("已停下（未完成）", kind="stopped")
         self.refresh_sessions()
+
+    @staticmethod
+    def _bubble_records(bubble) -> tuple[str, list]:
+        """本格可见的证据（思考记录 + 状态行）：成功与失败/停止落盘同源。"""
+        reasoning, activity = bubble.thinking.record
+        return reasoning, list(activity) + [line for line in bubble.steps_text().splitlines()]
+
+    @staticmethod
+    def _terminal_content(bubble, mark: str, reason: str = "") -> str:
+        """终态正文：已经流出来的半截正文照留，后面接一句"这轮没做完"的标记。
+
+        标记一屏与落盘同源，`terminal_state_of` 靠它把重开的历史画回失败/停止态。
+        """
+        partial = str(bubble.text() if bubble is not None else "").strip()
+        note = f"{mark}原因：{reason}" if str(reason or "").strip() else mark
+        return f"{partial}\n\n{note}" if partial else note
 
     def _on_compaction_applied(self, session_id: str, summary: dict, _updated_at: str) -> None:
         """后台压缩成功：把内存快照对齐到盘上那份（摘要 + 可能被并发的消息）。"""
