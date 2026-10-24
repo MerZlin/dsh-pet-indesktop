@@ -630,6 +630,79 @@ def test_task_log_drawer_switches_page_and_refreshes(tmp_path):
         _pump_deferred()
 
 
+def test_failed_settings_save_note_survives_closing_and_reopening_the_drawer(tmp_path):
+    """保存失败的「未保存」提示在收起→重开抽屉后仍在（终审第二次）。
+
+    `open_settings()` 每次重开都会 `refresh()`；无条件 hide 会让提示在重开后消失，
+    而内存 cfg 已被 `set()` 改过、磁盘一个字节都没写——用户看到的是"已经存好了"。
+    """
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        drawer = panel.settings_drawer
+        cfg.save = lambda: False
+        drawer.rows["chat_agent_exec"].setChecked(True)
+        assert drawer.save() is False
+        assert not drawer.save_status.isHidden()
+
+        panel.open_settings()                  # 再点一次 = 收起
+        assert panel.drawer_page() == ""
+        panel.open_settings()                  # 重开（面板在这里 refresh）
+        assert panel.drawer_page() == "settings"
+        assert not drawer.save_status.isHidden(), "重开抽屉后仍要看得见「未保存」"
+        assert "未保存" in drawer.save_status.text()
+        assert cfg.get("chat_agent_exec") is True, "草稿还在内存里（磁盘没写）"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_agent_timeline_entry_asks_for_strict_ownership(tmp_path):
+    """助手备用的「任务记录」窗口必须走严格归属（匿名老行属于角色的历史）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        dialog = panel.open_agent_timeline()
+        try:
+            assert dialog.strict_ownership is True
+            assert dialog.character_id == asst_session.character_id()
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_credential_shaped_failure_reason_is_gated_before_persisting(tmp_path):
+    """失败原因先过凭据闸再落盘：正文与步骤行都不回显密钥，失败事实照旧。
+
+    落盘的正文会进下一轮模型上下文，所以这里的原文不只是"屏幕上多一行"。
+    """
+    from pet.chat import agent_progress
+
+    secret = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "做件事")
+        service.error.emit(rid, f"401 Unauthorized：key {secret} 无效")
+        app.processEvents()
+        assert secret not in panel.state_text(), "屏幕上也不许回显密钥"
+        assert panel.state_text().startswith("失败"), "失败事实照旧显示"
+        session_id = panel.session.session_id
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    store = asst_session.store(cfg)
+    store.flush()
+    saved = store.load(session_id, asst_session.character_id())
+    failed = saved.messages[-1]
+    assert secret not in failed.content, "失败原因里的密钥不许随正文落盘（还会进下一轮上下文）"
+    assert agent_progress.CREDENTIAL_ERROR_SUMMARY in failed.content, "命中凭据要给出安全摘要"
+    assert "未完成" in failed.content and "失败" in failed.content, "文字结构不变"
+    assert secret not in "\n".join(failed.activity), "步骤行也落盘（activity），同样过闸"
+
+
 def test_saving_the_settings_drawer_refreshes_the_header(tmp_path):
     panel, _, cfg = _panel(tmp_path)
     try:

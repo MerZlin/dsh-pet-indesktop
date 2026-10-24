@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..chat import agent_progress
 from ..chat.activity_view import ExecCardPresenter
 from ..chat.lifecycle import release_window_when_idle
 from ..chat.models import ChatMessage
@@ -418,6 +419,8 @@ class AssistantPanel(QDialog):
             getattr(self.config, "instance_id", "") or "",
             session_view.character_id(),
             parent=self,
+            # 严格归属：助手不继承角色的匿名老审计行（见 `agent_timeline.load_day`）。
+            strict_ownership=True,
         )
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.show()
@@ -677,20 +680,24 @@ class AssistantPanel(QDialog):
     def _on_error(self, request_id: str, text: str) -> None:
         if not self._is_current(request_id):
             return
+        # 失败原因会**落盘**（正文 + 步骤行 activity），下一轮还会作为历史进模型上下文：
+        # 先过既有的凭据闸（服务端错误正文常把请求内容原样回显，包括 key）。闸只替换
+        # 命中凭据的那段文字，失败事实与"未完成"结构一个字都不改。
+        reason = agent_progress.safe_error_text(text) or text
         bubble = self._active_bubble()
         reasoning, activity = "", []
         if bubble is not None:
-            bubble.fail(text)
+            bubble.fail(reason)
             reasoning, activity = self._bubble_records(bubble)
         # 失败也是会话的一部分：落盘一条**明确标着未完成**的助手消息。只留在当前窗口
         # 的话，重开会话就只剩用户那句问题，用户会以为回复丢了（或做完了）。
         self._persist_assistant_message(
-            self._terminal_content(bubble, TERMINAL_FAILED_MARK, text), reasoning, activity)
+            self._terminal_content(bubble, TERMINAL_FAILED_MARK, reason), reasoning, activity)
         self._active_request_id = None
         self._active_runtime = None
         self._set_busy(False)
-        # 失败照实写进状态行（含原因原文），不美化
-        self._set_state(f"失败：{text}", kind=STATE_FAILED)
+        # 失败照实写进状态行（含原因原文，只过凭据闸），不美化
+        self._set_state(f"失败：{reason}", kind=STATE_FAILED)
         self.refresh_sessions()
 
     def _on_stopped(self, request_id: str) -> None:

@@ -245,14 +245,17 @@ background_service_gates）+ 工程门（config_schema/architecture/pr_report_di
 | `pet/assistant/panel.py` | 构造后 `service.memory_extract_hook = self._schedule_memory_extract`；该方法用**助手自己的** `memory_path_for(config)` + `feature_id="assistant"`，异常只写日志 |
 | `pet/assistant/settings.py` | 抽屉底部一句**静态说明**（无控件、无新键）："助手会沿用对话的记忆开关…只记关于你的事实；它不读也不写角色记忆" |
 
-### 6.2 为什么"不会把工具输出写成记忆"
+### 6.2 为什么"不会把工具输出直接写成记忆"
 
 `ChatService._maybe_extract_memory` 只传两个字段：本轮**用户原文**（`_extract_user_text`，
 即最后一条纯文本 user 消息）与**助手最终可见正文**（`finished` 的 `text`）。工具 stdout、
-文件正文、附件、审计行、`activity` 步骤播报**都在这条链之外**，助手侧也没有额外去读
-`activity`——所以"工具看到的东西"进不了提炼正文。这条由
+文件正文、附件、审计行、`activity` 步骤播报**都不在这条链上**，助手侧也没有额外去读
+`activity`——所以提炼请求**不直接输入 raw 工具事件**。但这不是"工具内容绝对进不了提炼"：
+助手最终回复如果引用了工具看到的内容（复述、摘抄、转述），那段话本身就是回复正文，
+仍会随回复正文进入提炼。这条由
 `tests/test_assistant_memory_extract.py::test_transcript_carries_only_user_and_reply_text`
-反向钉住（断言 `fs_read` / `stdout` / `result_chars` / `正在读取` 都不在提炼请求里）。
+反向钉住——它钉的是"请求里的文本只来自用户原文与回复正文"（断言 `fs_read` / `stdout` /
+`result_chars` / `正在读取` 都不在提炼请求里），不是"间接引用也不可能出现"。
 
 ### 6.3 继承的护栏与仍然不接的部分
 

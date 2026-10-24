@@ -248,6 +248,51 @@ def test_a_save_that_raises_is_reported_without_a_success_signal(tmp_path):
         drawer.deleteLater()
 
 
+def test_a_failed_save_stays_visible_across_a_plain_refresh(tmp_path):
+    """收起再打开（面板走的就是普通 refresh）不许把"未保存"抹掉。
+
+    ``Config.set()`` 已经改过**内存** cfg、磁盘还是旧值：回读只是把控件对齐到那份
+    草稿，所以"未保存"仍然成立。只有保存成功、或用户明确点「撤销改动」才清。
+    """
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        cfg.save = lambda: False
+        drawer.rows["chat_agent_write_enabled"].setChecked(True)
+        assert drawer.save() is False
+        assert not drawer.save_status.isHidden()
+
+        drawer.refresh()          # 重开抽屉时面板做的正是这一件事
+        assert not drawer.save_status.isHidden(), "普通 refresh 不许无条件清掉未保存提示"
+        assert "未保存" in drawer.save_status.text()
+        assert cfg.get("chat_agent_write_enabled") is True, "草稿还在内存里（磁盘没写）"
+    finally:
+        drawer.deleteLater()
+
+
+def test_revert_clears_the_unsaved_note_from_the_disk_snapshot(tmp_path):
+    """「撤销改动」= 放弃草稿并回读磁盘/配置快照：提示清掉，内存也不再留着草稿。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        cfg.save = lambda: False
+        drawer.rows["chat_agent_write_enabled"].setChecked(True)
+        assert drawer.save() is False
+        assert not drawer.save_status.isHidden()
+
+        drawer.revert_btn.click()
+        assert drawer.save_status.isHidden(), "撤销之后提示必须消失"
+        assert drawer.save_status.text() == ""
+        assert cfg.get("chat_agent_write_enabled") is False, "撤销要退回磁盘/基线快照"
+        assert drawer.rows["chat_agent_write_enabled"].isChecked() is False
+    finally:
+        drawer.deleteLater()
+
+
 def test_a_successful_save_clears_the_unsaved_note(tmp_path):
     """消融方向：失败提示不能被钉住——下一次保存成功就要消失并重新发成功信号。"""
     from pet.assistant.settings import AssistantSettingsDrawer

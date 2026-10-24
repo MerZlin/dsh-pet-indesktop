@@ -106,11 +106,15 @@ class AgentTimelineDialog(QDialog):
     """按本地日查看工具调用 / 主动识屏 / 文件识别摘要（只读）。"""
 
     def __init__(self, config_dir, instance_id: str = "", character_id: str = "",
-                 *, now: datetime | None = None, parent=None):
+                 *, now: datetime | None = None, parent=None,
+                 strict_ownership: bool = False):
         super().__init__(parent)
         self.config_dir = Path(config_dir)
         self.instance_id = str(instance_id or "")
         self.character_id = str(character_id or "")
+        #: 严格归属（助手用）：没有 `character` 的匿名老行属于**角色**的历史，不算
+        #: 自己的。默认宽松 = 角色侧的升级兼容（见 `agent_timeline.load_day`）。
+        self.strict_ownership = bool(strict_ownership)
         self._fixed_now = now
         self._today = (now or datetime.now()).astimezone().date()
         self._day = self._today
@@ -227,6 +231,7 @@ class AgentTimelineDialog(QDialog):
             result = load_day(
                 self.config_dir, self.instance_id, self.character_id, self._day,
                 now=self._fixed_now,
+                strict_ownership=self.strict_ownership,
             )
         except Exception as exc:  # noqa: BLE001 - 读取边界：失败必须回到可读占位
             target.put((sequence, None, type(exc).__name__))
