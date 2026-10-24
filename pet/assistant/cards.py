@@ -18,15 +18,26 @@
 
 from __future__ import annotations
 
+import re
 from html import escape
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPen
+from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QPainter,
+    QPen,
+    QTextBlockFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -60,6 +71,12 @@ BUBBLE_PADDING_X = 48
 #: 消息里的助手头像尺寸。
 AVATAR_MESSAGE = theme.AVATAR_MESSAGE
 ROLE_LABEL = "肥鱼助手"
+
+#: 代码块最多显示多少行（超出后块内纵向滚动，气泡不跟着长）
+CODE_MAX_ROWS = 16
+
+#: 围栏代码块的开头/结尾（``` 或 ~~~，可带语言标记）
+_FENCE = re.compile(r"^\s{0,3}(?:```|~~~)([\w+.#-]*)\s*$")
 
 #: 状态的**文字**说明（不单靠颜色区分终态）。
 STATE_TAGS = {
@@ -158,6 +175,8 @@ class _StepNode(QWidget):
         self._first = bool(first)
         self._last = bool(last)
         self._kind = str(kind)
+        #: 进行中节点的脉冲相位（0..1）：StepBar 的定时器推进，节点自己重绘
+        self._pulse = 0.0
         self._colors = {
             STEP_OK: QColor(theme.PRIMARY),
             STEP_RUNNING: QColor(theme.PRIMARY_DEEP),
@@ -165,6 +184,13 @@ class _StepNode(QWidget):
             STEP_FAILED: QColor(theme.FAIL),
             STEP_STOPPED: QColor(theme.INK_MUTED),
         }
+
+    def set_pulse(self, value: float) -> None:
+        value = max(0.0, min(1.0, float(value)))
+        if abs(value - self._pulse) < 1e-3:
+            return
+        self._pulse = value
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
@@ -193,9 +219,16 @@ class _StepNode(QWidget):
         elif self._kind == STEP_STOPPED:
             painter.drawLine(QPointF(center_x - 3.0, center_y), QPointF(center_x + 3.0, center_y))
         elif self._kind == STEP_RUNNING:
+            # 进行中：实心小点 + 一圈随脉冲缩放/淡出的环（和"未开始"的空心点区分）
+            ring = QColor(color)
+            ring.setAlpha(int(40 + 120 * (1.0 - self._pulse)))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(color, 1.6))
-            painter.drawEllipse(QPointF(center_x, center_y), 3.0, 3.0)
+            painter.setPen(QPen(ring, 1.2))
+            painter.drawEllipse(
+                QPointF(center_x, center_y), 3.6 + 1.4 * self._pulse, 3.6 + 1.4 * self._pulse)
+            painter.setBrush(color)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(QPointF(center_x, center_y), 2.4, 2.4)
         else:
             painter.drawEllipse(QPointF(center_x, center_y), 2.2, 2.2)
         painter.end()
@@ -204,15 +237,22 @@ class _StepNode(QWidget):
 class StepBar(QWidget):
     """步骤**时间线**：一条竖线 + 逐行节点，整轮结束后可以折叠成一行摘要。
 
-    - 竖线由每个节点画自己那一行（行紧贴，线不断）；
-    - 数据与显示分离：`lines()` 保留播报原文（含 glyph，落盘与"复制详情"都读它）；
-    - 折叠只在**整轮结束**后发生（`collapse()` 由气泡在终态调用），流式过程中始终展开。
+    三条纪律（复审 P0-1 之后重写）：
+
+    1. **一步只占一行**。播报层对同一个动作会先发"正在查看目录：x"（PHASE_START）
+       再发"看完目录 x"（PHASE_OK），这里按 glyph 把它们**合并成一行**、状态原地推进
+       （进行中 → ✓完成 / ×失败），不再并排两行；
+    2. **同一时刻最多一行进行中**：新的"正在…"到达时，上一条还挂着的进行中降级为普通
+       记录（它的结果没来，不假装完成）；
+    3. **数据与显示分离**：`lines()` 保留播报原文（含 glyph，落盘与「复制详情」都读它），
+       折叠与合并只发生在显示层。
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-steps")
         self._lines: list[str] = []
+        self._steps: list[dict] = []
         self._rows: list[QWidget] = []
         self._collapsed = False
         self._finalized = False
@@ -235,6 +275,12 @@ class StepBar(QWidget):
         self.toggle.clicked.connect(self._on_toggle)
         self.toggle.hide()
         self._layout.addWidget(self.toggle)
+        # 进行中节点的脉冲：只在真的有"进行中"时走（600ms 一跳，代价可忽略）
+        self._pulse = 0.0
+        self._pulse_dir = 1.0
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(600)
+        self._pulse_timer.timeout.connect(self._on_pulse)
         self.hide()
 
     # ---- 数据 ------------------------------------------------------------
@@ -245,31 +291,88 @@ class StepBar(QWidget):
     def text(self) -> str:
         return "\n".join(self._lines)
 
+    def steps(self) -> list[dict]:
+        """合并后的**逻辑步骤**（一步一条，供测试与自审读）。"""
+        return [dict(step) for step in self._steps]
+
     def add_line(self, line: str) -> None:
         text = str(line or "").strip()
         if not text:
             return
         self._lines.append(text)
         del self._lines[:-MAX_STEP_LINES]
+        self._fold()
         if self._collapsed:
             self.expand()
         self._rebuild()
+        self._sync_pulse()
         self.show()
+
+    def _fold(self) -> None:
+        """把播报原文折成"一步一行"：进行中的行被它的结果原地替换。"""
+        steps: list[dict] = []
+        for line in self._lines:
+            kind = step_kind(line)
+            glyph, body = split_step_glyph(line)
+            if kind in (STEP_OK, STEP_FAILED, STEP_STOPPED):
+                target = _running_match(steps, glyph, body)
+                if target is not None:
+                    target["kind"] = kind
+                    if body:
+                        target["text"] = body
+                    continue
+                steps.append({"kind": kind, "glyph": glyph, "text": body or line})
+                continue
+            if kind == STEP_RUNNING:
+                # 上一条"正在…"还挂着：它的结果没来，降级成普通记录，不假装完成
+                for step in steps:
+                    if step["kind"] == STEP_RUNNING:
+                        step["kind"] = STEP_NOTE
+                steps.append({"kind": kind, "glyph": glyph, "text": body or line})
+                continue
+            steps.append({"kind": kind, "glyph": glyph, "text": body or line})
+        self._steps = steps
+
+    def _display_kind(self, step: dict) -> str:
+        """终态后不再把残留的"正在…"显示成进行中。"""
+        if self._finalized and step["kind"] == STEP_RUNNING:
+            return STEP_NOTE
+        return step["kind"]
+
+    # ---- 脉冲 ------------------------------------------------------------
+    def _sync_pulse(self) -> None:
+        active = (not self._collapsed) and any(
+            step["kind"] == STEP_RUNNING for step in self._steps)
+        if active and not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+        elif not active and self._pulse_timer.isActive():
+            self._pulse_timer.stop()
+            self._pulse = 0.0
+
+    def _on_pulse(self) -> None:
+        self._pulse += 0.25 * self._pulse_dir
+        if self._pulse >= 1.0:
+            self._pulse, self._pulse_dir = 1.0, -1.0
+        elif self._pulse <= 0.0:
+            self._pulse, self._pulse_dir = 0.0, 1.0
+        for row in self._rows:
+            if row.property("kind") != STEP_RUNNING:
+                continue
+            node = row.findChild(QWidget, "assistant-step-mark")
+            if node is not None and hasattr(node, "set_pulse"):
+                node.set_pulse(self._pulse)
+
+    def pulse_active(self) -> bool:
+        """进行中节点的脉冲定时器在跑吗（自审/测试读）。"""
+        return self._pulse_timer.isActive()
 
     # ---- 折叠 ------------------------------------------------------------
     def collapsed(self) -> bool:
         return self._collapsed
 
-    def _kind_of(self, line: str) -> str:
-        """一行现在算什么（终态折叠后，"正在…"不再显示成进行中）。"""
-        kind = step_kind(line)
-        if self._finalized and kind == STEP_RUNNING:
-            return STEP_NOTE
-        return kind
-
     def summary_text(self) -> str:
-        total = len(self._lines)
-        kinds = {self._kind_of(line) for line in self._lines}
+        total = len(self._steps)
+        kinds = {self._display_kind(step) for step in self._steps}
         if STEP_FAILED in kinds:
             state = "有失败"
         elif STEP_RUNNING in kinds:
@@ -295,6 +398,7 @@ class StepBar(QWidget):
         self.toggle.setText(self.summary_text())
         self.toggle.setAccessibleDescription(self.summary_text())
         self.toggle.show()
+        self._sync_pulse()
         self.show()
 
     def expand(self) -> None:
@@ -305,6 +409,7 @@ class StepBar(QWidget):
         for row in self._rows:
             row.show()
         self.toggle.hide()
+        self._sync_pulse()
 
     def _on_toggle(self, *_args) -> None:
         if self._collapsed:
@@ -318,18 +423,18 @@ class StepBar(QWidget):
             row.setParent(None)
             row.deleteLater()
         self._rows = []
-        total = len(self._lines)
-        for index, line in enumerate(self._lines):
-            kind = self._kind_of(line)
+        total = len(self._steps)
+        for index, step in enumerate(self._steps):
+            kind = self._display_kind(step)
             row = QWidget(self._rows_host)
             row.setObjectName("assistant-step-row")
             row.setProperty("kind", kind)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(7)
-            row_layout.addWidget(
-                _StepNode(kind, row, first=index == 0, last=index == total - 1), 0)
-            text = QLabel(step_display_text(line), row)
+            node = _StepNode(kind, row, first=index == 0, last=index == total - 1)
+            row_layout.addWidget(node, 0)
+            text = QLabel(step["text"], row)
             text.setObjectName("assistant-step-text")
             text.setProperty("kind", kind)
             text.setWordWrap(True)
@@ -341,6 +446,130 @@ class StepBar(QWidget):
         self.update()
 
 
+class CodeBlock(QFrame):
+    """围栏代码块：**整块**底色 + 边框 + 圆角，超宽行在块内横向滚动。
+
+    复审 P0-3：之前逐行渲染成参差的灰条（每一行各有一段底色）。这里把整段代码交给一个
+    只读 `QPlainTextEdit`：底色/描边/圆角由 QSS 画在**块**上，行高 1.5，超宽行只让块内
+    横向滚动条出现，气泡宽度不动。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-code-block")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.view = QPlainTextEdit(self)
+        self.view.setObjectName("assistant-code-text")
+        self.view.setReadOnly(True)
+        self.view.setFrameShape(QFrame.Shape.NoFrame)
+        self.view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.view.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self._font = QFont(theme.mono_family())
+        self._font.setPixelSize(theme.CODE_PX)
+        self.view.setFont(self._font)
+        layout.addWidget(self.view)
+        self._code = ""
+
+    def code(self) -> str:
+        return self._code
+
+    def set_code(self, text: str) -> None:
+        self._code = str(text or "").rstrip("\n")
+        if self.view.toPlainText() != self._code:
+            self.view.setPlainText(self._code)
+        self._apply_line_height()
+        self._fit()
+
+    def _apply_line_height(self) -> None:
+        """行高 1.5（QPlainTextEdit 没有 QSS 行高，只能写进块格式）。"""
+        document = self.view.document()
+        fmt = QTextBlockFormat()
+        fmt.setLineHeight(theme.CODE_LINE_HEIGHT, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+        cursor = QTextCursor(document)
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.mergeBlockFormat(fmt)
+
+    def _fit(self) -> None:
+        """高度跟着内容走：最多 `CODE_MAX_ROWS` 行，再多就块内滚动。"""
+        rows = max(1, min(CODE_MAX_ROWS, len(self._code.splitlines()) or 1))
+        metrics = QFontMetrics(self._font)
+        line = int(round(metrics.lineSpacing() * theme.CODE_LINE_HEIGHT))
+        height = theme.CODE_PAD_Y * 2 + line * rows + 2
+        self.view.setFixedHeight(height)
+        self.setFixedHeight(height)
+
+    def widest_line_px(self) -> int:
+        metrics = QFontMetrics(self._font)
+        widest = 0
+        for line in self._code.splitlines() or [""]:
+            widest = max(widest, metrics.horizontalAdvance(line))
+        return int(widest) + theme.CODE_PAD_X * 2 + 8
+
+
+def _running_match(steps: list[dict], glyph: str, body: str) -> dict | None:
+    """找到这一条结果行"接管"的进行中步骤（同 glyph 优先，其次按动作名）。
+
+    播报层成功行沿用工具 glyph（可以按 glyph 精确配对），失败/被拦下行换了 `❗`/`🚫`
+    （配对只能靠文案）：结果文本以那条"正在…"去掉"正在"后的动作名开头，就认作同一步。
+    """
+    for step in reversed(steps):
+        if step["kind"] == STEP_RUNNING and step["glyph"] == glyph:
+            return step
+    text = str(body or "").strip()
+    if not text:
+        return None
+    for step in reversed(steps):
+        if step["kind"] != STEP_RUNNING:
+            continue
+        core = step["text"].lstrip("正在").strip()
+        label = core.split("：", 1)[0].strip()
+        if label and text.startswith(label):
+            return step
+    return None
+
+
+def _split_fences(text: str) -> list[tuple[str, str]]:
+    """把正文切成「文本段 / 围栏代码段」两类，保持原始顺序。
+
+    流式过程中围栏可能还没闭合：未闭合的部分先按代码段显示（闭合后结构再变一次）。
+    """
+    segments: list[tuple[str, list[str]]] = []
+    buffer: list[str] = []
+    code: list[str] = []
+    in_code = False
+    for line in str(text or "").splitlines():
+        if _FENCE.match(line):
+            if in_code:
+                segments.append(("code", code))
+                code = []
+                in_code = False
+            else:
+                if buffer:
+                    segments.append(("text", buffer))
+                    buffer = []
+                in_code = True
+            continue
+        (code if in_code else buffer).append(line)
+    if in_code:
+        segments.append(("code", code))
+    elif buffer:
+        segments.append(("text", buffer))
+    out: list[tuple[str, str]] = []
+    for kind, lines in segments:
+        body = "\n".join(lines)
+        if not body.strip():
+            continue
+        out.append((kind, body.rstrip() if kind == "code" else body))
+    return out
+
+
 class AssistantBubble(QWidget):
     """助手面板里的一格消息：用户是蓝底右对齐，助手是白卡+桌宠头像左对齐。
 
@@ -348,6 +577,9 @@ class AssistantBubble(QWidget):
     助手：白卡（边 `CARD_BORDER`、radius 14）+ 28px 桌宠头像；卡内依次是：
     结论/细节（仅失败/停下）→ 复制详情 → 思考折叠 → 步骤时间线 → 正文 → 执行卡。
     """
+
+    #: 用户点了「重试」：面板据此把上一条用户消息重发一遍（不新增网络层）
+    retry_requested = Signal()
 
     def __init__(self, role: str, text: str = "", parent=None, *, pet_window=None,
                  config=None) -> None:
@@ -357,6 +589,7 @@ class AssistantBubble(QWidget):
         self._raw = ""
         self._conclusion = ""
         self._detail = ""
+        self._file_fact = ""
         self.setObjectName("assistant-row")
         self.setProperty("role", self.role)
 
@@ -389,7 +622,8 @@ class AssistantBubble(QWidget):
         if self.role == ROLE_USER:
             self._layout.setContentsMargins(14, 10, 14, 10)
         else:
-            self._layout.setContentsMargins(14, 11, 14, 11)
+            # 卡片上下内边距统一 14（复审 P0-2）
+            self._layout.setContentsMargins(14, 14, 14, 14)
         self._layout.setSpacing(7)
 
         self.role_label = None
@@ -424,6 +658,31 @@ class AssistantBubble(QWidget):
             self.conclusion_label.hide()
             self._layout.addWidget(self.conclusion_label)
 
+            # "没有改动任何文件…"独立成第二行正文色（不埋在灰色技术细节里）
+            self.file_fact_label = QLabel("", self.surface)
+            self.file_fact_label.setObjectName("assistant-file-fact")
+            self.file_fact_label.setWordWrap(True)
+            self.file_fact_label.setTextFormat(Qt.TextFormat.PlainText)
+            self.file_fact_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.file_fact_label.hide()
+            self._layout.addWidget(self.file_fact_label)
+
+            # 技术细节默认折叠：点「技术详情 ›」才展开
+            self.detail_toggle = QPushButton("技术详情 ›", self.surface)
+            self.detail_toggle.setObjectName("assistant-detail-toggle")
+            self.detail_toggle.setFlat(True)
+            self.detail_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.detail_toggle.setAutoDefault(False)
+            self.detail_toggle.setAccessibleName("展开技术详情")
+            self.detail_toggle.clicked.connect(self._on_detail_toggle)
+            self.detail_toggle.hide()
+            detail_row = QHBoxLayout()
+            detail_row.setContentsMargins(0, 0, 0, 0)
+            detail_row.addWidget(self.detail_toggle, 0)
+            detail_row.addStretch(1)
+            self._layout.addLayout(detail_row)
+
             self.detail_label = QLabel("", self.surface)
             self.detail_label.setObjectName("assistant-detail")
             self.detail_label.setProperty("tier", "detail")
@@ -434,8 +693,17 @@ class AssistantBubble(QWidget):
             self.detail_label.hide()
             self._layout.addWidget(self.detail_label)
 
-            copy_row = QHBoxLayout()
-            copy_row.setContentsMargins(0, 0, 0, 0)
+            action_row = QHBoxLayout()
+            action_row.setContentsMargins(0, 0, 0, 0)
+            action_row.setSpacing(8)
+            self.retry_button = QPushButton("重试", self.surface)
+            self.retry_button.setObjectName("assistant-retry")
+            self.retry_button.setProperty("variant", "primary-small")
+            self.retry_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.retry_button.setAutoDefault(False)
+            self.retry_button.setAccessibleName("重试这一轮")
+            self.retry_button.clicked.connect(self.retry_requested.emit)
+            self.retry_button.hide()
             self.copy_button = QPushButton("复制详情", self.surface)
             self.copy_button.setObjectName("assistant-copy-detail")
             self.copy_button.setProperty("variant", "ghost")
@@ -444,9 +712,10 @@ class AssistantBubble(QWidget):
             self.copy_button.setAccessibleName("复制这一轮的失败详情")
             self.copy_button.clicked.connect(self.copy_details)
             self.copy_button.hide()
-            copy_row.addWidget(self.copy_button, 0)
-            copy_row.addStretch(1)
-            self._layout.addLayout(copy_row)
+            action_row.addWidget(self.retry_button, 0)
+            action_row.addWidget(self.copy_button, 0)
+            action_row.addStretch(1)
+            self._layout.addLayout(action_row)
 
             # 助手这格不用表情前缀：标题保持中性的「思考中… / 思考过程」。
             self.thinking = ThinkingPanel(self.surface, self._layout, self, icons=False)
@@ -466,14 +735,17 @@ class AssistantBubble(QWidget):
             self.steps = StepBar(self.surface)
             self._layout.addWidget(self.steps)
 
-        self.body = QLabel(self.surface)
-        self.body.setObjectName("assistant-bubble-body")
-        self.body.setWordWrap(True)
-        self.body.setTextFormat(Qt.TextFormat.RichText)
-        self.body.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self._layout.addWidget(self.body)
+        # 正文按「文本段 / 代码块」交替排：代码块是独立控件（整块底色、块内横向滚动），
+        # 不再让 QLabel 逐行画参差的灰条（复审 P0-3）。`self.body` 仍是第一个文本段，
+        # 字号/度量都读它（旧读法保持可用）。
+        self._body_box = QVBoxLayout()
+        self._body_box.setContentsMargins(0, 0, 0, 0)
+        self._body_box.setSpacing(8)
+        self.body = self._make_text_label()
+        self._body_box.addWidget(self.body)
+        self._layout.addLayout(self._body_box)
+        self._body_widgets: list[QWidget] = [self.body]
+        self._segment_kinds: list[str] = ["text"]
 
         self.exec_host = QFrame(self.surface)
         self.exec_host.setObjectName("assistant-exec-host")
@@ -489,15 +761,80 @@ class AssistantBubble(QWidget):
     def text(self) -> str:
         return self._raw
 
+    def _make_text_label(self) -> QLabel:
+        label = QLabel(self.surface)
+        label.setObjectName("assistant-bubble-body")
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        return label
+
     def set_content(self, text: str) -> None:
         self._raw = str(text or "")
-        self.body.setText(self._render(self._raw))
+        self._render_body()
         self._refresh_width_floor()
 
     def append_text(self, text: str) -> None:
         self._raw += str(text or "")
-        self.body.setText(self._render(self._raw))
+        self._render_body()
         self._refresh_width_floor()
+
+    def _segments(self) -> list[tuple[str, str]]:
+        if self.role == ROLE_USER:
+            return [("text", self._raw)]
+        segments = _split_fences(self._raw)
+        return segments or [("text", "")]
+
+    def code_blocks(self) -> list["CodeBlock"]:
+        """正文里的代码块（自审/测试读）。"""
+        return [widget for widget in self._body_widgets if isinstance(widget, CodeBlock)]
+
+    def _render_body(self) -> None:
+        segments = self._segments()
+        kinds = [kind for kind, _ in segments]
+        if kinds != self._segment_kinds:
+            self._rebuild_body(segments)
+            return
+        # 结构没变（绝大多数流式增量走这里）：只更新各自的内容
+        for widget, (kind, body) in zip(self._body_widgets, segments):
+            if isinstance(widget, CodeBlock):
+                widget.set_code(body)
+            else:
+                widget.setText(self._render(body))
+
+    def _rebuild_body(self, segments: list[tuple[str, str]]) -> None:
+        self._body_box.removeWidget(self.body)
+        for widget in self._body_widgets:
+            if widget is self.body:
+                continue
+            self._body_box.removeWidget(widget)
+            widget.setParent(None)
+            widget.deleteLater()
+        self._body_widgets = []
+        text_used = False
+        for index, (kind, body) in enumerate(segments):
+            if kind == "code":
+                widget: QWidget = CodeBlock(self.surface)
+                widget.set_code(body)
+            elif not text_used:
+                widget = self.body
+                text_used = True
+                widget.setText(self._render(body))
+            else:
+                widget = self._make_text_label()
+                widget.setText(self._render(body))
+            self._body_box.insertWidget(index, widget)
+            self._body_widgets.append(widget)
+        if not text_used:
+            self.body.setText("")
+            self._body_box.insertWidget(0, self.body)
+            self.body.hide()
+            self._body_widgets.insert(0, self.body)
+        else:
+            self.body.show()
+        self._segment_kinds = [kind for kind, _ in segments]
 
     # ---- 结论 / 详情 -----------------------------------------------------
     def conclusion(self) -> str:
@@ -506,21 +843,47 @@ class AssistantBubble(QWidget):
     def detail_text(self) -> str:
         return self._detail
 
+    def file_fact(self) -> str:
+        """「这一轮动没动过文件」那半句（没有可靠依据时是空串）。"""
+        return self._file_fact
+
     def details_text(self) -> str:
-        """「复制详情」复制的那份文本：结论 + 技术细节（原文）。"""
-        parts = [part for part in (self._conclusion, self._detail) if part.strip()]
+        """「复制详情」复制的那份文本：结论 + 未改动说明 + 技术细节（原文）。"""
+        parts = [part for part in (self._conclusion, self._file_fact, self._detail)
+                 if part.strip()]
         return "\n\n".join(parts)
 
-    def set_conclusion(self, conclusion: str, detail: str = "") -> None:
+    def details_expanded(self) -> bool:
+        return self.detail_label is not None and not self.detail_label.isHidden()
+
+    def _on_detail_toggle(self) -> None:
+        if self.detail_label is None:
+            return
+        expanded = self.details_expanded()
+        self.detail_label.setVisible(not expanded)
+        self.detail_toggle.setText("收起技术详情 ‹" if not expanded else "技术详情 ›")
+        self.detail_toggle.setAccessibleName(
+            "收起技术详情" if not expanded else "展开技术详情")
+        self._refresh_width_floor()
+
+    def set_conclusion(self, conclusion: str, detail: str = "", file_fact: str = "") -> None:
         if self.conclusion_label is None:
             return
         self._conclusion = str(conclusion or "").strip()
         self._detail = str(detail or "").strip()
+        self._file_fact = str(file_fact or "").strip()
         self.conclusion_label.setText(self._conclusion)
         self.conclusion_label.setVisible(bool(self._conclusion))
+        self.file_fact_label.setText(self._file_fact)
+        self.file_fact_label.setVisible(bool(self._file_fact))
         self.detail_label.setText(self._detail)
-        self.detail_label.setVisible(bool(self._detail))
-        self.copy_button.setVisible(bool(self._conclusion or self._detail))
+        self.detail_label.hide()
+        self.detail_toggle.setText("技术详情 ›")
+        self.detail_toggle.setAccessibleName("展开技术详情")
+        self.detail_toggle.setVisible(bool(self._detail))
+        self.copy_button.setVisible(
+            bool(self._conclusion or self._detail or self._file_fact))
+        self.retry_button.setVisible(self._state == STATE_FAILED)
         self._refresh_width_floor()
 
     def copy_details(self) -> str:
@@ -549,6 +912,15 @@ class AssistantBubble(QWidget):
             step_extra = _StepNode.WIDTH + 7 + 6
         lines = lines or [""]
         widest = max(metrics.horizontalAdvance(line) for line in lines)
+        # 代码块按等宽字体量：块自己横向滚动，但气泡至少要让常用一行放得下
+        for kind, body in self._segments():
+            if kind != "code":
+                continue
+            mono = QFontMetrics(theme.mono_font())
+            widest = max(widest, min(
+                self._max_width,
+                max((mono.horizontalAdvance(line) for line in body.splitlines()),
+                    default=0) + theme.CODE_PAD_X * 2 + 8))
         return max(BUBBLE_MIN_WIDTH, int(widest) + BUBBLE_PADDING_X + step_extra)
 
     def _refresh_width_floor(self) -> None:
@@ -637,7 +1009,7 @@ class AssistantBubble(QWidget):
         self.set_state(STATE_DONE)
 
     def fail(self, reason: str) -> None:
-        """失败/被拒：结论在前、原因原文在后（不美化、不省略、不截断）。"""
+        """失败/被拒：结论 + 未改动说明 + 折叠的技术细节（原文不美化、不截断）。"""
         if self.thinking is not None:
             self.thinking.finish()
         self.set_state(STATE_FAILED)
@@ -645,7 +1017,7 @@ class AssistantBubble(QWidget):
         # 先记下"失败之前"的步骤：这一行本身不该算进"调没调用过工具"的判断里
         prior = self.steps.lines() if self.steps is not None else []
         self.add_step(f"失败：{line}")
-        self.set_conclusion(failure_conclusion(line, prior), line)
+        self.set_conclusion(failure_headline(line), line, file_fact(prior))
         if self.steps is not None:
             self.steps.collapse()
         self._refresh_width_floor()
@@ -667,7 +1039,7 @@ _READ_ONLY_GLYPHS = frozenset({"📁", "🔍", "📄", "👀"})
 _WRITE_GLYPHS = frozenset({"✍", "✍️", "✂", "✂️", "📦", "🖥", "🖥️", "🧠", "↩", "↩️"})
 
 
-def _file_fact(step_lines) -> str:
+def file_fact(step_lines) -> str:
     """失败时关于"文件动没动"的那半句——**只看这一步之前真的发生过什么**。"""
     glyphs = []
     for line in step_lines or ():
@@ -683,12 +1055,12 @@ def _file_fact(step_lines) -> str:
     return ""
 
 
-def failure_conclusion(reason: str, step_lines=()) -> str:
-    """把技术原因翻成一句人话结论（细节原文另起一行留着，不丢）。
+def failure_headline(reason: str) -> str:
+    """把技术原因翻成**一句人话结论**（技术细节另行折叠，不做改写）。
 
     只做**有把握**的归类：命中已知的服务端/凭据/网络关键词才说清是哪一类，
-    其它一律"这一轮没做成"。工作是否被动过也是**从步骤行看出来的**——这一轮没有
-    任何工具步骤时才说"没有动过任何文件"，不凭空断言。
+    其它一律"这一轮没做成"。"文件有没有被动过"不在这句里——它由 :func:`file_fact`
+    单独判断、单独成行。
     """
     text = str(reason or "")
     lowered = text.lower()
@@ -704,7 +1076,13 @@ def failure_conclusion(reason: str, step_lines=()) -> str:
         head = "这一步被拦下了，这一轮没做完。"
     else:
         head = "这一轮没做成。"
-    fact = _file_fact(step_lines)
+    return head
+
+
+def failure_conclusion(reason: str, step_lines=()) -> str:
+    """结论 + 未改动说明的合体（保留旧接口：结论行不再吞掉那半句）。"""
+    head = failure_headline(reason)
+    fact = file_fact(step_lines)
     return f"{head}{fact}" if fact else head
 
 
@@ -743,11 +1121,12 @@ class IntentCard(QPushButton):
         self._detail = str(detail)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 14, 12, 14)
-        layout.setSpacing(11)
+        # 860 档三张卡只有 ~185px：内边距与间距收紧，把宽度留给标题（复审 P0-4）
+        layout.setContentsMargins(12, 12, 10, 12)
+        layout.setSpacing(9)
         self.icon_block = QLabel(self)
         self.icon_block.setObjectName("assistant-intent-icon")
-        self.icon_block.setFixedSize(34, 34)
+        self.icon_block.setFixedSize(30, 30)
         self.icon_block.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_block.setPixmap(
             tinted_icon(self.icon_block, icon, theme.PRIMARY, 18).pixmap(QSize(18, 18)))
@@ -756,13 +1135,15 @@ class IntentCard(QPushButton):
         copy.setSpacing(4)
         self.title_label = QLabel(self._title, self)
         self.title_label.setObjectName("assistant-intent-title")
+        self.title_label.setWordWrap(False)
+        self.title_label.setToolTip(self._title)
         self.detail_label = QLabel(self._detail, self)
         self.detail_label.setObjectName("assistant-intent-detail")
         self.detail_label.setWordWrap(True)
         copy.addWidget(self.title_label)
         copy.addWidget(self.detail_label)
         copy.addStretch(1)
-        self.chevron = Chevron(16, self, color=theme.PRIMARY)
+        self.chevron = Chevron(14, self, color=theme.PRIMARY)
         layout.addWidget(self.icon_block, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(copy, 1)
         layout.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignTop)
@@ -800,19 +1181,42 @@ class IntentCard(QPushButton):
     def is_hovered(self) -> bool:
         return self._hovered
 
+    # ---- 标题省略：可用宽度 = 卡片宽 − 图标 − 箭头 − 间距 − 左右内边距 ----------
+    def title_available_width(self) -> int:
+        margins = self.layout().contentsMargins()
+        spacing = self.layout().spacing()
+        used = (margins.left() + margins.right()
+                + self.icon_block.width() + self.chevron.width() + spacing * 2)
+        return max(40, self.width() - used)
+
+    def _elide_title(self) -> None:
+        metrics = QFontMetrics(self.title_label.font())
+        width = self.title_available_width()
+        text = metrics.elidedText(self._title, Qt.TextElideMode.ElideRight, width)
+        if text != self.title_label.text():
+            self.title_label.setText(text)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().resizeEvent(event)
+        self._elide_title()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._elide_title()
+
     # `QPushButton` 自己的 sizeHint 是按文字与图标算的，**不看子布局**——里面装了一个
     # 两行的排版时它会报出很小的尺寸，卡片被压扁、子控件高度变 0。
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         layout = self.layout()
         if layout is None:
             return super().sizeHint()
-        return layout.totalSizeHint().expandedTo(QSize(190, 84))
+        return layout.totalSizeHint().expandedTo(QSize(180, 78))
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
         layout = self.layout()
         if layout is None:
             return super().minimumSizeHint()
-        return QSize(168, 72)
+        return QSize(150, 66)
 
 
 #: 意图卡横排所需的最小宽度。940（主区 720）与 860（主区 660）都够横排；更窄

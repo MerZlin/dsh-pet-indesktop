@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..settings_widgets import (
-    BrowserSpinBox,
     SettingRow,
     ToggleSwitch,
 )
@@ -83,6 +82,69 @@ class _AccentToggle(ToggleSwitch):
         painter.setPen(QPen(QColor(theme.CARD_BORDER), 0.5))
         painter.drawEllipse(QRectF(knob_x, 2, 18, 18))
         painter.end()
+
+
+class RoundsPicker(QFrame):
+    """工具轮数：3 / 5 / 8 / 12 分段选择（复审 P1，替掉原生微调框）。
+
+    **落盘仍是原来的数字键**：`value()` 返回的是轮数本身（不是索引），`setValue()`
+    接受任意值——不在预设里的存量值会临时显示成一段"自定义 N"，读回来仍是那个数字。
+    """
+
+    ROUNDS = (3, 5, 8, 12)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-rounds")
+        self._buttons: dict[int, QPushButton] = {}
+        self._value = 5
+        self._minimum = 1
+        self._maximum = 8
+        self._layout = QHBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        for index, rounds in enumerate(self.ROUNDS):
+            self._add_button(rounds, index)
+        self._layout.addStretch(1)
+        self.setValue(5)
+
+    # ---- 兼容 BrowserSpinBox 的最小接口（调用方不用改） -----------------
+    def setRange(self, minimum: int, maximum: int) -> None:  # noqa: N802 - 兼容接口
+        self._minimum = int(minimum)
+        self._maximum = int(maximum)
+
+    def value(self) -> int:
+        return int(self._value)
+
+    def setValue(self, value: int) -> None:  # noqa: N802 - 兼容接口
+        try:
+            rounds = int(value)
+        except (TypeError, ValueError):
+            rounds = 5
+        rounds = max(self._minimum, min(self._maximum, rounds))
+        if rounds not in self._buttons:
+            self._add_button(rounds, len(self._buttons))
+        self._value = rounds
+        for candidate, button in self._buttons.items():
+            button.setChecked(candidate == rounds)
+
+    def buttons(self) -> dict[int, QPushButton]:
+        """分段按钮（自审/测试读）。"""
+        return dict(self._buttons)
+
+    # ---- 内部 ----------------------------------------------------------
+    def _add_button(self, rounds: int, index: int) -> None:
+        button = QPushButton(str(rounds), self)
+        button.setObjectName("assistant-rounds-seg")
+        button.setProperty("seg", True)
+        button.setCheckable(True)
+        button.setAutoExclusive(True)
+        button.setAutoDefault(False)
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.setAccessibleName(f"工具轮数 {rounds}")
+        button.clicked.connect(lambda _checked=False, value=rounds: self.setValue(value))
+        self._buttons[rounds] = button
+        self._layout.insertWidget(index, button)
 
 
 class _Card(QFrame):
@@ -168,8 +230,8 @@ class AssistantSettingsDrawer(QFrame):
         self._exec_enabled = _AccentToggle(self, color=self._accent)
         self._exec_enabled.setObjectName("assistantChatAgentExec")
 
-        # 既有的 BrowserSpinBox：共享字段几何、聚焦样式与自绘箭头（不自造字段）
-        self._rounds = BrowserSpinBox(self)
+        # 工具轮数：3/5/8/12 分段选择（落盘仍是数字键，见 RoundsPicker）
+        self._rounds = RoundsPicker(self)
         self._rounds.setObjectName("assistantChatAgentRounds")
         self._rounds.setRange(1, 8)
 

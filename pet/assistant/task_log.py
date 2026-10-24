@@ -37,6 +37,9 @@ from ..chat.agent_timeline import load_day
 from . import theme
 from .namespace import ASSISTANT_NAMESPACE
 
+#: 用户主动拒绝类的结果码（这些不算故障，行文案/配色按"已拒绝"处理）
+_DENIED_CODES = frozenset({"exec_denied_by_user", "denied"})
+
 #: 一次最多列多少条（超过就说清"只显示最近的"）。
 MAX_ROWS = 60
 
@@ -73,7 +76,8 @@ TOOL_LABELS = {
 
 #: 结果码 → 用户看得懂的一句话。未知码原样保留（不猜、不改写事实）。
 CODE_LABELS = {
-    "exec_denied_by_user": "你拒绝了执行",
+    # 用户主动拒绝不是故障：文案与颜色都按"已按你的意思停住"处理
+    "exec_denied_by_user": "已拒绝",
     "exec_denied_policy": "被策略拦下",
     "exec_timeout": "超时",
     "exec_nonzero": "命令返回了错误",
@@ -138,7 +142,11 @@ class _TaskRow(QFrame):
         self.setObjectName("assistantTaskLogRow")
         self._text = _task_line(task)
         failed = [tool for tool in task.tools if not tool.ok]
+        denied = [tool for tool in task.tools if not tool.ok
+                  and str(tool.code or "") in _DENIED_CODES]
         self.setProperty("ok", not failed)
+        # 全部失败都是"用户自己拒绝"时，不用红字（那不是故障）
+        self.setProperty("denied", bool(failed) and len(denied) == len(failed))
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
@@ -167,6 +175,7 @@ class _TaskRow(QFrame):
         detail_label = QLabel(detail, self)
         detail_label.setObjectName("assistantTaskLogDetail")
         detail_label.setProperty("ok", not failed)
+        detail_label.setProperty("denied", self.property("denied"))
         detail_label.setWordWrap(True)
         detail_label.setTextFormat(Qt.TextFormat.PlainText)
         detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -211,13 +220,12 @@ class TaskLogDrawer(QFrame):
         root.addSpacing(14)
 
         # 空态是列表最上面一行安静的小字（不是压在抽屉底部的"页脚"）
-        self.empty_label = QLabel("今天还没有任务", self)
+        self.empty_label = QLabel("还没有任务记录", self)
         self.empty_label.setObjectName("assistantTaskLogEmpty")
         self.empty_label.setProperty("hint", True)
         self.empty_label.setWordWrap(True)
-        self.empty_label.setAlignment(
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        root.addWidget(self.empty_label)
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        root.addWidget(self.empty_label, 1)
         root.addSpacing(6)
 
         self.scroll = QScrollArea(self)
@@ -282,6 +290,8 @@ class TaskLogDrawer(QFrame):
         # 中间"这种按批次顺序的排列），日期组头跟着分组走。
         tasks = sorted(self._tasks, key=lambda task: task.started, reverse=True)[:MAX_ROWS]
         self.empty_label.setVisible(not tasks)
+        # 空态垂直居中：没有任务时把列表让出来，让这行字占满剩余空间居中显示
+        self.scroll.setVisible(bool(tasks))
         today = (now or _local_now()).date()
         current_day = None
         for task in tasks:

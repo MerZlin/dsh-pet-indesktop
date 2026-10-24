@@ -48,6 +48,12 @@ FAIL = "#D2554E"
 FAIL_BG = "#FDECEA"
 #: 时间线竖线与圆点
 TIMELINE = "#C9D8FA"
+#: 代码块（整块底色 + 1px 边）
+CODE_BG = "#EEF2F8"
+CODE_BORDER = "#DDE4F0"
+#: 琥珀（"中风险"标签；用户主动拒绝的执行也用它，不当故障色）
+WARN = "#9A6A28"
+WARN_BG = "#FCF2DF"
 
 # ---------------------------------------------------------------- 字号（px）
 H1_PX = 28
@@ -71,6 +77,12 @@ COMPOSER_HEIGHT = 52
 MAIN_MIN_WIDTH = 360
 USER_MAX_WIDTH = 500
 ASSISTANT_MAX_WIDTH = 600
+#: 代码块排版：12.5px 等宽、行高 1.5、内边距 10/12（复审 P0-3 的指定值）
+CODE_PX = 12.5
+CODE_LINE_HEIGHT = 1.5
+CODE_PAD_X = 12
+CODE_PAD_Y = 10
+
 #: 桌宠缩略图尺寸：侧栏品牌 36、消息里 28、空态 88
 AVATAR_BRAND = 36
 AVATAR_MESSAGE = 28
@@ -105,6 +117,23 @@ def sans_family() -> str:
         if name in families:
             return name
     return QFont().family() or "Microsoft YaHei UI"
+
+
+def mono_family() -> str:
+    """等宽族（代码块用；与聊天窗执行卡同一支）。"""
+    families = available_families()
+    for name in ("Consolas", "Cascadia Mono", "Courier New", "Menlo", "DejaVu Sans Mono"):
+        if name in families:
+            return name
+    font = QFont()
+    font.setStyleHint(QFont.StyleHint.Monospace)
+    return font.family() or "Consolas"
+
+
+def mono_font() -> QFont:
+    font = QFont(mono_family())
+    font.setPixelSize(CODE_PX)
+    return font
 
 
 def sans_font(size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
@@ -166,6 +195,10 @@ TOKENS = {
     "FAIL": FAIL,
     "FAIL_BG": FAIL_BG,
     "TIMELINE": TIMELINE,
+    "CODE_BG": CODE_BG,
+    "CODE_BORDER": CODE_BORDER,
+    "WARN": WARN,
+    "WARN_BG": WARN_BG,
     "HOVER": "rgba(79, 123, 255, 0.08)",
     "PRESSED": "rgba(79, 123, 255, 0.14)",
     "HALO": "rgba(79, 123, 255, 0.16)",

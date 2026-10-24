@@ -148,7 +148,7 @@ def test_task_log_empty_state_is_quiet(tmp_path):
         assert drawer.task_count() == 0
         assert drawer.empty_hint_visible()
         # 视觉第二版：空态就是列表最上面一行安静的小字
-        assert drawer.empty_label.text() == "今天还没有任务"
+        assert drawer.empty_label.text() == "还没有任务记录"
         assert drawer.day_headers() == []
         assert drawer.error_label.isHidden(), "空态不该显示错误提示"
     finally:
@@ -188,7 +188,7 @@ def test_task_log_groups_its_rows_by_day(tmp_path):
         assert len(labels) == 2
         assert "今天整理下载" in labels[0]
         assert "昨天跑测试" in labels[1]
-        assert "✗" in labels[1] and "你拒绝了执行" in labels[1]
+        assert "✗" in labels[1] and "已拒绝" in labels[1]
         assert not drawer.empty_hint_visible()
     finally:
         task_log_mod.load_day = original
@@ -236,7 +236,7 @@ def test_task_log_shows_the_failure_reason_verbatim(tmp_path):
         drawer.refresh()
         text = drawer.labels()[0]
         assert "跑一下测试" in text
-        assert "你拒绝了执行" in text or "拒绝" in text
+        assert "已拒绝" in text or "拒绝" in text
     finally:
         drawer.deleteLater()
 
@@ -475,7 +475,7 @@ def test_task_log_speaks_plain_language_and_newest_first(tmp_path):
         assert "整理下载" in rows[1].row_text()
         # 工具名与结果码都说人话
         assert "执行命令" in rows[0].row_text()
-        assert "你拒绝了执行" in rows[0].row_text()
+        assert "已拒绝" in rows[0].row_text()
         assert "exec_shell" not in rows[0].row_text()
         assert "exec_denied_by_user" not in rows[0].row_text()
         assert "列目录" in rows[1].row_text() and "写文件" in rows[1].row_text()

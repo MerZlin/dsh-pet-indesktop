@@ -501,13 +501,22 @@ class AssistantPanel(QDialog):
         self.send_button.setAccessibleName("发送")
         self.send_button.setAutoDefault(False)
         self.send_button.setDefault(False)
-        self.stop_button = QPushButton("停止", composer)
+        # 运行态：发送键原位换成红色描边的圆形停止键（复审 P1：不再是一个弱权重小按钮）
+        self.stop_button = QPushButton(composer)
         self.stop_button.setObjectName("assistant-stop")
+        self.stop_button.setFixedSize(36, 36)
+        self.stop_button.setIcon(
+            tinted_icon(self.stop_button, "stop", theme.FAIL, 16))
+        self.stop_button.setIconSize(QSize(16, 16))
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_button.setToolTip("停止这一轮")
+        self.stop_button.setAccessibleName("停止")
+        self.stop_button.setAutoDefault(False)
         self.stop_button.hide()
         layout.addWidget(self.input, 1)
         layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.composer = composer
         return composer
 
     def _style(self) -> None:
@@ -550,6 +559,8 @@ class AssistantPanel(QDialog):
         self.compaction_applied.connect(self._on_compaction_applied)
         self.input.installEventFilter(self)
         self.input.textChanged.connect(self._sync_send_enabled)
+        # 输入焦点用属性驱动（QSS 的容器 :focus-within 在 Qt 上不可靠）
+        self.composer.setProperty("focused", False)
         # 消息区的可用宽度会随窗口与抽屉变化：视口一变就把气泡的宽度上限重算一遍。
         self.conversation.viewport().installEventFilter(self)
         bar = self.conversation.verticalScrollBar()
@@ -570,7 +581,26 @@ class AssistantPanel(QDialog):
         )
         self.exec_cards.attach()
 
+    def _set_composer_focused(self, focused: bool) -> None:
+        composer = getattr(self, "composer", None)
+        if composer is None:
+            return
+        composer.setProperty("focused", bool(focused))
+        style = composer.style()
+        if style is not None:
+            style.unpolish(composer)
+            style.polish(composer)
+        composer.update()
+
+    def composer_focused(self) -> bool:
+        composer = getattr(self, "composer", None)
+        return bool(composer is not None and composer.property("focused"))
+
     def eventFilter(self, obj, event):  # noqa: N802 (Qt 命名)
+        if obj is self.input and event.type() == QEvent.Type.FocusIn:
+            self._set_composer_focused(True)
+        elif obj is self.input and event.type() == QEvent.Type.FocusOut:
+            self._set_composer_focused(False)
         if obj is self.input and event.type() == QEvent.Type.KeyPress:
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
@@ -637,11 +667,12 @@ class AssistantPanel(QDialog):
             self.drawer.setObjectName("assistant-drawer")
             self.drawer.setFixedWidth(self._drawer_width())
             # 左缘一道极淡的投影：覆盖层要能看出"浮在主区之上"，但不能是一块阴影板
+            # 复审 P1：左缘的蓝色光晕过饱和，换成中性的扩散阴影
+            # `0 0 24px rgba(20, 40, 90, .12)`
             shadow = QGraphicsDropShadowEffect(self.drawer)
-            shadow.setBlurRadius(28.0)
-            shadow.setOffset(-6.0, 0.0)
-            shadow.setColor(QColor(theme.PRIMARY))
-            shadow.color().setAlpha(56)
+            shadow.setBlurRadius(24.0)
+            shadow.setOffset(0.0, 0.0)
+            shadow.setColor(QColor(20, 40, 90, 31))
             self.drawer.setGraphicsEffect(shadow)
             drawer_layout = QVBoxLayout(self.drawer)
             drawer_layout.setContentsMargins(0, 0, 0, 0)
@@ -850,7 +881,9 @@ class AssistantPanel(QDialog):
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
+        # 原位互换：运行态露红色圆形停止键、藏发送键；空闲反过来
         self.stop_button.setVisible(self._busy)
+        self.send_button.setVisible(not self._busy)
         self._sync_send_enabled()
 
     # ------------------------------------------------------------ 空态
@@ -968,6 +1001,7 @@ class AssistantPanel(QDialog):
         bubble = AssistantBubble(
             role, text, self.conversation_body,
             pet_window=self.pet_window, config=self.config)
+        bubble.retry_requested.connect(self.retry_last_turn)
         self.conversation_layout.insertWidget(self.conversation_layout.count() - 1, bubble)
         self._bubbles.append(bubble)
         self._sync_empty_state()
@@ -1032,10 +1066,43 @@ class AssistantPanel(QDialog):
         self._stick_to_bottom = value >= bar.maximum() - 4
 
     # ------------------------------------------------------------ 发送
+    def last_user_text(self) -> str:
+        """上一条用户消息的原文（「重试」据此重发同一句话）。"""
+        for bubble in reversed(self._bubbles):
+            if bubble.role == ROLE_USER:
+                text = bubble.text().strip()
+                if text:
+                    return text
+        for message in reversed(getattr(self.session, "messages", ()) or ()):
+            if message.role == ROLE_USER and str(message.content or "").strip():
+                return str(message.content).strip()
+        return ""
+
+    def retry_last_turn(self) -> bool:
+        """「重试」：把上一条用户消息按现有回合逻辑**重发一次**。
+
+        不新增网络层、不改确认闸：与用户手打同一句话再按发送完全同一条路径；
+        忙的时候直接拒绝（避免两条回合交叉）。返回是否真的发出去了。
+        """
+        if self._busy:
+            return False
+        text = self.last_user_text()
+        if not text:
+            return False
+        self._send_text(text)
+        return True
+
     def send_message(self) -> None:
         if self._busy:
             return
         text = self.input_text().strip()
+        if not text:
+            return
+        self._send_text(text, clear_input=True)
+
+    def _send_text(self, text: str, *, clear_input: bool = False) -> None:
+        """一条回合的发送主体（手打与「重试」共用）。"""
+        text = str(text or "").strip()
         if not text:
             return
         self.refresh_status()
@@ -1062,7 +1129,8 @@ class AssistantPanel(QDialog):
             self.session = synced
         self._add_bubble(ROLE_USER, plan.user_message.content)
         self._add_bubble(ROLE_ASSISTANT).set_state(STATE_STREAMING)
-        self.set_input_text("")
+        if clear_input:
+            self.set_input_text("")
         self._set_state("正在处理…", kind="busy")
         self._set_busy(True)
         self._sync_header_title()
@@ -1202,7 +1270,8 @@ class AssistantPanel(QDialog):
         self._set_busy(False)
         # 状态行只留一句短状态：完整原因已经在消息格与落盘正文里，再在底部重复
         # 一大段会把输入区顶得发花。完整原文放 tooltip，键盘/读屏仍可拿到。
-        self._set_state("失败", kind=STATE_FAILED, tooltip=str(reason))
+        self._set_state(
+            "上一轮失败 · 可重试", kind=STATE_FAILED, tooltip=str(reason))
         self.refresh_sessions()
         # 原因原文可能很长：滚到底，别让它被裁在视口下面
         self._scroll_to_bottom_soon()

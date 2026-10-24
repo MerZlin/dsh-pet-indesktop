@@ -31,6 +31,7 @@ import shiboken6  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
+from pet.assistant import theme  # noqa: E402
 from pet.chat.activity_view import (  # noqa: E402
     THINKING_DONE_TITLE_TEXT,
     THINKING_TITLE_TEXT,
@@ -366,7 +367,7 @@ def test_error_state_is_shown_plainly_without_joking(tmp_path):
         service.error.emit(rid, "网络连接失败：timed out")
         app.processEvents()
         state = panel.state_text()
-        assert state.startswith("失败")
+        assert state == "上一轮失败 · 可重试", "底部只报短状态（复审 P0-2）"
         # 状态行只报短状态，完整原因在消息格正文/步骤与 tooltip 里，不在底部重复
         assert "timed out" in panel.state_label.toolTip()
         assert "timed out" in _last_bubble(panel).steps_text()
@@ -727,7 +728,7 @@ def test_credential_shaped_failure_reason_is_gated_before_persisting(tmp_path):
         service.error.emit(rid, f"401 Unauthorized：key {secret} 无效")
         app.processEvents()
         assert secret not in panel.state_text(), "屏幕上也不许回显密钥"
-        assert panel.state_text().startswith("失败"), "失败事实照旧显示"
+        assert panel.state_text() == "上一轮失败 · 可重试", "失败事实照旧显示"
         session_id = panel.session.session_id
     finally:
         panel.deleteLater()
@@ -1318,11 +1319,11 @@ def test_drawer_closes_on_scrim_click_and_escape(tmp_path):
         _pump_deferred()
 
 
-def test_steps_are_a_timeline_that_collapses_after_the_turn(tmp_path):
-    """步骤是**时间线**：去掉文本里的表情前缀、区分进行中/完成，整轮结束后折叠。
+def test_steps_merge_one_row_per_step_and_collapse_after_the_turn(tmp_path):
+    """步骤时间线：**一步只占一行**，状态原地推进，整轮结束后折叠（复审 P0-1）。
 
-    复审 P0-4：文本前缀（agent_progress 播报带的 glyph）与自绘标记各画一个 ✓；
-    没有真竖线；也没有"完成就收起来"的能力。
+    播报层对同一个动作会先发"正在查看目录：x"再发"看完目录 x"；这两条必须合成一行，
+    否则界面上同一步会并列两行（复审截图里 x≈310–480 那两行）。
     """
     panel, service, _ = _panel(tmp_path)
     try:
@@ -1331,24 +1332,28 @@ def test_steps_are_a_timeline_that_collapses_after_the_turn(tmp_path):
         service.activity.emit(rid, "status", "📁 看完目录 下载（42 项）")
         app.processEvents()
         bubble = _last_bubble(panel)
+        steps = bubble.steps.steps()
+        assert len(steps) == 1, steps
+        assert steps[0]["kind"] == asst_cards.STEP_OK
+        assert "看完目录" in steps[0]["text"]
+        assert len(bubble.steps._rows) == 1
+        # 数据一条不丢：原文（含 glyph）留在 lines() 里给落盘与"复制详情"
+        assert bubble.steps.lines() == ["📁 正在查看目录：下载", "📁 看完目录 下载（42 项）"]
+
+        # 同一时刻最多一行进行中：新的"正在…"把旧的降级，不并列两条进行中
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
+        app.processEvents()
+        kinds = [step["kind"] for step in bubble.steps.steps()]
+        assert kinds.count(asst_cards.STEP_RUNNING) == 1
+        assert bubble.steps.pulse_active(), "进行中要有脉冲（和未开始区分）"
         rows = bubble.steps._rows
-        assert len(rows) == 2
-        # 表情前缀只出现在数据里，屏幕上不再显示第二个标记
-        assert bubble.steps.lines()[0].startswith("📁")
-        shown = rows[0].findChild(QWidget, "assistant-step-text").text()
-        assert "📁" not in shown and "正在查看目录" in shown
-        assert rows[0].property("kind") == asst_cards.STEP_RUNNING
-        assert rows[1].property("kind") == asst_cards.STEP_OK
-        # 进行中的行还没结束时是展开的
-        assert not bubble.steps.collapsed()
+        assert [row.property("kind") for row in rows][-1] == asst_cards.STEP_RUNNING
 
         service.finished.emit(rid, "看完了")
         app.processEvents()
         assert bubble.steps.collapsed(), "整轮结束后步骤要收起来"
-        assert "全部完成" in bubble.steps.summary_text()
-        assert "2 步" in bubble.steps.summary_text()
-        # 数据一条都没丢（落盘与展开都靠它）
-        assert len(bubble.steps.lines()) == 2
+        assert bubble.steps.summary_text() == "2 步 · 全部完成 ›", bubble.steps.summary_text()
+        assert not bubble.steps.pulse_active(), "折叠后不再脉冲"
 
         bubble.steps.toggle.click()
         app.processEvents()
@@ -1359,8 +1364,40 @@ def test_steps_are_a_timeline_that_collapses_after_the_turn(tmp_path):
         _pump_deferred()
 
 
+def test_failed_tool_result_replaces_its_running_row(tmp_path):
+    """工具失败/被拦下也要**接管**自己那条"正在…"（P0-1 的失败分支）。
+
+    成功结果沿用工具 glyph（按 glyph 配对），失败/被拦下换成 ❗/🚫（只能按动作名配对）；
+    不配对的话，失败那一步会留下"正在跑…" + "没成功…"两行。
+    """
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "跑一下测试")
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
+        app.processEvents()
+        assert len(_last_bubble(panel).steps.steps()) == 1
+        service.activity.emit(rid, "status", "❗ 跑一条命令没成功：exec_nonzero")
+        app.processEvents()
+        steps = _last_bubble(panel).steps.steps()
+        assert len(steps) == 1, steps
+        assert steps[0]["kind"] == asst_cards.STEP_FAILED
+        assert "没成功" in steps[0]["text"]
+
+        # 被拦下同理
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：rm -rf /")
+        service.activity.emit(rid, "status", "🚫 跑一条命令被拦下：exec_denied_by_user")
+        app.processEvents()
+        steps = _last_bubble(panel).steps.steps()
+        assert len(steps) == 2, steps
+        assert steps[1]["kind"] == asst_cards.STEP_FAILED
+        assert "被拦下" in steps[1]["text"]
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_failed_turn_leads_with_a_conclusion_and_copies_details(tmp_path):
-    """失败态：消息格先给结论、技术细节降级为小字灰色，并可一键复制详情。"""
+    """失败卡（复审 P0-2）：结论 + 未改动说明 + 折叠的技术详情 + 重试/复制两个按钮。"""
     panel, service, _ = _panel(tmp_path)
     try:
         rid = _send(panel, service, "跑一下测试")
@@ -1369,23 +1406,61 @@ def test_failed_turn_leads_with_a_conclusion_and_copies_details(tmp_path):
         service.error.emit(rid, long_reason)
         app.processEvents()
         bubble = _last_bubble(panel)
-        # 结论在前，技术细节在后
+        # 首行：一句人话结论
         assert bubble.conclusion() and "额度" in bubble.conclusion()
-        assert "没有" in bubble.conclusion()
-        detail = bubble.detail_text()
-        assert long_reason in detail, "技术细节必须原文保留"
-        assert bubble.detail_label.property("tier") == "detail"
-        # 底部状态行只留短状态，不再把整段原因贴在那里
-        assert panel.state_text() == "失败"
-        # 复制详情
-        assert bubble.copy_button.isEnabled()
+        assert "没有" not in bubble.conclusion(), "「没改动文件」是独立一行，不再塞进结论"
+        # 第二行：未改动说明，正文色
+        assert "文件没有被改动" in bubble.file_fact()
+        assert bubble.file_fact_label.objectName() == "assistant-file-fact"
+        assert not bubble.file_fact_label.isHidden()
+        # 技术细节：默认折叠，点开才看得到，原文一字不改
+        assert bubble.detail_text() == long_reason
+        assert bubble.details_expanded() is False
+        assert bubble.detail_label.isHidden()
+        bubble.detail_toggle.click()
+        app.processEvents()
+        assert bubble.details_expanded() is True
+        assert bubble.detail_label.text() == long_reason
+        # 两个按钮：重试（主蓝）+ 复制详情（描边）
+        assert not bubble.retry_button.isHidden()
+        assert bubble.retry_button.property("variant") == "primary-small"
+        assert not bubble.copy_button.isHidden()
+        # 底部状态行是短句 + 可重试
+        assert panel.state_text() == "上一轮失败 · 可重试"
+        # 复制详情：结论 + 未改动说明 + 技术细节
         bubble.copy_button.click()
         app.processEvents()
         from PySide6.QtGui import QGuiApplication
 
         copied = QGuiApplication.clipboard().text()
-        assert long_reason in copied
-        assert bubble.conclusion() in copied
+        assert long_reason in copied and bubble.conclusion() in copied
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_retry_resends_the_same_user_message(tmp_path):
+    """「重试」把上一条用户消息按同一条回合逻辑重发（不新增网络层、不改确认闸）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "把下载里的截图归档")
+        service.error.emit(rid, "provider 返回 500")
+        app.processEvents()
+        assert len(service.sent) == 1
+        bubble = _last_bubble(panel)
+        assert not bubble.retry_button.isHidden()
+
+        bubble.retry_button.click()
+        app.processEvents()
+        assert len(service.sent) == 2, "重试要真的再发一次"
+        resent = repr(service.sent[-1][0])
+        assert "把下载里的截图归档" in resent, "重发的仍是上一条用户消息"
+        assert panel.input_text() == "", "重试不该往输入框里塞字"
+        assert panel.state_text() == "正在处理…"
+
+        # 忙的时候不许再发（避免两条回合交叉）
+        assert panel.retry_last_turn() is False
+        assert len(service.sent) == 2
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -1570,6 +1645,173 @@ def test_assistant_body_is_system_sans_only(tmp_path):
             assert serif_hint not in sheet, serif_hint
         # 细头标题字号写在 QSS 里（15px）
         assert "QLabel#assistant-title" in sheet and "font-size: 15px" in sheet
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------- 第四轮复审：代码块 / 卡片宽度 / 焦点
+CODE_REPLY = """归档完了，规则如下：
+
+```python
+RULE = {"截图": (".png", ".jpg"), "安装包": (".exe", ".msi")}
+for name, exts in RULE.items():
+    move(name, exts)   # 目标目录不存在时自动创建
+```
+
+上面就是全部规则，行内示例 `图片/截图/2026-10` 保持原样。"""
+
+
+def test_fenced_code_renders_as_one_block_not_per_line_strips(tmp_path):
+    """围栏代码块渲染成**一整块**（底色/描边在块上），行内代码仍是单个片段（P0-3）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "讲一下规则")
+        service.delta.emit(rid, CODE_REPLY)
+        service.finished.emit(rid, CODE_REPLY)
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 1, blocks
+        block = blocks[0]
+        assert block.objectName() == "assistant-code-block"
+        assert "RULE = " in block.code() and "move(name, exts)" in block.code()
+        assert "```" not in block.code(), "围栏标记不该进代码块内容"
+        # 代码块是独立控件：正文的 QLabel 里不再有这段代码（不会被逐行拆成灰条）
+        assert "RULE = " not in bubble.body.text()
+        # 行内代码仍在文本段里，且是单个片段（不需要横跨多段底色）
+        text_html = "".join(
+            widget.text() for widget in bubble._body_widgets
+            if widget is not bubble.body and hasattr(widget, "text"))
+        assert "图片/截图/2026-10" in (bubble.body.text() + text_html)
+        # 代码块高度受行数上限约束（超出块内滚动，气泡不跟着长）
+        assert block.height() <= theme.CODE_PAD_Y * 2 + 40 * 16
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_code_block_keeps_long_lines_inside_the_bubble(tmp_path):
+    """超宽代码行不许把气泡撑破：块内横向滚动，气泡宽度仍受角色上限约束。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        long_line = "console.log('" + "x" * 300 + "')"
+        reply = "示例：\n\n```js\n" + long_line + "\n```\n"
+        rid = _send(panel, service, "给我一段长代码")
+        service.delta.emit(rid, reply)
+        service.finished.emit(rid, reply)
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        block = bubble.code_blocks()[0]
+        assert block.view.lineWrapMode() == type(block.view).LineWrapMode.NoWrap
+        assert bubble.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
+        assert block.width() <= bubble.surface.width()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_intent_card_titles_are_not_eaten_by_the_arrow_at_860(tmp_path):
+    """860 档首张意图卡标题不被箭头吃掉（P0-4）：标题可用宽度足够，或按需省略成 "…"。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(860, 580)
+        panel.show()
+        app.processEvents()
+        card = panel.empty_state.cards[0]
+        full = card.title()
+        assert full == "整理下载文件夹"
+        available = card.title_available_width()
+        needed = card.title_label.fontMetrics().horizontalAdvance(full)
+        assert available >= needed, (available, needed)
+        assert card.title_label.text() == full, card.title_label.text()
+        assert card.title_label.width() >= needed or card.title_label.text().endswith("…")
+        # 三张卡都完整
+        for other in panel.empty_state.cards:
+            assert other.title_label.text() == other.title()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_composer_focus_is_visible_and_cards_have_their_own_focus_ring(tmp_path):
+    """输入框聚焦有 2px 主蓝描边；卡片键盘焦点是 2px 描边（与 1px 的 hover 区分）。"""
+    from PySide6.QtCore import QEvent
+
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        assert panel.composer.property("focused") is False
+        app.sendEvent(panel.input, QEvent(QEvent.Type.FocusIn))
+        app.processEvents()
+        assert panel.composer_focused() is True
+        assert panel.composer.property("focused") is True
+        app.sendEvent(panel.input, QEvent(QEvent.Type.FocusOut))
+        app.processEvents()
+        assert panel.composer_focused() is False
+
+        sheet = panel.styleSheet()
+        assert 'QFrame#assistant-composer[focused="true"]' in sheet
+        assert "border: 2px solid " + theme.PRIMARY in sheet
+        # 卡片的焦点态是 2px；hover 是 1px（两者不混）
+        assert "QPushButton#assistant-intent-card:focus" in sheet
+        focus_rule = sheet.split("QPushButton#assistant-intent-card:focus", 1)[1][:120]
+        assert "2px solid" in focus_rule
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_rounds_are_a_segmented_picker_that_still_saves_the_number(tmp_path):
+    """工具轮数改成分段选择（P1）：值仍是轮数本身，落盘键与默认值不变。"""
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        app.processEvents()
+        picker = panel.settings_drawer.rows["chat_agent_tool_rounds"]
+        assert picker.objectName() == "assistantChatAgentRounds"
+        assert sorted(picker.buttons()) == [3, 5, 8, 12]
+        assert picker.value() == 5, "默认值仍是 5"
+
+        picker.buttons()[8].click()
+        app.processEvents()
+        assert picker.value() == 8
+        assert panel.settings_drawer.save() is True
+        assert cfg.get("chat_agent_tool_rounds") == 8, "落盘是数字，不是索引"
+        assert isinstance(cfg.get("chat_agent_tool_rounds"), int)
+
+        reloaded = Config(base=tmp_path)
+        reloaded.reload()
+        assert reloaded.get("chat_agent_tool_rounds") == 8
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_running_turn_swaps_the_send_button_for_a_stop_button(tmp_path):
+    """运行态：发送键原位换成红色描边的圆形停止键（P1）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "长任务")
+        app.processEvents()
+        assert panel.send_button.isHidden(), "运行态不再摆着发送键"
+        assert not panel.stop_button.isHidden()
+        assert panel.stop_button.size().width() == 36
+        assert "assistant-stop" == panel.stop_button.objectName()
+        service.stopped.emit(rid)
+        app.processEvents()
+        assert panel.stop_button.isHidden()
+        assert not panel.send_button.isHidden()
     finally:
         panel.deleteLater()
         _pump_deferred()
