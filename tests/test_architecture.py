@@ -321,7 +321,13 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-24 受控执行 v2 合入叠加两行 claim（chat_agent_exec / chat_agent_exec_status），
 # 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py。
 # 红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2738  # 2026-10-24：v1×main 合并 2736 + v2 两行 claim，合并后实测
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2664  # 2026-10-24 C 线：AI 域搬入 settings_domains/ai.py 后实测 2664
+# 4.5.0 C 线（2026-10-24）把三个主干文件按职责拆开后的实测值。预算只降不升：
+# 新职责先进对应模块（services/、screen_host/、chat/ 下的职责模块），不在骨架里堆；
+# 靠压行/合并语句/删注释达标是反向优化。确需上调必须带日期与理由并同步 AGENTS。
+APP_PY_LINE_BUDGET = 4978  # services 首拆 + 三处窄耦合收口后实测
+OVERLAY_SHELL_PY_LINE_BUDGET = 6774  # 宿主管理搬入 pet/screen_host/ 后实测（拆前 7927）
+CHAT_WIDGETS_PY_LINE_BUDGET = 2767  # activity/附件/抓屏适配器搬出后实测（拆前 3231）
 
 def _read(name: str) -> str:
     return (PET_DIR / name).read_text(encoding="utf-8")
@@ -824,6 +830,32 @@ def test_modern_settings_dialog_py_line_budget():
         "不是红线：新页面/新控件组优先拆出（控件库/布局编辑器/AI 设置页/"
         "主题 QSS 已是先例）；拆不动可校准预算到新实测值（带日期注释）并说明理由。"
         "请勿为达标压缩行宽/合并语句。"
+    )
+
+
+def test_c_line_structural_line_budgets():
+    """4.5.0 C 线：四个主干骨架只许继续变薄。
+
+    拆开后职责已经有唯一归属（services/、settings_domains/、screen_host/、chat/ 下的
+    职责模块）；往骨架上继续加功能会重新制造上帝类。预算只是绊线：确实需要加时，
+    先拆对应职责，再按实测校准常量并写明日期与理由，不许压行/合并语句/删注释。
+    """
+    budgets = {
+        "app.py": APP_PY_LINE_BUDGET,
+        "modern_settings_dialog.py": MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET,
+        "overlay_shell.py": OVERLAY_SHELL_PY_LINE_BUDGET,
+        "chat/widgets.py": CHAT_WIDGETS_PY_LINE_BUDGET,
+    }
+    over = [
+        f"{name}: {len(_read(name).splitlines())} > {budget}"
+        for name, budget in budgets.items()
+        if len(_read(name).splitlines()) > budget
+    ]
+    assert not over, (
+        "4.5.0 C 线骨架超过行数预算：\n"
+        + "\n".join(over)
+        + "\n新职责先拆进对应职责模块（services/ / settings_domains/ / screen_host/ / chat/）；"
+        "确需上调预算必须带日期与理由并同步 AGENTS。禁止压行/合并语句/删注释达标。"
     )
 
 

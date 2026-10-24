@@ -233,6 +233,26 @@ package that owns it and make `id` equal that directory name.
 - Keep QLocal test server names short. POSIX converts names to Unix socket paths,
   whose limit includes the system temporary-directory prefix.
 
+## Structural line budgets (4.5.0 C line)
+
+Four骨架 files carry a **one-way-down** line budget in
+`tests/test_architecture.py::test_c_line_structural_line_budgets`:
+
+| file | budget | where new responsibilities belong |
+|---|---:|---|
+| `pet/app.py` | 4978 | `pet/services/` |
+| `pet/modern_settings_dialog.py` | 2664 | `pet/settings_domains/` or the owning settings module |
+| `pet/overlay_shell.py` | 6774 | `pet/screen_host/` (hosts/geometry) or the owning presentation module |
+| `pet/chat/widgets.py` | 2767 | `pet/chat/` responsibility modules (activity/attachments/screen access/…) |
+
+The budget is a tripwire, not a target and not an architecture rule by itself:
+put new work in the module that owns the responsibility. Do **not** satisfy it by
+compressing line width, merging statements, or deleting comments. If a genuine
+change must grow a骨架 file, split the responsibility first; if that is not
+possible, raise the constant with a dated reason and update this table in the same
+change. The machine guard is `test_c_line_structural_line_budgets`; it is expected
+to stay green.
+
 ## Delivery evidence discipline (2026-09-22 起，硬要求)
 
 每个 PR 必须交付**三份证据**，缺一即视为未完成，审查时按缺陷提出
