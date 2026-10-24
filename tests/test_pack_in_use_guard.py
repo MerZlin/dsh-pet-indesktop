@@ -202,10 +202,33 @@ def test_live_main_process_arranges_deletion_and_keeps_dir(tmp_path, monkeypatch
     assert "已安排删除" in text and "下次启动" in text, text
     assert pack.is_dir(), "运行期间绝不许当场删"
     assert pack_runtime.is_delete_requested(pack)
-    doc = json.loads((pack / pack_runtime.REQUEST_NAME).read_text(encoding="utf-8"))
+    doc = json.loads(pack_runtime.request_path(pack).read_text(encoding="utf-8"))
     assert doc["version"] == pack_runtime.REQUEST_VERSION
+    assert doc["folder"] == pack.name
     assert doc["pid"] == os.getpid()
     assert abs(doc["requested_at"] - time.time()) < 300
+
+
+def test_marker_is_written_outside_the_pack_directory(tmp_path, monkeypatch,
+                                                      main_process):
+    """标记在包**外**（``<id>/.delete-requested/<版本>.json``），包内一个都不留。
+
+    位置是契约：``rmtree`` 删到一半失败会先吃掉包内的东西，标记在包里就可能跟着
+    消失，"保留标记下次重试"就不成立了。
+    """
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    assert page.delete_pack(pack)[0] is True
+
+    marker = pack_runtime.request_path(pack)
+    assert marker.is_file()
+    assert marker == pack.parent / pack_runtime.REQUEST_DIR / (
+        f"{pack.name}{pack_runtime.REQUEST_SUFFIX}")
+    assert marker.parent.parent == pack.parent, "标记目录必须是 <角色根>/<id>/ 的直接子目录"
+    inside = {child.name for child in pack.iterdir()}
+    assert pack_runtime.REQUEST_DIR not in inside, inside
+    assert ".delete-requested.json" not in inside, inside
 
 
 def test_arrangement_applies_to_every_pack_not_just_the_loaded_one(
@@ -238,7 +261,9 @@ def test_request_write_failure_reports_failure(tmp_path, monkeypatch, main_proce
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
-    (pack / pack_runtime.REQUEST_NAME).mkdir()      # 真实 FS 错误：文件位置被目录占了
+    marker = pack_runtime.request_path(pack)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.mkdir()                    # 真实 FS 错误：文件位置被目录占了
 
     ok, text = page.delete_pack(pack)
     assert ok is False, "写失败必须报失败"
@@ -296,22 +321,66 @@ def test_startup_cleanup_deletes_requested_pack(tmp_path, monkeypatch, lock_dir)
 
 
 def test_cleanup_failure_keeps_marker_so_it_retries(tmp_path, monkeypatch, lock_dir):
-    """清理失败（删到一半）→ 保留标记 + 目录，下次启动再试，绝不当成功。"""
+    """删到一半失败 → 标记与目录都留着，下次启动重试并真的删掉（标记在包外）。"""
     from pet import app as app_mod
 
     root = tmp_path / "chars"
     pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
     monkeypatch.setenv("PET_PACK_DIR", str(root))
     pack_runtime.request_delete(pack)
+    real_rmtree = pack_runtime.shutil.rmtree
 
-    def half_then_boom(path, *a, **k):
-        (Path(path) / "character.json").unlink()      # 删了一部分
+    def wipe_contents_then_boom(path, *a, **k):
+        # 最坏情况：包内的东西全被删掉（含曾经放在包内的标记），然后失败
+        for child in Path(path).iterdir():
+            if child.is_dir():
+                real_rmtree(child)
+            else:
+                child.unlink()
         raise OSError("文件被占用")
 
-    monkeypatch.setattr(pack_runtime.shutil, "rmtree", half_then_boom)
+    monkeypatch.setattr(pack_runtime.shutil, "rmtree", wipe_contents_then_boom)
     assert app_mod._cleanup_requested_pack_deletions() == []
     assert pack.is_dir(), "失败时不谎报清理完成"
-    assert pack_runtime.is_delete_requested(pack), "标记必须留着，下次启动重试"
+    assert pack_runtime.is_delete_requested(pack), "标记必须留着（包内已被清空也不影响）"
+
+    monkeypatch.setattr(pack_runtime.shutil, "rmtree", real_rmtree)
+    assert app_mod._cleanup_requested_pack_deletions() == ["shenshen/2.0.0-base-640x360"]
+    assert not pack.exists()
+    assert not pack_runtime.request_path(pack).exists(), "成功后标记必须消失"
+
+
+def test_cancel_prunes_the_marker_directory(tmp_path, monkeypatch, main_process):
+    """取消后标记目录也要收掉：角色目录里不许留空壳隐藏目录。"""
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    assert page.delete_pack(pack)[0] is True
+    marker_dir = pack.parent / pack_runtime.REQUEST_DIR
+    assert marker_dir.is_dir()
+
+    assert page.cancel_delete_pack(pack)[0] is True
+    assert not marker_dir.exists(), "最后一个标记撤掉后目录要收掉"
+    assert pack.is_dir()
+
+
+def test_orphan_marker_is_cleaned_when_pack_is_already_gone(tmp_path, monkeypatch,
+                                                            lock_dir):
+    """包已经不在了、标记还在 → 启动清理把孤儿标记收掉（不是留着占位）。"""
+    import shutil as _shutil
+
+    from pet import app as app_mod
+
+    root = tmp_path / "chars"
+    pack = _make_pack(root, "shenshen", "2.0.0-base-640x360")
+    monkeypatch.setenv("PET_PACK_DIR", str(root))
+    pack_runtime.request_delete(pack)
+    _shutil.rmtree(pack)                       # 包被别处删掉，标记成了孤儿
+    assert pack_runtime.is_delete_requested(pack)
+
+    assert app_mod._cleanup_requested_pack_deletions() == []
+    assert not pack_runtime.request_path(pack).exists()
+    assert not (pack.parent / pack_runtime.REQUEST_DIR).exists()
 
 
 def test_cleanup_skips_pack_that_became_active(tmp_path, monkeypatch, lock_dir):
