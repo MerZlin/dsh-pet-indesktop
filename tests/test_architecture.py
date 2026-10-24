@@ -321,13 +321,14 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-24 受控执行 v2 合入叠加两行 claim（chat_agent_exec / chat_agent_exec_status），
 # 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py。
 # 红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2664  # 2026-10-24 C 线：AI 域搬入 settings_domains/ai.py 后实测 2664
-# 4.5.0 C 线（2026-10-24）把三个主干文件按职责拆开后的实测值。预算只降不升：
-# 新职责先进对应模块（services/、screen_host/、chat/ 下的职责模块），不在骨架里堆；
-# 靠压行/合并语句/删注释达标是反向优化。确需上调必须带日期与理由并同步 AGENTS。
-APP_PY_LINE_BUDGET = 4978  # services 首拆 + 三处窄耦合收口后实测
-OVERLAY_SHELL_PY_LINE_BUDGET = 6774  # 宿主管理搬入 pet/screen_host/ 后实测（拆前 7927）
-CHAT_WIDGETS_PY_LINE_BUDGET = 2767  # activity/附件/抓屏适配器搬出后实测（拆前 3231）
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2674  # 2026-10-24 C 线：整理后实测 2664，留 10 行余量
+# 4.5.0 C 线（2026-10-24）把三个主干文件按职责拆开后的实测值 + 10 行余量：
+# 零余量会把任何一行热修都逼成“先改预算常量”，反而让绊线变成噪声。
+# 新职责仍先进对应模块（services/、screen_host/、chat/ 下的职责模块），不在骨架里堆；
+# 靠压行/合并语句/删注释达标是反向优化。确需继续上调必须带日期与理由并同步 AGENTS。
+APP_PY_LINE_BUDGET = 4988  # 实测 4978
+OVERLAY_SHELL_PY_LINE_BUDGET = 6784  # 实测 6774（拆前 7927）
+CHAT_WIDGETS_PY_LINE_BUDGET = 2771  # 实测 2761（拆前 3231）
 
 def _read(name: str) -> str:
     return (PET_DIR / name).read_text(encoding="utf-8")

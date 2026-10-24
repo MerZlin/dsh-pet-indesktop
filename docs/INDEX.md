@@ -147,6 +147,9 @@
 
 ## PR 报告存档
 
+- [定时任务确认卡的父窗归一（2026-10-24）](PR-REPORT-SCHEDULER-CONFIRM-PARENT-2026-10-24.md)：overlay 拓扑下 `app.win` 是 QObject，裸传给 QDialog 抛 TypeError 被 queued 槽吞掉，`confirm()` 等 5 秒后 `no_surface`；修法统一 `widget_parent()` 归一为 QWidget/None，定时创建与 exec 确认两处都补齐，坏路径加日志；QObject 父窗回归从 5.01s no_surface 变为 0.01s 正常决策。
+- [调度器工具面契约补齐（2026-10-24）](PR-REPORT-SCHEDULER-CONTRACT-2026-10-24.md)：planner 提示词补 `schedule_*` 触发组；被拒/超时补 `scheduler_anomaly` 审计（只记原因码，不记正文）；面板总开关保存失败回退可见；关开关交还待办 tick；非 dict `params` 改为 `ToolError` 不再静默折成空参数。
+
 - [no-chat 变体的 chat 声明与可用性判据（2026-10-24）](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)：修一个**构建全绿、产物起不来**的阻断（基线 `ca64cc39`，7 文件：实现 3 / 脚本 3 / 测试 1）——三个构建脚本无条件 `--add-data pet/chat/module.toml`，no-chat 变体又 `--exclude-module pet.chat`，产物里遂出现只剩 module.toml 的 `pet/chat/` 目录（PEP 420 命名空间包，不是模块）⇒ `features.load_declared` 在冻结态判 `pet.chat` 不在模块表 ⇒ `ModuleManifestError`，主进程与 `--settings` 都起不来；同一根因让 `__main__._chat_available()`（旧判据「`find_spec` 不是 None」）把缺模块的产物判成「有 chat」，设置进程带 `include_ai=True` 构造不存在的 AI 页。修法只动**构建输入**与**可用性判据**，不动装载面的异常策略：① chat 的声明搬进 `$chatData` / `*-chat` 分支（与两份 qss 同条件），② 判据统一为 `module_manifest.module_present`（有 spec **且** `origin` 非空，冻结入口检查与可用性探测共用一份定义）。守卫 6 例：脚本里 chat 声明**恰好一处且落在 chat 分支**（计数 + 落位都判）、真命名空间现场（临时目录只有 module.toml）必须判 False、真包对照组必须 True、no-chat 产物的 15 份声明能装载、**声明在而模块不在照旧必须抛错**。先红后绿：`3 failed / 2 passed` → `78 passed`；四次消融（分别回退判据、恢复无条件行、POSIX 落位错、Windows 落位错）逐条变红。`ruff` / `py_compile` / `bash -n` / PowerShell 解析通过；`_chat_available` 实测 327.8 → 322.4 µs（噪声内，构造设置进程调 2 次），零新增系统调用/线程。**未验**：真实 PyInstaller 打包（按指令由主代理统一构建）、产物里 `_internal/pet/chat/` 是否真消失、`--settings` 里 AI 分组未目视、macOS/Linux 未实机；全量 pytest 未跑。
 
 - [chat widgets 职责拆分（2026-10-24）](PR-REPORT-CHAT-WIDGETS-SPLIT-2026-10-24.md)：activity 展示、附件预算/校验、抓屏 GUI 适配器三块叶子职责搬出 `widgets.py`，3231→2767（−464）；控件树快照逐字节相同，扮演状态 seam 零改动、受影响族 739 passed。

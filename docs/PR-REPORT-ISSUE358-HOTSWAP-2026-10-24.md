@@ -20,7 +20,7 @@
 
 **问题**：右键菜单在两个 106 段素材的角色之间热切换，1–6 秒后进程直接消失（无 traceback，Event ID 1000 记 `shiboken6.abi3.dll / 0xc0000005`，v4.3.4 与 v4.4.0 fault offset 相同）。冷启动同一套素材正常。
 
-**根因（已复现）**：换角色 = 换素材库。`OverlayShell.switch_character` 换完 `sprite.library` 后把旧库 `shutdown()` 并丢弃，旧库对象随即被回收；而 clip 是库的 **C++ 子对象**（`MovieLibrary.movie` 建对象时 `parent=self`），库一销毁，旧 clip 的 C++ 侧全没了。**但 sprite 的 `_clip` 还攥着它**——服务层的 `behavior.forget(sprite)` 只清了状态表，没有摘 clip。下一拍行为链重新绑定动画时，`bind_clip` 的第一件事是 `旧clip.stop()` → `QTimer.stop()`，打到已销毁的 C++ 对象上。PySide 能识别的那种情况抛 `RuntimeError`（本机复现到的形态，被 Qt 槽吞掉只留 traceback）；同一条悬空指针换到别的调用点（PySide 不做有效性检查的那些）就是**原生访问违例**——这正是报告者看到的"无 traceback 直接消失"。
+**根因（已复现）**：换角色 = 换素材库。`OverlayShell.switch_character` 换完 `sprite.library` 后把旧库 `shutdown()` 并丢弃，旧库对象随即被回收；而 clip 是库的 **C++ 子对象**（`MovieLibrary.movie` 建对象时 `parent=self`），库一销毁，旧 clip 的 C++ 侧全没了。**但 sprite 的 `_clip` 还攥着它**——服务层的 `behavior.forget(sprite)` 只清了状态表，没有摘 clip。下一拍行为链重新绑定动画时，`bind_clip` 的第一件事是 `旧clip.stop()` → `QTimer.stop()`，打到已销毁的 C++ 对象上。PySide 能识别的那种情况抛 `RuntimeError`（本机复现到的形态，被 Qt 槽吞掉只留 traceback）；**推断**同一类悬空指针换到 PySide 不做有效性检查的调用点会表现为原生访问违例，与报告者的“无 traceback 直接消失”同族——但本机没有拿到报告者的原生栈，不宣称是同一调用点或同一指令。
 
 | # | 能力 | 说明 |
 |---|---|---|
