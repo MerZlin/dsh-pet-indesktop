@@ -59,6 +59,7 @@ from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
+from .thought_style import thought_mode
 from .roleplay_state import dispatch_scene, explicit_clear, guard_fragments, sync_session, thread_fragments
 from .screen_access import QtScreenAccess
 from . import themes as chat_themes
@@ -312,7 +313,8 @@ class MessageBubble(QFrame):
     retry_requested = Signal()
     pin_requested = Signal()  # 「钉为记忆」：把气泡原文写进对话全局记忆（pet/chat/memory）
 
-    def __init__(self, role: str, content: str = "", character_id: str = "", parent=None):
+    def __init__(self, role: str, content: str = "", character_id: str = "", parent=None,
+                 *, thought_mode=None):
         super().__init__(parent)
         self.role = role
         self.character_id = character_id
@@ -351,8 +353,9 @@ class MessageBubble(QFrame):
         # 思考过程 / 联网检索过程（activity 展示归 pet/chat/activity_view.ThinkingPanel）：
         # 默认隐藏，收到对应事件才出现；可点击折叠。面板按原次序把两个控件挂进
         # surface 布局（不加容器控件，控件树与拆分前逐字节相同），事件分发仍在本窗
-        # （_activity）。
-        self.thinking_panel = ThinkingPanel(self.surface, surface_layout, self)
+        # （_activity）。`thought_mode` 只决定折叠标题的口吻（未传 = 旧文案）。
+        self.thinking_panel = ThinkingPanel(
+            self.surface, surface_layout, self, thought_mode=thought_mode)
         self.thinking_toggle = self.thinking_panel.toggle
         self.thinking_body = self.thinking_panel.body
         self.body = QLabel(self.surface)
@@ -1646,10 +1649,10 @@ class ChatWindow(QDialog):
         if not self._bulk_loading:
             QTimer.singleShot(0, self, self._update_conversation_height)
 
-    def _add(self, role: str, text: str) -> MessageBubble:
+    def _add(self, role: str, text: str, *, thought_mode=None) -> MessageBubble:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        bubble = MessageBubble(role, text, self.character_id)
+        bubble = MessageBubble(role, text, self.character_id, thought_mode=thought_mode)
         bubble.pin_requested.connect(lambda bubble=bubble: self._pin_bubble(bubble))
         if role == "user":
             row.addStretch(1)
@@ -2248,7 +2251,9 @@ class ChatWindow(QDialog):
             roleplay_state = self.session.roleplay  # 压缩刚落盘的 v2 已由 save_absorbing 合并回内存
         if absorbed:
             self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
-        self._bubble = self._add("assistant", "")
+        # 本轮思考口吻的形态：扮演开着就是角色的心里话，否则是大肥鱼干活的嘀咕。
+        voice_mode = thought_mode(roleplay_on)
+        self._bubble = self._add("assistant", "", thought_mode=voice_mode)
         self._bubble.set_state("streaming")
         self._bubble.retry_requested.connect(self.retry_last)
         self._text = ""
@@ -2308,6 +2313,7 @@ class ChatWindow(QDialog):
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
             roleplay_turn_id=turn_id,
+            thought_style=voice_mode,
         )
         if image_payloads:
             messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]
