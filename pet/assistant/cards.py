@@ -65,7 +65,7 @@ USER_MAX_WIDTH = theme.USER_MAX_WIDTH
 ASSISTANT_MAX_WIDTH = theme.ASSISTANT_MAX_WIDTH
 #: 气泡的最小宽度与内边距（算首选宽度用）。
 BUBBLE_MIN_WIDTH = 132
-BUBBLE_PADDING_X = 32
+BUBBLE_PADDING_X = 48
 
 #: 助手这格左上角的小字印（同一个字体印记，缩小版）。
 STAMP_SIZE = 20

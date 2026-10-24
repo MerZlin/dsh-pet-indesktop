@@ -545,6 +545,8 @@ class AssistantPanel(QDialog):
 
     def _set_state(self, text: str, *, kind: str = "") -> None:
         self.state_label.setText(str(text))
+        if not kind:
+            self.state_label.setToolTip("")
         self.state_label.setProperty("state", kind)
         style = self.state_label.style()
         if style is not None:
@@ -1050,8 +1052,10 @@ class AssistantPanel(QDialog):
         self._active_request_id = None
         self._active_runtime = None
         self._set_busy(False)
-        # 失败照实写进状态行（含原因原文，只过凭据闸），不美化
-        self._set_state(f"失败：{reason}", kind=STATE_FAILED)
+        # 状态行只留一句短状态：完整原因已经在消息格与落盘正文里，再在底部重复
+        # 一大段会把输入区顶得发花。完整原文放 tooltip，键盘/读屏仍可拿到。
+        self._set_state("失败 · 详情见上方", kind=STATE_FAILED)
+        self.state_label.setToolTip(str(reason))
         self.refresh_sessions()
         # 原因原文可能很长：滚到底，别让它被裁在视口下面
         self._scroll_to_bottom_soon()

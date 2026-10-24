@@ -367,12 +367,12 @@ def test_error_state_is_shown_plainly_without_joking(tmp_path):
         app.processEvents()
         state = panel.state_text()
         assert state.startswith("失败")
-        assert "timed out" in state
+        # 状态行只报短状态，完整原因在消息格正文/步骤与 tooltip 里，不在底部重复
+        assert "timed out" in panel.state_label.toolTip()
+        assert "timed out" in _last_bubble(panel).steps_text()
         for cute in ("呜呜", "嘤", "才不是", "嘻嘻"):
             assert cute not in state
         assert panel.input_enabled()
-        # 失败也写进消息格的状态行，不只在顶部
-        assert "失败" in _last_bubble(panel).steps_text()
     finally:
         panel.deleteLater()
         _pump_deferred()
