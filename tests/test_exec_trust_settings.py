@@ -447,6 +447,44 @@ def test_p1_1_a_failed_open_says_it_fell_back_to_confirm(tmp_path, monkeypatch):
         drawer.deleteLater()
 
 
+# ---------------------------------------------------------------- P1：回显读已提交值
+# 授权档位那一行的开关以前读 `config.get`（内存）。设置面是 `SlotRoutedConfig`（主配置 +
+# 每宠档案两路），主配置还有未保存草稿时 `reload()` 跳过整份重读，于是外部入口撤权之后
+# 内存里仍是旧的 `always`：开关显示"开"，而运行态（broker 与徽标）已经是 `confirm`。
+# 方向安全（不会多执行一次），但界面在撒谎。契约：回显与 broker 读**同一份已提交值**。
+
+
+def test_p1_the_toggle_shows_the_committed_value_while_a_draft_is_pending(tmp_path):
+    from pet.chat.exec_trust import trust_active
+    from pet.settings_slot_config import route_settings_config
+
+    main = Config(base=tmp_path)
+    main.set(ROW_KEY, "always")
+    assert main.save() is True
+
+    cfg = route_settings_config(Config(base=tmp_path, instance_id="slot-0"))
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        assert drawer.rows[ROW_KEY].isChecked() is True
+
+        cfg.set("chat_agent_tool_rounds", 3)      # 用户改了别的行还没保存
+        assert cfg._pending_main, "用例前提：主配置这一路有未保存草稿"
+
+        other = Config(base=tmp_path)             # 外部入口撤权并落盘
+        other.set(ROW_KEY, "confirm")
+        assert other.save() is True
+
+        cfg.reload()                               # 抽屉重开前的那次对齐
+        assert trust_active(cfg) is False, "撤权被未保存草稿挡住了"
+        assert cfg.get(ROW_KEY) == "always", "用例前提：内存里仍是旧值（草稿挡住了重读）"
+
+        drawer.refresh_trust_toggle()              # 抽屉重开
+        assert drawer.rows[ROW_KEY].isChecked() is False, (
+            "开关回显读的是内存旧值：运行态已是 confirm，界面却说还开着")
+    finally:
+        drawer.deleteLater()
+
+
 # ---------------------------------------------------------------- P1-3：授权行只维护自己
 # 即时写盘的授权行以前在**成功**时清掉整个 `_unsaved_reason` 并隐藏状态行：别的行（人设、
 # 写入目录）还没保存的草稿提示就此消失——用户以为"都存好了"，而那些改动还在控件里、

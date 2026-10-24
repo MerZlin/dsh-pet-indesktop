@@ -86,10 +86,18 @@ PENDING_COPY = "有未保存的改动：点「保存」生效，或点「撤销�
 RESTORED_COPY = ("有未保存的改动：上次关闭助手时留下的草稿（本次运行内保留，磁盘上没有）。"
                  "点「保存」生效，或点「撤销改动」放弃。")
 
-#: 还没保存的控件值（进程级，按配置身份分桶）。面板关闭时抽屉随窗口一起销毁，控件里的
+#: 还没保存的**改动**（进程级，按配置身份分桶）。面板关闭时抽屉随窗口一起销毁，控件里的
 #: 草稿留不住，所以关闭前把它交到这里；同一个进程里下一次打开的抽屉接住并继续显示
 #: 「未保存」。**不带它进磁盘**：这份东西的生命周期就是"本次运行"，绝不悄悄落盘。
+#:
+#: 载荷是**字段级**的（复审 P1-3 第二轮）：只装用户真正改动过的字段 + 算这份差异用的
+#: 原编辑基线。整份控件值不行——重开抽屉时"当前配置"可能已经被别的入口改过，拿旧表单
+#: 整份覆盖等于替用户撤销别人的修改（关掉「允许执行命令」之后被人设草稿一起带回来）。
 _UNSETTLED_DRAFTS: dict[str, dict] = {}
+
+#: 草稿载荷的两个键：`values` = 改动过的字段，`baseline` = 算差异用的原基线。
+DRAFT_VALUES = "values"
+DRAFT_BASELINE = "baseline"
 
 
 def draft_key(config) -> str:
@@ -99,11 +107,18 @@ def draft_key(config) -> str:
     return f"{directory}|{instance}"
 
 
-def stash_draft(config, values) -> None:
-    """把"还没保存的控件值"交给进程级暂存（关窗时调，见 `AssistantSettingsDrawer.stash_pending`）。"""
+def stash_draft(config, values, *, baseline=None) -> None:
+    """把"还没保存的改动"交给进程级暂存（关窗时调，见 `AssistantSettingsDrawer.stash_pending`）。
+
+    `values` 是改动过的字段，`baseline` 是算这次差异用的原编辑基线（回填时据此复核
+    "这一项当时确实被改过"，值等于基线的字段不算改动）。
+    """
     key = draft_key(config)
     if key:
-        _UNSETTLED_DRAFTS[key] = dict(values)
+        _UNSETTLED_DRAFTS[key] = {
+            DRAFT_VALUES: dict(values),
+            DRAFT_BASELINE: dict(baseline or {}),
+        }
 
 
 def take_draft(config) -> dict | None:
@@ -683,13 +698,26 @@ class AssistantSettingsDrawer(QFrame):
         finally:
             self._syncing = False
 
+    def _changed_values(self) -> dict[str, object]:
+        """**偏离基线**的那几个字段（值等于基线的字段 = 用户没改过）。
+
+        字段级口径（复审 P1-3 第二轮）：Dirty、暂存、保存三处共用这一份，谁都不再拿
+        "整份表单"当单位——整份表单会把别的入口刚写进磁盘的值按旧表单顶回去。
+        """
+        baseline = self._baseline
+        return {key: value for key, value in self._form_values().items()
+                if key not in baseline or baseline[key] != value}
+
     def is_dirty(self) -> bool:
-        """控件里有没有还没保存的改动（改回原样就不算）。"""
-        return self._form_values() != self._baseline
+        """控件里有没有还没保存的改动（有字段偏离基线才叫脏；改回原样就不算）。"""
+        return bool(self._changed_values())
 
     def pending_draft(self) -> dict | None:
-        """还没保存的控件值（没有改动时 None）。"""
-        return self._form_values() if self.is_dirty() else None
+        """还没保存的草稿（没有改动时 None）：改动过的字段 + 算差异用的原编辑基线。"""
+        changes = self._changed_values()
+        if not changes:
+            return None
+        return {DRAFT_VALUES: changes, DRAFT_BASELINE: dict(self._baseline)}
 
     def sync_pending(self) -> None:
         """按控件当前值重算状态行并广播（收起抽屉 / 切页 / 打开抽屉都调它）。"""
@@ -709,17 +737,30 @@ class AssistantSettingsDrawer(QFrame):
         self.refresh()
 
     def stash_pending(self) -> None:
-        """关窗前把"还没保存的控件值"交出去（面板销毁时控件跟着走，草稿不能跟着死）。"""
+        """关窗前把"还没保存的改动"交出去（面板销毁时控件跟着走，草稿不能跟着死）。"""
         draft = self.pending_draft()
         if draft:
-            stash_draft(self.config, draft)
+            stash_draft(self.config, draft[DRAFT_VALUES], baseline=draft[DRAFT_BASELINE])
 
     def _restore_stashed_draft(self) -> None:
-        """接住上一次关窗留下的草稿（本次运行内）：填回控件并说明它为什么还在。"""
+        """接住上一次关窗留下的草稿（本次运行内）：只回填**用户改过的那几项**。
+
+        其余字段保持 `refresh()` 刚读到的当前配置——这是字段级合并的全部意义：草稿里
+        没有的字段不是"旧表单的旧值"，而是"用户没碰过，跟着别人改"。
+        """
         draft = take_draft(self.config)
-        if not draft:
+        if not isinstance(draft, dict):
             return
-        self._apply_form_values(draft)
+        stashed = draft.get(DRAFT_VALUES)
+        if not isinstance(stashed, dict) or not stashed:
+            return
+        original = draft.get(DRAFT_BASELINE)
+        original = original if isinstance(original, dict) else {}
+        changes = {key: value for key, value in stashed.items()
+                   if key in FORM_KEYS and original.get(key) != value}
+        if not changes:
+            return
+        self._apply_form_values(changes)
         if self.is_dirty():
             self._unsaved_reason = RESTORED_COPY
         self._render_status()
@@ -748,7 +789,7 @@ class AssistantSettingsDrawer(QFrame):
         self._render_status()
 
     def refresh_trust_toggle(self) -> None:
-        """授权档位那一行的开关（它**没有草稿态**：永远跟着配置/磁盘走）。
+        """授权档位那一行的开关（它**没有草稿态**：永远跟着**已提交值**走）。
 
         `setChecked` 不发 `clicked`，所以这里不会弹二次确认。
         """
@@ -780,9 +821,14 @@ class AssistantSettingsDrawer(QFrame):
         self._render_status()
 
     def save(self) -> bool:
-        """写回配置并落盘（返回是否成功）。**失败不报成功**。"""
+        """写回配置并落盘（返回是否成功）。**失败不报成功**。
+
+        只提交**偏离基线**的字段（复审 P1-3 第二轮）：没改动的行不 `set`，因此也不进
+        `Config.save()` 的本地差异，磁盘上那份就按别的入口写下的新值保留下来。整份提交
+        会顺手把用户没碰过的行按旧表单顶回去（人设草稿把别人关掉的执行开关又打开）。
+        """
         cfg = self.config
-        values = self._form_values()
+        values = self._changed_values()
         try:
             for key, value in values.items():
                 cfg.set(key, value)
@@ -807,10 +853,16 @@ class AssistantSettingsDrawer(QFrame):
 
     # ------------------------------------------------------------ 授权档位（即时写盘）
     def _trust_mode(self) -> str:
-        """当前档位（盘/内存的同一份真值；读不出来按 `confirm`）。"""
-        from ..chat.exec_trust import trust_mode_for
+        """当前档位：读**已经提交**的那一份（`persisted_get`，与 broker/徽标同一份真值）。
 
-        return trust_mode_for(self.config)
+        复审 P1（astra）：回显以前读 `config.get`（内存）。主配置还有未保存草稿时
+        `reload()` 跳过整份重读，内存里留着外部入口已经撤掉的 `always`，于是开关显示
+        "开"而运行态（broker 与徽标）已经是 `confirm`——方向安全，但界面在撒谎。
+        没有 `persisted_get` 的配置对象由 `trust_mode_persisted` 自己回落。
+        """
+        from ..chat.exec_trust import trust_mode_persisted
+
+        return trust_mode_persisted(self.config)
 
     def _ask_trust_confirm(self) -> bool:
         """开启方向的二次确认（取消/Esc/关窗 → False，config 一个字不写）。"""

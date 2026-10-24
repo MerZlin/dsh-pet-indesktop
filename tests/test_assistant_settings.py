@@ -513,6 +513,116 @@ def test_p1_3_a_closed_panel_hands_the_draft_to_the_next_one(tmp_path):
         clear_draft(_cfg(tmp_path))
 
 
+def test_p1_3_a_restored_draft_does_not_resurrect_fields_the_user_never_touched(tmp_path):
+    """复审 P1-3 第二轮（astra）：草稿是**字段级**的，不是整份表单。
+
+    场景：用户只改人设 → 收起/关窗；另一个入口把「允许执行命令」关掉、顺手换了写入目录
+    并落盘；重开恢复草稿 → 旧表单把 `chat_agent_exec=True` 一起带回来 → 用户保存人设，
+    顺手把执行能力又打开了。契约：草稿只覆盖用户改过的字段，保存也只提交这些字段。
+    """
+    from pet.assistant.settings import AssistantSettingsDrawer, clear_draft
+
+    cfg = _cfg(tmp_path)
+    try:
+        first = AssistantSettingsDrawer(cfg)
+        try:
+            assert first.rows["chat_agent_exec"].isChecked() is True, "用例前提：出厂是开着的"
+            first.persona_edit.setPlainText(PERSONA_DRAFT)      # 用户只改了人设
+            first.stash_pending()
+        finally:
+            first.deleteLater()
+
+        external_root = str(tmp_path / "external-ws")
+        other = Config(base=tmp_path)                            # 另一个入口
+        other.set("chat_agent_exec", False)
+        other.set("chat_agent_write_root", external_root)
+        assert other.save() is True
+
+        second = AssistantSettingsDrawer(Config(base=tmp_path))
+        try:
+            assert second.persona_edit.toPlainText() == PERSONA_DRAFT, "关窗把草稿静默丢了"
+            assert second.rows["chat_agent_exec"].isChecked() is False, (
+                "恢复草稿把外部关掉的「允许执行命令」又带回来了（整份表单覆盖）")
+            assert second.rows["chat_agent_write_root"].text() == external_root, (
+                "没改过的行要跟随当前配置，而不是旧表单里的旧值")
+            assert second.is_dirty() is True
+            assert second.save() is True
+        finally:
+            second.deleteLater()
+
+        on_disk = Config(base=tmp_path)
+        assert on_disk.get("assistant_persona") == PERSONA_DRAFT, "人设没有写进去"
+        assert on_disk.get("chat_agent_exec") is False, (
+            "保存把用户没碰过的行一起写盘，顶掉了外部刚写的值")
+        assert on_disk.get("chat_agent_write_root") == external_root
+    finally:
+        clear_draft(_cfg(tmp_path))
+
+
+def test_p1_3_saving_a_draft_does_not_write_back_rows_the_user_never_touched(tmp_path):
+    """只提交用户改过的字段：没碰过的行不许按抽屉里的旧值回写。
+
+    抽屉有草稿时不重填控件（`activate()` 只对齐授权行），所以配置被别人更新之后
+    （`cfg.reload()` 就是面板那条发布路径），控件里躺着的仍是旧值。整份提交会把它们当成
+    用户的改动写盘——用户只改了人设，却把别人刚关掉的执行开关又打开了。
+    """
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        drawer.persona_edit.setPlainText(PERSONA_DRAFT)      # 用户只改了人设，没点保存
+        assert drawer.is_dirty() is True
+
+        other = Config(base=tmp_path)                        # 外部入口关掉执行并落盘
+        other.set("chat_agent_exec", False)
+        assert other.save() is True
+        cfg.reload()                                          # 本进程收到一次发布
+        assert cfg.get("chat_agent_exec") is False
+        assert drawer.rows["chat_agent_exec"].isChecked() is True, (
+            "用例前提：有草稿时抽屉不重填控件，这一行仍是旧值")
+
+        assert drawer.save() is True
+
+        on_disk = Config(base=tmp_path)
+        assert on_disk.get("assistant_persona") == PERSONA_DRAFT
+        assert on_disk.get("chat_agent_exec") is False, (
+            "保存把用户没碰过的行按旧值写回去了（别人刚关掉的执行开关又被打开）")
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_a_draft_carries_every_field_the_user_really_changed(tmp_path):
+    """消融方向：字段级不是"只存人设"——用户同时改了开关，两项都要按用户值保存。"""
+    from pet.assistant.settings import AssistantSettingsDrawer, clear_draft
+
+    cfg = _cfg(tmp_path)
+    try:
+        first = AssistantSettingsDrawer(cfg)
+        try:
+            first.persona_edit.setPlainText(PERSONA_DRAFT)
+            first.rows["chat_agent_exec"].setChecked(False)      # 用户也关了执行
+            assert first.is_dirty() is True
+            first.stash_pending()
+        finally:
+            first.deleteLater()
+
+        second = AssistantSettingsDrawer(Config(base=tmp_path))
+        try:
+            assert second.persona_edit.toPlainText() == PERSONA_DRAFT
+            assert second.rows["chat_agent_exec"].isChecked() is False
+            assert second.is_dirty() is True
+            assert second.save() is True
+        finally:
+            second.deleteLater()
+
+        on_disk = Config(base=tmp_path)
+        assert on_disk.get("assistant_persona") == PERSONA_DRAFT
+        assert on_disk.get("chat_agent_exec") is False
+    finally:
+        clear_draft(_cfg(tmp_path))
+
+
 def test_p1_3_the_draft_set_matches_the_batch_save_set(tmp_path):
     """草稿集合的机器对账：新增一行却忘了纳入 Dirty 追踪 = 又一次无声丢草稿。"""
     from pet.assistant.settings import (
