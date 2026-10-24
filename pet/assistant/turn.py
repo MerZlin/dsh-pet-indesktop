@@ -41,6 +41,9 @@ class TurnPlan:
     messages: list[dict]
     provider_config: Any
     runtime: Any
+    #: 本轮注入用的滚动摘要（空串 = 没注入）与它覆盖的消息 id 集合
+    summary_text: str = ""
+    covered: frozenset = frozenset()
 
 
 # ---------------------------------------------------------------- 配置读数
@@ -91,6 +94,19 @@ def workspace_summary(config) -> str:
         return str(resolve_workspace_root(raw, default=default_agent_write_root()))
     except Exception:  # noqa: BLE001 - 摘要不许因为路径解析失败而炸
         return raw
+
+
+def status_summary(config) -> str:
+    """顶部/抽屉共用的一行摘要：模型 · 工作区 · 权限（**只报事实**）。
+
+    与 `panel.status_text`、`settings.AssistantSettingsDrawer.summary_text` 同一处
+    实现，避免三处各写一套判定。
+    """
+    model = str(config.chat_settings().active_config.model or "")
+    return (
+        f"模型 {model} · 工作区 {workspace_summary(config)}"
+        f" · 权限 {permission_summary(config)}"
+    )
 
 
 def provider_config_for(config):
@@ -173,6 +189,39 @@ def prepare_turn(config, *, user_text, session=None, memory=None, now=None) -> T
         messages=messages,
         provider_config=provider_config,
         runtime=runtime,
+        summary_text=summary_block,
+        covered=frozenset(covered),
+    )
+
+
+def schedule_compaction_for(config, plan, *, store, provider, on_summary=None) -> bool:
+    """按 chat 的同一条纪律安排一次滚动摘要（`roleplay_active=False`）。
+
+    助手没有扮演状态：不传 `scene_anchor` / `expect_identity`，`roleplay_active=False`
+    让压缩不去抽取扮演字段。触发阈值、特性门、在途锁全在 `compaction` 里，这里只搬参数。
+
+    注意：`compaction.schedule_compaction` 的第一道闸是 `is_active("chat")`——
+    助手硬依赖 chat（`requires=["chat"]`），所以两者同进退，不另写一套判据。
+    """
+    from ..chat.compaction import previous_summary, schedule_compaction
+
+    prev_text, prev_dropped = previous_summary(
+        plan.session.summary if isinstance(plan.session.summary, dict) else {},
+        getattr(plan.session, "roleplay", None),
+    )
+    return schedule_compaction(
+        config=config,
+        store=store,
+        session_id=plan.session.session_id,
+        character_id=session_view.character_id(),
+        messages=list(plan.session.messages),
+        covered_ids=plan.covered,
+        prev_summary=prev_text,
+        prev_summary_dropped=prev_dropped,
+        roleplay_active=False,
+        provider=provider,
+        provider_config=plan.provider_config,
+        on_summary=on_summary,
     )
 
 

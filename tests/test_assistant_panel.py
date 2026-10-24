@@ -488,3 +488,60 @@ def test_open_assistant_is_refused_without_the_chat_build(tmp_path, monkeypatch)
         assert getattr(inst, "assistant_panel", None) is None
     finally:
         _pump_deferred()
+
+
+# ------------------------------------------------------------------ 抽屉（S5-2 / S6-6）
+def test_settings_drawer_is_lazy_and_carries_the_permission_rows(tmp_path):
+    """抽屉首次打开才建（构造期不付这份钱），建好后六项权限 + 人设都在。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.drawer is None, "抽屉必须是懒建的（构造期 28 控件那一步不许变重）"
+        panel.open_settings()
+        assert panel.drawer_page() == "settings"
+        assert panel.drawer is not None
+        for key in ("chat_agent_tools", "chat_agent_tool_rounds", "chat_agent_fs_roots",
+                    "chat_agent_write_enabled", "chat_agent_write_root", "chat_agent_exec",
+                    "assistant_persona"):
+            assert key in panel.settings_drawer.rows, key
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_settings_drawer_toggles_closed_on_second_click(tmp_path):
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        assert panel.drawer_page() == "settings"
+        panel.open_settings()
+        assert panel.drawer_page() == ""
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_task_log_drawer_switches_page_and_refreshes(tmp_path):
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "干点活")
+        service.finished.emit(rid, "干完了")
+        app.processEvents()
+        panel.open_task_log()
+        assert panel.drawer_page() == "task_log"
+        assert panel.task_log_drawer is not None
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_saving_the_settings_drawer_refreshes_the_header(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        panel.settings_drawer.rows["chat_agent_write_enabled"].setChecked(True)
+        assert panel.settings_drawer.save() is True
+        assert "可写" in panel.status_text()
+        assert cfg.get("chat_agent_write_enabled") is True
+    finally:
+        panel.deleteLater()
+        _pump_deferred()

@@ -624,11 +624,12 @@ def test_roleplay_cast_reaches_the_provider_as_a_strict_guard(workspace):
 
 
 def test_the_modern_chat_window_hands_the_cast_in_as_a_strict_guard(tmp_path, monkeypatch):
-    """装配点：真 `ChatWindow.send_message` 把人物卡交给严格档，场景卡留在宽松档。
+    """装配点（4.5.0 改口径）：现代窗**不再构造 agent 运行环境**，也没有播报档。
 
-    这条守的是"接线断了但单测全绿"：`validate_public_status(guard_strict=...)` 自己
-    有测试，可如果发送路径不传，人物姓名照样上屏。所以直接跑真实发送路径，看
-    provider 拿到的两个参数。
+    原始不变量是"人物卡进严格档、场景卡进宽松档"——那是对话还挂着 Personal Agent
+    工具、并有播报面的年代。工具面搬去肥鱼助手之后对话侧没有播报，guard 无处可去；
+    本用例改钉新不变量：真 `ChatWindow.send_message` 里 provider 拿到的 `agent` 是
+    None、严格档不存在，而场景卡/人物卡照旧进 system。
     """
     from pet.chat.widgets import ChatWindow
     from pet.config import Config
@@ -647,11 +648,8 @@ def test_the_modern_chat_window_hands_the_cast_in_as_a_strict_guard(tmp_path, mo
         window.send_message()
         assert captured, "发送路径没有被走到"
         sent_config = captured[0]
-        assert sent_config.agent is not None
-        assert sent_config.agent.status_guard == ("海底咖啡馆，窗边有红桌子", "李明，王芳"), (
-            "场景卡与人物卡仍然都进宽松档（不许因为新增严格档而丢掉旧的一档）")
-        assert sent_config.agent_status_guard_strict == ("李明，王芳",), (
-            "人物卡必须以严格档传给 provider")
+        assert sent_config.agent is None, "4.5.0 起现代窗不再构造 AgentRuntime"
+        assert getattr(sent_config, "agent_status_guard_strict", ()) == ()
     finally:
         window.close()
         window.deleteLater()
@@ -845,13 +843,12 @@ def test_error_detail_helper_scrubs_credentials_and_keeps_the_reason():
 # ---------------------------------------------------------------- 9. 边界分支（第四轮复审）
 
 def test_the_classic_chat_window_hands_both_guards_to_the_provider(tmp_path, monkeypatch):
-    """装配点：**经典窗口**同样把人物卡交严格档、场景卡留在宽松档。
+    """装配点（4.5.0 改口径）：经典窗**不再构造 agent 运行环境**，因此也没有播报档。
 
-    经典窗口走的是另一份 widget（`pet/chat/legacy_widgets.py`，入口
-    `pet/app.open_legacy_chat`）。上一轮只给现代窗接了线，经典窗的 `_begin_generation`
-    既没传 `status_guard` 也没设 `agent_status_guard_strict` —— 于是经典窗启用工具后，
-    播报复述人物姓名一路放行（默认空 guard）。这条用例跑的是**真 `LegacyChatWindow`**
-    的发送路径，看 provider 拿到的两个参数。
+    原始不变量是"经典窗必须把人物卡交严格档、场景卡留在宽松档"——那是在 AI 对话
+    还挂着 Personal Agent 工具、并有播报面的年代。工具面搬去肥鱼助手之后，对话侧
+    没有播报，guard 无处可去；本用例改钉新不变量：经典窗发送路径同样**不构造运行
+    环境**，而场景卡/人物卡照旧进 system（扮演能力不变）。
     """
     from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
     from pet.config import Config
@@ -870,11 +867,8 @@ def test_the_classic_chat_window_hands_both_guards_to_the_provider(tmp_path, mon
         window.send_message()
         assert captured, "发送路径没有被走到"
         sent_config = captured[0]
-        assert sent_config.agent is not None
-        assert sent_config.agent.status_guard == ("海底咖啡馆，窗边有红桌子", "李明，王芳"), (
-            "场景卡与人物卡都要进宽松档（与现代窗同口径）")
-        assert sent_config.agent_status_guard_strict == ("李明，王芳",), (
-            "人物卡必须以严格档传给 provider，否则姓名一路放行")
+        assert sent_config.agent is None, "4.5.0 起经典窗也不再构造 AgentRuntime"
+        assert getattr(sent_config, "agent_status_guard_strict", ()) == ()
     finally:
         window.close()
         window.deleteLater()

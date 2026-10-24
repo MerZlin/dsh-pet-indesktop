@@ -324,6 +324,17 @@ class SpriteMenuFacade:
         return _first_callable(self._hosts(), ("open_chat", "open_full_chat"))
 
     @property
+    def on_open_assistant(self):
+        """「肥鱼助手」：``PetInstance.open_assistant``（同一聊天可用性门）。
+
+        助手复用 chat 的 provider / 工具内核 / 确认卡，所以和「AI 对话」同一条闸：
+        chat 不可用（no-chat 变体或模块停用）时整条不显示。
+        """
+        if not self._chat_enabled():
+            return None
+        return _first_callable(self._hosts(), ("open_assistant",))
+
+    @property
     def on_open_chat_settings(self):
         """「AI 设置」：``PetInstance.open_chat_settings``（同一聊天可用性门）。"""
         if not self._chat_enabled():

@@ -33,6 +33,7 @@ EXPECTED_IDS = {
     "voice",
     "music",
     "chat",
+    "assistant",
     "file_interpret",
     "vision",
     "proactive",
@@ -138,7 +139,8 @@ class TestInventory:
         declared = {
             1: {"weather", "divination", "todo", "festival"},
             2: {"voice", "music"},
-            3: {"chat", "file_interpret", "vision", "proactive", "agent_link", "dynamic_island"},
+            3: {"chat", "assistant", "file_interpret", "vision", "proactive",
+                "agent_link", "dynamic_island"},
             4: {"quick_launch", "system_tools", "stream_capture", "cross_screen"},
         }
         for batch, ids in declared.items():

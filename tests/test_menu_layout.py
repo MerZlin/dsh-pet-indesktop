@@ -14,6 +14,7 @@ def test_modern_default_v1_has_compact_root_and_safety_actions():
         "ojingjing",
         "default.separator-profile",
         "chat",
+        "assistant",
         "look_screen",
         "screen_capture",
         "default.separator-interaction",
@@ -309,6 +310,7 @@ def test_missing_user_layout_resolves_versioned_default():
     registered = {
         "ojingjing",
         "chat",
+        "assistant",
         "look_screen",
         "screen_capture",
         "animations_hub",
@@ -373,6 +375,7 @@ def test_missing_user_layout_resolves_versioned_default():
     assert [node["id"] for node in result.nodes if node["type"] != "separator"] == [
         "ojingjing",
         "chat",
+        "assistant",
         "look_screen",
         "screen_capture",
         "animations_hub",
@@ -541,6 +544,7 @@ def test_default_layout_populates_real_qmenu_hierarchy(monkeypatch):
     expected_root = [
         "厉害了我的鲸",
         "AI 对话",
+        "肥鱼助手",
         "看看屏幕",
         "截图提问",
         "播放动画",
@@ -574,7 +578,7 @@ def test_default_layout_populates_real_qmenu_hierarchy(monkeypatch):
     rendered = ["|" if action.isSeparator() else action.text() for action in menu.actions()]
     expected_rendered = [
         "厉害了我的鲸", "|",
-        "AI 对话", "看看屏幕", "截图提问", "|",
+        "AI 对话", "肥鱼助手", "看看屏幕", "截图提问", "|",
         "播放动画", "切换角色", "播放速率", "大小", "音乐", "|",
         "桌宠控制", "快捷启动", "|",
         "工具与帮助", "Agent 联动", "|",
@@ -718,7 +722,7 @@ def test_menu_editor_reorders_and_promotes_actions_with_button_controls():
     editor.move_down_action.trigger()
     reordered_ids = [node["id"] for node in editor.value()["nodes"]]
     chat_index = root_ids.index("chat")
-    assert reordered_ids[chat_index : chat_index + 2] == ["look_screen", "chat"]
+    assert reordered_ids[chat_index : chat_index + 2] == ["assistant", "chat"]
 
     promoted = editor.item_for_action("drag_physics")
     editor.tree.setCurrentItem(promoted)

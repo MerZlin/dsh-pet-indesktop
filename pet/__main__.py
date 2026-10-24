@@ -27,6 +27,21 @@ def _chat_available() -> bool:
     return module_present("pet.chat")
 
 
+def _assistant_available() -> bool:
+    """打包变体是否带肥鱼助手（no-chat 变体把 ``pet.assistant`` 一起排掉）。
+
+    判据与 :func:`_chat_available` 完全同源（``module_manifest.module_present``），
+    **不能**用"目录在不在"代替：``--add-data`` 会把 ``pet/assistant/`` 建出来并留下
+    一份 ``module.toml``，按目录判会把命名空间包当成真模块。
+
+    助手硬依赖 chat 的工具内核（provider / 工具循环 / 确认卡 / 审计），所以两个包
+    必须同时存在——构建期对账放在这里，运行期由 ``open_panel`` 各自早退。
+    """
+    from .module_manifest import module_present
+
+    return module_present("pet.assistant") and module_present("pet.chat")
+
+
 def _exec_settings(app, config, *, include_ai: bool = True, initial_page: str = "",
                    chat_build_capable: bool | None = None) -> int:
     """独立设置进程主体：锁 + 独立对话框 + 事件循环。

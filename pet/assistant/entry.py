@@ -37,6 +37,13 @@ def open_panel(instance) -> None:
         # 助手复用 chat 的 provider / 工具内核 / 确认卡；chat 不可用时没有引擎。
         return
 
+    # 功能模块闸（执行接缝落点，不只是菜单投影）：模块停用后即使旧布局残留、
+    # 用户自定义菜单里还挂着节点、或外部直接调这个方法，这里一律早退。
+    from ..feature_activation import is_active
+
+    if not is_active("assistant"):
+        return
+
     from .. import module_manifest
 
     # no-chat 变体里两个包都不在：`find_spec` 会把 `--add-data` 留下的空目录当成

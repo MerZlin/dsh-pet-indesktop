@@ -725,7 +725,11 @@ def test_modern_window_puts_state_names_into_the_strict_guard(tmp_path, monkeypa
         window.input.setPlainText("第二句")
         window.send_message()
         assert len(seen) == 2
-        assert NAME in seen[1].agent_status_guard_strict
+        # 4.5.0 助手分离：AI 对话不再构造 AgentRuntime（现实工具搬到肥鱼助手），
+        # 于是**没有播报面**，场景卡/人物卡的"禁播片段"也无处可传。
+        # 不变量从"姓名进严格 guard"变成"运行环境整个不存在"：
+        assert seen[1].agent is None
+        assert getattr(seen[1], "agent_status_guard_strict", ()) == ()
     finally:
         window.close()
         window.deleteLater()
@@ -801,7 +805,9 @@ def test_classic_window_syncs_the_state_and_persists_it(tmp_path, monkeypatch):
         window.session.roleplay = _v2_state()
         assert window.store.save(window.session) and window.store.flush(timeout=10)
         window._begin_generation("再来")
-        assert NAME in seen[-1].agent_status_guard_strict
+        # 4.5.0：对话面不再有 agent 运行环境 ⇒ 没有播报档可传（见现代窗同款说明）
+        assert seen[-1].agent is None
+        assert getattr(seen[-1], "agent_status_guard_strict", ()) == ()
     finally:
         window.close()
         window.deleteLater()
@@ -958,8 +964,9 @@ def test_retry_after_compaction_injects_the_fresh_state_and_keeps_it_on_disk(tmp
         assert len(sent) == 2
         system = sent[1][0][0]["content"]
         assert NAME in system and THREAD in system, "重试这一轮就该用上压缩产出的状态"
-        assert NAME in sent[1][1].agent_status_guard_strict
-        assert THREAD in sent[1][1].agent.status_guard, "线索走宽松档（runtime.status_guard）"
+        # 4.5.0：对话侧不再有 agent 运行环境（因此也没有播报 guard）——
+        # 这条不变量从"姓名/线索进两档 guard"改成"运行环境整个不存在"。
+        assert sent[1][1].agent is None
 
         after = window.store.load(window.session.session_id, "shenshen")
         assert after.roleplay.get("threads") == [THREAD], "重试不许把盘上 v2 冲回 v1"
@@ -1253,11 +1260,14 @@ def test_the_runtime_only_holds_the_guard_not_the_roleplay_state(tmp_path):
         assert marker not in surface, marker
 
 
-def test_the_window_hands_the_card_to_the_runtime_only_as_a_broadcast_guard(tmp_path, monkeypatch):
-    """真装配：现代窗进 runtime 的只有 guard 形态（场景卡/人物卡原文作禁播片段），
-    扮演状态块本身一个字节都不进——这是「准确口径」的机器化版本。"""
-    from dataclasses import fields as dataclass_fields
+def test_the_window_never_hands_the_card_to_an_agent_runtime(tmp_path, monkeypatch):
+    """真装配：4.5.0 起**根本没有 agent 运行环境**可传（AI 对话不再是工具消费者）。
 
+    原始不变量是"场景卡/人物卡只作为禁播片段进 runtime，扮演状态块一个字节都不进"。
+    工具面搬到肥鱼助手之后，那条路径在对话里不存在了；这个用例改钉新的、可证伪的
+    不变量：**对话一侧既不构造运行环境，也不写播报 guard**，而扮演状态照样在
+    system 里（说明取舍没有把对话侧的扮演能力一起带走）。
+    """
     from pet.chat.widgets import ChatWindow
     from pet.config import Config
 
@@ -1268,20 +1278,17 @@ def test_the_window_hands_the_card_to_the_runtime_only_as_a_broadcast_guard(tmp_
     seen: list = []
     monkeypatch.setattr(
         window.service, "send",
-        lambda messages, provider_config=None, request_id=None: seen.append(provider_config) or "r")
+        lambda messages, provider_config=None, request_id=None: seen.append(
+            (messages, provider_config)) or "r")
     try:
         window.input.setPlainText("你好")
         window.send_message()
-        runtime = seen[0].agent
-        assert runtime is not None
-        assert runtime.status_guard == (SCENE_A, CAST_A), "场景卡/人物卡原文确实作为禁播片段下传"
-        assert seen[0].agent_status_guard_strict == (CAST_A,), "状态里还没有人物时严格档只有人物卡"
-        # runtime 里有 Qt 对象（progress），不能用 asdict 深拷贝，逐个字段浅看
-        others = {
-            item.name: str(getattr(runtime, item.name))
-            for item in dataclass_fields(runtime) if item.name != "status_guard"}
-        for marker in (STATE_HEADER, "本场第", "【场景状态】"):
-            assert all(marker not in value for value in others.values()), (marker, others)
+        messages, provider_config = seen[0]
+        assert provider_config.agent is None, "AI 对话不再构造 AgentRuntime"
+        assert getattr(provider_config, "agent_status_guard_strict", ()) == ()
+        system = messages[0]["content"]
+        assert STATE_HEADER in system, "扮演状态仍然注入（对话侧扮演能力不变）"
+        assert SCENE_A in system and CAST_A in system, "场景卡/人物卡仍然进 system"
     finally:
         window.close()
         window.deleteLater()

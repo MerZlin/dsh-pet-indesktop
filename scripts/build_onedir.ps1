@@ -147,7 +147,9 @@ $datas = if ($isGif) { 'assets/characters_gif;assets/characters_gif' } else { 'a
 # 少了 keyring 的变体只能把 Key 留在**写它的那个进程**的内存里——而设置页跑在独立
 # 进程（--settings），主程序读不到，界面却报「已保存」。四个变体三个平台都由
 # tests/test_packaging_keyring_notices.py 钉住。
-$excludes = if ($noChat) { @('--exclude-module', 'pet.chat') } else { @() }
+# no-chat 变体把**助手**一起排掉：助手硬依赖 chat 的工具内核（provider / 工具循环 /
+# 确认卡 / 审计），只排 chat 会留下一个 import 链必断的 pet.assistant。
+$excludes = if ($noChat) { @('--exclude-module', 'pet.chat', '--exclude-module', 'pet.assistant') } else { @() }
 # PyOpenGL 与本应用无关（Qt 用自带 OpenGL），但其 freeglut_README.txt 是
 # CP1252 编码，会触发 check_bundle_encoding 的 UTF-8 严格校验（该自检针对
 # 中文资源，第三方 README 属误伤）；排除后包体也更小。
@@ -242,6 +244,14 @@ $chatData = if ($noChat) { @() } else {
         '--add-data', 'pet\chat\module.toml;pet\chat',
         '--add-data', 'pet\chat\legacy_styles.qss;pet\chat',
         '--add-data', 'pet\chat\modern_styles.qss;pet\chat'
+    )
+}
+# 助手的声明与样式表同理：**只随 chat 变体走**。no-chat 产物里 petssistant# 目录会因为 --add-data 存在而没有 __init__.py，构成 PEP 420 命名空间包，
+# load_declared 会判这份声明是坏声明（与 chat 那个构建阻断同因）。
+$assistantData = if ($noChat) { @() } else {
+    @(
+        '--add-data', 'pet\assistant\module.toml;pet\assistant',
+        '--add-data', 'pet\assistant\assistant_styles.qss;pet\assistant'
     )
 }
 # GIF variants: generate GIF assets from webm first (auto when missing, -Gif forces regen)
@@ -418,6 +428,7 @@ if (-not $SkipBuild) {
         --add-data "pet\voice\module.toml;pet\voice" `
         --add-data "pet\weather\module.toml;pet\weather" `
         @chatData `
+        @assistantData `
         --add-data "assets\sounds;assets\sounds" `
         --add-data "assets\chat;assets\chat" `
         --add-data "assets\icon.ico;assets" `

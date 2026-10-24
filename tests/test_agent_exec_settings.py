@@ -70,29 +70,29 @@ def test_execution_requires_the_tools_switch(tmp_path):
 
 
 def test_settings_page_has_the_switch_and_saves_it(qt_app, tmp_path):
-    from pet.chat.ai_settings_page import _AiSettingsPage
+    """4.5.0 起开关在**助手设置抽屉**（AI 对话不再是执行功能的使用者）。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
 
     cfg = _config(tmp_path)
-    page = _AiSettingsPage(cfg)
+    drawer = AssistantSettingsDrawer(cfg)
     try:
-        assert page.chat_agent_exec.isChecked() is False  # 默认关
-        page.chat_agent_exec.setChecked(True)
-        page.save()
-        assert cfg.get("chat_agent_exec") is True  # 内存态（页面写的是同一个 config）
-        cfg.save()
+        assert drawer.rows["chat_agent_exec"].isChecked() is False  # 默认关
+        drawer.rows["chat_agent_exec"].setChecked(True)
+        assert drawer.save() is True
+        assert cfg.get("chat_agent_exec") is True  # 内存态
         assert Config(base=tmp_path / "cfg").get("chat_agent_exec") is True  # 落盘 round trip
     finally:
-        page.deleteLater()
+        drawer.deleteLater()
         qt_app.processEvents()
 
 
 def test_settings_row_wording_covers_the_required_traits(qt_app, tmp_path):
-    """§3 设置 UI 的必备文案：默认关 + 风险 + 120s 口径 + Git 提醒。"""
-    from pet.chat.ai_settings_page import _AiSettingsPage
+    """§3 设置 UI 的必备文案：默认关 + 风险 + 120s 口径 + Git 提醒（现在在助手抽屉里）。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
     from pet.settings_widgets import SettingRow
 
     cfg = _config(tmp_path)
-    page = _AiSettingsPage(cfg)
+    page = AssistantSettingsDrawer(cfg)
     try:
         row = page.findChild(SettingRow, "settingRow_chat_agent_exec")
         assert row is not None

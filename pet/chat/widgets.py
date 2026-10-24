@@ -51,7 +51,6 @@ from .compaction import previous_summary, render_summary_block, schedule_compact
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
-from .agent_tools import build_agent_runtime
 from .memory import (
     ChatMemory, MemoryPayload, memory_payload, parse_remember_command, reject_notice,
 )
@@ -2275,22 +2274,13 @@ class ChatWindow(QDialog):
         turn_id = (self.session.messages[anchor_index].message_id
                    if anchor_index is not None else "")
         # v4 播报：角色固定在社区共识的大肥鱼（agent_progress.FEIDA_YU_STYLE），
-        # 所以这里**不下传**完整私人 system prompt；场景卡/在场人物只作为「播报里
-        # 不许出现」的片段下传，agent 侧既不用它们、也不把它们带进工具指令或结果。
-        # 扮演状态本身也**不进** agent（红线）：它对 agent 的唯一形态是下面这两档
-        # 「不许复述」的 guard。
-        config.agent = build_agent_runtime(
-            self.config, self.character_id, screen_access=self._screen_access,
-            turn=turn_id, session=self.session.session_id,
-            # 线索走宽松档（整串命中、拆开要 ≥4 字）：它是句子，进严格档会被拆出
-            # 「文件」这类通用词，把正常播报一起杀光（见 roleplay_state.thread_fragments）。
-            status_guard=(roleplay_scene, roleplay_cast, *thread_fragments(roleplay_state)))
-        # 人物卡与场景卡的**敏感度不同**：人物姓名通常 2-3 个字，走场景卡那条 4 字阈值
-        # 等于把真名放行；场景卡里全是「桌子」这类通用名词，不设阈值会误杀正常播报。
-        # 所以人物卡另走严格一档（任何非空片段都算命中）。`AgentRuntime` 是 frozen
-        # 且只管一档 guard，这里按每回合的装配口（与 `config.agent` 同一处）显式传下去。
-        # 状态里的在场人物姓名（v2 由压缩产出，可能比人物卡多）同样进这一档。
-        config.agent_status_guard_strict = (roleplay_cast, *guard_fragments(roleplay_state))
+        # 4.5.0 助手分离：**AI 对话不再构造 `AgentRuntime`**——现实工具（文件读写、
+        # 执行、定时任务、模型自发记忆、抓屏）搬到「肥鱼助手」，对话只保留只读联网
+        # 问答（`web_search`/`web_fetch` 由 `agent_tools.build_registry` 按
+        # `chat.web_search.enabled` 挂上，不需要运行环境）。
+        # 于是这里也不再下传场景卡/人物卡的"禁播片段"（那是 AgentRuntime.status_guard
+        # 的输入）：没有 agent 面就没有播报，guard 无处可去。
+        config.agent = None
         # 两条口径叠加而不是互相取代：锚点决定「本轮待答历史切到哪」（跨重试稳定），
         # 滚动摘要决定「其中哪几条已被摘要覆盖、不再重复发给模型」。
         history = uncovered_messages(pending_history, covered)

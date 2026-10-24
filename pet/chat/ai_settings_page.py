@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -141,29 +140,6 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_manage_btn = QPushButton("查看与管理…", self)
         self.chat_memory_manage_btn.setProperty("variant", "ghost")
         self.chat_memory_manage_btn.clicked.connect(self._open_memory_manager)
-        # 审计时间线（v1-beta）：与「记忆管理」同构的一行入口 + 只读对话框。
-        self.chat_agent_timeline_btn = QPushButton("查看…", self)
-        self.chat_agent_timeline_btn.setObjectName("chatAgentTimelineBtn")
-        self.chat_agent_timeline_btn.setProperty("variant", "ghost")
-        self.chat_agent_timeline_btn.clicked.connect(self._open_agent_timeline)
-        # 工具（Agent，全局，默认开）：对话里可调用的工具——联网搜索与读网页、
-        # 读白名单目录文件、写记忆。隐私敏感（白名单目录内容可随对话发往远端
-        # provider），文案如实写明。
-        self.chat_agent_tools = ToggleSwitch()
-        self.chat_agent_tools.setChecked(bool(config.get("chat_agent_tools", True)))
-        self.chat_agent_tool_rounds = QSpinBox()
-        self.chat_agent_tool_rounds.setRange(1, 8)
-        self.chat_agent_tool_rounds.setValue(int(config.get("chat_agent_tool_rounds", 5) or 5))
-        self.chat_agent_fs_roots = QLineEdit()
-        self.chat_agent_fs_roots.setText(str(config.get("chat_agent_fs_roots", "") or ""))
-        self.chat_agent_fs_roots.setPlaceholderText("追加目录，分号分隔；留空 = 只用默认三个")
-        # v0.5 受控写：默认关；工作区根唯一，与上面的只读白名单严格分离。
-        self.chat_agent_write_enabled = ToggleSwitch()
-        self.chat_agent_write_enabled.setChecked(
-            bool(config.get("chat_agent_write_enabled", False)))
-        self.chat_agent_write_root = QLineEdit()
-        self.chat_agent_write_root.setText(str(config.get("chat_agent_write_root", "") or ""))
-        self.chat_agent_write_root.setPlaceholderText("默认：桌面/肥鱼工作区")
         # 对话自动压缩（全局，默认开）：只改「发给模型的那一份」，会话原文不动。
         self.chat_auto_compact = ToggleSwitch()
         self.chat_auto_compact.setChecked(bool(config.get("chat_auto_compact", True)))
@@ -198,13 +174,6 @@ class _AiSettingsPage(QWidget):
             self.chat_memory_dream_manage_btn,
         )
         self.chat_memory_enabled.toggled.connect(self._update_dream_enabled_state)
-        # 受控执行 v2：默认关；执行=当前用户权限（不是沙箱），每次执行弹一次确认框。
-        self.chat_agent_exec = ToggleSwitch()
-        self.chat_agent_exec.setChecked(bool(config.get("chat_agent_exec", False)))
-        self.chat_agent_exec_btn = QPushButton("可用配方与状态…", self)
-        self.chat_agent_exec_btn.setObjectName("chatAgentExecBtn")
-        self.chat_agent_exec_btn.setProperty("variant", "ghost")
-        self.chat_agent_exec_btn.clicked.connect(self._open_exec_status)
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
         # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
@@ -439,69 +408,10 @@ class _AiSettingsPage(QWidget):
                 self.chat_memory_dream_manage_btn,
             ),
         ], self))
-        root.addWidget(SettingsSection("工具（Agent）", [
-            SettingRow(
-                "chat_agent_tools", "对话里可用工具",
-                "开启后，它聊天时可以自己决定调用工具：联网搜索与读网页、读取下方白名单"
-                "目录里的文本文件、把你说的事写进记忆。注意：白名单目录的内容与记忆可能"
-                "随对话发往你配置的模型服务；关闭则只做纯聊天。默认开启。",
-                self.chat_agent_tools,
-            ),
-            SettingRow(
-                "chat_agent_tool_rounds", "工具调用轮数上限",
-                "一次提问最多连续调用几轮工具：1 = 最多一轮（最省），5 = 默认；"
-                "查资料 + 读文件组合时轮数多才够用。",
-                self.chat_agent_tool_rounds,
-            ),
-            SettingRow(
-                "chat_agent_fs_roots", "可读目录（白名单）",
-                "它能读的文件只限这些目录：默认桌面、文档、下载三个；这里可追加，"
-                "分号分隔，写错的目录会被忽略。",
-                self.chat_agent_fs_roots,
-            ),
-            SettingRow(
-                "chat_agent_write_enabled", "允许写文件（仅工作区）",
-                "开启后，它可以在工作区里新建或改写文本文件，并支持备份与撤销；"
-                "也能「整理文件」——把工作区里或上面可读目录里的**一个文件**挪进工作区"
-                "（归档、改名、整目录建好再放），**源文件会被真正移走**，"
-                "原样副本留在工作区的备份区里，可以对目标路径撤销搬回；"
-                "不覆盖已有文件、不搬整个目录、不批量。"
-                "写入与移动的目标都仅限肥鱼工作区目录，工作区外的路径一律拒绝。"
-                "动手前不用问你，但会在回复里说明动了哪个文件。默认关闭。",
-                self.chat_agent_write_enabled,
-            ),
-            SettingRow(
-                "chat_agent_write_root", "写入工作区目录",
-                "唯一允许写入的目录。默认桌面/肥鱼工作区，不存在会在首次写入时创建；"
-                "改到系统目录会被拒绝并回落到默认目录。只读白名单不隐含写权限。",
-                self.chat_agent_write_root,
-            ),
-            SettingRow(
-                "chat_agent_exec", "允许执行命令（受控执行）",
-                "开启后，它能运行内置配方：查看 git 状态/改动/最近提交、运行工作区里的 "
-                "python 脚本、跑 pytest、查询 python/node/uv 版本。注意：执行用的是"
-                "**当前用户权限**，不是沙箱——被运行的代码可以读写任意文件、访问网络、"
-                "启动其他程序。每次执行都会弹一次确认框（默认焦点在「拒绝」，Enter/空格"
-                "不会误批准），确认只覆盖这一次执行。预算：每回合执行 120 秒（不含每次确认"
-                "最多 60 秒的等待）；最坏情况下三次确认等待 + 执行 + 清理可达约 5 分钟。"
-                "git 配方还会读取仓库配置，可能执行配置里关联的外部程序。"
-                "依赖上面的「对话里可用工具」；默认关闭。",
-                self.chat_agent_exec,
-            ),
-            SettingRow(
-                "chat_agent_exec_status", "可用配方与执行状态",
-                "只读查看 8 条内置配方（分级、参数、超时上限）与当前是否被禁用及原因。"
-                "禁用（记录失败、清理失败、平台不支持等）只能重启应用并在这里重新打开开关"
-                "恢复，拨开关本身清不掉。",
-                self.chat_agent_exec_btn,
-            ),
-            SettingRow(
-                "chat_agent_timeline", "今天干了什么",
-                "按天查看它调用过哪些工具、主动识屏看过什么、文件解读摘要。只在本机只读展示，"
-                "不会发给模型；最多回看 7 天。任务标题取自你的提问原文，只在本机显示。",
-                self.chat_agent_timeline_btn,
-            ),
-        ], self))
+        # 4.5.0 助手分离：「工具（Agent）」整组搬到**肥鱼助手**的设置抽屉
+        # （`pet/assistant/settings.py`）。AI 对话不再是 Agent 工具消费者，
+        # 留着这六行只会变成"改了不生效"的假开关；键名与读取点不变
+        # （`chat_agent_*` 是历史命名债，见设计稿 §7.4）。
         vision_rows = [
             SettingRow(
                 "vision_same", "视觉模型复用聊天模型",
@@ -1019,18 +929,14 @@ class _AiSettingsPage(QWidget):
         self.config.set("chat_memory_enabled", self.chat_memory_enabled.isChecked())
         self.config.set("chat_memory_auto_extract", self.chat_memory_auto_extract.isChecked())
         self.config.set("chat_memory_extract_interval", int(self.chat_memory_extract_interval.value()))
-        self.config.set("chat_agent_tools", self.chat_agent_tools.isChecked())
-        self.config.set("chat_agent_tool_rounds", int(self.chat_agent_tool_rounds.value()))
-        self.config.set("chat_agent_fs_roots", self.chat_agent_fs_roots.text().strip())
-        self.config.set("chat_agent_write_enabled", self.chat_agent_write_enabled.isChecked())
-        self.config.set("chat_agent_write_root", self.chat_agent_write_root.text().strip())
+        # 六项 chat_agent_* 已搬到助手设置（4.5.0 助手分离）：这里**不再写回**，
+        # 否则每次保存 AI 设置都会用页面构造期的旧快照覆盖助手的设置。
         self.config.set("chat_memory_dream_enabled", self.chat_memory_dream_enabled.isChecked())
         self.config.set("chat_memory_dream_idle_hours", int(self.chat_memory_dream_idle_hours.value()))
         self.config.set("chat_memory_dream_min_interval_hours",
                         int(self.chat_memory_dream_min_interval_hours.value()))
         self.config.set("chat_memory_dream_fact_archive_days",
                         int(self.chat_memory_dream_fact_archive_days.value()))
-        self.config.set("chat_agent_exec", self.chat_agent_exec.isChecked())
         self.config.set_chat_settings(self.settings)
 
     def _chat_memory(self) -> ChatMemory:
@@ -1047,33 +953,6 @@ class _AiSettingsPage(QWidget):
             dialog.tabs.setCurrentIndex(1)
         dialog.show()
         return dialog
-
-    def _open_agent_timeline(self):
-        """「今天干了什么」：只读聚合对话框；打开时同步读一次，之后只手动刷新。"""
-        from .agent_timeline_dialog import AgentTimelineDialog
-
-        character = str(self.config.get("character") or "")
-        if not character:
-            from ..catalog import DEFAULT_CHARACTER
-
-            character = DEFAULT_CHARACTER
-        dialog = AgentTimelineDialog(
-            self.config.dir, getattr(self.config, "instance_id", ""), character,
-            parent=self,
-        )
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.show()
-        return dialog
-
-    def _open_exec_status(self):
-        """「可用配方与执行状态」：只读（§3 设置 UI：配方表只读查看 + latch 原因显示）。"""
-        from .exec_status_dialog import ExecStatusDialog
-
-        dialog = ExecStatusDialog(self.config, parent=self)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        dialog.show()
-        return dialog
-
 
 class RoleplaySceneDialog(QDialog):
     """场景卡编辑窗：场景描述多行 + 在场人物多行（每行一个「名字：描述」）。"""

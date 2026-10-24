@@ -27,7 +27,7 @@ import logging
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QPlainTextEdit,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +47,7 @@ from ..chat.activity_view import ExecCardPresenter
 from ..chat.lifecycle import release_window_when_idle
 from ..chat.models import ChatMessage
 from ..chat.service import ChatService
+from . import notes as notes_mod
 from . import session as session_view
 from . import turn as turn_mod
 from .cards import (
@@ -95,6 +97,9 @@ def load_stylesheet(config) -> str:
 class AssistantPanel(QDialog):
     """助手主面板（非模态；关闭即销毁）。"""
 
+    #: 后台滚动摘要完成 → GUI 线程刷新内存快照：(session_id, summary, updated_at)
+    compaction_applied = Signal(str, dict, str)
+
     def __init__(self, config, parent=None, *, pet_window=None, service=None) -> None:
         super().__init__(parent)
         self.config = config
@@ -114,6 +119,8 @@ class AssistantPanel(QDialog):
         self.service = service if service is not None else ChatService(parent=self)
         self._bubbles: list[AssistantBubble] = []
         self._active_request_id: str | None = None
+        #: 本轮 agent 运行环境（关闭时要拿它的执行协调器发布回合失效）
+        self._active_runtime = None
         self._busy = False
 
         self._build()
@@ -158,6 +165,21 @@ class AssistantPanel(QDialog):
         header_layout.addWidget(self.title_label)
         header_layout.addWidget(self.status_label)
         header_layout.addWidget(self.state_label)
+
+        # 顶部右侧：设置 / 任务记录（都是右侧抽屉的两页，S5-2 / S6-6）
+        tools_row = QHBoxLayout()
+        tools_row.setContentsMargins(0, 0, 0, 0)
+        tools_row.setSpacing(6)
+        tools_row.addStretch(1)
+        self.settings_button = QPushButton("设置", header)
+        self.settings_button.setObjectName("assistant-open-settings")
+        self.settings_button.setProperty("variant", "ghost")
+        self.task_log_button = QPushButton("任务记录", header)
+        self.task_log_button.setObjectName("assistant-open-tasklog")
+        self.task_log_button.setProperty("variant", "ghost")
+        tools_row.addWidget(self.settings_button)
+        tools_row.addWidget(self.task_log_button)
+        header_layout.addLayout(tools_row)
         outer.addWidget(header)
 
         body = QHBoxLayout()
@@ -219,6 +241,15 @@ class AssistantPanel(QDialog):
         composer_layout.addWidget(self.stop_button, 0)
         main.addWidget(composer)
 
+        # 右侧抽屉（裁决 6：抽屉，**不是**常驻第三栏）。**首次打开才建**：
+        # 两页加起来近百个控件，而多数回合根本不打开抽屉——构造期不该付这份钱
+        # （S4 实测：常建抽屉把面板构造从 29 ms / 28 控件抬到 290 ms / 131 控件）。
+        self.drawer = None
+        self.drawer_stack = None
+        self.settings_drawer = None
+        self.task_log_drawer = None
+        self._body_layout = body
+
     def _style(self) -> None:
         self.setStyleSheet(load_stylesheet(self.config))
 
@@ -227,6 +258,9 @@ class AssistantPanel(QDialog):
         self.stop_button.clicked.connect(self.stop_message)
         self.new_session_button.clicked.connect(self.new_session)
         self.session_list.currentRowChanged.connect(self._on_session_row_changed)
+        self.settings_button.clicked.connect(self.open_settings)
+        self.task_log_button.clicked.connect(self.open_task_log)
+        self.compaction_applied.connect(self._on_compaction_applied)
         self.input.installEventFilter(self)
         self.service.started.connect(self._on_started)
         self.service.delta.connect(self._on_delta)
@@ -252,11 +286,7 @@ class AssistantPanel(QDialog):
 
     # ------------------------------------------------------------ 顶部摘要
     def status_text(self) -> str:
-        model = self.settings.active_config.model
-        return (
-            f"模型 {model} · 工作区 {turn_mod.workspace_summary(self.config)}"
-            f" · 权限 {turn_mod.permission_summary(self.config)}"
-        )
+        return turn_mod.status_summary(self.config)
 
     def refresh_status(self) -> None:
         self.settings = self.config.chat_settings()
@@ -272,6 +302,86 @@ class AssistantPanel(QDialog):
         if style is not None:
             style.unpolish(self.state_label)
             style.polish(self.state_label)
+
+    # ------------------------------------------------------------ 抽屉与只读对话框
+    def _ensure_drawer(self, page: int):
+        """按需建抽屉（两页共用同一个抽屉容器；page: 0=设置 1=任务记录）。"""
+        if self.drawer is None:
+            from .settings import AssistantSettingsDrawer
+            from .task_log import TaskLogDrawer
+
+            self.drawer = QFrame(self)
+            self.drawer.setObjectName("assistant-drawer")
+            self.drawer.setFixedWidth(330)
+            drawer_layout = QVBoxLayout(self.drawer)
+            drawer_layout.setContentsMargins(0, 0, 0, 0)
+            drawer_layout.setSpacing(0)
+            self.settings_drawer = AssistantSettingsDrawer(self.config, self.drawer)
+            self.task_log_drawer = TaskLogDrawer(self.config, self.drawer)
+            self.drawer_stack = QStackedWidget(self.drawer)
+            self.drawer_stack.setObjectName("assistant-drawer-stack")
+            self.drawer_stack.addWidget(self.settings_drawer)
+            self.drawer_stack.addWidget(self.task_log_drawer)
+            drawer_layout.addWidget(self.drawer_stack)
+            self.drawer.hide()
+            self._body_layout.addWidget(self.drawer)
+            # 抽屉内的入口按钮：设置页 ↔ 任务记录页
+            self.settings_drawer.settings_saved.connect(self._on_settings_saved)
+            self.settings_drawer.exec_status_requested.connect(self.open_exec_status)
+            self.settings_drawer.task_log_requested.connect(self.open_task_log)
+        return self.drawer_stack
+
+    def open_settings(self) -> None:
+        """打开右侧「设置」抽屉（再点一次收起）。"""
+        stack = self._ensure_drawer(0)
+        # 用 isHidden 而不是 isVisible：面板本身没 show 过时子控件 isVisible 恒 False，
+        # 那会让"再点一次收起"永远失效（也让测试读不到抽屉状态）。
+        if not self.drawer.isHidden() and stack.currentIndex() == 0:
+            self.drawer.hide()
+            return
+        self.settings_drawer.refresh()
+        stack.setCurrentIndex(0)
+        self.drawer.show()
+
+    def open_task_log(self) -> None:
+        """打开右侧「任务记录」抽屉并刷新一次（只读、不轮询）。"""
+        stack = self._ensure_drawer(1)
+        self.task_log_drawer.refresh()
+        stack.setCurrentIndex(1)
+        self.drawer.show()
+
+    def drawer_page(self) -> str:
+        """当前抽屉页（测试/面板状态用）：``""`` / ``"settings"`` / ``"task_log"``。"""
+        if self.drawer is None or self.drawer.isHidden():
+            return ""
+        return "settings" if self.drawer_stack.currentIndex() == 0 else "task_log"
+
+    def _on_settings_saved(self) -> None:
+        """设置保存后刷新顶部摘要（权限/模型可能都变了）。"""
+        self.refresh_status()
+
+    def open_exec_status(self) -> None:
+        """「可用配方与执行状态」：只读（复用 AI 侧那个对话框，不新造）。"""
+        from ..chat.exec_status_dialog import ExecStatusDialog
+
+        dialog = ExecStatusDialog(self.config, parent=self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
+
+    def open_agent_timeline(self) -> None:
+        """「任务记录」的独立窗口版（与抽屉同源：只要 assistant 的条目）。"""
+        from ..chat.agent_timeline_dialog import AgentTimelineDialog
+
+        dialog = AgentTimelineDialog(
+            self.config.dir,
+            getattr(self.config, "instance_id", "") or "",
+            session_view.character_id(),
+            parent=self,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
 
     # ------------------------------------------------------------ 输入
     def set_input_text(self, text: str) -> None:
@@ -377,6 +487,8 @@ class AssistantPanel(QDialog):
         if not text:
             return
         self.refresh_status()
+        if self._handle_remember(text):
+            return
         try:
             plan = turn_mod.prepare_turn(
                 self.config, user_text=text, session=self.session,
@@ -404,7 +516,62 @@ class AssistantPanel(QDialog):
 
         request_id = uuid.uuid4().hex
         self._active_request_id = request_id
+        self._active_runtime = plan.runtime
         self.service.send(plan.messages, plan.provider_config, request_id=request_id)
+        # 发送侧滚动摘要（与 AI 对话同一条纪律：只改发给模型的那一份，原文不动）。
+        # 助手没有扮演状态 → roleplay_active=False，不抽取扮演字段。
+        try:
+            turn_mod.schedule_compaction_for(
+                self.config, plan, store=self.store, provider=self.service.provider,
+                on_summary=self.compaction_applied.emit,
+            )
+        except Exception:  # noqa: BLE001 - 压缩是旁路，坏了不许影响对话
+            log.exception("助手摘要调度失败（已跳过）")
+
+    def _handle_remember(self, text: str) -> bool:
+        """「记住：…」是**本地指令**，不发给模型（与 AI 对话同一口径）。
+
+        返回 True 表示这条输入已经被指令吃掉（不再走回合装配）。
+        """
+        from ..chat.memory import parse_remember_command
+
+        command = parse_remember_command(text)
+        if command is None:
+            return False
+        reply = notes_mod.remember(session_view.memory(self.config), str(command))
+        self._add_bubble(ROLE_USER, text)
+        self._add_bubble(ROLE_ASSISTANT, reply)
+        self._append_turn_to_session(text, reply)
+        self._set_state("已记下" if "记住" in reply else "没记下")
+        self.set_input_text("")
+        return True
+
+    def _append_turn_to_session(self, user_text: str, reply: str) -> None:
+        """把一问一答写进助手会话（本地指令也要在历史里看得见）。"""
+        messages = [ChatMessage(ROLE_USER, user_text), ChatMessage(ROLE_ASSISTANT, reply)]
+        synced, _absorbed = self.store.append_messages(self.session, messages)
+        if synced is None:
+            self.session.messages.extend(messages)
+            self.store.save(self.session)
+        else:
+            self.session = synced
+        self.refresh_sessions()
+
+    def pin_last_reply(self) -> bool:
+        """「钉为记忆」：把最近一条**助手回复**钉进助手记忆。
+
+        返回是否真的写成功（含"已经有了"也算成功——幂等）。
+        """
+        for bubble in reversed(self._bubbles):
+            if bubble.role != ROLE_ASSISTANT:
+                continue
+            text = bubble.text().strip()
+            if not text:
+                continue
+            reply = notes_mod.pin(session_view.memory(self.config), text)
+            self._set_state("已钉为记忆" if "已钉" in reply else reply[:40])
+            return "已钉" in reply
+        return False
 
     def stop_message(self) -> None:
         if not self._busy:
@@ -456,6 +623,7 @@ class AssistantPanel(QDialog):
             activity = list(activity) + [line for line in bubble.steps_text().splitlines()]
         self._persist_assistant_message(text, reasoning, activity)
         self._active_request_id = None
+        self._active_runtime = None
         self._set_busy(False)
         self._set_state("完成")
         self.refresh_sessions()
@@ -467,6 +635,7 @@ class AssistantPanel(QDialog):
         if bubble is not None:
             bubble.fail(text)
         self._active_request_id = None
+        self._active_runtime = None
         self._set_busy(False)
         # 失败照实写进状态行（含原因原文），不美化
         self._set_state(f"失败：{text}", kind=STATE_FAILED)
@@ -479,9 +648,19 @@ class AssistantPanel(QDialog):
         if bubble is not None:
             bubble.stopped()
         self._active_request_id = None
+        self._active_runtime = None
         self._set_busy(False)
         self._set_state("已停下（未完成）", kind="stopped")
         self.refresh_sessions()
+
+    def _on_compaction_applied(self, session_id: str, summary: dict, _updated_at: str) -> None:
+        """后台压缩成功：把内存快照对齐到盘上那份（摘要 + 可能被并发的消息）。"""
+        if session_id != self._current_session_id():
+            return
+        fresh = self.store.load(session_id, session_view.character_id())
+        if fresh is None:
+            return
+        self.session = fresh
 
     def _persist_assistant_message(self, text: str, reasoning: str, activity: list) -> None:
         message = ChatMessage(
@@ -497,12 +676,30 @@ class AssistantPanel(QDialog):
             self.session = synced
 
     # ------------------------------------------------------------ 收口
+    def _supersede_in_flight_turn(self) -> None:
+        """关窗 = 放弃本回合：向执行协调器发布一条**新回合**，让旧回合作废。
+
+        语义与"用户又输入了一句"完全相同（`ExecRuntime.bind_turn` 的同一条闸）：
+        旧 `turn_uid` 的迟到确认/提交会被协调器以 `turn_superseded` 硬拒，
+        而不是在用户关掉面板之后继续执行。没有执行器（默认关）时是空操作。
+        """
+        runtime = getattr(self, "_active_runtime", None)
+        coordinator = getattr(runtime, "exec_coordinator", None)
+        if coordinator is None:
+            return
+        try:
+            coordinator.request_turn_supersede(f"closed-{uuid.uuid4().hex}")
+        except Exception:  # noqa: BLE001 - 收口路径不许抛
+            log.exception("助手关窗时发布回合失效失败（不影响关窗）")
+        self._active_runtime = None
+
     def _release(self) -> None:
         """关窗收口：先停，再交给 lifecycle 判"现在删还是等 worker 退"。
 
         幂等（`_release_scheduled` 在 lifecycle 里钉一次），所以 `done()` 与
         `closeEvent()` 都调它是安全的。
         """
+        self._supersede_in_flight_turn()
         try:
             self.service.stop()
         except Exception:  # noqa: BLE001 - 停止失败不许拦住关窗

@@ -1,0 +1,377 @@
+# -*- coding: utf-8 -*-
+"""助手线的收口（S6）：任务记录、记忆写入、关闭时的在途收口。
+
+三块：
+1. **任务记录抽屉**：只展示 `character="assistant"` 的条目（两侧都验），空态安静；
+2. **记忆写入**：「记住：…」指令与「钉为记忆」都写**助手自己的** memory.json，
+   绝不把角色记忆导进来；
+3. **关闭收口**：在飞回合被放弃时向执行协调器发布回合失效（迟到的执行请求按
+   `turn_superseded` 硬拒），并且**已落盘的消息不丢**。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+app = QApplication.instance() or QApplication([])
+
+from pet.assistant import notes as asst_notes  # noqa: E402
+from pet.assistant import session as asst_session  # noqa: E402
+from pet.chat.models import ChatMessage  # noqa: E402
+from pet.config import Config  # noqa: E402
+
+
+def _pump() -> None:
+    for _ in range(3):
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
+class _Worker(QObject):
+    finished = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.running = False
+
+    def isRunning(self):  # noqa: N802
+        return self.running
+
+    def wait(self, _ms=0):
+        return True
+
+
+class _Service(QObject):
+    started = Signal(str)
+    delta = Signal(str, str)
+    finished = Signal(str, str)
+    error = Signal(str, str)
+    stopped = Signal(str)
+    activity = Signal(str, str, str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.provider = object()          # 与 ChatService 同面：压缩要用它发请求
+        self.sent = []
+        self.worker = _Worker()
+        self._workers = [self.worker]
+
+    def send(self, messages, config, request_id=None):
+        self.sent.append((list(messages), config, request_id))
+        return request_id
+
+    def stop(self):
+        pass
+
+    def detach(self):
+        pass
+
+    def has_running_workers(self):
+        return self.worker.isRunning()
+
+    def shutdown(self):
+        return True
+
+
+def _cfg(tmp_path):
+    return Config(base=tmp_path)
+
+
+# ------------------------------------------------------------------ 任务记录
+def _write_audit(config_dir: Path, rows: list[dict]) -> Path:
+    path = Path(config_dir) / "chat-agent-audit.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
+                    encoding="utf-8")
+    return path
+
+
+def _row(kind: str, turn: str, session: str, ts: str) -> dict:
+    return {"ts": ts, "character": kind, "tool": "fs_list", "args": {},
+            "ok": True, "code": "", "result_chars": 1, "duration_ms": 5.0,
+            "turn": turn, "session": session}
+
+
+def _now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def test_task_log_lists_only_assistant_tasks(tmp_path):
+    from pet.assistant.task_log import TaskLogDrawer
+
+    cfg = _cfg(tmp_path)
+    store = asst_session.store(cfg)
+    session = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
+    session.messages = [ChatMessage("user", "整理下载里的截图", message_id="t-assistant")]
+    store.save(session)
+    store.flush()
+
+    role_store = asst_session.store(cfg)
+    role_session = role_store.create("shenshen", "p", "角色人设")
+    role_session.messages = [ChatMessage("user", "角色的任务", message_id="t-role")]
+    role_store.save(role_session)
+    role_store.flush()
+
+    _write_audit(Path(cfg.dir), [
+        _row("assistant", "t-assistant", session.session_id, _now_iso()),
+        _row("shenshen", "t-role", role_session.session_id, _now_iso()),
+    ])
+
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh()
+        labels = drawer.labels()
+        assert len(labels) == 1
+        assert "整理下载里的截图" in labels[0]
+        assert all("角色的任务" not in text for text in labels)
+    finally:
+        drawer.deleteLater()
+
+
+def test_task_log_empty_state_is_quiet(tmp_path):
+    from pet.assistant.task_log import TaskLogDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh()
+        assert drawer.task_count() == 0
+        assert drawer.empty_hint_visible()
+        assert drawer.error_label.isHidden(), "空态不该显示错误提示"
+    finally:
+        drawer.deleteLater()
+
+
+def test_task_log_shows_the_failure_reason_verbatim(tmp_path):
+    from pet.assistant.task_log import TaskLogDrawer
+
+    cfg = _cfg(tmp_path)
+    store = asst_session.store(cfg)
+    session = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
+    session.messages = [ChatMessage("user", "跑一下测试", message_id="t-fail")]
+    store.save(session)
+    store.flush()
+    row = _row("assistant", "t-fail", session.session_id, _now_iso())
+    row.update(ok=False, code="exec_denied_by_user")
+    _write_audit(Path(cfg.dir), [row])
+
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh()
+        text = drawer.labels()[0]
+        assert "跑一下测试" in text
+        assert "exec_denied_by_user" in text or "拒绝" in text
+    finally:
+        drawer.deleteLater()
+
+
+# ------------------------------------------------------------------ 记忆写入
+def test_remember_command_writes_the_assistant_memory(tmp_path):
+    from pet.assistant.panel import AssistantPanel
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    try:
+        panel.set_input_text("记住：我的报告都放桌面/周报")
+        panel.send_message()
+        app.processEvents()
+
+        entries = asst_session.memory(cfg).load()
+        assert any("桌面/周报" in e["text"] for e in entries)
+        # 不发给模型（「记住：」是本地指令，与 AI 对话同一口径）
+        assert service.sent == []
+        # 回执要看得见
+        assert "记住" in panel.state_text() or "记住" in panel._bubbles[-1].text()
+        # 角色记忆一条都不许被导入
+        from pet.chat.memory import ChatMemory, memory_path
+
+        assert ChatMemory(memory_path(cfg.dir, cfg.instance_id, "shenshen")).load() == []
+    finally:
+        panel.deleteLater()
+        _pump()
+
+
+def test_pin_writes_the_reply_text_into_the_assistant_memory(tmp_path):
+    from pet.assistant.panel import AssistantPanel
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    try:
+        panel.set_input_text("帮我记住结论")
+        panel.send_message()
+        rid = service.sent[-1][2]
+        service.started.emit(rid)
+        service.finished.emit(rid, "结论：周五下午三点交报告")
+        app.processEvents()
+
+        assert panel.pin_last_reply() is True
+        entries = asst_session.memory(cfg).load()
+        assert any("周五下午三点" in e["text"] for e in entries)
+    finally:
+        panel.deleteLater()
+        _pump()
+
+
+def test_remember_rejects_credentials_without_writing(tmp_path):
+    memory = asst_session.memory(_cfg(tmp_path))
+    reply = asst_notes.remember(memory, "我的 key 是 sk-abcdefghijklmnopqrstuvwxyz012345")
+    assert memory.load() == []
+    assert "凭据" in reply or "没存" in reply
+
+
+# ------------------------------------------------------------------ 关闭收口
+class _Coordinator:
+    def __init__(self):
+        self.superseded: list[str] = []
+
+    def request_turn_supersede(self, turn_uid, **_kwargs):
+        self.superseded.append(str(turn_uid))
+        return ()
+
+
+class _Runtime:
+    def __init__(self, coordinator):
+        self.exec_coordinator = coordinator
+
+
+def test_close_supersedes_the_in_flight_turn(tmp_path):
+    from pet.assistant.panel import AssistantPanel
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    coordinator = _Coordinator()
+    try:
+        panel.set_input_text("跑个长任务")
+        panel.send_message()
+        rid = service.sent[-1][2]
+        service.started.emit(rid)
+        service.worker.running = True
+        panel._active_runtime = _Runtime(coordinator)
+
+        panel.close()
+        _pump()
+
+        assert coordinator.superseded, "关闭时必须发布回合失效（迟到的执行请求要能被硬拒）"
+        assert coordinator.superseded[0]
+    finally:
+        if service.worker.running:
+            service.worker.running = False
+            service.worker.finished.emit()
+        _pump()
+
+
+def test_close_keeps_the_already_persisted_user_message(tmp_path):
+    from pet.assistant.panel import AssistantPanel
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    session_id = panel.session.session_id
+    try:
+        panel.set_input_text("这条必须留下来")
+        panel.send_message()
+        panel.close()
+        _pump()
+
+        store = asst_session.store(cfg)
+        store.flush()
+        session = store.load(session_id, asst_session.character_id())
+        assert session is not None, "关窗前已落盘的会话不许丢"
+        assert [m.content for m in session.messages] == ["这条必须留下来"]
+    finally:
+        if service.worker.running:
+            service.worker.running = False
+            service.worker.finished.emit()
+        _pump()
+
+
+# ------------------------------------------------------------------ 摘要/压缩
+def test_compaction_is_scheduled_without_roleplay(tmp_path, monkeypatch):
+    """助手摘要按 chat 同一条纪律调度：`roleplay_active=False`、不传场景锚点。"""
+    from pet.assistant import panel as panel_mod
+    from pet.assistant.panel import AssistantPanel
+    from pet.chat import compaction as compaction_mod
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    calls: list[dict] = []
+
+    def _fake_schedule(**kwargs):
+        calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(compaction_mod, "schedule_compaction", _fake_schedule)
+    try:
+        panel.set_input_text("继续干活")
+        panel.send_message()
+        app.processEvents()
+        assert calls, "发送后应安排一次滚动摘要"
+        kwargs = calls[-1]
+        assert kwargs["roleplay_active"] is False
+        assert kwargs["character_id"] == asst_session.character_id()
+        assert kwargs["scene_anchor"] == "" if "scene_anchor" in kwargs else True
+        assert kwargs["provider_config"] is service.sent[-1][1]
+    finally:
+        panel.deleteLater()
+        _pump()
+
+
+def test_compaction_failure_does_not_break_the_turn(tmp_path, monkeypatch):
+    from pet.assistant.panel import AssistantPanel
+    from pet.chat import compaction as compaction_mod
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    monkeypatch.setattr(compaction_mod, "schedule_compaction",
+                        lambda **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    try:
+        panel.set_input_text("还会发出去吗")
+        panel.send_message()
+        app.processEvents()
+        assert service.sent, "摘要调度失败不许拦住请求"
+    finally:
+        panel.deleteLater()
+        _pump()
+
+
+def test_compaction_result_refreshes_the_in_memory_snapshot(tmp_path):
+    from pet.assistant.panel import AssistantPanel
+
+    cfg = _cfg(tmp_path)
+    service = _Service()
+    panel = AssistantPanel(cfg, service=service)
+    try:
+        panel.set_input_text("第一轮")
+        panel.send_message()
+        rid = service.sent[-1][2]
+        service.finished.emit(rid, "好")
+        app.processEvents()
+
+        summary = {"text": "摘要：聊过第一轮", "covered": []}
+        panel.session.summary = {}          # 盘上那份是后台写的，内存先模拟为旧
+        store = asst_session.store(cfg)
+        disk_session = store.load(panel.session.session_id, asst_session.character_id())
+        disk_session.summary = summary
+        store.save(disk_session)
+        store.flush()
+
+        panel._on_compaction_applied(panel.session.session_id, summary, "")
+        assert panel.session.summary.get("text") == "摘要：聊过第一轮"
+    finally:
+        panel.deleteLater()
+        _pump()

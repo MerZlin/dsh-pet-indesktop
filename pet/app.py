@@ -595,68 +595,9 @@ class PetInstance:
         return wrapper
 
     def _wire_window(self, win: PetWindow) -> None:
-        """绑定新窗口的回调接线（创建与角色切换共用，两处历史逐行重复）。
-
-        两段原始代码逐行一致（并集 = 该段本身，未发现任一方多设回调），
-        后续新增回调只改这一处即可保证两个入口同步。
-        进程级操作（余额/更新/生小肥鱼/系统通知）经 ``self.shell`` 路由，
-        其余均为本窗操作。批5.2 用 ``_slot_wrap`` 给每窗回调加日志槽位。
-        """
-        win.on_switch_character = self._slot_wrap(self.switch_character)
-        # 构建变体能力（不含 chat 模块闸）：harness 菜单可用性按它判（registry）
-        win.chat_build_capable = self.chat_build_capable
-        win.on_open_chat = self._slot_wrap(self.open_chat) if self.enable_chat else None
-        win.on_open_quick_chat = self._slot_wrap(self.open_quick_chat) if self.enable_chat else None
-        win.on_open_chat_settings = self._slot_wrap(self.open_chat_settings) if self.enable_chat else None
-        win.on_show_balance = self._slot_wrap(self.shell.show_balance) if self.enable_chat else None
-        # 天气：进程级服务（AppShell.show_weather），与聊天能力无关（独立外部数据源）
-        win.on_show_weather = self._slot_wrap(self.shell.show_weather)
-        win.on_check_update = self._slot_wrap(self.shell.check_update)
-        win.on_look_synced = self._slot_wrap(self.sync_look_to_chat) if self.enable_chat else None
-        # v1-beta：文件识别摘要回写主会话（与主动识屏回写并列的独立回调）。
-        win.on_file_digest = self._slot_wrap(self.sync_file_digest_to_chat) if self.enable_chat else None
-        win.on_look_screen = win.look_at_screen if self.enable_chat and hasattr(win, "look_at_screen") else None
-        # 截图（快速识屏 P0）：状态与短结果上灵动岛——岛归 AppShell 所有，窗口侧
-        # 没有别的路径，这里显式注入取岛回调（岛会被重建，所以传可调用者而非实例）。
-        win.screen_capture_island = lambda: getattr(self.shell, "island", None)
-        win.on_open_modern_settings = self._slot_wrap(self.open_modern_settings)
-        # 桌宠隐藏时的气泡改道面（DSH 联动等非交互反馈气泡 → 灵动岛，见
-        # window_alerts.redirect_hidden_bubble）；岛对话不可用时注入方返回 False。
-        win.hidden_bubble_redirect = self.shell._island_feedback_bubble
-        # 反馈面可用性探针：隐藏期联动监视器是否跳过低功耗暂停（mixin 消费）。
-        win.island_feedback_available = self.shell._island_feedback_available
-        win.on_spawn_pet = self._slot_wrap(self.shell.spawn_pet)
-        # 「退出子肥鱼」只挂给主肥鱼（instance_id 为空）：子肥鱼进程里该入口的
-        # pid==os.getpid() 自我保护会跳过子鱼自己、把主鱼当子鱼 taskkill 掉
-        #（实机事故：从子鱼触发清除 → 主鱼被杀、触发的那只子鱼存活）。
-        win.on_clear_spawned_pets = (
-            self._slot_wrap(self.shell.clear_spawned_pets)
-            if self.slot_id in (None, 0) else None)
-        # 「恢复默认设置」后的重置级运行态对齐：进程内设置页直接调这里（独立设置
-        # 进程没有窗可依附，走 D12 指令通道 → AppShell._consume_settings_command）。
-        win.on_settings_reset = self._slot_wrap(
-            lambda: self.shell.apply_settings_reset(self))
-        win.on_open_todo_panel = self._slot_wrap(self.shell.open_todo_panel)
-        win.on_open_scheduler_panel = self._slot_wrap(self.shell.open_scheduler_panel)
-        # 网络信息（issue #172）：右键菜单入口 → 进程级弹窗（overlay 侧由
-        # SpriteMenuFacade.on_network_info 走同一方法）。
-        win.on_network_info = self._slot_wrap(self.shell.open_network_info)
-        win.on_voice_chime_now = self._slot_wrap(self.shell.trigger_voice_chime_now)
-        win.on_toggle_voice_chime = self._slot_wrap(self.shell.toggle_voice_chime)
-        # 点击自言自语的朗读走同一条音频通道（AppShell 持有，进程内唯一）。
-        win.on_self_talk_speak = self._slot_wrap(self.shell.speak_self_talk)
-        win.on_festival_now = self._slot_wrap(self.shell.trigger_festival_now)
-        win.on_toggle_festival = self._slot_wrap(self.shell.toggle_festival_reminder)
-        # 每日一签：菜单「抽支签」→ 出当天的签；on_user_interaction 供
-        # 窗口在"用户点了桌宠"时回调（当天没看才提示一行）。
-        win.on_divination_draw = self._slot_wrap(self.shell.trigger_divination_draw)
-        win.on_user_interaction = self._slot_wrap(self.shell.divination_hint_on_interaction)
-        win.on_restore_fun_windows = restore_ojingjing_windows
-        win.on_hidden = self._slot_wrap(self._notify_pet_hidden)
-        # 4.4b：窗级「退出这只」恒注入（多窗常开化；最后一窗退出即全进程退出，
-        # 与旧 flag 关时的 app.quit 分支语义等价）。
-        win.on_exit_window = self._slot_wrap(self._request_exit_window)
-
+        """绑定新窗口的回调接线；实现见 `pet/services/window_wiring.py`（骨架减负）。"""
+        from .services.window_wiring import wire_window
+        wire_window(self, win, restore_fun_windows=restore_ojingjing_windows)
     def _build_window(self, character_id: str, lib: MovieLibrary | None = None,
                       build_tray: bool = True) -> PetWindow:
         """创建新窗口并完成接线、音效预热与旧对象延迟销毁（创建与切换共用）。

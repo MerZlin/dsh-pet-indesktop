@@ -1295,12 +1295,12 @@ def test_settings_row_copy_discloses_the_new_side_effect(tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    from pet.chat.ai_settings_page import _AiSettingsPage
+    from pet.assistant.settings import AssistantSettingsDrawer
     from pet.config import Config as _Config
     from pet.settings_widgets import SettingRow
 
     app = QApplication.instance() or QApplication([])
-    page = _AiSettingsPage(_Config(base=tmp_path / "cfg"))
+    page = AssistantSettingsDrawer(_Config(base=tmp_path / "cfg"))
     try:
         row = page.findChild(SettingRow, "settingRow_chat_agent_write_enabled")
         assert row is not None

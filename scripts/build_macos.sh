@@ -112,9 +112,9 @@ RAPIDOCR_HIDDEN=(--hidden-import pet.screen_capture.ocr --hidden-import pet.scre
 for variant in "${variant_list[@]}"; do
     case "$variant" in
         webm-chat)  entry="packaging/pet_entry.py";            assets="assets/characters";       excludes="" ;;
-        webm)       entry="packaging/pet_entry_no_chat.py";    assets="assets/characters";       excludes="pet.chat" ;;
+        webm)       entry="packaging/pet_entry_no_chat.py";    assets="assets/characters";       excludes="pet.chat,pet.assistant" ;;
         gif-chat)   entry="packaging/pet_entry.py";            assets="assets/characters_gif";   excludes="" ;;
-        gif)        entry="packaging/pet_entry_no_chat.py";    assets="assets/characters_gif";   excludes="pet.chat" ;;
+        gif)        entry="packaging/pet_entry_no_chat.py";    assets="assets/characters_gif";   excludes="pet.chat,pet.assistant" ;;
         *) echo "未知变体: $variant" >&2; exit 1 ;;
     esac
     name="dsh-pet-standalone-$variant"
@@ -192,6 +192,12 @@ for variant in "${variant_list[@]}"; do
         args+=(--add-data "pet/chat/module.toml:pet/chat")
         args+=(--add-data "pet/chat/legacy_styles.qss:pet/chat")
         args+=(--add-data "pet/chat/modern_styles.qss:pet/chat")
+        # 助手的声明与样式表同一条闸（no-chat 里打进来会变成坏声明）
+        assistant_data=(
+            --add-data "pet/assistant/module.toml:pet/assistant"
+            --add-data "pet/assistant/assistant_styles.qss:pet/assistant"
+        )
+        args+=("${assistant_data[@]}")
     fi
     if [[ -n "$excludes" ]]; then
         IFS=',' read -ra exclude_modules <<< "$excludes"
