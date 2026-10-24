@@ -1112,11 +1112,19 @@ class WriteIntent:
     为什么要快照而不是"回滚时一律清空"：回滚只该撤掉**这次操作**产生的写意图。操作前
     就存在的合法意图（另一个入口已经点名要写这一键、表单里还有别的草稿）不是这次失败
     的一部分，删掉它等于替用户放弃一次他没放弃的提交。
+
+    ``present`` / ``value`` = 该键在这份配置**内存里**此前是否存在、是什么值。回滚必须
+    还原**操作前的内存值**，而不是"已提交的那一份"：两者可能不同（窄刷新只更新已提交
+    快照、不动内存与编辑基线），拿已提交值回填会在内存里造出一份相对基线的普通差异，
+    于是下一次**无关**保存照样把它写出去——那还是"失败的关闭变成以后每次都重新打开"，
+    只是绕开了显式提交这条路（astra 五审）。
     """
 
     explicit: bool
     pending: bool = False
     pending_value: object = None
+    present: bool = True
+    value: object = None
 
 
 #: **授权键**：运行态输入（确认面每次 ``ask()`` 现读），所以"已经落盘的是哪一档"必须
@@ -2680,11 +2688,16 @@ class Config:
         self._explicit_keys.add(key)
 
     def capture_write_intent(self, key) -> "WriteIntent":
-        """快照某键此刻的**待写意图**（`_explicit_keys` 这一层），供失败回滚原样还原。"""
-        return WriteIntent(explicit=key in self._explicit_keys)
+        """快照某键此刻的**待写意图**与**内存原值**，供失败回滚原样还原。"""
+        present = key in self.data
+        return WriteIntent(
+            explicit=key in self._explicit_keys,
+            present=present,
+            value=copy.deepcopy(self.data.get(key)) if present else None,
+        )
 
     def restore_without_intent(self, key, value, intent: "WriteIntent | None" = None) -> None:
-        """把一键退回**操作前**的值，且不产生新的写意图（保存失败回滚专用）。
+        """把一键退回**操作前**的样子，且不产生新的写意图（保存失败回滚专用）。
 
         为什么不能拿 `set()` 回滚（astra 四审阻断项）：`set()` 的语义是"调用方点名要写
         这一键"，它顺手登记的显式提交会在**下一次**保存时以本地值强覆盖磁盘——哪怕那次
@@ -2693,8 +2706,19 @@ class Config:
 
         ``intent`` 是操作前的快照（:meth:`capture_write_intent`）：操作前就存在显式提交
         意图时按原样保留，没有就撤掉；不传按"操作前没有意图"处理。
+
+        **回填的是操作前的内存原值，不是调用方给的那个"已提交档位"**（astra 五审）：
+        两者在窄刷新之后会分叉（已提交快照更新、内存与编辑基线不动），拿已提交值回填会
+        在内存里留下一份相对基线的普通差异，下一次无关保存照样把它写出去。快照里有原值
+        就用原值；操作前根本不存在这个键就把它撤掉；没有快照（老调用方）才用 `value`。
         """
-        self._store(key, value)
+        if intent is not None:
+            if not intent.present:
+                self.data.pop(key, None)
+            else:
+                self._store(key, copy.deepcopy(intent.value))
+        else:
+            self._store(key, value)
         if intent is not None and intent.explicit:
             self._explicit_keys.add(key)
             return

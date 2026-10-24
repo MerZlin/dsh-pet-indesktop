@@ -264,13 +264,17 @@ class SlotRoutedConfig:
         self._main.set(key, value)
 
     def capture_write_intent(self, key) -> WriteIntent:
-        """快照某键此刻的待写状态：主配置那份显式提交标记 + 本视图的 pending 登记。"""
-        intent = self._main.capture_write_intent(key)
+        """快照某键此刻的待写状态：主配置那份显式提交标记 + 本视图的 pending 登记。
+
+        内存原值（``present`` / ``value``）直接沿用主配置那一份——分流/本地键在这份视图里
+        没有独立的内存副本，它们的"当前值"就是 pending 登记本身（下面按快照还原登记）。
+        """
+        inner = self._main.capture_write_intent(key)
         pending = self._book_for(key)
+        common = dict(explicit=inner.explicit, present=inner.present, value=inner.value)
         if key in pending:
-            return WriteIntent(explicit=intent.explicit, pending=True,
-                               pending_value=pending[key])
-        return WriteIntent(explicit=intent.explicit)
+            return WriteIntent(pending=True, pending_value=pending[key], **common)
+        return WriteIntent(**common)
 
     def restore_without_intent(self, key, value, intent: WriteIntent | None = None) -> None:
         """把一键退回操作前的样子：内存复原 + pending 登记按快照还原，不留新意图。

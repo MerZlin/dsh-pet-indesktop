@@ -697,3 +697,51 @@ def test_p0_1_a_rollback_keeps_a_pre_existing_write_intent(tmp_path, monkeypatch
         assert ROW_KEY in cfg._explicit_keys, "回滚把操作前就存在的写意图误删了"
     finally:
         drawer.deleteLater()
+def test_p0_1_a_failed_rollback_restores_the_memory_value_not_the_committed_one(
+        tmp_path, monkeypatch):
+    """窄刷新之后「已提交档位」与「内存值」分叉：回滚必须还原内存原值。
+
+    astra 五审：`previous` 取的是已提交快照，回滚把它回填进内存，于是内存里留下一份
+    相对编辑基线的普通差异（内存 always / 基线 confirm），下一次**无关**保存照样把
+    always 写出去——不靠显式提交，走普通差异那条路。回滚要还原的是"操作前内存里是
+    什么"，不是"盘上现在是什么"。
+    """
+    from pet.chat.exec_trust import trust_active
+
+    cfg = _router(tmp_path)                     # 盘上 confirm，内存/基线都是 confirm
+    cfg.set("chat_agent_tool_rounds", 3)        # 一条合法草稿：让 reload 走窄刷新
+    assert cfg.get(ROW_KEY) == "confirm"
+
+    _other_writer(tmp_path, "always")           # 另一个入口把盘上改成 always
+    cfg.reload()                                # 有草稿 → 只换已提交快照
+    assert trust_active(cfg) is True, "窄刷新没读到盘上的 always"
+    assert cfg.get(ROW_KEY) == "confirm", "用例前提：内存与编辑基线仍停在 confirm"
+
+    drawer = AssistantSettingsDrawer(cfg)
+    real_save = cfg.save
+    try:
+        assert drawer.rows[ROW_KEY].isChecked() is True
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()            # 关 → 写盘失败 → 回滚
+
+        assert cfg.get(ROW_KEY) == "confirm", (
+            "回滚把内存填成了已提交档位 always（相对基线的普通差异就此成立）")
+        assert cfg._main.data.get(ROW_KEY) == cfg._main._save_baseline.get(ROW_KEY), (
+            "回滚之后内存与编辑基线不该在这一键上分叉")
+        assert ROW_KEY not in cfg._main._explicit_keys, "回滚被登记成一次新的显式提交"
+        assert "chat_agent_tool_rounds" in cfg._pending_main, "回滚误删了别的行的合法草稿"
+
+        _other_writer(tmp_path, "confirm")      # 另一个入口成功撤权
+        cfg.reload()                            # 仍走窄刷新
+        assert trust_active(cfg) is False
+
+        monkeypatch.setattr(cfg, "save", real_save)      # 用户只保存人设
+        drawer.persona_edit.setPlainText("只改人设，不碰授权行")
+        assert drawer.save() is True
+    finally:
+        drawer.deleteLater()
+
+    assert _disk_values(tmp_path).get(ROW_KEY) == "confirm", (
+        "回滚留下的普通差异被一次人设保存重放，磁盘又被改回 always（这次没有确认框）")
+    assert trust_active(cfg) is False, "磁盘是 confirm，运行态却仍是免确认"
+    assert _disk_values(tmp_path).get("assistant_persona") == "只改人设，不碰授权行"

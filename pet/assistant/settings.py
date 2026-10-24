@@ -976,6 +976,10 @@ class AssistantSettingsDrawer(QFrame):
         并且把 `_explicit_keys` / 路由层 pending 按操作前的快照还原。以前它用 `set()`，
         失败回滚于是留下一条"要点名写授权键"的意图，下一次**无关**保存（哪怕只存人设）
         就会把磁盘强覆盖回旧档位，而且没有确认框。
+
+        **回填的是操作前的内存原值**（astra 五审）：快照里带着内存原本那一份，配置层据此
+        还原；`previous` 只作为"没有快照可依"时的兜底值。拿已提交档位回填会在内存里留下
+        相对编辑基线的普通差异，下一次无关保存照样把它写出去——同一个洞的另一条路。
         """
         from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM, trust_active
 
