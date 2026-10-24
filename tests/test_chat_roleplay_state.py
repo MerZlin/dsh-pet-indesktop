@@ -501,7 +501,8 @@ def _compaction_config(tmp_path):
 
 
 def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
-                    scene_anchor="", messages=None, prev_summary=""):
+                    scene_anchor="", messages=None, prev_summary="", covered_ids=(),
+                    prev_summary_dropped=False):
     import threading
 
     from pet.chat.compaction import schedule_compaction
@@ -525,10 +526,11 @@ def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
         config=cfg, store=store, session_id=session.session_id,
         character_id="shenshen",
         messages=session.messages if messages is None else messages,
-        covered_ids=(),
+        covered_ids=covered_ids,
         prev_summary=prev_summary, provider=_Provider(),
         provider_config=cfg.chat_settings().active_config, on_summary=_on_summary,
         scene_anchor=scene_anchor,
+        prev_summary_dropped=prev_summary_dropped,
     )
     assert scheduled is True
     assert done.wait(20), "后台压缩未在时限内完成"
@@ -1722,28 +1724,32 @@ def _summary_block(text, state=None, covered=()) -> dict:
 
 def test_a_summary_only_feeds_the_request_of_its_own_scene():
     """真值表：只有"身份完全一致"的摘要在扮演会话里可以复用；无状态会话逐字不变。"""
-    from pet.chat.compaction import summary_for_scene
+    from pet.chat.compaction import previous_summary
 
     scene_a = _state(anchor="m1")
     scene_b = next_state(None, scene=SCENE_B, cast="", anchor="m23")
     own = _summary_block("本场摘要", scene_a)
     other = _summary_block(A_SUMMARY, scene_b)
 
-    assert summary_for_scene(own, scene_a) == "本场摘要"
-    assert summary_for_scene(other, scene_a) == "", "上一场的摘要不许进这一场的请求"
+    assert previous_summary(own, scene_a) == ("本场摘要", False)
+    assert previous_summary(other, scene_a) == ("", True), "上一场的摘要不许进这一场的请求"
     # 同一张卡演第二场（A→B→A）：指纹一样、锚点不同 —— 仍然不是本场
     again = next_state(None, scene=SCENE_A, cast=CAST_A, anchor="m40")
-    assert summary_for_scene(own, again) == ""
+    assert previous_summary(own, again) == ("", True)
     # 没有场景身份的旧摘要：判不清就当"不是本场"，summary 从本场重新开始
-    assert summary_for_scene({"text": A_SUMMARY, "covered": []}, scene_a) == ""
-    assert summary_for_scene({"text": A_SUMMARY, "scene_rev": "0123456789ab"}, scene_a) == ""
+    assert previous_summary({"text": A_SUMMARY, "covered": []}, scene_a) == ("", True)
+    assert previous_summary({"text": A_SUMMARY, "scene_rev": "0123456789ab"}, scene_a) == ("", True)
     # 非扮演/无状态会话：一个字都不变（旧行为）
-    assert summary_for_scene({"text": A_SUMMARY, "covered": []}, {}) == A_SUMMARY
-    assert summary_for_scene({"text": A_SUMMARY}, None) == A_SUMMARY
+    assert previous_summary({"text": A_SUMMARY, "covered": []}, {}) == (A_SUMMARY, False)
+    assert previous_summary({"text": A_SUMMARY}, None) == (A_SUMMARY, False)
+    # 还没有摘要正文：没有东西可退役（covered 也不该被动）
+    assert previous_summary({}, scene_a) == ("", False)
+    assert previous_summary({"covered": ["m1"]}, scene_a) == ("", False)
 
 
 def test_a_previous_scene_summary_never_reaches_the_extraction_request(tmp_path):
     """A 有摘要 → 换 B → B 压缩：请求里 A 的摘要正文 0 处，摘要从本场重新开始。"""
+    from pet.chat.compaction import previous_summary
     from pet.chat.session_store import SessionStore
 
     cfg = _compaction_config(tmp_path)  # trigger 20 / keep 4
@@ -1756,17 +1762,20 @@ def test_a_previous_scene_summary_never_reaches_the_extraction_request(tmp_path)
     assert store.save(session) and store.flush(timeout=20)
 
     session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
-    session.messages.extend(_scene_messages("B场景", 24, 7))  # m24..m30
+    session.messages.extend(_scene_messages("B场景", 24, 23))  # m24..m46
     session.roleplay = next_state(session.roleplay, scene=SCENE_B, cast="", anchor="m23")
     assert store.save(session) and store.flush(timeout=20)
 
+    text, dropped = previous_summary(session.summary, session.roleplay)
+    assert (text, dropped) == ("", True), "上一场的摘要必须被判成不能复用"
     captured: dict = {}
     try:
         _run_compaction(
             cfg, store, session,
             f"B家摘要\n【状态】\n在场人物：{NAME_B}：管着天台的门\n未收束线索：{THREAD}",
             captured, scene_anchor="m23", messages=session.messages[:-1],
-            prev_summary=A_SUMMARY,  # 装配口照旧把会话级摘要正文传下来
+            prev_summary=text, prev_summary_dropped=dropped,
+            covered_ids=tuple(session.summary["covered"]),
         )
     finally:
         store.flush(timeout=20)
@@ -1779,10 +1788,13 @@ def test_a_previous_scene_summary_never_reaches_the_extraction_request(tmp_path)
     assert fresh.summary["text"] == "B家摘要", "摘要从本场重新开始"
     assert fresh.summary["scene_rev"] == session.roleplay["scene_rev"], "摘要要记住是哪一场写的"
     assert fresh.summary["scene_anchor"] == "m23"
+    assert "cast" in fresh.roleplay and fresh.roleplay["cast"] == [
+        {"name": NAME_B, "note": "管着天台的门"}]
 
 
 def test_a_summary_without_scene_identity_restarts_in_a_roleplay_scene(tmp_path):
     """老摘要（本字段之前写下、没有场景身份）：安全降级——不送进请求，摘要重启。"""
+    from pet.chat.compaction import previous_summary
     from pet.chat.session_store import SessionStore
 
     cfg = _compaction_config(tmp_path)
@@ -1793,11 +1805,13 @@ def test_a_summary_without_scene_identity_restarts_in_a_roleplay_scene(tmp_path)
     session.summary = _summary_block(A_SUMMARY, covered=["m1"])  # 没有 scene_rev
     assert store.save(session) and store.flush(timeout=20)
 
+    text, dropped = previous_summary(session.summary, session.roleplay)
     captured: dict = {}
     try:
         _run_compaction(cfg, store, session, "新摘要", captured,
                         scene_anchor="m1", messages=session.messages,
-                        prev_summary=A_SUMMARY)
+                        prev_summary=text, prev_summary_dropped=dropped,
+                        covered_ids=tuple(session.summary["covered"]))
     finally:
         store.flush(timeout=20)
 
@@ -1999,3 +2013,261 @@ def test_clearing_one_session_leaves_the_other_sessions_state_alone(tmp_path):
     assert survivor.roleplay.get("cast") == [{"name": NAME, "note": "总在擦杯子"}]
     assert survivor.roleplay.get("anchor") == "k1"
     assert [m.message_id for m in survivor.messages] == ["k1"]
+
+# ---------------------------------------------------------------- 14. 第四轮复核缺陷 A
+# 旧摘要正文被丢掉时，它的 covered 也必须跟着退役：否则那些消息既不在摘要里、也不在
+# 请求里（被旧 covered 跳过），等于永久退出上下文。
+def _caller_inputs(session) -> tuple[str, bool]:
+    """装配口口径：从一次会话快照算出（可复用的旧摘要正文，是否被判成别的场）。"""
+    from pet.chat.compaction import previous_summary
+    return previous_summary(session.summary, session.roleplay)
+
+
+def test_covered_for_scene_keeps_only_the_finished_scenes_ids():
+    """真值表：只有"旧摘要被丢 + 有锚点 + 锚点在这一批里"才把 covered 收到旧场。"""
+    from pet.chat.compaction import covered_for_scene
+
+    messages = _scene_messages("本场", 1, 6)  # m1..m6
+    assert covered_for_scene(
+        messages, ["m1", "m2"], scene_anchor="m4", summary_dropped=True) == ("m1", "m2", "m3")
+    # 旧摘要没被丢（同一场接续）：covered 原样，逐字节旧行为
+    assert covered_for_scene(
+        messages, ["m1", "m2"], scene_anchor="m4", summary_dropped=False) == ("m1", "m2")
+    # 非扮演会话（没有锚点）：原样
+    assert covered_for_scene(
+        messages, ["m1", "m2"], scene_anchor="", summary_dropped=True) == ("m1", "m2")
+    # 锚点不在这一批里：边界判不清 → 原样（这一轮本来就不压，见 plan_compaction）
+    assert covered_for_scene(
+        messages, ["m1", "m2"], scene_anchor="m99", summary_dropped=True) == ("m1", "m2")
+
+
+def test_upgrading_a_scene_resummarizes_what_the_stale_covered_hid(tmp_path):
+    """升级前写下的摘要（无身份）覆盖了本场前 18 条：这 18 条必须被重新摘要。
+
+    修前：正文被丢掉、covered 还是那 18 条 → 请求里既没有旧摘要也没有这 18 条，
+    新摘要却宣称覆盖它们；消息永久退出上下文，甚至这一轮连压缩都排不上。
+    """
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)  # trigger 20 / keep 4
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("本场", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    stale = [f"m{i}" for i in range(1, 19)]
+    session.summary = _summary_block("升级前的旧摘要", covered=stale)  # 没有 scene_rev
+    assert store.save(session) and store.flush(timeout=20)
+
+    prev_text, dropped = _caller_inputs(session)
+    assert (prev_text, dropped) == ("", True)
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "重写摘要", captured,
+                        scene_anchor="m1", messages=session.messages,
+                        prev_summary=prev_text, prev_summary_dropped=dropped,
+                        covered_ids=tuple(stale))
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    assert "【已有摘要】" not in body and "升级前的旧摘要" not in body
+    for index in range(1, 19):
+        assert f"本场第{index}条" in body, f"本场第{index}条被旧 covered 永久排除了"
+    assert "本场第19条" not in body, "keep_recent 尾部仍按旧规则留在窗口里"
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "重写摘要"
+    assert fresh.summary["covered"] == stale, "covered 与摘要语义一致：这 18 条这次真被摘要了"
+
+
+def test_a_card_switch_keeps_the_old_scene_invisible_and_the_new_one_summarizable(tmp_path):
+    """A→B：A 的摘要正文不进请求，A 的消息保持不可见，B 的消息不许被旧 covered 跳过。"""
+    from pet.chat.compaction import uncovered_messages
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    state_a = _state(anchor="m1")
+    session.roleplay = state_a
+    stale = [f"m{i}" for i in range(1, 19)]
+    session.summary = _summary_block(A_SUMMARY, state_a, covered=stale)
+    assert store.save(session) and store.flush(timeout=20)
+
+    session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
+    session.messages.extend(_scene_messages("B场景", 24, 23))  # m24..m46
+    session.roleplay = next_state(session.roleplay, scene=SCENE_B, cast="", anchor="m23")
+    assert store.save(session) and store.flush(timeout=20)
+
+    prev_text, dropped = _caller_inputs(session)
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "B家摘要", captured,
+                        scene_anchor="m23", messages=session.messages[:-1],
+                        prev_summary=prev_text, prev_summary_dropped=dropped,
+                        covered_ids=tuple(stale))
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    assert A_SUMMARY not in body and "A场景" not in body, "上一场的内容进了本场请求"
+    assert "B场景第23条" in body and "B场景第41条" in body
+    assert "B场景第42条" not in body, "keep_recent 尾部不进摘要"
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "B家摘要"
+    covered = fresh.summary["covered"]
+    assert covered == [f"m{i}" for i in range(1, 23)] + [f"m{i}" for i in range(23, 42)], \
+        "covered = 旧场（anchor 之前）+ 本场这次真的被摘要覆盖的消息"
+    # 发送侧：旧场一条都不发，本场尾部（keep_recent）还在，本场被摘要的那几条按摘要算
+    sent = [m.message_id for m in uncovered_messages(session.messages, covered)]
+    assert sent == ["m42", "m43", "m44", "m45", "m46"]
+    assert not any(token in sent for token in stale), "旧场消息仍会当成本场发送"
+
+
+def test_a_b_a_does_not_reuse_the_first_scenes_summary_or_its_covered(tmp_path):
+    """A→B→A：第二次进 A 是另一场，A 第一场的摘要与 covered 一起退役。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    state_a1 = _state(anchor="m1")
+    session.roleplay = state_a1
+    session.summary = _summary_block(A_SUMMARY, state_a1,
+                                     covered=[f"m{i}" for i in range(1, 19)])
+    assert store.save(session) and store.flush(timeout=20)
+
+    session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
+    session.roleplay = next_state(session.roleplay, scene=SCENE_B, cast="", anchor="m23")
+    session.messages.extend(_scene_messages("本场", 24, 23))  # m24..m46
+    session.roleplay = next_state(session.roleplay, scene=SCENE_A, cast=CAST_A, anchor="m24")
+    assert store.save(session) and store.flush(timeout=20)
+
+    prev_text, dropped = _caller_inputs(session)
+    assert (prev_text, dropped) == ("", True), "同一张卡的第二场也不许复用第一场的摘要"
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "第二场摘要", captured,
+                        scene_anchor="m24", messages=session.messages[:-1],
+                        prev_summary=prev_text, prev_summary_dropped=dropped,
+                        covered_ids=tuple(session.summary["covered"]))
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    assert A_SUMMARY not in body and "A场景" not in body
+    assert "本场第24条" in body and "本场第41条" in body
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "第二场摘要"
+    assert fresh.summary["scene_anchor"] == "m24", "摘要记住的是第二场的身份"
+    assert fresh.summary["covered"] == (
+        [f"m{i}" for i in range(1, 24)] + [f"m{i}" for i in range(24, 42)])
+
+
+def test_an_old_summary_covering_past_the_anchor_is_summarized_again(tmp_path):
+    """旧摘要（无身份）的 covered 跨过了本场锚点：锚点之后那几条必须重新可摘要。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("本场", 1, 30)  # m1..m30
+    session.roleplay = _state(anchor="m10")
+    stale = [f"m{i}" for i in range(1, 19)]  # 跨过 anchor（m10）的旧覆盖
+    session.summary = _summary_block("旧摘要", covered=stale)  # 没有 scene_rev
+    assert store.save(session) and store.flush(timeout=20)
+
+    prev_text, dropped = _caller_inputs(session)
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "新摘要", captured,
+                        scene_anchor="m10", messages=session.messages,
+                        prev_summary=prev_text, prev_summary_dropped=dropped,
+                        covered_ids=tuple(stale))
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    for index in range(10, 19):
+        assert f"本场第{index}条" in body, f"本场第{index}条被跨 anchor 的旧 covered 藏掉了"
+    for index in range(1, 10):
+        assert f"本场第{index}条" not in body, "anchor 之前的旧场消息不许进本场请求"
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["covered"] == (
+        [f"m{i}" for i in range(1, 10)] + [f"m{i}" for i in range(10, 27)])
+
+
+def test_a_plain_session_keeps_its_covered_chain_verbatim(tmp_path):
+    """非扮演会话：covered 链一步都不许动（逐字节旧行为，含 covered 的增删口径）。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(40)
+    stale = [f"m{i}" for i in range(1, 19)]
+    session.summary = _summary_block(A_SUMMARY, covered=stale)
+    assert store.save(session) and store.flush(timeout=20)
+
+    prev_text, dropped = _caller_inputs(session)
+    assert (prev_text, dropped) == (A_SUMMARY, False)
+    captured: dict = {}
+    try:
+        _run_compaction(cfg, store, session, "普通摘要", captured,
+                        messages=session.messages, prev_summary=prev_text,
+                        prev_summary_dropped=dropped, covered_ids=tuple(stale))
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    assert "【已有摘要】" in body and A_SUMMARY in body
+    assert "第19条" in body and "第1条" not in body
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["covered"] == [f"m{i}" for i in range(1, 37)]
+    assert set(fresh.summary) == {"text", "covered", "updated_at"}
+
+
+def test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict(tmp_path, monkeypatch):
+    """真装配：装配口把（可复用的正文，是否退役）一起交给压缩，不再自己拼字符串。"""
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction",
+                        lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert calls[0]["prev_summary"] == "" and calls[0]["prev_summary_dropped"] is False, \
+            "还没摘要时既没有正文也不该说退役"
+
+        # 盘上/内存里来了一份上一场的摘要（身份与当前这一场不同）
+        foreign = next_state(None, scene=SCENE_B, cast="", anchor="m1")
+        window.session.summary = _summary_block(A_SUMMARY, foreign, covered=["m1"])
+        assert window.store.save(window.session) and window.store.flush(timeout=10)
+        window.input.setPlainText("再来一句")
+        window.send_message()
+        assert calls[-1]["prev_summary"] == "", "上一场的正文不许交给压缩"
+        assert calls[-1]["prev_summary_dropped"] is True, "退役声明必须传下来（covered 靠它退役）"
+
+        # 同一场戏的摘要：正文照常接续，也不许说退役
+        own = window.session.roleplay
+        window.session.summary = _summary_block("本场摘要", own, covered=["m1"])
+        assert window.store.save(window.session) and window.store.flush(timeout=10)
+        window.input.setPlainText("第三句")
+        window.send_message()
+        assert calls[-1]["prev_summary"] == "本场摘要"
+        assert calls[-1]["prev_summary_dropped"] is False
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()

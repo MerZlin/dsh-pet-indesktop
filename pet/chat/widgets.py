@@ -47,7 +47,7 @@ from .attachments import (
     save_clipboard_image,
     validate_attachment_additions,
 )
-from .compaction import render_summary_block, schedule_compaction, uncovered_messages
+from .compaction import previous_summary, render_summary_block, schedule_compaction, uncovered_messages
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
@@ -2323,6 +2323,8 @@ class ChatWindow(QDialog):
             # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
             # scene_anchor 把待摘要历史钉在本场戏上（第二轮复核缺陷 B，判据见
             # compaction.plan_compaction）；没有扮演状态时是空串 ⇒ 旧行为逐字不变。
+            # 旧摘要退役时它的 covered 也必须跟着退役（第四轮缺陷 A，见 covered_for_scene）。
+            prev_summary, prev_dropped = previous_summary(summary_data, roleplay_state)
             schedule_compaction(
                 config=self.config,
                 store=self.store,
@@ -2330,7 +2332,8 @@ class ChatWindow(QDialog):
                 character_id=self.character_id,
                 messages=self.session.messages[:-1],
                 covered_ids=covered,
-                prev_summary=str(summary_data.get("text") or ""),
+                prev_summary=prev_summary,
+                prev_summary_dropped=prev_dropped,
                 provider=self.service.provider,
                 provider_config=config,
                 on_summary=self.compaction_applied.emit,
