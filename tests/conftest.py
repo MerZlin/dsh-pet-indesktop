@@ -186,6 +186,27 @@ def _isolate_topology_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_main_process_lock(tmp_path, monkeypatch):
+    """角色包删除判据的**锁目录**每测隔离到临时目录（4.5.0 终审第二轮）。
+
+    ``pack_runtime`` 判"桌宠主程序是否还活着"只看实例锁
+    ``_default_base()/APP_DIR_NAME/overlay-instance.lock``。测试进程若真去读这
+    台机器上那份，结果就取决于开发者此刻有没有开着桌宠：开着 ⇒ 所有"删得掉"
+    的断言变红，CI 上永远绿——测试失去意义。钉到 ``tmp_path`` 后每个用例的默认
+    前提是"没有主程序在跑"；需要主程序的用例自己在
+    ``tmp_path/APP_DIR_NAME`` 下抢门（或在那里摆一个锁文件）。
+
+    钉的是 ``pack_runtime`` 的模块级 ``_default_base`` 绑定（与
+    ``_isolate_topology_config`` 同一手法），用例仍可在测试体内再打补丁覆盖。
+    """
+    try:
+        from pet import pack_runtime
+    except Exception:
+        return
+    monkeypatch.setattr(pack_runtime, "_default_base", lambda: tmp_path)
+
+
+@pytest.fixture(autouse=True)
 def _close_session_writers():
     """会话异步写盘（B8）：每个测试结束后关闭所有后台 writer，
     避免守护线程在 tmp_path 已清理后继续写盘（WinError 145 之类的 teardown 竞态）。"""
