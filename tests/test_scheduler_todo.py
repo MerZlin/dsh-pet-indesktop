@@ -26,6 +26,7 @@ from pet.scheduler.todo_adapter import (
     owns_todo_tick,
     todo_occurrence_key,
 )
+from pet.services.scheduler import SchedulerAssembly
 from pet.todo.reminder import (
     TodoReminderService,
     TodoStore,
@@ -222,3 +223,91 @@ def test_s13_scheduler_tick_drives_todo_without_own_timer(qt_app, tmp_path):
     delivered = source.tick(datetime(2026, 9, 4, 10, 1))
     assert len(delivered) == 1
     assert reminder._timer.isActive() is False  # noqa: SLF001
+
+
+# ---------------------------------------------------------------- P2：面板关总开关
+#
+# 缺陷现场：`_sync_scheduler_service()` 的关闭分支会 `_release_todo_source()`，但面板走的是
+# `service.on_enabled_changed(False)`——它只停了自己的表。于是「面板开着把总开关关掉」
+# 之后：调度器不再 tick，待办自己的 30s 表也没人起回来，提醒静默停摆，界面上什么
+# 提示都没有。
+
+class _AssemblyConfig:
+    def __init__(self, config_dir) -> None:
+        self.dir = str(config_dir)
+        self.instance_id = ""
+        self.path = str(config_dir / "config.json")
+        self.data = {"scheduler_enabled": True}
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def chat_settings(self):
+        return None
+
+
+class _AssemblyShell(SchedulerAssembly):
+    """`AppShell` 上与本用例相关的那几个字段（用真装配族，不重写被测方法）。"""
+
+    def __init__(self, config, todo) -> None:
+        self.config = config
+        self.todo_service = todo
+        self.win = None
+        self.scheduler_service = None
+        self.scheduler_panel = None
+        self._pending_todo_source = None
+
+
+def _assembled(tmp_path):
+    reminder = _reminder(tmp_path)
+    shell = _AssemblyShell(_AssemblyConfig(tmp_path), reminder)
+    shell.assemble_scheduler()
+    assert shell.attach_todo_tick_source(reminder) is True
+    shell._sync_scheduler_service()  # noqa: SLF001 - 装配入口（assemble 只建对象不启动）
+    assert shell.scheduler_service is not None
+    return shell, reminder
+
+
+def test_p2_turning_the_panel_switch_off_hands_the_todo_tick_back(qt_app, tmp_path):
+    """面板关总开关 → 待办自己的 30s 表必须起来，且调度器不再驱动待办（不许两套表）。"""
+    shell, reminder = _assembled(tmp_path)
+    service = shell.scheduler_service
+    assert service._todo_source is not None, "接管状态下调度器才是唯一 tick"  # noqa: SLF001
+    assert reminder._timer.isActive() is False  # noqa: SLF001
+
+    service.on_enabled_changed(False)  # 面板勾掉「启用定时任务」走的就是这一行
+
+    assert reminder._timer.isActive() is True, "关掉调度器后待办提醒必须继续跑"  # noqa: SLF001
+    assert service._todo_source is None, "关掉后调度器不许再驱动待办"  # noqa: SLF001
+    assert shell._pending_todo_source is reminder, "关掉不等于忘掉：重新打开要能再接管"  # noqa: SLF001
+    service.stop()
+
+
+def test_p2_turning_it_back_on_takes_the_tick_over_again(qt_app, tmp_path):
+    """消融方向：再打开时回到单一内核（否则待办自己的表 + 调度器两套都在跑）。"""
+    shell, reminder = _assembled(tmp_path)
+    service = shell.scheduler_service
+    service.on_enabled_changed(False)
+    assert reminder._timer.isActive() is True  # noqa: SLF001
+
+    service.on_enabled_changed(True)
+
+    assert reminder._timer.isActive() is False, "重新接管后待办不许自己再跑一张表"  # noqa: SLF001
+    assert service._todo_source is not None  # noqa: SLF001
+    service.stop()
+
+
+def test_p2_the_config_path_still_hands_the_tick_back(qt_app, tmp_path):
+    """另一条关闭路径（配置/设置侧 `_sync_scheduler_service`）结论必须一致。"""
+    shell, reminder = _assembled(tmp_path)
+    service = shell.scheduler_service
+    shell.config.set("scheduler_enabled", False)
+
+    shell._sync_scheduler_service()  # noqa: SLF001
+
+    assert reminder._timer.isActive() is True  # noqa: SLF001
+    assert service._todo_source is None  # noqa: SLF001
+    service.stop()

@@ -265,6 +265,54 @@ def test_the_audit_trail_has_the_expected_process_events(env):
     ]
 
 
+# ---------------------------------------------------------------- 参数形状（P3：不许静默丢参）
+
+def test_array_params_are_refused_instead_of_silently_dropped(env):
+    """`params` 给成数组（按位置）→ 明确拒绝；不提交、不弹卡、不执行。
+
+    缺陷现场：handler 里 `params if isinstance(params, dict) else {}` 把数组折成空
+    参数照跑——模型以为它给了参数，用户看到的是"某配方跑了"（参数全默认）。
+    """
+    seen: list = []
+    tool = tool_module.exec_tool(env.coordinator, turn_uid="turn-1", progress=seen.append)
+
+    with pytest.raises(at.ToolError) as excinfo:
+        tool.handler({"recipe_id": "py_run_file", "params": ["hello.py"]})
+    assert excinfo.value.code == "tool_args_type"
+    assert "参数" in str(excinfo.value)
+
+    outcome = at.ToolRegistry([tool]).run(
+        "exec_shell", {"recipe_id": "py_run_file", "params": ["hello.py"]})
+    assert outcome.ok is False
+    assert outcome.code == "tool_args_type"
+    assert seen == [], "连「已提交」那一格都不许贴（根本没提交）"
+    assert env.broker.ask_count == 0, "参数不合契约时不许弹确认卡"
+    assert _exec_events(env.config_dir) == [], "零提交 → 零执行事件"
+
+
+def test_absent_or_empty_params_still_work():
+    """方向验证：`params` 缺省/null 与 `{}` 一样是"没有参数"，不许被这条严格口径打死。"""
+    class _Stub:
+        def __init__(self) -> None:
+            self.submissions: list = []
+
+        def submit(self, submission):
+            self.submissions.append(submission)
+            return SimpleNamespace(
+                request_id="r1", status="completed", code="ok", reason="stub",
+                exit_code=0, out_bytes=0, err_bytes=0, truncated=False, duration_ms=1,
+                stdout=b"", stderr=b"", ok=True, audit_written=True,
+            )
+
+    stub = _Stub()
+    tool = tool_module.exec_tool(stub, turn_uid="turn-1")
+    for args in ({"recipe_id": "py_version"},
+                 {"recipe_id": "py_version", "params": None},
+                 {"recipe_id": "py_version", "params": {}}):
+        assert tool.handler(args).ok is True, args
+        assert stub.submissions[-1].payload["params"] == {}, args
+
+
 # ---------------------------------------------------------------- 来源行（P1-1）
 
 def test_p1_1_the_model_cannot_forge_a_confirmation_source_line(env):

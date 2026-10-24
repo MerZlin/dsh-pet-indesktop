@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -54,6 +55,14 @@ TOOL_CONTRACT_TEXT = {
     "tool_args_mismatch": "参数与工具契约对不上，这个任务的参数定义过时了，请取消后重新创建",
     "tool_args_type": "参数类型与工具契约对不上，这个任务的参数定义过时了，请取消后重新创建",
 }
+
+#: 失败审计里允许出现的 token 形状（操作名 / 决定类别 / 原因码）。白名单式校验是刻意的：
+#: `note_reject()` 是**唯一**能把拒绝写进审计的口，任何非 ASCII、空值、超长、带标点
+#: 的串都落不下来——模型给的标题、记忆正文、路径因此没有一条通道能混进 `code`/`detail`。
+_REJECT_TOKEN = re.compile(r"\A[a-z][a-z0-9_]{0,31}\Z")
+#: 任务 id 的形状（`uuid4().hex`，见 `model.build_task`）。同样按形状收：`note_reject`
+#: 的调用方目前都传磁盘上的真 id，但"传进来什么就写什么"不是审计该有的口径。
+_REJECT_TASK_ID = re.compile(r"\A[0-9a-fA-F]{6,64}\Z")
 
 
 @dataclass
@@ -154,6 +163,7 @@ class SchedulerService(QObject):
         todo_source=None,
         confirmed_by=None,
         spawn=None,
+        on_toggle=None,
     ) -> None:
         super().__init__()
         self._store = store_override or store.SchedulerStore(config_dir, instance_id)
@@ -166,6 +176,10 @@ class SchedulerService(QObject):
         self._tz = tz
         self._todo_source = todo_source
         self._confirmed_by = confirmed_by
+        #: 总开关变化时通知装配层（`enabled: bool`）：关 → 交还待办 tick，开 → 重新
+        #: 接管。面板只该知道调度器自己，所以"待办 tick 归谁"必须由装配层注入——
+        #: 面板直接调 `_release_todo_source()` 就是又一次把两个对象的契约写死在一处。
+        self._on_toggle = on_toggle
         #: 动作层的线程工厂（测试注入同步执行；产品用短命 daemon 线程）。
         self._spawn = spawn
 
@@ -412,20 +426,57 @@ class SchedulerService(QObject):
                 return False
         return True
 
+    def detach_todo_source(self, reason: str = "scheduler_disabled") -> None:
+        """松开待办数据源：之后本服务的 tick 不再驱动待办。
+
+        与 :meth:`attach_todo_source` 对称。**只交还表却不摘源**会留下一条更隐蔽的
+        双表路径：用户重新打开开关时调度器 timer 恢复、`_todo_source` 还在，待办
+        自己的 30s 表也已经被叫起来了 —— 两套 tick 同时推进同一批条目。
+        `reason` 落进 `TodoSource.fallback_reason`（面板/日志据此说明回退原因）。
+        """
+        source = self._todo_source
+        self._todo_source = None
+        if source is None:
+            return
+        fall_back = getattr(source, "fall_back", None)
+        if callable(fall_back):
+            try:
+                fall_back(str(reason or "scheduler_disabled"))
+            except Exception:  # noqa: BLE001 - 回退标记失败不许挡住交还
+                log.exception("待办数据源回退标记失败")
+
     def on_enabled_changed(self, enabled: bool) -> None:
-        """总开关变化（面板/配置变更）：开 → 起表补一次；关 → 撤在途确认并停表。"""
+        """总开关变化（面板/配置变更）：开 → 起表补一次；关 → 撤在途确认并停表。
+
+        两条路径都通知装配层（`on_toggle`）：关的时候要把待办 tick **交还**给待办
+        服务（否则面板里关掉总开关以后，提醒会静默停摆——没人 tick）；开的时候要
+        重新接管（否则待办自己的 30s 表与调度器 tick 会同时跑，正是 §2.10 单一内核
+        要消灭的形态）。
+        """
         if bool(enabled):
             if not self._started:
                 # 面板里第一次勾上开关：走完整启动（加载 → 恢复 → 补错过 → 重排）。
                 self.start()
-                return
-            self.replan_now(catchup=True)
-            self.rearm()
+            else:
+                self.replan_now(catchup=True)
+                self.rearm()
+            self._notify_toggle(True)
             return
         # 用户关掉开关 = 明确的意图，不是"人走了"：撤回但不进错过清单。
         self.withdraw_pending(cause="absent", missed=False)
         self._timer.stop()
         self._armed_delay_ms = 0
+        self._notify_toggle(False)
+
+    def _notify_toggle(self, enabled: bool) -> None:
+        """通知装配层开关变了；钩子出错不许影响开关本身的结论。"""
+        hook = self._on_toggle
+        if not callable(hook):
+            return
+        try:
+            hook(bool(enabled))
+        except Exception:  # noqa: BLE001 - 交还/接管失败留日志，不改开关状态
+            log.exception("定时任务开关变化通知装配层失败（enabled=%s）", bool(enabled))
 
     def on_presence_change(self, active: bool, reason: str = "") -> None:
         """挂起/锁屏/恢复（§2.3.4 第二、三行；`session_watcher` 的回调是注入面）。"""
@@ -831,6 +882,8 @@ class SchedulerService(QObject):
         if self._set_task_state(task_id, model.STATE_PAUSED, reason=reason, now=self._now()):
             self.rearm()
             return True
+        self.note_reject("schedule_pause", model.REJECT_STORE_BLOCKED,
+                         task_id=str(task_id or ""), decision="store_blocked")
         return False
 
     def resume_task(self, task_id: str) -> bool:
@@ -841,6 +894,8 @@ class SchedulerService(QObject):
             self.replan_now(catchup=True)
             self.rearm()
             return True
+        self.note_reject("schedule_resume", model.REJECT_STORE_BLOCKED,
+                         task_id=str(task_id or ""), decision="store_blocked")
         return False
 
     def cancel_task(self, task_id: str) -> bool:
@@ -855,6 +910,8 @@ class SchedulerService(QObject):
         task["state"] = model.STATE_CANCELLED
         if not self._save_tasks():
             task["state"] = previous
+            self.note_reject("schedule_cancel", model.REJECT_STORE_BLOCKED,
+                             task_id=str(task_id or ""), decision="store_blocked")
             return False
         self._audit(
             audit.EVENT_TASK_CANCELLED, task_id=str(task_id), state_from=str(previous or "")
@@ -931,12 +988,22 @@ class SchedulerService(QObject):
         self._turn_confirms[key] = used - 1
 
     def create_task(self, draft, *, turn: str = "") -> tuple[dict | None, str]:
-        """`schedule_create` 的可信端实现；返回 `(task, code)`（`code==""` 表示成功）。"""
+        """`schedule_create` 的可信端实现；返回 `(task, code)`（`code==""` 表示成功）。
+
+        每个失败分支都留一条最小审计（`note_reject`）：原因码 + 决定类别，正文零。
+        没有这一步时，"用户说了一句「每天十点提醒我」而什么都没发生"在磁盘上只有沉默，
+        事后无法区分「模型没建」和「用户拒了卡」。
+        """
         now = self._now()
+
+        def _reject(code: str, *, decision: str = "") -> tuple[None, str]:
+            self.note_reject("schedule_create", code, decision=decision)
+            return None, code
+
         if not self._is_enabled():
-            return None, model.REJECT_DENIED_DISABLED
+            return _reject(model.REJECT_DENIED_DISABLED)
         if not self._confirm_budget_left(turn):
-            return None, model.REJECT_LIMIT_EXCEEDED
+            return _reject(model.REJECT_LIMIT_EXCEEDED)
         task, code = model.build_task(
             draft,
             now=now,
@@ -945,16 +1012,16 @@ class SchedulerService(QObject):
             tz=self._tz,
         )
         if code:
-            return None, code
+            return _reject(code)
         # 凭据闸的第一道，在**创建期**：任务定义本身明文落盘（`scheduler-tasks*.json`），
         # 等到点再拦等于先把密钥写进磁盘。位置刻意在预算计数与确认卡之前——命中时
         # 零落盘、零弹卡、零确认预算。到点执行还有 `ChatMemory.add` 的第二道闸。
         code = memory_credential_reject_code(task)
         if code:
-            return None, code
+            return _reject(code)
         presence = self._presence()
         if not presence.surface:
-            return None, model.REJECT_NO_SURFACE
+            return _reject(model.REJECT_NO_SURFACE, decision="no_surface")
         card = self.build_card(task, now=now)
         # **展示即计数**（与 v2 T5 同口径）：拒绝/超时都**不退还**。反过来的实现（允许
         # 之后才 +1）会让工具循环把"连拒"变成"每次都没允许过"，于是第 4、第 5 次还能
@@ -964,14 +1031,18 @@ class SchedulerService(QObject):
         if decision == "no_surface":
             # 没展示（建不出窗口）→ 不占预算：显示故障不许变成"少授权"。
             self._refund_confirm(turn)
-            return None, model.REJECT_NO_SURFACE
+            return _reject(model.REJECT_NO_SURFACE, decision="no_surface")
         if decision != "allow":
             # 拒绝与超时都是零落盘（§2.7.2：超时视为拒绝，不自动创建）。
-            return None, model.REJECT_DENIED_BY_USER
+            # 审计里区分两者：卡没等到答案 ≠ 用户点了取消。
+            return _reject(
+                model.REJECT_DENIED_BY_USER,
+                decision="card_timeout" if decision == "expired" else "card_denied",
+            )
         self._tasks.append(task)
         if not self._save_tasks():
             self._tasks = [item for item in self._tasks if item.get("task_id") != task["task_id"]]
-            return None, model.REJECT_STORE_BLOCKED
+            return _reject(model.REJECT_STORE_BLOCKED, decision="store_blocked")
         # 状态文件在建第一条任务时就落一份空态：这样"tasks 存在但 state 缺失"只可能是
         # 真的被删（§2.2.4 按损坏处理），而不是全新安装 —— 否则第一次重启就会把刚建的
         # 任务全部按"状态损坏"暂停，那是把 fail-closed 用错了地方。
@@ -1253,6 +1324,28 @@ class SchedulerService(QObject):
             return False, "tool_unavailable", ""
         return self._tool_runner(name, args, character=character)
 
+    def note_reject(self, operation: str, code: str, *, task_id: str = "",
+                    decision: str = "") -> bool:
+        """一次**没有完成**的 `schedule_*` 调用（拒绝 / 取消 / 超时 / 落盘失败）。
+
+        落的是事实，不是正文：`scheduler_anomaly` 事件，`code` 是原因码，`detail` 是
+        「操作名/决定类别」。任务定义（`scheduler-tasks*.json`）与运行态仍然零写入——
+        §2.7.4 的「零落盘」管的是**持久意图**，不是"这件事没发生过"。
+
+        三个 token 都过 :data:`_REJECT_TOKEN` / :data:`_REJECT_TASK_ID`：模型给的标题、
+        记忆正文、路径没有任何一条通道能进 `code`/`detail`（`audit.build_event` 的
+        400 字符与字段名禁令是第二道）。认不出的原因码落成 `unknown_reject`——审计
+        只说"有人试过、被挡住了"，不猜被什么挡住。
+        """
+        tokens = [token for token in (_reject_token(operation), _reject_token(decision)) if token]
+        detail = "/".join(tokens) or "rejected"
+        return self._audit(
+            audit.EVENT_ANOMALY,
+            task_id=_reject_task_id(task_id),
+            code=_reject_token(code) or "unknown_reject",
+            detail=detail,
+        )
+
     def _audit(self, event: str, *, task_id: str = "", **fields) -> bool:
         try:
             record = audit.build_event(
@@ -1276,6 +1369,18 @@ class SchedulerService(QObject):
 # ---------------------------------------------------------------- 纯展示辅助
 
 _WEEKDAYS = "一二三四五六日"
+
+
+def _reject_token(value) -> str:
+    """失败审计的 token 清洗：不合形状的一律变空串（宁可少一个词，不落正文）。"""
+    text = str(value or "")
+    return text if _REJECT_TOKEN.match(text) else ""
+
+
+def _reject_task_id(value) -> str:
+    """任务 id 清洗：不是 `uuid4().hex` 形状的一律不写（审计只记摘要，不记任意文本）。"""
+    text = str(value or "")
+    return text if _REJECT_TASK_ID.match(text) else ""
 
 
 def _weekday(moment: datetime) -> str:

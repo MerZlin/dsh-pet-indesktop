@@ -165,6 +165,148 @@ def test_s11_a_credential_in_the_memory_body_never_reaches_the_disk_or_a_card(qt
     assert len(harness.confirmer.cards) == model.MAX_SCHEDULE_CONFIRMS_PER_TURN
 
 
+# ---------------------------------------------------------------- 拒绝族的失败审计
+#
+# SPEC §2.7.4 的「零落盘」指的是**任务定义与运行态**：拒绝不改变任何持久意图。
+# 但"有人试过、被什么挡住"这件事必须留痕，否则用户问「我明明让它提醒我」时，
+# 磁盘上只有沉默。落的是 `scheduler_anomaly`（复用 v3 自己的审计通道，不新建文件），
+# `code` = 原因码、`detail` = 「操作名/决定类别」，正文一个字都不进。
+
+def _anomalies(harness) -> list[dict]:
+    return [record for record in _audit_events(harness)
+            if record.get("event") == "scheduler_anomaly"]
+
+
+def _anomaly_keys() -> set:
+    from pet.scheduler import audit as audit_module
+
+    return set(audit_module.ENVELOPE_KEYS) | set(audit_module.EVENT_FIELDS[audit_module.EVENT_ANOMALY])
+
+
+def _audit_text(harness) -> str:
+    path = harness.service.store_paths()["audit"]
+    return path.read_text(encoding="utf-8") if os.path.exists(path) else ""
+
+
+def test_a_hard_reject_leaves_one_minimal_audit_row_and_no_body(qt_app, tmp_path):
+    """硬拒绝零落盘（任务定义/状态），但审计留一行：原因码 + 操作名，无正文。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create")
+    secret = "明天下午三点提醒我把 sk-ant-api03-abcdefghijklmnopqrstuvwxyz 交给运维"
+
+    outcome = handler(_draft(title="", action=notify_action(secret)))
+
+    assert outcome.code == model.REJECT_SCHEMA_INVALID
+    rows = _anomalies(harness)
+    assert len(rows) == 1, rows
+    row = rows[0]
+    assert row["code"] == model.REJECT_SCHEMA_INVALID
+    assert row["detail"] == "schedule_create"
+    assert row["task_id"] is None and row["status"] is None
+    assert set(row) == _anomaly_keys(), "失败审计的键集不许越出允许列表"
+    text = _audit_text(harness)
+    assert "sk-ant" not in text and "运维" not in text and "下午三点" not in text
+    # 任务定义与状态仍然零写入
+    assert harness.service.store_paths()["tasks"].exists() is False
+    assert harness.service.tasks() == []
+
+
+def test_card_denial_and_timeout_are_audited_once_with_their_kind(qt_app, tmp_path):
+    """拒绝与超时各留一行，且能区分（用户看决定，程序看类别）。"""
+    for decision, kind in (("deny", "card_denied"), ("expired", "card_timeout")):
+        harness = Harness(tmp_path / decision, confirmer=FakeConfirmer(decision))
+        handler = _handler(harness, "schedule_create")
+        assert handler(_draft()).code == model.REJECT_DENIED_BY_USER
+        rows = _anomalies(harness)
+        assert [(row["code"], row["detail"]) for row in rows] == [
+            (model.REJECT_DENIED_BY_USER, f"schedule_create/{kind}")
+        ], decision
+        assert len(harness.confirmer.cards) == 1, "审计不许改变弹卡行为"
+        assert harness.service.tasks() == []
+
+
+def test_no_surface_and_store_blocked_are_audited(qt_app, tmp_path, monkeypatch):
+    harness = Harness(tmp_path)
+    harness.presence = lambda: engine.presence_snapshot(surface=False)
+    harness.service._presence_provider = harness.presence  # noqa: SLF001
+    assert _handler(harness, "schedule_create")(_draft()).code == model.REJECT_NO_SURFACE
+    rows = _anomalies(harness)
+    assert [(row["code"], row["detail"]) for row in rows] == [
+        (model.REJECT_NO_SURFACE, "schedule_create/no_surface")
+    ]
+
+    blocked = Harness(tmp_path / "blocked")
+    monkeypatch.setattr(blocked.service._store, "save_tasks", lambda tasks: False)  # noqa: SLF001
+    assert _handler(blocked, "schedule_create")(_draft()).code == model.REJECT_STORE_BLOCKED
+    rows = _anomalies(blocked)
+    assert [(row["code"], row["detail"]) for row in rows] == [
+        (model.REJECT_STORE_BLOCKED, "schedule_create/store_blocked")
+    ]
+
+
+def test_cancel_pause_resume_rejections_are_audited_with_the_task_summary(qt_app, tmp_path):
+    """取消/暂停/恢复的拒绝与超时同样留痕；命中任务时带 task_id（摘要，不是正文）。"""
+    harness = Harness(tmp_path, confirmer=FakeConfirmer("expired"))
+    task = harness.add_task(title="私密标题不许进审计", kind="every",
+                            schedule={"period_s": 300}, action=notify_action())
+
+    cancel = _handler(harness, "schedule_cancel")
+    assert cancel({"task_id_prefix": "nope"}).code == model.REJECT_NOT_FOUND
+    assert cancel({"task_id_prefix": task["task_id"][:8]}).code == model.REJECT_DENIED_BY_USER
+    pause = _handler(harness, "schedule_pause")
+    assert pause({"task_id_prefix": "nope"}).code == model.REJECT_NOT_FOUND
+    resume = _handler(harness, "schedule_resume")
+    assert resume({"task_id_prefix": "nope"}).code == model.REJECT_NOT_FOUND
+
+    assert [(row["code"], row["detail"], row["task_id"]) for row in _anomalies(harness)] == [
+        (model.REJECT_NOT_FOUND, "schedule_cancel", None),
+        (model.REJECT_DENIED_BY_USER, "schedule_cancel/card_timeout", task["task_id"]),
+        (model.REJECT_NOT_FOUND, "schedule_pause", None),
+        (model.REJECT_NOT_FOUND, "schedule_resume", None),
+    ]
+    assert "私密标题" not in _audit_text(harness)
+    # 超时不是确认：任务状态一字未改
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+
+
+def test_a_scheduler_origin_refusal_is_audited_too(qt_app, tmp_path):
+    """注入来源（origin=scheduler）的硬拒也是失败面：留一行，正文依旧零。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", origin_of=lambda turn: "scheduler")
+    assert handler(_draft()).code == model.REJECT_ORIGIN_FORBIDDEN
+    assert [(row["code"], row["detail"]) for row in _anomalies(harness)] == [
+        (model.REJECT_ORIGIN_FORBIDDEN, "schedule_create")
+    ]
+
+
+def test_the_success_path_does_not_gain_a_reject_row(qt_app, tmp_path):
+    """消融方向：成功调用不许被记成失败审计（否则审计就失去区分力）。"""
+    harness = Harness(tmp_path)
+    assert _handler(harness, "schedule_create")(_draft()).ok
+    assert _handler(harness, "schedule_list")({}).ok
+    assert _anomalies(harness) == []
+
+
+def test_reject_audit_never_carries_text_outside_the_token_shapes(qt_app, tmp_path):
+    """白名单形状是硬闸：正文/路径形态的 token 一个都落不下来（原因码退化成词表外的占位）。
+
+    这一条钉的是 `note_reject` 本身——将来有人从别处调它、把模型给的标题当
+    `decision` 传进来，审计也不会变成第二份会话正文。
+    """
+    harness = Harness(tmp_path)
+    harness.service.note_reject(
+        "把这句话写进审计", "schema_invalid — 正文",
+        task_id="../../etc/passwd", decision="Sk-ant-api03-SECRET",
+    )
+    row = _anomalies(harness)[0]
+    assert row["detail"] == "rejected"
+    assert row["code"] == "unknown_reject"
+    assert row["task_id"] is None
+    text = _audit_text(harness)
+    for leaked in ("把这句话", "passwd", "SECRET", "正文"):
+        assert leaked not in text
+
+
 # ---------------------------------------------------------------- S11 拒绝族
 
 def _baseline(harness) -> bytes:

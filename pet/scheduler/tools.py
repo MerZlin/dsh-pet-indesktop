@@ -13,12 +13,20 @@
 4. **`schedule_cancel` 只认具体 id**：没有 `cancel_all`（注入诱发"取消所有"的破坏面是
    全部持久意图）。
 5. **拒绝族零落盘、零弹卡、不扣确认预算**（§2.7.4），提示语简短可行动、不承诺重试。
+   "零落盘"管的是**持久意图**（任务定义与运行态）；拒绝这件事本身要留一条最小审计
+   （原因码 + 操作名，正文零），否则"用户说了却没发生"在磁盘上只有沉默。落点是
+   `SchedulerService.note_reject`，走 v3 自己的 `scheduler-audit.jsonl` 的
+   `scheduler_anomaly`，不新建文件、不改信封。
 """
 
 from __future__ import annotations
 
+import logging
+
 from ..chat.agent_tools import ToolOutcome, ToolSpec
 from . import model, policy, timeline
+
+log = logging.getLogger(__name__)
 
 __all__ = [
     "CREATE_TOOL",
@@ -121,22 +129,38 @@ def scheduler_tools(
                 return str(resolved)
         return str(turn_origin or "user")
 
-    def _forbidden() -> ToolOutcome | None:
+    def _failed(operation: str, code: str, *, task_id: str = "",
+                decision: str = "") -> ToolOutcome:
+        """失败收口：给模型一句可行动的提示，同时留一条最小失败审计。
+
+        审计只回答"有人试过、被什么挡住"：原因码 + 操作名 + （最多）任务 id 与决定
+        类别。任务标题、记忆正文、路径一个都不进——`SchedulerService.note_reject`
+        再把这三个 token 过一遍白名单形状校验。调度器压根不存在时（服务为 `None`）
+        没有落点，也就没有审计：这一条是**诚实边界**，不是遗漏。
+        """
+        service = _service()
+        note = getattr(service, "note_reject", None)
+        if callable(note):
+            try:
+                note(operation, code, task_id=str(task_id or ""), decision=decision)
+            except Exception:  # noqa: BLE001 - 审计写不进去不许改结论
+                log.exception("定时任务失败审计写入异常（结论不变）")
+        return ToolOutcome(hint_for(code), False, code=code)
+
+    def _forbidden(operation: str) -> ToolOutcome | None:
         if _origin() == "scheduler":
-            return ToolOutcome(hint_for(model.REJECT_ORIGIN_FORBIDDEN), False,
-                               code=model.REJECT_ORIGIN_FORBIDDEN)
+            return _failed(operation, model.REJECT_ORIGIN_FORBIDDEN)
         return None
 
     # ---- schedule_create -------------------------------------------------
 
     def create(args: dict) -> ToolOutcome:
-        blocked = _forbidden()
+        blocked = _forbidden(CREATE_TOOL)
         if blocked is not None:
             return blocked
         service = _service()
         if service is None:
-            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
-                               code=model.REJECT_DENIED_DISABLED)
+            return _failed(CREATE_TOOL, model.REJECT_DENIED_DISABLED)
         draft = _draft_from_args(args)
         # 模型没填 `character` → 用**这一轮正在跑的角色**。拿不到就留空，让
         # `build_task` 按 `schema_invalid` 拒（fail-closed：不猜一个角色，
@@ -147,6 +171,8 @@ def scheduler_tools(
                 draft["character"] = current
         task, code = service.create_task(draft, turn=turn_uid)
         if code:
+            # `create_task` 自己已经落过失败审计（它知道卡上的决定是拒绝还是超时），
+            # 这里只翻成对模型的提示，不重复记一行。
             return ToolOutcome(hint_for(code), False, code=code)
         now = service._now()  # noqa: SLF001 - 同一份时钟，避免"卡上/返回里"两套时间
         fires = timeline.next_fires(task, now, 3)
@@ -160,13 +186,12 @@ def scheduler_tools(
     # ---- schedule_list ---------------------------------------------------
 
     def list_tasks(args: dict) -> ToolOutcome:
-        blocked = _forbidden()
+        blocked = _forbidden(LIST_TOOL)
         if blocked is not None:
             return blocked
         service = _service()
         if service is None:
-            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
-                               code=model.REJECT_DENIED_DISABLED)
+            return _failed(LIST_TOOL, model.REJECT_DENIED_DISABLED)
         rows = service.snapshot()
         if not rows:
             return ToolOutcome("当前没有任何定时任务。", True)
@@ -176,18 +201,18 @@ def scheduler_tools(
     # ---- schedule_cancel -------------------------------------------------
 
     def cancel(args: dict) -> ToolOutcome:
-        blocked = _forbidden()
+        blocked = _forbidden(CANCEL_TOOL)
         if blocked is not None:
             return blocked
         service = _service()
         if service is None:
-            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
-                               code=model.REJECT_DENIED_DISABLED)
+            return _failed(CANCEL_TOOL, model.REJECT_DENIED_DISABLED)
         prefix = str((args or {}).get("task_id_prefix") or "")
         matches, code = service.match_task_prefix(prefix)
         if code:
-            return ToolOutcome(hint_for(code), False, code=code)
+            return _failed(CANCEL_TOOL, code)
         task = matches[0]
+        task_id = str(task.get("task_id") or "")
         card = {
             "kind": "cancel",
             "title": str(task.get("title") or ""),
@@ -198,12 +223,13 @@ def scheduler_tools(
         confirmer = confirm_provider() if callable(confirm_provider) else confirm_provider
         decision = _ask(confirmer, card)
         if decision == "no_surface":
-            return ToolOutcome(hint_for(model.REJECT_NO_SURFACE), False,
-                               code=model.REJECT_NO_SURFACE)
+            return _failed(CANCEL_TOOL, model.REJECT_NO_SURFACE,
+                           task_id=task_id, decision="no_surface")
         if decision != "allow":
-            return ToolOutcome(hint_for(model.REJECT_DENIED_BY_USER), False,
-                               code=model.REJECT_DENIED_BY_USER)
-        if not service.cancel_task(str(task.get("task_id"))):
+            return _failed(CANCEL_TOOL, model.REJECT_DENIED_BY_USER, task_id=task_id,
+                           decision="card_timeout" if decision == "expired" else "card_denied")
+        # 落盘失败由 `cancel_task` 自己记审计（它知道是 store_blocked）。
+        if not service.cancel_task(task_id):
             return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
                                code=model.REJECT_STORE_BLOCKED)
         return ToolOutcome(f"已取消「{task.get('title')}」。", True)
@@ -211,16 +237,15 @@ def scheduler_tools(
     # ---- schedule_pause / schedule_resume --------------------------------
 
     def pause(args: dict) -> ToolOutcome:
-        blocked = _forbidden()
+        blocked = _forbidden(PAUSE_TOOL)
         if blocked is not None:
             return blocked
         service = _service()
         if service is None:
-            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
-                               code=model.REJECT_DENIED_DISABLED)
+            return _failed(PAUSE_TOOL, model.REJECT_DENIED_DISABLED)
         matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
         if code:
-            return ToolOutcome(hint_for(code), False, code=code)
+            return _failed(PAUSE_TOOL, code)
         task = matches[0]
         if not service.pause_task(str(task.get("task_id"))):
             return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
@@ -228,16 +253,15 @@ def scheduler_tools(
         return ToolOutcome(f"已暂停「{task.get('title')}」。", True)
 
     def resume(args: dict) -> ToolOutcome:
-        blocked = _forbidden()
+        blocked = _forbidden(RESUME_TOOL)
         if blocked is not None:
             return blocked
         service = _service()
         if service is None:
-            return ToolOutcome(hint_for(model.REJECT_DENIED_DISABLED), False,
-                               code=model.REJECT_DENIED_DISABLED)
+            return _failed(RESUME_TOOL, model.REJECT_DENIED_DISABLED)
         matches, code = service.match_task_prefix(str((args or {}).get("task_id_prefix") or ""))
         if code:
-            return ToolOutcome(hint_for(code), False, code=code)
+            return _failed(RESUME_TOOL, code)
         task = matches[0]
         if not service.resume_task(str(task.get("task_id"))):
             return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,

@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QTableWidget,
@@ -170,19 +171,62 @@ class SchedulerPanel(QDialog):
     # ---- 操作 ------------------------------------------------------------
 
     def _on_enabled_toggled(self, checked: bool) -> None:
+        """总开关：**先落盘、再动内核**；落不下去就回退界面并说清楚。
+
+        原来的顺序是"保存失败也照样 `on_enabled_changed(checked)`"：界面显示已开启、
+        内核被启动，而磁盘上还是关的——重启后任务一条都不跑，用户却记得自己开过。
+        开关这条路径没有"下次再存"的机会（面板关掉草稿就没了），所以失败只有一种
+        正确结局：回到原状态 + 明确告诉用户没保存。
+        """
         if self._config is None:
             return
-        try:
-            self._config.set("scheduler_enabled", bool(checked))
-            save = getattr(self._config, "save", None)
-            if callable(save):
-                save()
-        except Exception:  # noqa: BLE001 - 面板不许因保存失败炸掉
-            log.exception("保存定时任务开关失败")
+        wanted = bool(checked)
+        previous = bool(self._config.get("scheduler_enabled", False))
+        if wanted == previous:
+            return
+        if not self._persist(wanted):
+            self._revert_toggle(previous)
+            self._warn_save_failed()
+            return
         notify = getattr(self._service, "on_enabled_changed", None)
         if callable(notify):
-            notify(bool(checked))
+            notify(wanted)
         self.refresh()
+
+    def _persist(self, wanted: bool) -> bool:
+        """写 `scheduler_enabled` 并落盘；返回"盘上真的变了"（异常与 `False` 同结论）。"""
+        try:
+            self._config.set("scheduler_enabled", bool(wanted))
+            save = getattr(self._config, "save", None)
+            if not callable(save):
+                # 没有 save 的装配点（只读替身/内存配置）：`set` 就是全部真相。
+                return True
+            return save() is not False
+        except Exception:  # noqa: BLE001 - 面板不许因保存失败炸掉
+            log.exception("保存定时任务开关失败")
+            return False
+
+    def _revert_toggle(self, previous: bool) -> None:
+        """把界面与内存值一起退回原状态（只退回界面 → 下一次保存会偷偷把它带上）。"""
+        try:
+            self._config.set("scheduler_enabled", bool(previous))
+        except Exception:  # noqa: BLE001
+            log.exception("回退定时任务开关的内存值失败")
+        self.enable_box.blockSignals(True)
+        self.enable_box.setChecked(bool(previous))
+        self.enable_box.blockSignals(False)
+        self.refresh()
+
+    def _warn_save_failed(self) -> None:
+        """可见提示：带上配置文件路径，否则"为什么没存上"用户无从查起。"""
+        path = str(getattr(self._config, "path", "") or "")
+        QMessageBox.warning(
+            self,
+            "保存失败",
+            "定时任务总开关没有写入磁盘，已经回到原来的状态。\n\n"
+            "任务是否运行跟着**磁盘上**的开关走（不是这一格勾选），所以这次改动没有生效。"
+            + (f"\n\n配置文件：{path}" if path else ""),
+        )
 
     def _on_pause_all(self) -> None:
         count = self._service.pause_all(reason="user")

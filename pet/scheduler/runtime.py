@@ -479,5 +479,9 @@ def build_service(app) -> SchedulerService | None:
         coordinator_provider=_peek_coordinator,
         tool_runner=make_tool_runner(config),
         confirmed_by=confirmer,
+        # 开关变化要通知装配层：关 → 交还待办 tick，开 → 重新接管（单一内核）。
+        # 面板只调 `on_enabled_changed()`，所以这条接线必须在这里，不能指望面板
+        # 自己去找 `_release_todo_source`。
+        on_toggle=getattr(app, "on_scheduler_toggled", None),
     )
     return service

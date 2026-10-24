@@ -91,6 +91,11 @@ _FS_TOOL_NAMES = frozenset({'fs_read', 'fs_list'})
 _WRITE_TOOL_NAMES = frozenset({'fs_write', 'fs_edit', 'fs_undo', 'fs_move'})
 _MEMORY_TOOL_NAMES = frozenset({'memory_remember', 'memory_forget'})
 _SCREEN_TOOL_NAMES = frozenset({'screen_ocr', 'screen_look'})
+#: 定时任务工具（`pet/scheduler/tools.py` 的 `TOOL_NAMES`）。刻意不 import 那一侧：
+#: 提示词模块不该为了五个名字去依赖调度器装配（调度器模块缺失时对话路径要照常）。
+_SCHEDULE_TOOL_NAMES = frozenset({
+    'schedule_create', 'schedule_list', 'schedule_cancel', 'schedule_pause', 'schedule_resume',
+})
 #: 受控执行的工具名（受控执行 v2 §1.15：总开关关时一个都不挂）。
 _EXEC_TOOL_NAME = 'exec_shell'
 #: 屏幕工具的审计参数**白名单**：只记抓取元信息（region + 工具自己补的
@@ -1210,6 +1215,12 @@ def planner_prompt(registry: ToolRegistry) -> str:
         lines.append("- 用户明确要你跑测试、运行工作区里的脚本、看 git 状态/改动/最近提交、"
                      "查 python/node 版本 → exec_shell，只能用列出的配方 id；"
                      "每次执行都会弹确认框，用户拒绝后本回合不再接受执行请求；")
+    if names & _SCHEDULE_TOOL_NAMES:
+        lines.append("- 用户**明确**要求「到点提醒我」「明天/每天/每周某时做某事」这类定时安排，"
+                     "或要你看/取消/暂停/恢复已经排好的定时任务 → schedule_create（时间给结构化值："
+                     "ISO8601 时刻、延迟秒数或周期，不认「明天下午」这种自然语言）/ schedule_list / "
+                     "schedule_cancel / schedule_pause / schedule_resume；"
+                     "创建与取消都要用户点确认卡才生效，没创建成功就不要说「已经安排好了」；")
     if names & _ACTION_TOOL_NAMES:
         lines.append("- 写文件、写记忆与执行命令都会留下改不掉的东西（磁盘文件 / memory.json / "
                      "子进程）：结果里若附了【红线约束】，它就是这次动作的硬规矩，下一轮不得违反；"

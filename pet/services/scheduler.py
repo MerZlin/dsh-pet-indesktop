@@ -87,7 +87,7 @@ class SchedulerAssembly:
                 service.stop(cause="app_exit")
             except Exception:
                 logging.exception("停止定时任务调度器失败")
-            self._release_todo_source()
+            self.release_todo_tick()
             if getattr(self, "scheduler_panel", None) is None:
                 from ..scheduler import runtime as scheduler_runtime
 
@@ -126,6 +126,11 @@ class SchedulerAssembly:
                 items_path=todo_service.store_path(),
             )
             if service.attach_todo_source(source):
+                # 接管成功 = 待办自己的表必须停（单一内核）。重新打开总开关时会走到
+                # 这里，而那时它那张 30s 表正被别人起回来。
+                stopper = getattr(todo_service, "stop", None)
+                if callable(stopper):
+                    stopper()
                 return
         except Exception:
             logging.exception("待办接入调度器失败，回退为独立 30s tick")
@@ -135,14 +140,45 @@ class SchedulerAssembly:
             fallback()
         self._pending_todo_source = None
 
+    def release_todo_tick(self) -> None:
+        """关闭路径的唯一交还口：`_sync_scheduler_service` 与面板关开关都走这里。
+
+        面板只调 `service.on_enabled_changed(False)`（它只该知道调度器自己），所以本
+        方法作为回调注入给服务（`runtime.build_service` 的 `on_toggle`）——不是等人
+        记得手调的口令。
+        """
+        self._release_todo_source()
+
+    def on_scheduler_toggled(self, enabled: bool) -> None:
+        """调度器开关变了（服务侧的注入回调，`runtime.build_service(on_toggle=...)`）。
+
+        两个方向都要管：只交还不管接管，用户再把开关打开时就变成两套表。
+        """
+        if bool(enabled):
+            self._attach_pending_todo_source()
+        else:
+            self._release_todo_source()
+
     def _release_todo_source(self) -> None:
-        """调度器停下时把待办 tick 交还给它自己（否则提醒会静默停掉）。"""
+        """调度器停下时把待办 tick 交还给它自己（否则提醒会静默停掉）。
+
+        两件事一起做：①从服务上摘掉数据源（`detach_todo_source`），否则 timer 一恢复
+        就变成两套表；②把待办自己的 30s 表起回来。
+        `_pending_todo_source` **故意保留**：它不是"还挂着"的标记，而是"这是谁的 tick"
+        的记忆——重新打开总开关时要靠它再接管一次。
+        """
         todo_service = getattr(self, "_pending_todo_source", None)
+        service = getattr(self, "scheduler_service", None)
+        detach = getattr(service, "detach_todo_source", None)
+        if callable(detach):
+            try:
+                detach("scheduler_disabled")
+            except Exception:
+                logging.exception("摘除待办数据源失败（待办仍会自己跑表）")
         if todo_service is not None:
             fallback = getattr(todo_service, "start_own_tick", None)
             if callable(fallback):
                 fallback()
-            self._pending_todo_source = None
 
     def _on_suspend_changed(self, active: bool, reason: str = "") -> None:
         """锁屏/挂起/恢复（`session_watcher` 的回调是注入面，§2.3.4）。
