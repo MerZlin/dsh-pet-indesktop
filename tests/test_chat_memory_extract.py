@@ -606,11 +606,18 @@ def test_feature_id_default_is_chat_and_gates_on_chat():
     assert sig.parameters["feature_id"].default == "chat"
 
 
-def test_feature_id_reads_the_module_gate():
-    from pet import feature_activation as fa
-    import pet.chat.memory_extract as extract_mod
+def test_feature_id_reads_literal_module_gates():
+    """模块闸用两条字面量分支，不允许 `is_active(变量)`。
+
+    门控守卫要求每个门控实参可归属到模块；动态实参会让拼错变量时门控静默失效。
+    两个消费面（AI 对话 / 肥鱼助手）各一条字面量分支，未知取值一律未激活。
+    """
     import inspect
 
-    source = inspect.getsource(extract_mod.schedule_extraction)
-    assert '_fa.is_active(feature_id)' in source, "模块闸必须读参数，不能写死 chat"
-    assert '_fa.is_active("chat")' not in source, "写死 chat 会让助手永远提炼不了"
+    import pet.chat.memory_extract as extract_mod
+
+    source = inspect.getsource(extract_mod._module_active)
+    assert '_fa.is_active("chat")' in source
+    assert '_fa.is_active("assistant")' in source
+    assert "_fa.is_active(feature_id)" not in inspect.getsource(extract_mod)
+    assert extract_mod._module_active("typo") is False

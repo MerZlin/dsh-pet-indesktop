@@ -616,13 +616,15 @@ def test_retry_twice_keeps_first_prompt_verbatim(tmp_path, monkeypatch, module_n
     app = _qapp()
 
     turns = []
-    real_build = module.build_agent_runtime
+    real_build_messages = module.PromptBuilder.build_messages
 
-    def _build(*args, **kwargs):
-        turns.append(kwargs.get("turn"))
-        return real_build(*args, **kwargs)
+    def _build_messages(self, *args, **kwargs):
+        # AI 对话在 4.5 已不再构造 AgentRuntime；本轮锚点改由 PromptBuilder 的
+        # `roleplay_turn_id` 观察（同一个 turn_id，同样是重试不漂移的判据）。
+        turns.append(kwargs.get("roleplay_turn_id"))
+        return real_build_messages(self, *args, **kwargs)
 
-    monkeypatch.setattr(module, "build_agent_runtime", _build)
+    monkeypatch.setattr(module.PromptBuilder, "build_messages", _build_messages)
 
     class _Provider:
         """受控 provider：第一次挂住（保持 busy），之后每次都失败（用户看到重试）。"""

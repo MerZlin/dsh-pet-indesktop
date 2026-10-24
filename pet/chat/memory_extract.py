@@ -182,6 +182,22 @@ def _effective_chars(text: str) -> int:
     return len(_EFFECTIVE_RE.findall(str(text or "")))
 
 
+def _module_active(feature_id) -> bool:
+    """提炼所属功能模块是否激活。
+
+    这里刻意写成两条**字面量**门控，而不是 ``is_active(feature_id)``：门控守卫
+    （``tests/test_feature_gate_guards.py``）不允许来路不明的动态实参——拼错变量
+    时门控会静默失效。当前只有两个调用面（AI 对话 / 肥鱼助手），未知取值一律
+    按未激活处理。
+    """
+    fid = str(feature_id or "")
+    if fid == "assistant":
+        return bool(_fa.is_active("assistant"))
+    if fid == "chat":
+        return bool(_fa.is_active("chat"))
+    return False
+
+
 def schedule_extraction(
     *,
     config,
@@ -204,7 +220,7 @@ def schedule_extraction(
     凭据闸 / 静默失败）全部与模块无关，两边共用一套。
     """
     try:
-        if not _fa.is_active(feature_id):
+        if not _module_active(feature_id):
             return False
         if not bool(config.get("chat_memory_enabled", True)):
             return False
