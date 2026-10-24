@@ -147,6 +147,8 @@
 
 ## PR 报告存档
 
+- [chat widgets 职责拆分（2026-10-24）](PR-REPORT-CHAT-WIDGETS-SPLIT-2026-10-24.md)：activity 展示、附件预算/校验、抓屏 GUI 适配器三块叶子职责搬出 `widgets.py`，3231→2767（−464）；控件树快照逐字节相同，扮演状态 seam 零改动、受影响族 739 passed。
+
 - [overlay 宿主管理拆分（2026-10-24）](PR-REPORT-OVERLAY-HOST-SPLIT-2026-10-24.md)：`pet/screen_host.py` 升级为包（`host/hosts/geometry`），宿主生命周期与几何收进宿主层，`overlay_shell.py` 7927→6774（−1153）；公开名兼容、74 函数逐字节对账、overlay/跨屏族 751 passed。
 - [扮演状态 v1+v2（2026-10-24）](PR-REPORT-ROLEPLAY-STATE-2026-10-24.md)：场景状态落 `ChatSession.roleplay` 而非 `AgentRuntime`；场景卡指纹更新、压缩请求复用产出 cast/threads、会话同锁一次 save，三面接线；状态正文不进入工具面，畸形/超限安全回旧行为。
 
