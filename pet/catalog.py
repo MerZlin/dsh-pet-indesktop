@@ -65,6 +65,33 @@ SCALE_STEPS = (0.5, 0.72, 0.85, 1.0)
 DEFAULT_CHARACTER = 'shenshen'
 CHARACTERS = ('shenshen',)
 MANIFEST_FILENAME = 'manifest.json'
+
+#: 助手命名空间在**核心侧**的副本：助手的一切按 character_id 索引的存储
+#: （会话目录 / memory.json / .dream / 审计行 / 定时任务归属 / 时间线反查）都用它当键。
+#:
+#: 为什么核心不 import `pet.assistant.namespace`：依赖方向是"助手可用核心、核心不许用
+#: 助手"——no-chat 变体把 `pet.chat` 与 `pet.assistant` 一起排除，核心一旦反向依赖
+#: 助手，那些变体里连角色安装都会崩。两份由
+#: `tests/test_assistant_namespace.py::test_core_and_assistant_reserved_sets_do_not_drift`
+#: 钉住逐元素相等。
+ASSISTANT_NAMESPACE = 'assistant'
+
+#: 保留字符 id：合法路径组件，但**不是角色**。四道防线（安装期拒绝 / 发现期跳过 /
+#: 常量与 AST 守卫 / sessions 根不全局枚举）见 docs/ASSISTANT-SEPARATION-DESIGN-2026-10-24.md §4.6。
+RESERVED_CHARACTER_IDS = frozenset({ASSISTANT_NAMESPACE})
+
+
+def is_reserved_character_id(value) -> bool:
+    """这个 id 是不是保留命名空间（不可作为角色安装/切换/被发现）。"""
+    return str(value or '') in RESERVED_CHARACTER_IDS
+
+
+def is_selectable_character_id(value) -> bool:
+    """能不能拿它当"角色"：非空且不是保留命名空间。"""
+    text = str(value or '')
+    return bool(text) and not is_reserved_character_id(text)
+
+
 # videos 下的分类子目录
 DIR_IDLE = 'idle'
 DIR_TURN = 'turn'
@@ -387,8 +414,11 @@ def list_available_characters() -> list[str]:
     """返回可切换角色列表：内置角色 + 外部目录中额外检测到的角色。
 
     外部目录不存在时静默跳过，不会报错。
+
+    **保留命名空间（助手）永远不在这份列表里**：外部目录里真出现 `assistant/`
+    （老版本装过、用户手放、同步盘带过来）也不能变成"一个叫 assistant 的角色"。
     """
-    ids: list[str] = list(CHARACTERS)
+    ids: list[str] = [cid for cid in CHARACTERS if not is_reserved_character_id(cid)]
     seen = set(ids)
     for root in external_character_dirs():
         if not root.is_dir():
@@ -398,6 +428,9 @@ def list_available_characters() -> list[str]:
         except OSError:
             continue
         for child in entries:
+            cid = child.name
+            if is_reserved_character_id(cid):
+                continue
             video_dir = child / 'videos'
             legacy_ok = child.is_dir() and video_dir.is_dir() and (
                 any(video_dir.rglob('*.webm')) or any(video_dir.rglob('*.gif'))
@@ -407,7 +440,6 @@ def list_available_characters() -> list[str]:
             pack_ok = child.is_dir() and any(
                 (d / 'character.json').is_file() for d in child.iterdir() if d.is_dir())
             if legacy_ok or pack_ok:
-                cid = child.name
                 if cid not in seen:
                     seen.add(cid)
                     ids.append(cid)

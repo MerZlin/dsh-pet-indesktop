@@ -4067,6 +4067,12 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
 
     def _request_switch_character(self, character_id: str) -> None:
         """请求切换角色；优先交给 app 做热切换，否则只保存配置。"""
+        # 保留命名空间（助手）不是角色：这条路在没有 app 回调时**直接写配置**，
+        # 所以守卫必须在这里也有一份（设计稿 §4.6 的切换期防线）。
+        if not catalog.is_selectable_character_id(character_id):
+            logging.getLogger(__name__).warning(
+                '拒绝切换到非角色 id（保留命名空间或空值）: %r', character_id)
+            return
         if self.on_switch_character is not None:
             self.on_switch_character(character_id)
         else:

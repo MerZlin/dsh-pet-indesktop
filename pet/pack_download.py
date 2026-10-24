@@ -58,6 +58,22 @@ def _safe_component(value, field: str) -> str:
     return text
 
 
+def _character_id(value, field: str) -> str:
+    """角色 `id` 的收口：先做路径组件校验，再拒**保留命名空间**。
+
+    `assistant` 是助手的存储命名空间（`sessions[-<instance>]/assistant/`），不是角色。
+    注册表里出现它就必须在**解析阶段**拒：装下去会与助手抢同一个会话/记忆目录，
+    而且用户会在角色列表里看到一个不存在的"角色"。
+    """
+    from .catalog import is_reserved_character_id      # 延迟导入：catalog 反向延迟导入本模块
+
+    text = _safe_component(value, field)
+    if is_reserved_character_id(text):
+        raise RegistryError(
+            f"{field} 使用了保留 id（{text!r}）：它是肥鱼助手的存储命名空间，不能作为角色安装")
+    return text
+
+
 class RegistryError(ValueError):
     """注册表非法。"""
 
@@ -156,7 +172,7 @@ def parse_registry(data) -> tuple[Pack, ...]:
             parts.append(Part(name=_str(rp.get("name"), f"packs[{i}].parts[{j}].name"),
                               urls=urls, bytes=size, sha256=sha,
                               unpacked_bytes=unpacked))
-        key = (_safe_component(_str(raw.get("id"), f"packs[{i}].id"), f"packs[{i}].id"),
+        key = (_character_id(_str(raw.get("id"), f"packs[{i}].id"), f"packs[{i}].id"),
                _safe_component(_str(raw.get("variant", "base"), f"packs[{i}].variant"),
                                f"packs[{i}].variant"),
                _safe_component(_str(raw.get("version"), f"packs[{i}].version"),

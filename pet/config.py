@@ -22,6 +22,12 @@ from .island import segments as island_segments
 from .music import players as music_players
 
 
+#: 助手自定义人设的硬上限（字）。与 `pet/assistant/persona.py` 的 `PERSONA_MAX_CHARS`
+#: 必须一致：纯函数层（persona/prompt）不许反向 import 配置层，所以两份各有常量，
+#: 由 `tests/test_assistant_persona.py` 钉住相等。
+ASSISTANT_PERSONA_MAX_CHARS = 4000
+
+
 def default_agent_write_root() -> str:
     """Personal Agent v0.5 的唯一写工作区默认根：桌面/肥鱼工作区。
 
@@ -1340,6 +1346,11 @@ class Config:
             "voice_chime_custom_quotes_zh": "",  # 自定义中文台词/歌词（一行一条，留空回退内置库）
             "voice_chime_custom_quotes_en": "",  # 自定义英文台词/歌词（一行一条，留空回退内置库）
             "chat_reply_voice_enabled": False,  # 助手回复朗读（默认关：主动打扰型；复用报时服务的音频通道）
+            # 肥鱼助手（4.5.0 助手分离）：**唯一**新增的助手键。默认空 = 回退内置简版
+            # 大肥鱼助手（`pet/assistant/persona.py`）；非空 = 用户自定义，应用前
+            # strip 并截到 ASSISTANT_PERSONA_MAX_CHARS 字。助手不新增权限键——六项能力
+            # 继续复用 chat_agent_*（历史命名债，见设计稿 §7.4）。
+            "assistant_persona": "",
             "chat_memory_enabled": True,  # 对话全局记忆注入总开关（档 A 手动钉；关 = system 不附「关于用户的记忆」段）
             "chat_memory_auto_extract": True,  # 档 B：回复后静默自动提炼记忆（默认开：被动形成；关 = 只手动钉）
             "chat_memory_extract_interval": 5,  # 提炼频率：每 N 轮回复提炼一次（1=每轮；共创者定稿 5）
@@ -1657,6 +1668,7 @@ class Config:
             "scheduler_enabled",
             "voice_chime_enabled",
             "chat_reply_voice_enabled",
+            "assistant_persona",
             "chat_memory_enabled",
             "chat_memory_auto_extract",
             "chat_memory_extract_interval",
@@ -2144,6 +2156,13 @@ class Config:
             self.data.get("chat_agent_write_enabled"), False)
         # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开）。
         self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), False)
+        # 肥鱼助手人设：非字符串（手改配置/旧版本写入）按字符串归一；strip 后截到上限。
+        # 上限与 `pet/assistant/persona.py` 的 PERSONA_MAX_CHARS 必须一致——纯函数层不许
+        # 反向 import 配置层，两份由 tests/test_assistant_persona.py 钉住相等。
+        raw_persona = self.data.get("assistant_persona")
+        persona_text = raw_persona if isinstance(raw_persona, str) else (
+            "" if raw_persona is None else str(raw_persona))
+        self.data["assistant_persona"] = persona_text.strip()[:ASSISTANT_PERSONA_MAX_CHARS]
         raw_write_root = self.data.get("chat_agent_write_root")
         if isinstance(raw_write_root, str) and raw_write_root.strip():
             self.data["chat_agent_write_root"] = raw_write_root.strip()[:500]
@@ -2409,6 +2428,8 @@ class Config:
             "chat_agent_write_enabled",
             "chat_agent_write_root",
             "chat_agent_exec",
+            # 助手人设：写入即 strip + 截断（上限见 ASSISTANT_PERSONA_MAX_CHARS）
+            "assistant_persona",
         }:
             self._normalize_pet_settings()
             # 本次显式赋的键是**整值替换**，不是"用户删了里面的子键"：把它的规范化

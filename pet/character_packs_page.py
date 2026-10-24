@@ -213,6 +213,10 @@ def _parse_part_filename(path: Path) -> tuple[str, str] | None:
     if not m:
         return None
     cid, version, variant, wh = m.group(1), m.group(2), m.group(3), m.group(4)
+    from .catalog import is_reserved_character_id
+    if is_reserved_character_id(cid):
+        # 保留命名空间（助手）不是角色：本地文件安装与注册表安装走同一条拒绝口径
+        return None
     return cid, f"{version}-{variant}-{wh}"
 
 

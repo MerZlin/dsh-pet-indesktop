@@ -27,10 +27,11 @@ def _iso(day, hour, minute, second=0):
     return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=TZ).isoformat(timespec="seconds")
 
 
-def _audit_row(*, ts, tool="fs_list", turn="", session="", args=None, ok=True, code="", duration_ms=10.0):
+def _audit_row(*, ts, tool="fs_list", turn="", session="", args=None, ok=True, code="", duration_ms=10.0,
+               character=CHAR):
     return {
         "ts": ts,
-        "character": CHAR,
+        "character": character,
         "tool": tool,
         "args": args if args is not None else {},
         "ok": ok,
@@ -434,3 +435,66 @@ def test_file_digest_marker_prefix_has_single_source():
         if literal in path.read_text(encoding="utf-8")
     )
     assert offenders == ["file_digest.py"], offenders
+
+
+# ------------------------------------------------------------------ 按角色过滤（S1 阻断项）
+# 设计稿 docs/ASSISTANT-SEPARATION-DESIGN-2026-10-24.md §4.5：助手接入后，同一份
+# chat-agent-audit.jsonl 里同时有 assistant 与角色的行；读侧必须按 character 过滤，
+# 否则本角色的时间线会把别人的行显示成「无标题任务」。
+
+def test_load_day_filters_rows_by_character(tmp_path):
+    day = datetime.now().date()
+    _write_session(tmp_path, _session_with_turn(day, "turn-1", "角色的任务"))
+    _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list", turn="turn-1", session="s1"),
+        _audit_row(ts=_iso(day, 10, 0, 1), tool="fs_write", turn="turn-9",
+                   session="s9", character="assistant"),
+    ])
+
+    own = load_day(tmp_path, "", CHAR, day)
+    assert [tool.name for task in own.tasks for tool in task.tools] == ["fs_list"]
+    assert own.tasks[0].title == "角色的任务"
+
+    assistant = load_day(tmp_path, "", "assistant", day)
+    assert [tool.name for task in assistant.tasks for tool in task.tools] == ["fs_write"]
+    # 助手那边没有会话文件反查标题 → 如实说「不可用」，不是把角色的标题拿过来
+    assert assistant.tasks[0].title == "无标题任务（会话记录不可用）"
+
+
+def test_load_day_keeps_legacy_rows_without_character(tmp_path):
+    """老审计行没有 character 字段（写这两者之前的版本）：不许因为过滤而丢。"""
+    day = datetime.now().date()
+    row = _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_read")
+    row.pop("character")
+    _write_audit(tmp_path, [row])
+
+    result = load_day(tmp_path, "", CHAR, day)
+    assert [tool.name for task in result.tasks for tool in task.tools] == ["fs_read"]
+
+
+def test_load_day_without_character_id_keeps_every_character(tmp_path):
+    """不传 character_id = 旧行为（全量），供不知道归属的调用方沿用。"""
+    day = datetime.now().date()
+    _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list", turn="t1", session="s1"),
+        _audit_row(ts=_iso(day, 10, 0, 1), tool="fs_write", turn="t2",
+                   session="s2", character="assistant"),
+    ])
+
+    result = load_day(tmp_path, "", "", day)
+    assert sorted(tool.name for task in result.tasks for tool in task.tools) == [
+        "fs_list", "fs_write"]
+
+
+def test_load_day_reads_an_alternate_audit_filename(tmp_path):
+    """`audit_filename` 参数默认是旧文件名；显式传别的文件名时只读那一份。"""
+    from pet.chat.agent_timeline import EMPTY_AUDIT
+
+    day = datetime.now().date()
+    _write_audit(tmp_path, [_audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list")])
+    assert EMPTY_AUDIT == "chat-agent-audit.jsonl"
+
+    assert [t.name for task in load_day(tmp_path, "", CHAR, day).tasks for t in task.tools] == [
+        "fs_list"]
+    assert load_day(
+        tmp_path, "", CHAR, day, audit_filename="assistant-agent-audit.jsonl").tasks == ()

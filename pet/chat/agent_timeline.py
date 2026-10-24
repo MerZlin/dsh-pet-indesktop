@@ -40,7 +40,9 @@ LEGACY_WINDOW_SECONDS = 60
 #: 文件识别回写 marker 的前缀（唯一来源：``pet/file_digest.py``，读侧与写侧共用）。
 DIGEST_DISPLAY_CHARS = 120
 PROACTIVE_MEMORY_FILE = "proactive_screen_memory.json"
-EMPTY_AUDIT = "chat-agent-audit.jsonl"
+#: 既有审计文件名（**单一来源**：`agent_tools.AUDIT_FILE_NAME`，写侧与读侧共用）。
+#: 助手若要自己的审计文件，`load_day(audit_filename=...)` 传别的名字即可。
+EMPTY_AUDIT = AUDIT_FILE_NAME
 
 #: 回合标题读不到时的两种如实文案：文件不存在 ≠ 本次预算用尽。
 TITLE_SESSION_MISSING = "无标题任务（会话记录不可用）"
@@ -144,6 +146,16 @@ def _basename(path: str) -> str:
     return text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
 
 
+def _row_owned_by(record: dict, character_id: str) -> bool:
+    """这条审计行属于 `character_id` 吗。
+
+    **无归属的老行算"属于每个人"**：`character` 是 v1-beta 之后才写的字段，更早的行
+    没有它。把空值判成"不属于我"等于让升级用户丢掉全部历史任务。
+    """
+    owner = str(record.get("character") or "")
+    return not owner or owner == character_id
+
+
 def read_audit_tail(
     path,
     *,
@@ -201,6 +213,7 @@ def read_audit_tail(
             skipped += 1
             continue
         record = dict(raw_record)
+        record["character"] = str(raw_record.get("character") or "")
         record["turn"] = str(raw_record.get("turn") or "")
         record["session"] = str(raw_record.get("session") or "")
         args = raw_record.get("args")
@@ -463,8 +476,22 @@ def load_day(
     day: date | datetime | None = None,
     *,
     now: datetime | None = None,
+    audit_filename: str = EMPTY_AUDIT,
 ) -> TimelineDay:
-    """聚合某个本地日的记录；默认今天，最多回看 7 天。"""
+    """聚合某个本地日的记录；默认今天，最多回看 7 天。
+
+    **按 character 过滤**（4.5.0 助手分离的阻断项）：同一份审计文件里现在同时有角色
+    与助手（`character="assistant"`）的行，而标题反查只去**一个**角色目录。不过滤的话
+    两边都会把对方的行显示成「无标题任务（会话记录不可用）」。
+
+    过滤口径（三条，缺一条就会误伤）：
+    - `character_id` 非空 → 只留 `record["character"] == character_id` 的行；
+    - **没有 character 的老行照留**（写这个字段之前的版本，弃掉等于丢历史）；
+    - `character_id` 为空 → 全量（旧行为，给不知道归属的调用方沿用）。
+
+    `audit_filename` 默认是既有的 `chat-agent-audit.jsonl`；助手若要独立审计文件，
+    两边传不同文件名即可，读侧不写死。
+    """
     current = now or datetime.now()
     today = current.astimezone().date() if isinstance(current, datetime) else today_date()
     if isinstance(day, datetime):
@@ -474,7 +501,7 @@ def load_day(
     earliest = today - timedelta(days=LOOKBACK_DAYS - 1)
     target = min(max(requested, earliest), today)
 
-    audit_path = Path(config_dir) / AUDIT_FILE_NAME
+    audit_path = Path(config_dir) / str(audit_filename or EMPTY_AUDIT)
     tail = read_audit_tail(audit_path)
     records = list(tail.records)
     audit_lines = tail.lines_seen
@@ -492,6 +519,9 @@ def load_day(
 
     day_records = [record for record in records
                    if _local_date(record["_ts"]) == target]
+    if character_id:
+        day_records = [record for record in day_records
+                       if _row_owned_by(record, character_id)]
     sessions = _Sessions(config_dir, instance_id, character_id)
 
     grouped: dict[tuple[str, str], list[dict]] = {}
