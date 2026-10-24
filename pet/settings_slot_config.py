@@ -236,6 +236,21 @@ class SlotRoutedConfig:
             return value if value is not None else default
         return self._main.get(key, default)
 
+    def persisted_get(self, key, default=None):
+        """读主配置**上一次成功落盘/读取**的那一份（未保存的草稿不算）。
+
+        非路由键（`chat_agent_*` 这些全局键）转发给 ``self._main.persisted_get``：
+        这份视图自己是"设置页的编辑面"，它的 pending 与刚 `set` 进主配置内存的值都还没
+        落盘，**不能**拿去当运行态的授权（复审 P0-1）。路由/本地键仍按本视图口径读——
+        它们不属于本次修复面，口径一个字没动。
+        """
+        if key in SLOT_ROUTED_KEYS or key in SLOT_LOCAL_KEYS:
+            return self.get(key, default)
+        reader = getattr(self._main, "persisted_get", None)
+        if callable(reader):
+            return reader(key, default)
+        return self.get(key, default)
+
     def set(self, key, value):
         """写一个设置键：分流键 → slot 文件（延后到 :meth:`save` 原子写），其余 → 主配置。
 

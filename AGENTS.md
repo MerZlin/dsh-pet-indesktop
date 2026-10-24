@@ -379,7 +379,11 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   changing a persistent setting or its settings-page interaction.
 - 执行授权档位 `chat_agent_exec_trust_mode`（`confirm` 默认 / `always` 免确认）：完全
   授权只跳过那张确认卡片，预算/单槽/指纹账本/工作区围栏/身份重算/latch/审计链一律不变，
-  免确认记录 `exec-trust.jsonl` 写失败必须回落弹卡（fail-closed）。
+  免确认记录 `exec-trust.jsonl` 写失败必须回落弹卡（fail-closed）。**授权只认已经落盘的
+  那一份**：`trust_active()` 走 `Config.persisted_get`（先落盘、后生效），写盘进行中/失败
+  时运行态全程仍是 `confirm`；`reload` 对缺键与 `null` 一律收回 `confirm`。执行器是
+  **进程级**的：换工作区不换协调器（有在飞/已 latch 时保留现有实例），latch 与恢复扫描
+  都是进程级状态；助手「停止」按 `(origin=user, turn_uid)` 精确取消在飞执行并作废该回合。
 - Read `docs/PERSONA-PHRASES-PRESET-STORAGE-2026-09-08.md` before changing
   dialogue preset files (`pet/persona_presets/*.json`), phrase loading
   (`persona_phrases.py`), or expression-style semantics

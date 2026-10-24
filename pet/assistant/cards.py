@@ -794,7 +794,7 @@ class AssistantBubble(QWidget):
     def _render_body(self) -> None:
         segments = self._segments()
         kinds = [kind for kind, _ in segments]
-        if kinds != self._segment_kinds:
+        if kinds != self._segment_kinds or not self._body_paired_with(segments):
             self._rebuild_body(segments)
             return
         # 结构没变（绝大多数流式增量走这里）：只更新各自的内容
@@ -803,6 +803,18 @@ class AssistantBubble(QWidget):
                 widget.set_code(body)
             else:
                 widget.setText(self._render(body))
+
+    def _body_paired_with(self, segments: list[tuple[str, str]]) -> bool:
+        """`_body_widgets` 是否仍与 `segments` 逐格对应（长度 + 每格段类型）。
+
+        按位置更新内容的前提就是这个对应关系：一旦错位一格，代码会被写进文本 label、
+        真正可见的 `CodeBlock` 停在旧内容。对不上就整段重建，不按位置硬写。
+        """
+        if len(self._body_widgets) != len(segments):
+            return False
+        return all(
+            isinstance(widget, CodeBlock) == (kind == "code")
+            for widget, (kind, _body) in zip(self._body_widgets, segments))
 
     def _rebuild_body(self, segments: list[tuple[str, str]]) -> None:
         self._body_box.removeWidget(self.body)
@@ -827,11 +839,13 @@ class AssistantBubble(QWidget):
                 widget.setText(self._render(body))
             self._body_box.insertWidget(index, widget)
             self._body_widgets.append(widget)
+        # `self.body` 在没配上文本段时只是**隐藏占位**（字号/度量还读它）：它没有对应的
+        # segment，所以只能留在配对表外面，否则整条正文会错位一格（纯代码开头的流式回答
+        # 就是从这里开始的）。配上第一段文本时才由上面的循环把它放进配对表。
         if not text_used:
             self.body.setText("")
             self._body_box.insertWidget(0, self.body)
             self.body.hide()
-            self._body_widgets.insert(0, self.body)
         else:
             self.body.show()
         self._segment_kinds = [kind for kind, _ in segments]

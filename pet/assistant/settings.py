@@ -67,14 +67,68 @@ GROUP_TITLES = ("能力", "位置", "人设", "记忆")
 #: `pet/chat/exec_trust.py::TRUST_MODES` 同值；`tests/test_exec_trust.py` 三处对账）。
 TRUST_ROW_KEY = "chat_agent_exec_trust_mode"
 
+#: **草稿集合**：只有点「保存」才写进配置的那批键（授权档位不在里面——它即时写盘，
+#: 没有"还没保存"这种状态）。Dirty 判定、暂存、回填都只认这一批。
+FORM_KEYS = (
+    "chat_agent_tools",
+    "chat_agent_tool_rounds",
+    "chat_agent_fs_roots",
+    "chat_agent_write_enabled",
+    "chat_agent_write_root",
+    "chat_agent_exec",
+    "assistant_persona",
+)
+
+#: 有草稿没保存时的状态行文案（复审 P1-3）：以前抽屉一收起，`refresh()` 就按配置把
+#: 控件重填回去——用户的改动当场消失，而且**一句话都不说**。
+PENDING_COPY = "有未保存的改动：点「保存」生效，或点「撤销改动」放弃。"
+#: 上一次关窗留下来的草稿（面板销毁时控件跟着走，草稿交给下一次打开的抽屉接住）。
+RESTORED_COPY = ("有未保存的改动：上次关闭助手时留下的草稿（本次运行内保留，磁盘上没有）。"
+                 "点「保存」生效，或点「撤销改动」放弃。")
+
+#: 还没保存的控件值（进程级，按配置身份分桶）。面板关闭时抽屉随窗口一起销毁，控件里的
+#: 草稿留不住，所以关闭前把它交到这里；同一个进程里下一次打开的抽屉接住并继续显示
+#: 「未保存」。**不带它进磁盘**：这份东西的生命周期就是"本次运行"，绝不悄悄落盘。
+_UNSETTLED_DRAFTS: dict[str, dict] = {}
+
+
+def draft_key(config) -> str:
+    """草稿分桶的身份（配置目录 + 实例）：不同桌宠／不同配置面互不串草稿。"""
+    directory = str(getattr(config, "dir", "") or "")
+    instance = str(getattr(config, "instance_id", "") or "")
+    return f"{directory}|{instance}"
+
+
+def stash_draft(config, values) -> None:
+    """把"还没保存的控件值"交给进程级暂存（关窗时调，见 `AssistantSettingsDrawer.stash_pending`）。"""
+    key = draft_key(config)
+    if key:
+        _UNSETTLED_DRAFTS[key] = dict(values)
+
+
+def take_draft(config) -> dict | None:
+    """取走暂存的草稿（一次性：接住的抽屉负责显示它，不留第二份真值）。"""
+    return _UNSETTLED_DRAFTS.pop(draft_key(config), None)
+
+
+def has_stashed_draft(config) -> bool:
+    """暂存里还有没有这个配置面的草稿（抽屉还没建时，侧轨据此先报"有未保存的改动"）。"""
+    return draft_key(config) in _UNSETTLED_DRAFTS
+
+
+def clear_draft(config) -> None:
+    """作废暂存的草稿（保存成功 / 撤销改动之后调用：别让下一次打开的抽屉复活它）。"""
+    _UNSETTLED_DRAFTS.pop(draft_key(config), None)
+
 
 def trust_confirm_dialog(parent=None) -> QDialog:
     """开启「免确认执行」前的二次确认框（默认按钮与焦点都是「暂时不用」，Esc 同）。
 
     这是把「每条都问」改成「不问」的那一下，所以默认方向必须是**不放开**：默认按钮、
     初始焦点、Esc 三者都落在「暂时不用」上；「开启免确认执行」要点得到，但不是默认
-    （键盘误触 Enter 不会打开它）。正文逐条写清真实边界——能跑的仍然只有内置配方、
-    不是沙箱、免打扰期间也会执行、每次都有记录、随时可关回逐条确认。
+    （键盘误触 Enter 不会打开它）。正文逐条写清真实边界——**入口受限 ≠ 代码受限**：
+    `py_run_file` 跑的是普通 Python，能做的事与手敲一条 python 命令一样；不是沙箱、
+    不提权、免打扰期间也会执行、每次都有记录、随时可关回逐条确认。
     """
     dialog = QDialog(parent)
     dialog.setObjectName("assistantTrustConfirm")
@@ -86,8 +140,9 @@ def trust_confirm_dialog(parent=None) -> QDialog:
 
     body = QLabel(
         "开启之后，助手跑内置配方不再弹出确认框，直接执行。\n\n"
-        "① 能跑的仍然只有内置的那几条配方，没有自由命令，也不能拼别的命令。\n"
-        "② 仍然只在你设定的目录里、用你当前的用户权限运行；不是沙箱，也不会提权。\n"
+        "① 能提交的仍然只有内置的那几条配方；入口文件与参数被限制在工作区里。\n"
+        "② 但被运行的代码仍可能读写工作区外的文件、访问网络、启动其他程序——用的是你"
+        "当前的用户权限，不是沙箱，也不会提权。\n"
         "③ 免打扰或全屏期间也会执行。\n"
         "④ 每次执行都会留下一条记录，可以在「配方与执行状态」里查看。\n"
         "⑤ 随时可以关掉，关掉之后立刻恢复逐条确认。",
@@ -155,9 +210,13 @@ class RoundsPicker(QFrame):
 
     **落盘仍是原来的数字键**：`value()` 返回的是轮数本身（不是索引），`setValue()`
     接受任意值——不在预设里的存量值会临时显示成一段"自定义 N"，读回来仍是那个数字。
+    ``valueChanged`` 只报"值变了"，抽屉据此重算"还有没有未保存的改动"。
     """
 
     ROUNDS = (3, 5, 8, 12)
+
+    #: 轮数变化（含 `setValue`；抽屉在重填期间用 `_syncing` 忽略自己触发的那一次）
+    valueChanged = Signal(int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -190,9 +249,12 @@ class RoundsPicker(QFrame):
         rounds = max(self._minimum, min(self._maximum, rounds))
         if rounds not in self._buttons:
             self._add_button(rounds, len(self._buttons))
+        changed = rounds != self._value
         self._value = rounds
         for candidate, button in self._buttons.items():
             button.setChecked(candidate == rounds)
+        if changed:
+            self.valueChanged.emit(rounds)
 
     def buttons(self) -> dict[int, QPushButton]:
         """分段按钮（自审/测试读）。"""
@@ -245,6 +307,8 @@ class AssistantSettingsDrawer(QFrame):
     #: 请求打开「可用配方与执行状态」/「任务记录」（面板负责弹窗/切页）
     exec_status_requested = Signal()
     task_log_requested = Signal()
+    #: "还有没有未保存的改动"变了（面板据此在侧轨「设置」按钮上挂标记）
+    unsaved_changed = Signal(bool)
 
     def __init__(self, config, parent=None) -> None:
         super().__init__(parent)
@@ -260,10 +324,17 @@ class AssistantSettingsDrawer(QFrame):
         self.sections: list[_Card] = []
         #: 粘在抽屉底部的操作条（保存 / 撤销 / 未保存提示），由面板放进抽屉页脚
         self.actions_bar: QWidget | None = None
-        #: 还没成功落盘的改动说明（空串 = 没有未保存状态）。`refresh()` 不许清它。
+        #: 表单保存失败的说明（空串 = 没失败过）。只在**保存**这条路上改它。
         self._unsaved_reason = ""
+        #: 授权档位那一行自己的写盘失败说明（复审 P1-3：不许清掉上面那条）。
+        self._trust_reason = ""
+        #: "已保存的那一份"（= 点「保存」会写进去的值）：Dirty 就是控件值跟它不一样
+        self._baseline: dict[str, object] = {}
+        #: 重填控件期间为真：`setChecked` / `setText` 不算用户改动
+        self._syncing = False
         self._build()
         self.refresh()
+        self._restore_stashed_draft()
 
     # ------------------------------------------------------------ 构建
     def _row(self, key: str, title: str, hint: str,
@@ -412,11 +483,14 @@ class AssistantSettingsDrawer(QFrame):
             self._row(
                 TRUST_ROW_KEY, "免确认执行（完全授权）",
                 # 收起态也要看得懂"开了会怎样"：这一行承担风险披露，不是普通偏好。
-                "开启后不再问你，直接跑内置配方。默认关。",
+                # 「入口被限制在配方里」不等于「代码被关在工作区里」——后者是**假承诺**：
+                # `py_run_file` 跑的是普通 Python（`recipes.PY_RUN_FILE` 的 side_effects
+                # 写的就是"无上限：当前用户权限的任意代码"）。这里只承诺能承诺的那一半。
+                "开启后不再问你，直接跑内置配方里的代码（当前用户权限）。默认关。",
                 self._exec_trust,
-                detail="能跑的仍然只有那几条内置配方；仍然只在你设的目录里、用你当前的"
-                       "用户权限跑，不是沙箱；免打扰期间也会执行；每次执行都有记录可查；"
-                       "关了就是每条都问你。"),
+                detail="入口文件与参数被限制在工作区；被运行的代码仍可能读写工作区外的"
+                       "文件、联网、启动其他程序；不是沙箱，也不提权；免打扰期间也会执行；"
+                       "每次执行都有记录可查；关了就是每条都问你。"),
             self._row(
                 "chat_agent_tool_rounds", "工具轮数上限",
                 "一次提问最多连续用几轮工具。默认 5。",
@@ -439,7 +513,10 @@ class AssistantSettingsDrawer(QFrame):
         root.addWidget(self._card(GROUP_TITLES[1], [
             self._row(
                 "chat_agent_write_root", "写入目录",
-                "默认就是桌面，可以换成别的文件夹；系统目录会被拒绝并回落到桌面。",
+                # 生效时机要如实说（复审 P0-3）：换工作区不会把正在跑的协调器换掉——
+                # 单槽/预算/账本/latch 都是实例内状态，换掉等于把它们一起清空。
+                "默认就是桌面，可以换成别的文件夹；系统目录会被拒绝并回落到桌面。"
+                "改动下一次执行生效——正在跑的命令仍用旧目录。",
                 self._write_root, stacked=True),
             self._row(
                 "chat_agent_fs_roots", "额外可读目录",
@@ -534,6 +611,15 @@ class AssistantSettingsDrawer(QFrame):
         actions_layout.addLayout(buttons)
         self.actions_bar = actions
 
+        # 用户真的改了控件就立刻重算"还有没有未保存的改动"（`_syncing` 期间不算：
+        # 那是抽屉自己在按配置重填）。授权档位那一行**不接**：它即时写盘，没有草稿态。
+        for toggle in (self._tools, self._write_enabled, self._exec_enabled):
+            toggle.toggled.connect(self._on_form_edited)
+        self._rounds.valueChanged.connect(self._on_form_edited)
+        self._write_root.textChanged.connect(self._on_form_edited)
+        self._fs_roots.textChanged.connect(self._on_form_edited)
+        self.persona_edit.textChanged.connect(self._on_form_edited)
+
     # ------------------------------------------------------------ 读写
     def hint_for(self, key: str) -> str:
         """用户能看到的**全部**说明：收起态那一行 + 「了解更多」里的细节。"""
@@ -555,35 +641,10 @@ class AssistantSettingsDrawer(QFrame):
         """四张卡的标题（行为测试与视觉自审读分组）。"""
         return [card.title() for card in self.sections]
 
-    def refresh(self) -> None:
-        cfg = self.config
-        # 未保存的提示**不因回读而消失**：重开抽屉/切页都会走到这里，而这时内存 cfg 里
-        # 仍是那份没写进磁盘的草稿——清掉提示等于告诉用户"存好了"。
-        if self._unsaved_reason:
-            self.save_status.setText(self._unsaved_reason)
-            self.save_status.show()
-        else:
-            self.save_status.setText("")
-            self.save_status.hide()
-        self._tools.setChecked(bool(cfg.get("chat_agent_tools", True)))
-        try:
-            rounds = int(cfg.get("chat_agent_tool_rounds", 5) or 5)
-        except (TypeError, ValueError):
-            rounds = 5
-        self._rounds.setValue(max(1, min(8, rounds)))
-        self._fs_roots.setText(str(cfg.get("chat_agent_fs_roots", "") or ""))
-        self._write_enabled.setChecked(bool(cfg.get("chat_agent_write_enabled", True)))
-        self._write_root.setText(str(cfg.get("chat_agent_write_root", "") or ""))
-        self._exec_enabled.setChecked(bool(cfg.get("chat_agent_exec", True)))
-        # 档位与磁盘一致（`setChecked` 不发 `clicked`，所以这里不会弹二次确认）
-        self._exec_trust.setChecked(self._trust_mode() == "always")
-        self.persona_edit.setPlainText(
-            str(cfg.get("assistant_persona", "") or "")[:PERSONA_MAX_CHARS])
-
-    def save(self) -> bool:
-        """写回配置并落盘（返回是否成功）。**失败不报成功**。"""
-        cfg = self.config
-        values = {
+    # ---- 草稿（复审 P1-3） ------------------------------------------------
+    def _form_values(self) -> dict[str, object]:
+        """控件此刻的值，按 `save()` 的同一套归一化——Dirty 与"会写进去的东西"逐字段对齐。"""
+        return {
             "chat_agent_tools": self._tools.isChecked(),
             "chat_agent_tool_rounds": int(self._rounds.value()),
             "chat_agent_fs_roots": self._fs_roots.text().strip(),
@@ -592,6 +653,133 @@ class AssistantSettingsDrawer(QFrame):
             "chat_agent_exec": self._exec_enabled.isChecked(),
             "assistant_persona": self.persona_edit.toPlainText().strip()[:PERSONA_MAX_CHARS],
         }
+
+    def _apply_form_values(self, values) -> None:
+        """把一批值填回控件（不碰基线、不碰配置）：暂存草稿回填走这里。"""
+        self._syncing = True
+        try:
+            if "chat_agent_tools" in values:
+                self._tools.setChecked(bool(values["chat_agent_tools"]))
+            if "chat_agent_tool_rounds" in values:
+                try:
+                    rounds = int(values["chat_agent_tool_rounds"])
+                except (TypeError, ValueError):
+                    rounds = 5
+                self._rounds.setValue(max(1, min(8, rounds)))
+            if "chat_agent_fs_roots" in values:
+                self._fs_roots.setText(str(values["chat_agent_fs_roots"] or ""))
+            if "chat_agent_write_enabled" in values:
+                self._write_enabled.setChecked(bool(values["chat_agent_write_enabled"]))
+            if "chat_agent_write_root" in values:
+                self._write_root.setText(str(values["chat_agent_write_root"] or ""))
+            if "chat_agent_exec" in values:
+                self._exec_enabled.setChecked(bool(values["chat_agent_exec"]))
+            if "assistant_persona" in values:
+                self.persona_edit.setPlainText(
+                    str(values["assistant_persona"] or "")[:PERSONA_MAX_CHARS])
+        finally:
+            self._syncing = False
+
+    def is_dirty(self) -> bool:
+        """控件里有没有还没保存的改动（改回原样就不算）。"""
+        return self._form_values() != self._baseline
+
+    def pending_draft(self) -> dict | None:
+        """还没保存的控件值（没有改动时 None）。"""
+        return self._form_values() if self.is_dirty() else None
+
+    def sync_pending(self) -> None:
+        """按控件当前值重算状态行并广播（收起抽屉 / 切页 / 打开抽屉都调它）。"""
+        self._render_status()
+
+    def activate(self) -> None:
+        """抽屉被打开时调用：**不重填表单**。
+
+        复审 P1-3 的根因就在这一条：以前打开抽屉无条件 `refresh()`——它按配置重填控件，
+        用户"改人设 → 收起 → 再打开"的改动当场消失，而且一句话都不说。没有草稿时回读
+        是安全的（外部改过配置就跟着更新），有草稿时只对齐没有草稿态的那一行。
+        """
+        if self.is_dirty():
+            self.refresh_trust_toggle()
+            self._render_status()
+            return
+        self.refresh()
+
+    def stash_pending(self) -> None:
+        """关窗前把"还没保存的控件值"交出去（面板销毁时控件跟着走，草稿不能跟着死）。"""
+        draft = self.pending_draft()
+        if draft:
+            stash_draft(self.config, draft)
+
+    def _restore_stashed_draft(self) -> None:
+        """接住上一次关窗留下的草稿（本次运行内）：填回控件并说明它为什么还在。"""
+        draft = take_draft(self.config)
+        if not draft:
+            return
+        self._apply_form_values(draft)
+        if self.is_dirty():
+            self._unsaved_reason = RESTORED_COPY
+        self._render_status()
+
+    def _render_status(self) -> None:
+        """状态行 = 表单失败原因（优先）或"有未保存的改动" + 授权行自己的失败原因。
+
+        两段各管各的（复审 P1-3）：授权行写盘成功不许把别的行的未保存状态一起抹掉。
+        """
+        parts: list[str] = []
+        if self._unsaved_reason:
+            parts.append(self._unsaved_reason)
+        elif self.is_dirty():
+            parts.append(PENDING_COPY)
+        if self._trust_reason:
+            parts.append(self._trust_reason)
+        text = "\n".join(parts)
+        self.save_status.setText(text)
+        self.save_status.setVisible(bool(text))
+        self.unsaved_changed.emit(self.is_dirty())
+
+    def _on_form_edited(self, *_args) -> None:
+        """用户真的改了控件（重填期间不算）：立刻重算并广播。"""
+        if self._syncing:
+            return
+        self._render_status()
+
+    def refresh_trust_toggle(self) -> None:
+        """授权档位那一行的开关（它**没有草稿态**：永远跟着配置/磁盘走）。
+
+        `setChecked` 不发 `clicked`，所以这里不会弹二次确认。
+        """
+        self._exec_trust.setChecked(self._trust_mode() == "always")
+
+    def refresh(self) -> None:
+        """按配置重填控件并重设基线。**只有** 构造 / 保存成功 / 撤销改动 / 无草稿时打开
+        抽屉 走这里——有草稿时重填等于替用户撤销改动（见 `activate()`）。
+        """
+        cfg = self.config
+        self._syncing = True
+        try:
+            self._tools.setChecked(bool(cfg.get("chat_agent_tools", True)))
+            try:
+                rounds = int(cfg.get("chat_agent_tool_rounds", 5) or 5)
+            except (TypeError, ValueError):
+                rounds = 5
+            self._rounds.setValue(max(1, min(8, rounds)))
+            self._fs_roots.setText(str(cfg.get("chat_agent_fs_roots", "") or ""))
+            self._write_enabled.setChecked(bool(cfg.get("chat_agent_write_enabled", True)))
+            self._write_root.setText(str(cfg.get("chat_agent_write_root", "") or ""))
+            self._exec_enabled.setChecked(bool(cfg.get("chat_agent_exec", True)))
+            self.persona_edit.setPlainText(
+                str(cfg.get("assistant_persona", "") or "")[:PERSONA_MAX_CHARS])
+        finally:
+            self._syncing = False
+        self.refresh_trust_toggle()
+        self._baseline = self._form_values()
+        self._render_status()
+
+    def save(self) -> bool:
+        """写回配置并落盘（返回是否成功）。**失败不报成功**。"""
+        cfg = self.config
+        values = self._form_values()
         try:
             for key, value in values.items():
                 cfg.set(key, value)
@@ -606,7 +794,10 @@ class AssistantSettingsDrawer(QFrame):
                 "未保存：配置没能写到磁盘（磁盘空间或权限），改动重启后会丢失。")
             return False
         self._unsaved_reason = ""
-        self.save_status.hide()
+        # 这一批已经整份落盘（连同授权行那一行的内存值），旧的那条授权失败说明没有对象了
+        self._trust_reason = ""
+        # 已落盘 = 没有草稿了：关窗暂存也要一起作废（否则下一次打开的抽屉会复活它）
+        clear_draft(cfg)
         self.refresh()
         self.settings_saved.emit()
         return True
@@ -635,48 +826,90 @@ class AssistantSettingsDrawer(QFrame):
         self._apply_exec_trust(want)
 
     def _apply_exec_trust(self, always: bool) -> None:
-        """当场 `set` + `save`（这一行不等抽屉底部的「保存」）。
+        """当场 `set` + `save`（这一行不等抽屉底部的「保存」），**先落盘、后生效**。
 
         为什么必须即时：档位是「抽屉显示 / 磁盘 / 面板徽标」三处都要一致的东西，
         跟着批量保存走就会出现"抽屉显示开、磁盘是关、徽标不亮"的自相矛盾界面。
+
+        为什么"生效"在落盘之后（复审 P0-1）：`set()` 改的是**共享内存**，写盘要等目录锁、
+        还可能失败；而授权档位是运行态输入（确认面每次 `ask()` 现读）。若运行态跟着内存
+        走，那么「set 完成 → 还在等锁」这一段窗口里 worker 已经能免确认执行了，失败时再
+        "回滚"只是把窗口关掉而已——那不是事务。所以运行态读的是**已经落盘的那一份**
+        （`pet.chat.exec_trust.trust_active` → `Config.persisted_get`）：这里 `set` 之后、
+        `save()` 还没回来的整段时间里，执行仍按旧档位；写失败时**全程**仍是逐条确认。
+
         写不进去就回退开关**并回退内存值**（否则下次启动仍是逐条确认，而界面说了开），
-        未保存的原因复用 `_report_unsaved`。
+        提示语按**退回后的真实档位**生成（关闭失败时真实状态仍是免确认执行）。
         """
-        from ..chat.exec_trust import TRUST_ALWAYS
+        from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM
 
         previous = self._trust_mode()
+        target = TRUST_ALWAYS if always else TRUST_CONFIRM
         try:
-            self.config.set(TRUST_ROW_KEY, TRUST_ALWAYS if always else "confirm")
+            self.config.set(TRUST_ROW_KEY, target)
             ok = bool(self.config.save())
         except Exception as exc:  # noqa: BLE001 - 保存失败要如实上报，不吞
             logging.getLogger(__name__).exception("免确认执行档位保存失败")
-            self._rollback_exec_trust(previous)
-            self._report_unsaved(
-                f"未保存：写配置时出错（{type(exc).__name__}），开关已回退到逐条确认。")
+            restored = self._rollback_exec_trust(previous)
+            self._report_trust_failure(self._trust_failure_copy(
+                restored, f"未保存：写配置时出错（{type(exc).__name__}）"))
             return
         if not ok:
-            self._rollback_exec_trust(previous)
-            self._report_unsaved(
-                "未保存：配置没能写到磁盘（磁盘空间或权限），开关已回退到逐条确认。")
+            restored = self._rollback_exec_trust(previous)
+            self._report_trust_failure(self._trust_failure_copy(
+                restored, "未保存：配置没能写到磁盘（磁盘空间或权限）"))
             return
-        self._unsaved_reason = ""
-        self.save_status.hide()
+        # 只收**自己**那条反馈（复审 P1-3）：别的行还没保存的草稿与提示照旧留着——
+        # 以前这里清整个 `_unsaved_reason`，用户会以为"都存好了"。
+        self._trust_reason = ""
         self._exec_trust.setChecked(bool(always))
+        self._render_status()
         self.settings_saved.emit()
 
-    def _rollback_exec_trust(self, previous: str) -> None:
-        """开关与内存值一起回退（内存里留着 always 会让下次启动的界面说反）。"""
+    def _report_trust_failure(self, reason: str) -> None:
+        """授权行自己的失败说明（与表单那条互不覆盖）。"""
+        self._trust_reason = str(reason)
+        self._render_status()
+
+    @staticmethod
+    def _trust_failure_copy(restored: str, reason: str) -> str:
+        """按**恢复后的真实档位**说人话：不许固定说"已回退到逐条确认"（复审 P1-1）。
+
+        从 `always` 关回失败时，磁盘上仍是那个授权——用户下一次执行真的不会再被问。
+        这时候说"已回退到逐条确认"是把风险说小。
+        """
         from ..chat.exec_trust import TRUST_ALWAYS
+
+        if restored == TRUST_ALWAYS:
+            return f"{reason}；关闭未成功，现在仍在免确认执行（下次执行不会弹确认框）。"
+        return f"{reason}；开关已回退到逐条确认。"
+
+    def _rollback_exec_trust(self, previous: str) -> str:
+        """开关与内存值一起回退，返回**真实生效**的档位。
+
+        真值口径是运行态（`trust_active`：已经落盘的那一份），不是"我以为回退到了什么"：
+        回退本身也可能失败，那时磁盘上仍是原来的授权，界面必须显示"仍在免确认执行"。
+        """
+        from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM, trust_active
 
         try:
             self.config.set(TRUST_ROW_KEY, previous)
         except Exception:  # noqa: BLE001 - 回退失败也要让开关显示真实方向
-            logging.getLogger(__name__).exception("回退免确认执行档位失败（按逐条确认显示）")
-        self._exec_trust.setChecked(previous == TRUST_ALWAYS)
+            logging.getLogger(__name__).exception("回退免确认执行档位失败（按真实档位显示）")
+        restored = TRUST_ALWAYS if trust_active(self.config) else TRUST_CONFIRM
+        self._exec_trust.setChecked(restored == TRUST_ALWAYS)
+        return restored
 
     def revert(self) -> None:
-        """「撤销改动」：放弃内存草稿、回读磁盘/配置快照，并清掉未保存提示。"""
+        """「撤销改动」：放弃内存草稿、回读磁盘/配置快照，并清掉未保存提示。
+
+        这是**用户显式放弃**，所以两条反馈都清：表单那条，以及授权行那条（那一行的开关
+        已经退回它自己的真实档位，旧失败原因留着只会跟当前显示打架）。关窗暂存也一起
+        作废——撤销之后不该再被下一次打开的抽屉复活。
+        """
         self._unsaved_reason = ""
+        self._trust_reason = ""
+        clear_draft(self.config)
         discard = getattr(self.config, "discard_unsaved_drafts", None)
         if callable(discard):
             discard()
@@ -685,8 +918,7 @@ class AssistantSettingsDrawer(QFrame):
     def _report_unsaved(self, reason: str) -> None:
         """把"没保存成功"写进 UI；同时清掉控件上的"已同步"错觉（不回读配置）。"""
         self._unsaved_reason = str(reason)
-        self.save_status.setText(self._unsaved_reason)
-        self.save_status.show()
+        self._render_status()
 
     # ------------------------------------------------------------ 摘要
     def persona_preview(self) -> str:
@@ -694,4 +926,16 @@ class AssistantSettingsDrawer(QFrame):
         return resolve_persona(self.persona_edit.toPlainText())
 
 
-__all__ = ["AssistantSettingsDrawer", "GROUP_TITLES", "PERMISSION_KEYS"]
+__all__ = [
+    "AssistantSettingsDrawer",
+    "FORM_KEYS",
+    "GROUP_TITLES",
+    "PENDING_COPY",
+    "PERMISSION_KEYS",
+    "RESTORED_COPY",
+    "clear_draft",
+    "draft_key",
+    "has_stashed_draft",
+    "stash_draft",
+    "take_draft",
+]

@@ -29,6 +29,7 @@ from pet.agent_exec import confirm as confirm_module
 from pet.agent_exec import coordinator as coordinator_module
 from pet.chat import agent_exec_tool as tool_module
 from pet.chat import exec_runtime as exec_runtime_module
+from tests.agent_exec_harness import run_in_thread
 
 
 class _Config:
@@ -274,3 +275,160 @@ def test_p1_2_quiet_mode_denies_instead_of_popping_a_card(qt_app, tmp_path):
     assert runtime.coordinator.budget_snapshot(origin=coordinator_module.ORIGIN_SCHEDULER)[0] == 0, (
         "no_surface 不扣确认预算"
     )
+
+
+# ---------------------------------------------------------------- P0-3：换工作区不换协调器
+# 单槽 / 取消意图 / latch / 预算 / 指纹账本都是**实例内**状态。以前工作区键一变就新建实例并
+# 替换 `_RUNTIME`，于是「换目录」等于「绕过单槽与 latch」。三条契约：
+#   ① 有在飞请求或已 latch 时**不许换**（保留实例 + 说清"改动要等执行结束/重启"）；
+#   ② latch 是**进程级**的：实例重建不许因此变干净；
+#   ③ 恢复扫描每进程只跑一次：重建的实例不再扫 `exec-inflight/`。
+
+
+def _wait_until(predicate, budget: float = 20.0) -> bool:
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def _other_workspace(tmp_path) -> Path:
+    other = tmp_path / "ws-b"
+    other.mkdir()
+    return other
+
+
+def test_p0_3_a_latched_runtime_is_not_replaced_by_a_workspace_change(tmp_path):
+    config_dir, workspace = _dirs(tmp_path)
+    config = _Config(config_dir, workspace)
+    runtime = exec_runtime_module.exec_runtime_for(
+        config,
+        broker=confirm_module.ManualConfirmBroker(),
+        enablement=lambda: SimpleNamespace(enabled=False, code="platform_unsupported", detail="no job"),
+    )
+    assert runtime is not None and runtime.coordinator.latch is not None
+
+    moved = _Config(config_dir, _other_workspace(tmp_path))
+    again = exec_runtime_module.exec_runtime_for(
+        moved,
+        broker=confirm_module.ManualConfirmBroker(),
+        enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
+    )
+    assert again is runtime, "换工作区把已 latch 的协调器换掉了（latch 与单槽一起被绕开）"
+    latch = again.coordinator.latch
+    assert latch is not None and latch.reason == "platform_unsupported", "latch 被这次换目录清掉了"
+    # 新实例那条路径会给它一个*能用*的启用结论；真跑一次必须仍然被第 1 道闸拒绝
+    tool = tool_module.exec_tool(again.coordinator, turn_uid="t-after-move")
+    outcome = tool.handler({"recipe_id": "py_version", "params": {}})
+    assert outcome.code == "denied_exec_disabled"
+    assert again.coordinator.broker.ask_count == 0
+
+
+def test_p0_3_an_in_flight_request_pins_the_current_coordinator(tmp_path):
+    config_dir, workspace = _dirs(tmp_path)
+    config = _Config(config_dir, workspace)
+    broker = confirm_module.ManualConfirmBroker()
+    first = exec_runtime_module.exec_runtime_for(
+        config, broker=broker,
+        enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
+    )
+    assert first is not None
+    thread, box = _submit_async(first.coordinator, "t-pinned")
+    try:
+        broker.wait_until_asked(after=0)
+        moved = _Config(config_dir, _other_workspace(tmp_path))
+        second = exec_runtime_module.exec_runtime_for(
+            moved,
+            broker=confirm_module.ManualConfirmBroker(),
+            enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
+        )
+        assert second is first, "有在飞请求时换工作区产生了第二个协调器（单槽/预算/账本被绕开）"
+        assert exec_runtime_module.peek_exec_runtime() is first
+        assert first.coordinator.is_busy(), "在飞请求还在占着单槽"
+    finally:
+        presentation = broker.presentations()[-1]
+        broker.answer(presentation.request_id, confirm_module.DECISION_DENY)
+        thread.join(30)
+    assert box["result"].status == "denied"
+
+
+def test_p0_3_a_rebuilt_instance_keeps_the_latch_and_does_not_rescan(tmp_path, monkeypatch):
+    """实例被重建（只摘实例、进程级状态仍在）时：不重复恢复扫描，latch 立刻重放。"""
+    config_dir, workspace = _dirs(tmp_path)
+    config = _Config(config_dir, workspace)
+    recovers: list[int] = []
+    real_recover = coordinator_module.ExecCoordinator.recover
+
+    def counting_recover(self, *args, **kwargs):
+        recovers.append(1)
+        return real_recover(self, *args, **kwargs)
+
+    monkeypatch.setattr(coordinator_module.ExecCoordinator, "recover", counting_recover)
+    first = _enable(config)
+    assert first is not None and len(recovers) == 1
+
+    # 模拟"协调器被重建"（产品里唯一的实例重造入口就是它自己；这里只摘实例）
+    monkeypatch.setattr(exec_runtime_module, "_RUNTIME", None)
+    second = _enable(config)
+    assert second is not None and second is not first
+    assert len(recovers) == 1, f"重建的实例又扫了一遍 exec-inflight（{len(recovers)} 次）"
+
+    # 已 latch 的进程：重建的协调器必须立刻重新 latch（不许因为重建就变干净）
+    second.coordinator.latch_up("probe_failed", "injected")
+    assert _enable(config) is second, "已 latch 的实例不该被换掉"
+    monkeypatch.setattr(exec_runtime_module, "_RUNTIME", None)
+    third = _enable(config)
+    assert third is not second
+    assert third.coordinator.latch is not None, "重建把进程级 latch 洗掉了"
+    assert third.coordinator.latch.reason == "probe_failed"
+    tool = tool_module.exec_tool(third.coordinator, turn_uid="t-rebuilt")
+    assert tool.handler({"recipe_id": "py_version", "params": {}}).code == "denied_exec_disabled"
+
+
+def _submit_async(coordinator, turn_uid: str):
+    return run_in_thread(
+        lambda: coordinator.submit(
+            coordinator_module.Submission(
+                turn_uid=turn_uid,
+                session_id="s1",
+                character="0",
+                payload={"recipe_id": "py_version", "params": {}},
+            )
+        )
+    )
+
+
+# ---------------------------------------------------------------- P0-4：按回合精确取消
+
+
+class _RecordingCoordinator:
+    """只实现协调器的**读/取消**接口：取消必须按 (origin, turn_uid) 精确挑。"""
+
+    def __init__(self, entries) -> None:
+        self.entries = tuple(entries)
+        self.cancelled: list[tuple[str, str]] = []
+
+    def in_flight_of_origin(self, origin):
+        return tuple(item[:3] for item in self.entries if item[3] == origin)
+
+    def request_cancel(self, request_id, reason="cancelled"):
+        self.cancelled.append((request_id, reason))
+        return SimpleNamespace(accepted=True)
+
+
+def test_p0_4_cancelling_a_turn_only_touches_that_turn_and_origin():
+    """(request_id, state, turn_uid, origin)：只有本来源、本回合的那一条被取消。"""
+    coordinator_obj = _RecordingCoordinator([
+        ("mine", "running", "t-mine", coordinator_module.ORIGIN_USER),
+        ("other-turn", "running", "t-other", coordinator_module.ORIGIN_USER),
+        ("scheduler", "running", "t-mine", coordinator_module.ORIGIN_SCHEDULER),
+    ])
+    cancelled = exec_runtime_module.cancel_turn_executions(coordinator_obj, "t-mine")
+    assert cancelled == ("mine",)
+    assert coordinator_obj.cancelled == [("mine", "cancelled")]
+    # 没有回合身份的调用一律取消零条（宁可不取消，也不许按"最新一条"猜）
+    coordinator_obj.cancelled.clear()
+    assert exec_runtime_module.cancel_turn_executions(coordinator_obj, "") == ()
+    assert coordinator_obj.cancelled == []

@@ -60,6 +60,7 @@ from ..chat.activity_view import ExecCardPresenter
 from ..chat.lifecycle import release_window_when_idle
 from ..chat.models import ChatMessage
 from ..chat.service import ChatService
+from . import live_panels
 from . import notes as notes_mod
 from . import session as session_view
 from . import theme
@@ -101,6 +102,13 @@ TITLE_CHARS = 28
 #: 失败/停止终态的**正文标记**：一屏与落盘同源，重开会话一眼看出这轮没做完。
 TERMINAL_FAILED_MARK = "（本轮失败，未完成）"
 TERMINAL_STOPPED_MARK = "（本轮已按用户要求停下，未完成）"
+
+#: 侧轨「设置」按钮上的未保存标记（复审 P1-3）：抽屉收起之后，这是用户唯一能看见的
+#: "还有改动没保存"。草稿还在抽屉控件里，重新打开就能接着改或点保存。
+SETTINGS_LABEL = "设置"
+UNSAVED_SETTINGS_LABEL = "设置 · 未保存"
+UNSAVED_SETTINGS_TIP = "助手设置（有未保存的改动：关掉面板也不会丢，重新打开可以接着改）"
+SETTINGS_TIP = "助手设置"
 
 
 def terminal_state_of(text: str) -> str:
@@ -266,6 +274,12 @@ class AssistantPanel(QDialog):
         self._build()
         self._style()
         self._connect()
+        # 配置发布（外部 reload / 本窗保存）之后要能通知到**已存在**的面板只刷状态
+        # （复审 P1-2）：登记进进程级弱集合，关闭后自动消失。
+        live_panels.register(self)
+        # 上一次关窗留下的设置草稿（本次运行内）：抽屉是懒建的，侧轨先把它报出来，
+        # 否则重开助手看到的仍是干干净净的「设置」，草稿等于被藏起来了（复审 P1-3）。
+        self._sync_settings_rail()
         self.refresh_status()
         self.refresh_sessions()
         self._load_session()
@@ -814,6 +828,10 @@ class AssistantPanel(QDialog):
             self.settings_drawer.settings_saved.connect(self._on_settings_saved)
             self.settings_drawer.exec_status_requested.connect(self.open_exec_status)
             self.settings_drawer.task_log_requested.connect(self.open_task_log)
+            # 有未保存的改动时侧轨要看得见（抽屉收起之后唯一可见的提示）
+            self.settings_drawer.unsaved_changed.connect(self._on_settings_unsaved)
+            # 抽屉构造时就可能接住上一次关窗留下的草稿（那时信号还没接上）：先对齐一次
+            self._sync_settings_rail()
         return self.drawer_stack
 
     def _show_drawer(self, page: int, title: str) -> None:
@@ -889,7 +907,9 @@ class AssistantPanel(QDialog):
         if not self.drawer.isHidden() and stack.currentIndex() == 0:
             self.close_drawer()
             return
-        self.settings_drawer.refresh()
+        # **不重填表单**（复审 P1-3）：用户还没保存的草稿归控件所有，重开抽屉不许替他
+        # 撤销。`activate()` 在没有草稿时才按配置回读（外部改过配置就跟着更新）。
+        self.settings_drawer.activate()
         self._show_drawer(0, "助手设置")
 
     def open_task_log(self) -> None:
@@ -899,11 +919,40 @@ class AssistantPanel(QDialog):
         self._show_drawer(1, "任务记录")
 
     def close_drawer(self) -> None:
-        """收起抽屉（遮罩点击 / Esc / 「收起」按钮三条入口共用这一条路径）。"""
+        """收起抽屉（遮罩点击 / Esc / 「收起」按钮三条入口共用这一条路径）。
+
+        收起**不是放弃**：草稿留在控件里，这里只按当前值重算状态行与侧轨标记，让"还没
+        保存"这件事在抽屉收起之后仍然看得见（复审 P1-3）。
+        """
+        drawer = getattr(self, "settings_drawer", None)
+        if drawer is not None:
+            drawer.sync_pending()
         if self.drawer is not None:
             self.drawer.hide()
         if self.scrim is not None:
             self.scrim.hide()
+
+    def _on_settings_unsaved(self, dirty: bool) -> None:
+        """抽屉报告"还有没有未保存的改动"：侧轨「设置」按钮上挂个看得见的标记。"""
+        dirty = bool(dirty)
+        self.settings_button.setText(UNSAVED_SETTINGS_LABEL if dirty else SETTINGS_LABEL)
+        self.settings_button.setToolTip(UNSAVED_SETTINGS_TIP if dirty else SETTINGS_TIP)
+
+    def _sync_settings_rail(self) -> bool:
+        """对齐侧轨的未保存标记，返回此刻是否有草稿。
+
+        抽屉是**按需**建的，所以"上一次关窗留下的草稿"要在没有抽屉时也能报出来——
+        不然用户重开助手看到的还是干干净净的「设置」，那条草稿就等于悄悄藏起来了。
+        """
+        drawer = getattr(self, "settings_drawer", None)
+        if drawer is not None:
+            dirty = bool(drawer.is_dirty())
+        else:
+            from .settings import has_stashed_draft
+
+            dirty = has_stashed_draft(self.config)
+        self._on_settings_unsaved(dirty)
+        return dirty
 
     def rail_visible(self) -> bool:
         """侧轨现在看得见吗（覆盖层方案下它**恒为真**，用来防回潮）。"""
@@ -916,8 +965,14 @@ class AssistantPanel(QDialog):
         return "settings" if self.drawer_stack.currentIndex() == 0 else "task_log"
 
     def _on_settings_saved(self) -> None:
-        """设置保存后刷新顶部摘要（权限/模型可能都变了）。"""
+        """设置保存后刷新顶部摘要（权限/模型可能都变了），并通知别的助手面板。
+
+        本窗口那次 `refresh_status()` 与"配置发布后统一通知"是同一件事：别的窗口/别的
+        桌宠的助手面板也读同一份配置，它们的顶部事实同样要跟上（复审 P1-2）。只刷状态，
+        不碰任何面板的设置抽屉（未保存的草稿不许被吞）。
+        """
         self.refresh_status()
+        live_panels.refresh_all()
 
     def open_exec_status(self) -> None:
         """「可用配方与执行状态」：只读（复用 AI 侧那个对话框，不新造）。"""
@@ -1279,12 +1334,48 @@ class AssistantPanel(QDialog):
         return False
 
     def stop_message(self) -> None:
+        """「停止这一轮」：停模型流 **并且**把这一回合已经在跑的执行一起停掉。
+
+        复审 P0-4：以前只调 `service.stop()`——那停的是模型流；`exec_shell` 正同步阻塞在
+        协调器里，命令照跑。停执行**只能**走协调器的取消入口（`request_cancel`），而且
+        必须按 `(origin=user, turn_uid)` 精确挑：调度器与其他窗口的任务一条都不许碰。
+
+        界面纪律：取消是异步的（终态由协调器线程产生，慢配方还要收尾清理），所以这里
+        只说「正在停止」；`_on_stopped` / `_on_finished` / `_on_error` 到了才说结果。
+        """
         if not self._busy:
             return
+        self._cancel_current_turn_executions()
         try:
             self.service.stop()
         except Exception:  # noqa: BLE001 - 停止失败不许炸窗口
             log.exception("助手停止失败")
+        self._set_state(
+            "正在停止…", kind="busy",
+            tooltip="正在取消这一轮（包括已经在跑的配方），等它收尾。")
+
+    def _cancel_current_turn_executions(self) -> tuple[str, ...]:
+        """取消本回合在飞的执行并作废这一回合（返回被取消的 request_id）。
+
+        「作废回合」不是多余的一步：停止与 `exec_shell` 的 `submit()` 可能交错——界面线程
+        刚发完停止，模型线程才把这一轮的执行提交进来。作废之后那条提交会被协调器以
+        `turn_superseded` 硬拒（零执行），而不是在用户已经点过停止之后接着跑。
+        """
+        runtime = getattr(self, "_active_runtime", None)
+        coordinator = getattr(runtime, "exec_coordinator", None)
+        turn_uid = str(getattr(runtime, "turn_uid", "") or "")
+        if coordinator is None:
+            return ()
+        from ..chat import exec_runtime as exec_runtime_mod
+
+        try:
+            cancelled = exec_runtime_mod.cancel_turn_executions(coordinator, turn_uid)
+        except Exception:  # noqa: BLE001 - 停止执行失败不许拦住"停模型流"
+            log.exception("取消失败（本轮执行可能还在跑）")
+            cancelled = ()
+        if turn_uid:
+            self._supersede_in_flight_turn()
+        return cancelled
 
     def _is_current(self, request_id: str) -> bool:
         return self._active_request_id is not None and request_id == self._active_request_id
@@ -1443,11 +1534,18 @@ class AssistantPanel(QDialog):
 
     # ------------------------------------------------------------ 收口
     def _supersede_in_flight_turn(self) -> None:
-        """关窗 = 放弃本回合：向执行协调器发布一条**新回合**，让旧回合作废。
+        """放弃本回合：向执行协调器发布一条**新回合**，让旧回合作废。
+
+        两个调用点，语义完全相同（"用户不要这一轮了"）：
+
+        - **关窗**：关掉面板之后迟到的确认/提交不许继续执行；
+        - **停止**（复审 P0-4）：停止与 `exec_shell.submit()` 可能交错——界面线程刚点了
+          停止，模型线程才把这一轮的执行提交进来；作废之后那条提交被 `turn_superseded`
+          硬拒（零执行），而不是在用户点过停止之后接着跑。
 
         语义与"用户又输入了一句"完全相同（`ExecRuntime.bind_turn` 的同一条闸）：
-        旧 `turn_uid` 的迟到确认/提交会被协调器以 `turn_superseded` 硬拒，
-        而不是在用户关掉面板之后继续执行。没有执行器（默认关）时是空操作。
+        旧 `turn_uid` 的迟到确认/提交会被协调器以 `turn_superseded` 硬拒。
+        没有执行器（默认关）时是空操作。
         """
         runtime = getattr(self, "_active_runtime", None)
         coordinator = getattr(runtime, "exec_coordinator", None)
@@ -1460,17 +1558,35 @@ class AssistantPanel(QDialog):
         self._active_runtime = None
 
     def _release(self) -> None:
-        """关窗收口：先停，再交给 lifecycle 判"现在删还是等 worker 退"。
+        """关窗收口：先把草稿交出去，再停，最后交给 lifecycle 判"现在删还是等 worker 退"。
 
         幂等（`_release_scheduled` 在 lifecycle 里钉一次），所以 `done()`、
         `closeEvent()` 与自绘的关闭按钮都调它是安全的。
+
+        **草稿不许静默丢**（复审 P1-3）：关窗会连抽屉控件一起销毁，所以先把"还没保存的
+        控件值"交给进程级暂存（`AssistantSettingsDrawer.stash_pending`）——同一个进程里
+        下一次打开助手时，抽屉把它填回控件并继续显示「有未保存的改动」。它不写盘、不带
+        进配置，生命周期就是"本次运行"。
         """
+        live_panels.unregister(self)
+        self._stash_settings_draft()
         self._supersede_in_flight_turn()
         try:
             self.service.stop()
         except Exception:  # noqa: BLE001 - 停止失败不许拦住关窗
             log.exception("助手关窗停止失败")
         release_window_when_idle(self, self.service)
+
+    def _stash_settings_draft(self) -> None:
+        """把设置抽屉里还没保存的草稿交给进程级暂存（关窗路径专用，不许抛）。"""
+        drawer = getattr(self, "settings_drawer", None)
+        stash = getattr(drawer, "stash_pending", None)
+        if not callable(stash):
+            return
+        try:
+            stash()
+        except Exception:  # noqa: BLE001 - 收口路径不许抛
+            log.exception("助手关窗时保存设置草稿失败（已忽略）")
 
     def done(self, result: int) -> None:  # noqa: N802 (Qt 命名)
         self._release()

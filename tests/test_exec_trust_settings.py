@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
 
 import pytest
 
@@ -22,8 +24,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
+from pet.agent_exec import confirm as confirm_module  # noqa: E402
 from pet.assistant import settings as settings_module  # noqa: E402
 from pet.assistant.settings import AssistantSettingsDrawer  # noqa: E402
+from pet.chat import exec_trust as trust_module  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -254,5 +258,238 @@ def test_a_plain_save_roundtrip_keeps_the_immediate_value(tmp_path, monkeypatch)
         assert cfg.get(ROW_KEY) == "always", "普通保存不许把即时写盘的档位改回去"
         assert Config(base=tmp_path).get(ROW_KEY) == "always"
         assert drawer.rows[ROW_KEY].isChecked() is True
+    finally:
+        drawer.deleteLater()
+
+
+# ---------------------------------------------------------------- P0-1：发布时机
+# 授权档位是**运行态**输入（确认面每次 `ask()` 现读），所以「先改内存、再等写盘」这段
+# 窗口里 worker 已经能免确认执行了。契约只有一条：**落盘成功才发布给运行态**，
+# 失败期间运行态一个字都不许变成 always。
+
+
+def _presentation(request_id: str = "req-blocked") -> confirm_module.ConfirmPresentation:
+    return confirm_module.ConfirmPresentation(
+        request_id=request_id,
+        recipe_id="py_run_file",
+        effective_tier=3,
+        argv_display=("python.exe", "-B", "slow.py"),
+        cwd_role="workspace_root",
+        timeout_s=60,
+        title="确认执行",
+        risk_lines=confirm_module.risk_lines_for(3),
+    )
+
+
+def _broker_for(cfg, config_dir) -> trust_module.TrustConfirmBroker:
+    """生产形态的确认面：内层真卡 + 授权档位包装器（档位每次 `ask()` 现读）。"""
+    return trust_module.TrustConfirmBroker(
+        confirm_module.ManualConfirmBroker(),
+        trust_provider=lambda: trust_module.trust_active(cfg),
+        config_dir=str(config_dir),
+    )
+
+
+def _ask_in_background(broker, presentation, *, expect_allowed: bool) -> dict:
+    """在后台线程投一次真实的 `ask()`（写盘阻塞期间并发），返回决策容器。"""
+    box: dict = {}
+
+    def run() -> None:
+        box["decision"] = broker.ask(
+            presentation,
+            request_digest="digest-blocked",
+            window=confirm_module.ConfirmDeadline(10.0),
+            on_shown=lambda: box.__setitem__("shown", box.get("shown", 0) + 1),
+        )
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    inner = broker._inner  # noqa: SLF001 - 内层是这层包装器的注入面
+    inner.wait_until_asked(after=0)
+    box["inner_asks"] = inner.ask_count
+    if not expect_allowed:
+        assert inner.answer(presentation.request_id, confirm_module.DECISION_ALLOW)
+    thread.join(20)
+    assert not thread.is_alive(), "确认卡没有被放行（ask 卡住了）"
+    return box
+
+
+def test_p0_1_the_runtime_stays_on_confirm_until_the_write_really_lands(tmp_path, monkeypatch):
+    """写盘阻塞期间：`trust_active` 全程 False，内层确认卡被真的弹到（一次）。"""
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    broker = _broker_for(cfg, tmp_path)
+    observed: list = []
+    real_save = cfg.save
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+
+        def blocking_save():
+            # 写盘**还在进行**（磁盘上仍是 confirm）：运行态此刻不许已经是 always。
+            observed.append(("while-writing", trust_module.trust_active(cfg)))
+            box = _ask_in_background(broker, _presentation(), expect_allowed=False)
+            observed.append(("card-asked", box["inner_asks"]))
+            observed.append(("card-decision", box["decision"].decision))
+            observed.append(("shown", box.get("shown")))
+            ok = real_save()
+            observed.append(("after-write", trust_module.trust_active(cfg)))
+            return ok
+
+        monkeypatch.setattr(cfg, "save", blocking_save)
+        drawer.rows[ROW_KEY].click()
+    finally:
+        drawer.deleteLater()
+
+    assert ("while-writing", False) in observed, f"写盘期间运行态直接变成免确认了：{observed}"
+    assert ("card-asked", 1) in observed, f"写盘期间内层确认卡没有被弹到：{observed}"
+    assert ("card-decision", confirm_module.DECISION_ALLOW) in observed
+    assert ("shown", 1) in observed, f"确认卡没有被真的展示（on_shown 应当恰好一次）：{observed}"
+    assert ("after-write", True) in observed, f"落盘成功后运行态才该发布为免确认：{observed}"
+    assert drawer.rows[ROW_KEY].isChecked() is True
+    assert Config(base=tmp_path).get(ROW_KEY) == "always"
+
+
+def test_p0_1_a_failed_write_never_authorises_and_the_switch_stays_off(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    observed: list = []
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+
+        def failing_save():
+            observed.append(("while-writing", trust_module.trust_active(cfg)))
+            return False
+
+        monkeypatch.setattr(cfg, "save", failing_save)
+        drawer.rows[ROW_KEY].click()
+        observed.append(("after-failure", trust_module.trust_active(cfg)))
+    finally:
+        drawer.deleteLater()
+
+    assert ("while-writing", False) in observed, f"写盘期间运行态就已经免确认了：{observed}"
+    assert ("after-failure", False) in observed, f"落盘失败后运行态仍被发布成免确认：{observed}"
+    assert drawer.rows[ROW_KEY].isChecked() is False
+    assert "未保存" in drawer.save_status.text()
+
+
+# ---------------------------------------------------------------- P0-2：文案不许承诺目录围栏
+
+
+def test_p0_2_the_copy_tells_the_truth_about_the_workspace_fence(tmp_path):
+    """入口被限制在工作区 ≠ 被运行的代码被关在工作区里；两句话必须都在。"""
+    drawer = _drawer(tmp_path)
+    dialog = settings_module.trust_confirm_dialog()
+    try:
+        texts = {
+            "行说明（收起态）": drawer.short_hint_for(ROW_KEY),
+            "行说明（全文）": drawer.hint_for(ROW_KEY),
+            "确认框正文": dialog.findChild(QLabel, "assistantTrustConfirmBody").text(),
+        }
+    finally:
+        drawer.deleteLater()
+        dialog.deleteLater()
+
+    for name, text in texts.items():
+        assert not re.search(r"只在[^。；]{0,10}目录", text), (
+            f"{name} 仍然承诺「只在某个目录里」，但 py_run_file 跑的是任意 Python：{text}")
+    # 「工作区」与「工作区外」必须同时出现在**解释边界**的那两处（入口受限 ≠ 代码受限）
+    for name in ("行说明（全文）", "确认框正文"):
+        assert "工作区" in texts[name], f"{name} 没有说清作用范围：{texts[name]}"
+        assert "工作区外" in texts[name], texts[name]
+    # 收起态那一行也要能判断后果，不能只用「内置配方」弱化
+    short = texts["行说明（收起态）"]
+    assert "权限" in short and "内置配方" in short, short
+    # 既有断言保留：内置配方 / 不是沙箱 / 免打扰 / 记录 / 默认关
+    full = texts["行说明（全文）"]
+    for fragment in ("内置配方", "不是沙箱", "免打扰期间也会执行", "记录可查", "默认关"):
+        assert fragment in full, fragment
+    assert "联网" in full, f"被运行的代码能联网，这件事必须说：{full}"
+    assert len(full) <= 130, f"说明太长（{len(full)} 字）：{full}"
+
+
+# ---------------------------------------------------------------- P1-1：失败文案按真实档位
+
+
+def test_p1_1_a_failed_close_says_it_is_still_always(tmp_path, monkeypatch):
+    """从 always 关回确认**失败**时真实状态仍是 always：文案不许说"已回退到逐条确认"。"""
+    cfg = _cfg(tmp_path)
+    cfg.set(ROW_KEY, "always")
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()
+        text = drawer.save_status.text()
+        assert "关闭未成功" in text and "免确认执行" in text, text
+        assert "已回退到逐条确认" not in text, f"文案在撒谎（真实状态仍是免确认）：{text}"
+        assert drawer.rows[ROW_KEY].isChecked() is True, "真实档位仍是 always，开关不许显示成关"
+        assert trust_module.trust_active(cfg) is True, "关不掉就必须还在免确认执行"
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_1_a_failed_open_says_it_fell_back_to_confirm(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()
+        text = drawer.save_status.text()
+        assert "已回退到逐条确认" in text, text
+        assert "仍在免确认执行" not in text, text
+        assert drawer.rows[ROW_KEY].isChecked() is False
+    finally:
+        drawer.deleteLater()
+
+
+# ---------------------------------------------------------------- P1-3：授权行只维护自己
+# 即时写盘的授权行以前在**成功**时清掉整个 `_unsaved_reason` 并隐藏状态行：别的行（人设、
+# 写入目录）还没保存的草稿提示就此消失——用户以为"都存好了"，而那些改动还在控件里、
+# 磁盘上一个字节都没写。契约：这一行只清自己的反馈，别人的未保存状态照旧可见。
+
+
+def test_p1_3_the_trust_row_does_not_wipe_the_forms_unsaved_draft(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        drawer.persona_edit.setPlainText("你是我的助理，说话短一点")
+        assert drawer.is_dirty() is True
+        assert not drawer.save_status.isHidden()
+
+        drawer.rows[ROW_KEY].click()          # 授权开关：即时写盘成功
+
+        assert cfg.get(ROW_KEY) == "always", "授权行仍然即时写盘"
+        assert drawer.persona_edit.toPlainText() == "你是我的助理，说话短一点", (
+            "授权开关把人设草稿吞了")
+        assert drawer.is_dirty() is True, "人设仍是草稿（用户没点保存）"
+        assert not drawer.save_status.isHidden(), "别的行还有未保存，角标不许被抹掉"
+        assert "未保存" in drawer.save_status.text()
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_the_trust_row_own_failure_clears_after_a_later_success(tmp_path, monkeypatch):
+    """这一行自己的反馈仍然由它自己收：写失败 → 再写成功之后那条失败提示要消失。"""
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()
+        assert not drawer.save_status.isHidden()
+        assert "未保存" in drawer.save_status.text()
+
+        monkeypatch.setattr(cfg, "save", lambda: True)
+        drawer.rows[ROW_KEY].click()
+        assert drawer.is_dirty() is False, "这一行不是草稿：控件跟着盘走"
+        assert drawer.save_status.isHidden(), "自己的失败提示要随这次成功消失"
     finally:
         drawer.deleteLater()

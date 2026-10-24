@@ -1,0 +1,90 @@
+# -*- coding: utf-8 -*-
+"""已存在的助手面板登记表（进程级，弱引用）。
+
+为什么需要它（复审 P1-2）：顶部那行事实（工作区 / 权限）与「免确认执行」徽标都是**配置的
+可见回声**，但助手面板以前只在本窗口保存、构造、发消息这三处刷新。外部写盘——独立设置
+进程落盘后主进程 watcher 的 reload（`AppShell._apply_external_config_change`）——只刷了
+聊天窗，于是助手顶部停在旧结论：用户关掉了完全授权，徽标还亮着。
+
+**纪律（写在这里而不是调用方）**：通知只调 `refresh_status()`（状态行 + 徽标 + tooltip）。
+绝不碰 `settings_drawer.refresh()`——那会把抽屉控件按配置重填，用户还没保存的草稿当场
+消失（等于替他撤销改动）。
+
+弱引用：面板关闭即销毁（`pet/chat/lifecycle.release_window_when_idle`），这张表不许延长
+任何窗口的寿命，也不许拿一个已删除的 C++ 对象去刷新（`RuntimeError` 时把它摘掉）。
+"""
+
+from __future__ import annotations
+
+import logging
+import weakref
+
+log = logging.getLogger(__name__)
+
+__all__ = ["publish_to_open_panels", "refresh_all", "register", "registered_count", "unregister"]
+
+#: 活着的助手面板（弱集合：不阻止析构，也不改变既有生命周期）。
+_PANELS: "weakref.WeakSet" = weakref.WeakSet()
+
+
+def register(panel) -> None:
+    """登记一个面板（`AssistantPanel.__init__` 调用）。"""
+    _PANELS.add(panel)
+
+
+def unregister(panel) -> None:
+    """显式摘掉（关窗收口用；弱集合本身也会随对象回收自动清理）。"""
+    _PANELS.discard(panel)
+
+
+def registered_count() -> int:
+    """当前登记的面板数（测试与自审读）。"""
+    return len(_PANELS)
+
+
+def refresh_all() -> int:
+    """配置发布完成后刷新**已存在**面板的状态；返回真的刷到了几个。
+
+    单个面板刷新失败不许拖累其他窗口：记一条日志继续。已销毁的 C++ 对象
+    （`RuntimeError`）顺手摘掉——那是"窗口已经关了"，不是故障。
+    """
+    refreshed = 0
+    for panel in list(_PANELS):
+        refresh = getattr(panel, "refresh_status", None)
+        if not callable(refresh):
+            _PANELS.discard(panel)
+            continue
+        try:
+            refresh()
+        except RuntimeError:
+            _PANELS.discard(panel)
+            continue
+        except Exception:  # noqa: BLE001 - 一个面板炸了不许影响别的窗口
+            log.exception("助手面板状态刷新失败")
+            continue
+        refreshed += 1
+    return refreshed
+
+
+def publish_to_open_panels(instances=()) -> int:
+    """「配置已经发布」的统一收口（`AppShell._apply_external_config_change` 调）。
+
+    两件事，顺序不能反：
+
+    1. **先让各实例的配置视图吸收这次 reload**：进程内多窗各自 `route_settings_config`
+       建了**另一份**主配置对象，不重读就还是旧值——面板读到的"已落盘档位"跟着一起旧。
+       有未保存草稿时 `SlotRoutedConfig.reload()` 自己跳过主配置那一路（不破坏编辑基线）。
+    2. 再通知已存在的面板**只刷新状态**（`refresh_all`）。绝不碰设置抽屉的控件，否则
+       用户还没保存的草稿会被按配置重填吞掉。
+
+    没有任何面板/实例时是纯空操作（no-chat 打包变体里这条链也不会被 import 到坏东西）。
+    """
+    for inst in tuple(instances or ()):
+        reload_config = getattr(getattr(inst, "config", None), "reload", None)
+        if not callable(reload_config):
+            continue
+        try:
+            reload_config()
+        except Exception:  # noqa: BLE001 - 单个实例重读失败不许拖累发布
+            log.exception("实例配置外部重读失败")
+    return refresh_all()

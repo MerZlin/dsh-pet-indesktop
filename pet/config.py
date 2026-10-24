@@ -1864,6 +1864,14 @@ class Config:
             self.data["agent_link"] = _merge_agent_link_data(raw["agent_link"])
         if "file_interpret" in raw:
             self.data["file_interpret"] = _merge_file_interpret_data(raw["file_interpret"])
+        # **授权键单独一刀（复审 P1-4，fail-closed）**：普通键的「缺失 = 保留内存现值」
+        # 规则对授权键是 fail-open 的——另一个进程把 `chat_agent_exec_trust_mode` 删掉或
+        # 写成 null 之后，本进程会一直拿着旧的 `always` 直到重启，而界面与文档都说
+        # "关掉立刻恢复逐条确认"。所以这一键在这里**重读一遍**：缺键与 null 都按
+        # `_clean_exec_trust_mode(raw.get(...))` 收回 `confirm`（脏值同样回落）。
+        # 它仍然留在上面的白名单里：写盘的那份值是同一个真值，只是判据更严。
+        self.data["chat_agent_exec_trust_mode"] = _clean_exec_trust_mode(
+            raw.get("chat_agent_exec_trust_mode"))
         self._migrate_click_sound_config(raw)
         self._migrate_decode_broker_config(raw)
         self._migrate_menu_template_config(raw)
@@ -1901,6 +1909,24 @@ class Config:
             self._save_baseline.pop("click_sound_pack", None)
         self._reset_generation = generation
         return True
+
+    def persisted_get(self, key, default=None):
+        """读**上一次成功落盘/读取**的那一份（`_save_baseline`），不读未保存的草稿。
+
+        为什么需要它（复审 P0-1）：授权档位是**运行态**输入（确认面每次 `ask()` 现读）。
+        `set()` 改的是共享内存，`save()` 才落盘——如果运行态也跟着 `get()` 走，那么
+        「set 完成 → 写盘还在等锁」这段窗口里 worker 已经能免确认执行了。授权只认**已经
+        落盘**的那一份：`_save_baseline` 只在 `save()` 的最后一步（原子替换之后）和
+        `reload()` 之后更新，所以写盘失败、写盘进行中、以及任何"只改了内存"的状态，
+        `persisted_get` 都还是磁盘上那份。
+
+        与 :attr:`has_local_changes` 同源（那里判"内存是否偏离基线"，这里取基线）。
+        基线里没有这个键 → 返回 ``default``（授权键因此天然 fail-closed 到 `confirm`）。
+        """
+        baseline = getattr(self, "_save_baseline", None)
+        if not isinstance(baseline, dict):
+            return default
+        return baseline.get(key, default)
 
     @property
     def has_local_changes(self) -> bool:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gc
 import os
+import threading
 import time
 import types
 
@@ -28,7 +29,11 @@ from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 import shiboken6  # noqa: E402
 
+from pet.agent_exec import confirm as confirm_module  # noqa: E402
+from pet.agent_exec import coordinator as coordinator_module  # noqa: E402
+from pet.agent_exec import job  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
+from pet.assistant import live_panels  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant import theme  # noqa: E402
@@ -38,6 +43,13 @@ from pet.chat.activity_view import (  # noqa: E402
 )
 from pet.chat.models import ChatMessage  # noqa: E402
 from pet.config import Config  # noqa: E402
+from tests.agent_exec_harness import (  # noqa: E402
+    PYTHON,
+    SLOW,
+    make_coordinator,
+    run_in_thread,
+    submission,
+)
 
 app = QApplication.instance() or QApplication([])
 
@@ -260,7 +272,10 @@ def test_the_trust_badge_shows_only_under_always_plus_exec(tmp_path):
         assert badge.text() == "免确认执行"
         assert not panel.chip_visible(), "既有裁决：细头不常驻「命令需确认」chip"
 
+        # 徽标读的是**运行态发布过**的档位（P0-1）：只改内存不落盘不算授权，
+        # 所以这里走一次真实保存——与生产路径（抽屉即时写盘成功才发布）同一件事。
         cfg.set("chat_agent_exec_trust_mode", "always")
+        assert cfg.save() is True
         panel.refresh_status()
         assert not badge.isHidden(), "完全授权 + 执行开着 → 徽标出现"
         assert badge.toolTip()
@@ -272,6 +287,7 @@ def test_the_trust_badge_shows_only_under_always_plus_exec(tmp_path):
 
         cfg.set("chat_agent_exec", True)
         cfg.set("chat_agent_exec_trust_mode", "confirm")
+        assert cfg.save() is True
         panel.refresh_status()
         assert badge.isHidden()
     finally:
@@ -283,6 +299,7 @@ def test_the_trust_badge_opens_the_settings_drawer(tmp_path):
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_exec_trust_mode", "always")
+        assert cfg.save() is True
         panel.refresh_status()
         badge = _badge(panel)
         badge.clicked.emit()
@@ -1771,6 +1788,182 @@ def test_code_block_keeps_long_lines_inside_the_bubble(tmp_path):
         _pump_deferred()
 
 
+# --------------------------------------- 第五轮复审：流式正文的段落配对（代码块开头）
+def _stream_code(panel, service, chunks):
+    """按 delta 逐段灌进最后一个气泡（真实流式路径），返回该气泡与 request id。"""
+    rid = _send(panel, service, "给我一段代码")
+    for chunk in chunks:
+        service.delta.emit(rid, chunk)
+        app.processEvents()
+    return _last_bubble(panel), rid
+
+
+def _assert_body_segments_aligned(bubble):
+    """`_body_widgets` 必须与 `segments` 一一对应：代码段落在 CodeBlock，文本段落在 QLabel。
+
+    隐藏的第一段占位（`bubble.body`）不进这条配对列表——它没有对应的 segment。
+    """
+    segments = bubble._segments()
+    widgets = bubble._body_widgets
+    assert len(widgets) == len(segments), (
+        [type(widget).__name__ for widget in widgets], segments)
+    for widget, (kind, body) in zip(widgets, segments):
+        if kind == "code":
+            assert isinstance(widget, asst_cards.CodeBlock), (
+                type(widget).__name__, segments)
+            assert widget.code() == body.rstrip("\n"), (widget.code(), body)
+        else:
+            assert not isinstance(widget, asst_cards.CodeBlock), (
+                type(widget).__name__, segments)
+            assert widget.text(), segments
+    # `bubble.body` 只有在充当**第一段文本**时才算配上了对；没有文本段时它只是隐藏占位，
+    # 必须留在配对表之外（否则整条正文会错位一格）。
+    if bubble.body in widgets:
+        assert segments[widgets.index(bubble.body)][0] == "text", (
+            "隐藏占位控件没有对应 segment，不许进配对表", segments)
+        assert not bubble.body.isHidden()
+    else:
+        assert bubble.body.isHidden()
+        assert bubble.body.text() == "", bubble.body.text()
+
+
+def test_streaming_code_only_reply_keeps_the_visible_code_block_in_sync(tmp_path):
+    """以围栏开头、没有解释文字的流式回答：可见代码块必须跟着增量更新（不许停在第一段）。
+
+    复审复现：纯代码段之前会插一个隐藏的 `self.body` 占位，占位进了 `_body_widgets`
+    却没进 `_segment_kinds`，下一次同结构增量按位置配对时整体错位一格——代码写进隐藏
+    QLabel，真正可见的 CodeBlock 保留旧内容。
+    """
+    panel, service, _ = _panel(tmp_path)
+    try:
+        bubble, rid = _stream_code(
+            panel, service, ["```python\n", "RULE = 1\n", "RULE = 2\n"])
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 1, [type(widget).__name__ for widget in blocks]
+        assert blocks[0].code() == "RULE = 1\nRULE = 2", blocks[0].code()
+        assert "RULE" not in bubble.body.text(), "代码不许被写进隐藏占位 label"
+        assert bubble.body.isHidden()
+        _assert_body_segments_aligned(bubble)
+
+        # 收尾：闭合围栏再补一句结语，配对仍要一一对应
+        for chunk in ("```\n", "上面就是全部规则\n"):
+            service.delta.emit(rid, chunk)
+            app.processEvents()
+        bubble = _last_bubble(panel)
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 1 and blocks[0].code() == "RULE = 1\nRULE = 2"
+        assert "上面就是全部规则" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+
+        service.finished.emit(rid, bubble.text())
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "RULE = 1\nRULE = 2"
+        _assert_body_segments_aligned(bubble)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_streaming_consecutive_code_blocks_keep_their_own_content(tmp_path):
+    """连续两个围栏块（中间没有文字）不许串味：第一块不许被第二块的内容覆盖。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        bubble, _rid = _stream_code(panel, service, [
+            "```\na = 1\n", "```\n", "```\nb = 2\n", "b = 3\n"])
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 2, [widget.code() for widget in blocks]
+        assert blocks[0].code() == "a = 1", blocks[0].code()
+        assert blocks[1].code() == "b = 2\nb = 3", blocks[1].code()
+        _assert_body_segments_aligned(bubble)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_streaming_code_first_then_plain_text_keeps_segments_aligned(tmp_path):
+    """代码块在前、闭合后被后续纯文本隔开：每一步的配对与内容都要对。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        bubble, rid = _stream_code(panel, service, ["```\nX = 1\n"])
+        assert bubble.code_blocks()[0].code() == "X = 1"
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "X = 2\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "X = 1\nX = 2", (
+            bubble.code_blocks()[0].code())
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "```\n说明文字\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "X = 1\nX = 2"
+        assert "说明文字" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_streaming_plain_text_then_code_grows_both_segments(tmp_path):
+    """文本在前、代码在后：文本段按段落变长、代码段按行变长时两边都不许错位。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        bubble, rid = _stream_code(panel, service, ["第一段\n"])
+        assert "第一段" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+
+        # 段落数变化（同一文本段里多出空行与下一段）
+        service.delta.emit(rid, "\n第二段\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert "第二段" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "```py\nprint(1)\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "print(1)"
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "print(2)\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "print(1)\nprint(2)"
+        assert "第二段" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_streaming_unclosed_fence_then_close_keeps_segments_aligned(tmp_path):
+    """未闭合围栏先按代码段显示、闭合后结构再变一次：这条结构切换不许留下错位。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        bubble, rid = _stream_code(panel, service, ["```py\n", "code1\n", "code2\n"])
+        assert bubble.code_blocks()[0].code() == "code1\ncode2"
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "```\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "code1\ncode2"
+        _assert_body_segments_aligned(bubble)
+
+        service.delta.emit(rid, "小结如下\n\n第二段\n")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        assert bubble.code_blocks()[0].code() == "code1\ncode2"
+        assert "小结如下" in bubble.body.text() and "第二段" in bubble.body.text()
+        _assert_body_segments_aligned(bubble)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
 def test_intent_card_titles_are_not_eaten_by_the_arrow_at_860(tmp_path):
     """860 档首张意图卡标题不被箭头吃掉（P0-4）：标题可用宽度足够，或按需省略成 "…"。"""
     panel, _, _ = _panel(tmp_path)
@@ -1933,6 +2126,283 @@ def test_drawer_floats_with_breathing_room_on_all_four_sides(tmp_path):
             assert frame.width() == panel.width() - panel.rail.width()
             panel.close_drawer()
             app.processEvents()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ P0-4：停止要停住执行
+# 复审阻断项：`stop_message()` 以前只调 `service.stop()`——那停的是模型流；`exec_shell`
+# 正同步阻塞在协调器里，命令照跑。契约三条：按**本回合 + 本来源**精确取消在飞执行、
+# 作废该回合（挡住"停止与 submit 交错"的新提交）、终态回来之前只说「正在停止」。
+
+WAIT = 60.0  # 宽预算：真进程 + fsync 在慢 runner 上都不该挤爆它
+
+_needs_windows = pytest.mark.skipif(not job.IS_WINDOWS, reason="执行器依赖 Windows Job Object")
+
+
+def _exec_dirs(tmp_path):
+    config_dir = tmp_path / "exec-cfg"
+    config_dir.mkdir()
+    workspace = tmp_path / "exec-ws"
+    workspace.mkdir()
+    return config_dir, workspace
+
+
+def _wait_until(predicate, budget: float = WAIT) -> bool:
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return predicate()
+
+
+def _submit_async(coordinator, *, turn_uid, origin=coordinator_module.ORIGIN_USER):
+    return run_in_thread(lambda: coordinator.submit(
+        submission({"argv": (PYTHON, "-c", SLOW), "timeout_s": 30},
+                   turn_uid=turn_uid, origin=origin)))
+
+
+def _approve_when_asked(broker) -> str:
+    broker.wait_until_asked(after=broker.ask_count)
+    presentation = broker.presentations()[-1]
+    assert broker.answer(presentation.request_id, confirm_module.DECISION_ALLOW)
+    return presentation.request_id
+
+
+def _coordinator_with_running_request(tmp_path, *, argv, turn_uid,
+                                     origin=coordinator_module.ORIGIN_USER):
+    """真协调器 + 真进程：请求进入 `running` 才返回（之后由测试决定怎么收尾）。"""
+    config_dir, workspace = _exec_dirs(tmp_path)
+    broker = confirm_module.ManualConfirmBroker()
+    coordinator = make_coordinator(
+        config_dir=str(config_dir), workspace_root=str(workspace), broker=broker)
+    coordinator.request_turn_supersede(turn_uid)
+    thread, box = run_in_thread(lambda: coordinator.submit(
+        submission({"argv": argv, "timeout_s": 30}, turn_uid=turn_uid, origin=origin)))
+    _approve_when_asked(broker)
+    request_id = coordinator.in_flight()[0][0]
+    assert _wait_until(lambda: coordinator.state_of(request_id) == coordinator_module.RUNNING), (
+        "配方没有真的跑起来（后面的取消就没有意义）")
+    return coordinator, thread, box, request_id
+
+
+def _coordinator_with_slow_request(tmp_path, *, turn_uid, origin=coordinator_module.ORIGIN_USER):
+    return _coordinator_with_running_request(
+        tmp_path, argv=(PYTHON, "-c", SLOW), turn_uid=turn_uid, origin=origin)
+
+
+@_needs_windows
+def test_p0_4_stopping_cancels_the_running_execution(tmp_path):
+    """点停止 → 在跑的配方被真的取消（终态 cancelled、耗时远小于 30 秒睡眠）。"""
+    coordinator, thread, box, request_id = _coordinator_with_slow_request(
+        tmp_path, turn_uid="t-stop")
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-stop")
+        panel._active_request_id = "rid-stop"
+        panel._set_busy(True)  # 只有忙的时候才允许停
+        started = time.monotonic()
+        panel.stop_button.click()
+        assert "正在停止" in panel.state_text(), (
+            f"终态回来之前不许说已经停住：{panel.state_text()}")
+        thread.join(WAIT)
+        elapsed = time.monotonic() - started
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    assert not thread.is_alive()
+    result = box["result"]
+    assert (result.status, result.code) == ("cancelled", "cancelled_running"), result
+    assert elapsed < 20, f"命令没有被真的停住（耗时 {elapsed:.1f}s，慢配方要睡 30s）"
+    assert coordinator.state_of(request_id) is None, "请求应当已经收尾"
+    assert service.stopped_calls == 1, "模型流那一路照旧要停"
+
+
+@_needs_windows
+def test_p0_4_stopping_does_not_touch_another_origin(tmp_path):
+    """只取消本回合本来源：调度器（或别的窗口）正在跑的任务必须原样跑完。"""
+    coordinator, thread, box, request_id = _coordinator_with_running_request(
+        tmp_path, argv=(PYTHON, "-c", "import time; time.sleep(1.5)"),
+        turn_uid="occ-scheduler", origin=coordinator_module.ORIGIN_SCHEDULER)
+    panel, _service, _cfg = _panel(tmp_path)
+    try:
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-user")  # 本窗口这一回合没有在飞请求
+        panel._active_request_id = "rid-other"
+        panel._set_busy(True)
+        panel.stop_button.click()
+        thread.join(WAIT)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    result = box["result"]
+    assert (result.status, result.code) == ("completed", "ok"), (
+        f"助手停止把调度器那一路的任务取消了：{result.status}/{result.code}")
+    assert coordinator.state_of(request_id) is None
+
+
+@_needs_windows
+def test_p0_4_stop_also_revokes_the_turn_so_late_submits_are_refused(tmp_path):
+    """停止与 submit 交错：本回合作废，迟到的执行提交不许再排队。"""
+    coordinator, thread, box, _request_id = _coordinator_with_slow_request(
+        tmp_path, turn_uid="t-late")
+    panel, _service, _cfg = _panel(tmp_path)
+    try:
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-late")
+        panel._set_busy(True)
+        panel.stop_button.click()
+        late = coordinator.submit(submission(
+            {"argv": (PYTHON, "-c", "pass")}, turn_uid="t-late"))
+        assert (late.status, late.code) == ("denied", "turn_superseded"), late
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+        thread.join(WAIT)
+    assert box["result"].status == "cancelled"
+
+
+# ------------------------------------------------------------------ P1-2：发布后刷新徽标
+# 外部写盘（独立设置进程 / watcher reload）之后只刷聊天窗，助手面板的顶部事实与免确认
+# 徽标停在旧值。契约：配置发布完成统一通知**已存在**的面板只刷新状态——不许顺手
+# `settings_drawer.refresh()`（那会把用户还没保存的草稿吞掉）。
+
+
+def test_p1_2_an_external_publish_refreshes_the_badge_without_eating_drafts(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        assert cfg.save() is True
+        panel.open_settings()
+        drawer = panel.settings_drawer
+        assert drawer is not None
+        drawer.rows["chat_agent_tool_rounds"].setValue(3)  # 用户改了还没保存
+        badge = _badge(panel)
+        assert badge is not None and badge.isHidden()
+
+        # 外部写者（独立设置进程）把档位打开，主进程收到一次发布
+        other = Config(base=tmp_path)
+        other.set("chat_agent_exec_trust_mode", "always")
+        assert other.save() is True
+        cfg.reload()
+        assert live_panels.refresh_all() >= 1
+
+        assert not badge.isHidden(), "外部发布之后徽标必须跟上（现在还是旧结论）"
+        assert drawer.rows["chat_agent_tool_rounds"].value() == 3, (
+            "刷新状态把抽屉草稿吞了（这等于替用户撤销了他的改动）")
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ P1-3：草稿不丢
+# `open_settings()` 每次重开都走一次 `refresh()`（按配置重填控件），于是"改人设 / 改写入
+# 目录 → 收起抽屉 → 再打开"的改动当场消失，**没有任何提示**——用户没点过「保存」，磁盘上
+# 一个字节都没写，界面却回到了旧值。契约：草稿归控件，只有「保存」或「撤销改动」才回读配置。
+
+DRAFT_PERSONA = "你是我的助理，说话短一点"
+
+
+def test_p1_3_collapsing_the_drawer_keeps_the_persona_draft_and_flags_it(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        assert cfg.save() is True
+        panel.open_settings()
+        drawer = panel.settings_drawer
+        drawer.persona_edit.setPlainText(DRAFT_PERSONA)
+        drawer.rows["chat_agent_write_root"].setText(str(tmp_path / "ws"))
+
+        panel.open_settings()                       # 再点一次 = 收起
+        assert panel.drawer_page() == ""
+        assert "未保存" in panel.settings_button.text(), (
+            "收起之后侧轨要能看出还有没保存的改动（否则就是无声丢草稿）")
+
+        panel.open_settings()                       # 重开
+        assert panel.drawer_page() == "settings"
+        assert drawer.persona_edit.toPlainText() == DRAFT_PERSONA, "重开抽屉把草稿吞了"
+        assert drawer.rows["chat_agent_write_root"].text().endswith("ws")
+        assert not drawer.save_status.isHidden()
+        assert "未保存" in drawer.save_status.text()
+        assert cfg.get("assistant_persona") == "", "草稿不许悄悄写进配置（用户没点保存）"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_p1_3_switching_to_the_task_log_and_back_keeps_the_draft(tmp_path):
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        drawer = panel.settings_drawer
+        drawer.persona_edit.setPlainText(DRAFT_PERSONA)
+
+        panel.open_task_log()                       # 切页（抽屉不关）
+        assert panel.drawer_page() == "task_log"
+        panel.open_settings()                       # 切回设置页
+        assert panel.drawer_page() == "settings"
+        assert drawer.persona_edit.toPlainText() == DRAFT_PERSONA
+
+        panel.close_drawer()                        # 收起再打开
+        panel.open_settings()
+        assert drawer.persona_edit.toPlainText() == DRAFT_PERSONA
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_p1_3_closing_the_panel_hands_the_draft_to_the_next_panel(tmp_path):
+    """关窗口不是"放弃"的同义词：没保存的草稿要留给下一次打开的助手（本次运行内）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        panel.settings_drawer.persona_edit.setPlainText(DRAFT_PERSONA)
+        panel.close()
+        _pump_deferred()
+
+        second, _service, cfg = _panel(tmp_path)
+        try:
+            # 抽屉还没打开，侧轨就该看得见"还有没保存的改动"
+            assert "未保存" in second.settings_button.text()
+            second.open_settings()
+            drawer = second.settings_drawer
+            assert drawer.persona_edit.toPlainText() == DRAFT_PERSONA, "关窗把草稿静默丢了"
+            assert not drawer.save_status.isHidden()
+            assert "未保存" in drawer.save_status.text()
+            assert cfg.get("assistant_persona") == ""
+        finally:
+            second.close()
+            if shiboken6.isValid(second):
+                second.deleteLater()
+            _pump_deferred()
+    finally:
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_p1_3_saving_clears_the_rail_flag(tmp_path):
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        drawer = panel.settings_drawer
+        drawer.persona_edit.setPlainText(DRAFT_PERSONA)
+        panel.close_drawer()
+        assert "未保存" in panel.settings_button.text()
+
+        assert drawer.save() is True
+        assert panel.settings_button.text() == "设置", "保存成功之后侧轨还在喊未保存"
     finally:
         panel.close()
         if shiboken6.isValid(panel):

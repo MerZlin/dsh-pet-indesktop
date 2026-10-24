@@ -1764,6 +1764,10 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
             if callable(refresh):
                 refresh()
         _mac_set_dock_icon_visible(bool(self.config.get("show_dock_icon", True)))
+        # 配置发布之后，已存在的助手面板只刷状态（复审 P1-2；细节见该函数）。
+        from .assistant.live_panels import publish_to_open_panels
+
+        publish_to_open_panels(getattr(self, "_instances", ()))
 
     def _sync_shared_optional_services(self) -> None:
         """按配置重应用进程级共享子系统（联动读方 / 主动识屏）。

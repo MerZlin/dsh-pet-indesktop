@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -575,3 +576,175 @@ def test_status_text_says_so_when_the_record_file_is_unreadable(tmp_path):
     cfg = _Config(tmp_path / "cfg-missing", tmp_path, chat_agent_exec_trust_mode="always")
     text = exec_status_dialog.status_text(cfg)
     assert "读不到" in text or "还没有记录" in text
+
+
+# ---------------------------------------------------------------- P2-1：读记录的边界
+# `read_recent` 以前是 `path.stat()` 拿长度、再单独 `open()` 无限读：并发追加时会把
+# stat 之后才出现的记录一起读进来（越界），轮转后 stat 到的是旧代、open 到的是新代，
+# 于是"读空"或者读错一代。修法：同一句柄 fstat 之后**有界**读取。
+
+
+def _record_line(request_id: str, ts: int = 1) -> str:
+    return json.dumps(
+        {"kind": "auto", "request_id": request_id, "recipe_id": "py_version",
+         "effective_tier": 2, "request_digest": "d-" + request_id, "mode": "always",
+         "ts": ts},
+        ensure_ascii=False,
+    ) + "\n"
+
+
+def test_p2_1_an_append_after_the_size_snapshot_is_not_read(tmp_path, monkeypatch):
+    """越界读取的确定性注入面：fstat 之后文件继续长大，那一段不属于这次快照。"""
+    path = trust_module.trust_log_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(_record_line(f"r{index}") for index in range(3)),
+                    encoding="utf-8")
+
+    real_fstat = os.fstat
+    appended: list[int] = []
+
+    def _fstat_then_append(fd):
+        info = real_fstat(fd)
+        if not appended:
+            appended.append(1)
+            with path.open("a", encoding="utf-8") as extra:
+                for index in range(100, 110):
+                    extra.write(_record_line(f"late{index}"))
+        return info
+
+    monkeypatch.setattr(trust_module.os, "fstat", _fstat_then_append)
+    ids = [item["request_id"] for item in trust_module.read_recent(tmp_path, limit=20)]
+
+    assert appended, "读取必须走同一句柄的 fstat（不是先 stat 路径再另开）"
+    assert "late100" not in ids, f"把 fstat 之后才追加的记录也读了进来（越界）：{ids}"
+    assert ids == ["r2", "r1", "r0"], ids
+
+
+def test_p2_1_a_concurrent_appender_never_makes_the_read_crash_or_overflow(tmp_path):
+    """并发追加下不越界、不炸：结果要么是完整记录，要么少一条，绝不给半条/异常。"""
+    path = trust_module.trust_log_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    stop = threading.Event()
+
+    def _append() -> None:
+        with path.open("a", encoding="utf-8") as handle:
+            index = 0
+            while not stop.is_set():
+                handle.write(_record_line(f"c{index}", ts=index))
+                handle.flush()
+                if index % 7 == 0:
+                    handle.write('{"kind": "auto", "request_id": "half')  # 半行
+                    handle.flush()
+                    handle.write('"\n')
+                index += 1
+
+    thread = threading.Thread(target=_append, daemon=True)
+    thread.start()
+    try:
+        for _ in range(200):
+            recent = trust_module.read_recent(tmp_path, limit=5)
+            assert isinstance(recent, list)
+            assert len(recent) <= 5, f"limit 没生效：{len(recent)}"
+            for item in recent:
+                assert isinstance(item, dict) and item.get("kind") == "auto", item
+                assert str(item.get("request_id", "")).startswith(("c", "half")), item
+    finally:
+        stop.set()
+        thread.join(15)
+
+
+def test_p2_1_a_rotation_reads_only_the_current_generation(tmp_path):
+    """轮转之后只读当前文件（不回看 `.1`）：最近记录可能不足 5 条，但不是读错一代。"""
+    path = trust_module.trust_log_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(_record_line(f"old{index}") for index in range(5)),
+                    encoding="utf-8")
+    os.replace(path, path.with_name(path.name + ".1"))
+    path.write_text(_record_line("fresh"), encoding="utf-8")
+
+    ids = [item["request_id"] for item in trust_module.read_recent(tmp_path, limit=5)]
+    assert ids == ["fresh"], f"轮转之后读到的是旧一代：{ids}"
+
+
+def test_p2_1_a_garbage_or_null_tail_is_skipped_without_raising(tmp_path):
+    path = trust_module.trust_log_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        _record_line("ok").encode("utf-8") + b"\x00\x00garbage\n" + b'{"kind": "auto"\n')
+    assert [item["request_id"] for item in trust_module.read_recent(tmp_path, limit=5)] == ["ok"]
+
+
+def test_p2_1_an_empty_current_file_after_rotation_is_empty_not_stale(tmp_path):
+    path = trust_module.trust_log_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(_record_line(f"old{index}") for index in range(3)),
+                    encoding="utf-8")
+    os.replace(path, path.with_name(path.name + ".1"))
+    assert trust_module.read_recent(tmp_path, limit=5) == []
+
+
+# ---------------------------------------------------------------- P2-2：关闭记忆的收尾
+# `ask()` 开始之后到达的 `close()` 以前不会撤回已经返回的 `allow`（协调器会挡执行，但
+# 那条标记一直留着）。契约：授权返回前**复核**一次 close；请求收尾时清掉该 request_id
+# 的标记（不泄漏）。
+
+
+def _unsettled(broker) -> tuple[str, ...]:
+    port = getattr(broker, "unsettled_closes", None)
+    assert callable(port), "包装器要有一个可读的「还没收尾的关闭标记」端口"
+    return tuple(port())
+
+
+def test_p2_2_a_close_during_ask_is_rechecked_before_the_allow(tmp_path):
+    inner = confirm_module.ManualConfirmBroker()
+    broker = trust_module.TrustConfirmBroker(
+        inner, trust_provider=lambda: True, config_dir=str(tmp_path))
+
+    def _cancel_while_granting() -> None:
+        broker.close("req-1", "cancelled")
+
+    decision = _ask(broker, on_shown=_cancel_while_granting)
+
+    assert decision.decision == confirm_module.DECISION_CANCELLED, (
+        "ask() 期间被取消，却仍然返回了 allow")
+    assert inner.ask_count == 1, "被取消的请求交给内层收口（与早到的 close 同一条路径）"
+    assert _unsettled(broker) == (), f"关闭标记泄漏：{_unsettled(broker)}"
+
+
+def test_p2_2_the_close_marker_is_consumed_by_the_ask(tmp_path):
+    inner = confirm_module.ManualConfirmBroker()
+    broker = trust_module.TrustConfirmBroker(
+        inner, trust_provider=lambda: True, config_dir=str(tmp_path))
+    broker.close("req-1", "superseded")
+    assert _unsettled(broker) == ("req-1",)
+
+    decision = _ask(broker)
+    assert decision.decision == confirm_module.DECISION_SUPERSEDED
+    assert _unsettled(broker) == (), "被消费的标记必须清掉（否则字典只增不减）"
+
+
+def test_p2_2_a_plain_allow_leaves_no_marker_behind(tmp_path):
+    broker = trust_module.TrustConfirmBroker(
+        confirm_module.ManualConfirmBroker(),
+        trust_provider=lambda: True,
+        config_dir=str(tmp_path),
+    )
+    for index in range(5):
+        assert _ask(broker, _presentation(f"req-{index}")).decision == \
+            confirm_module.DECISION_ALLOW
+    assert _unsettled(broker) == ()
+
+
+def test_p2_2_a_late_close_after_the_allow_is_still_recorded_once(tmp_path):
+    """allow 之后再来的 close 属于协调器那一层的事：包装器只留一条、下次 ask 就用掉。"""
+    broker = trust_module.TrustConfirmBroker(
+        confirm_module.ManualConfirmBroker(),
+        trust_provider=lambda: True,
+        config_dir=str(tmp_path),
+    )
+    assert _ask(broker, _presentation("req-1")).decision == confirm_module.DECISION_ALLOW
+    broker.close("req-1", "cancelled")
+    assert _unsettled(broker) == ("req-1",)
+    assert _ask(broker, _presentation("req-1")).decision != confirm_module.DECISION_ALLOW
+    assert _unsettled(broker) == ()

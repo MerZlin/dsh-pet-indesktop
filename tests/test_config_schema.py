@@ -1211,3 +1211,33 @@ def test_the_legacy_workspace_migration_never_touches_the_trust_mode(tmp_path):
     assert Path(cfg.get("chat_agent_write_root")) == Path(config_mod.default_agent_write_root())
     assert cfg.get("chat_agent_exec") is True
     assert cfg.get(TRUST_MODE_KEY) == "confirm"
+
+
+def test_reload_retracts_the_trust_mode_when_the_key_is_missing_or_null(tmp_path):
+    """reload 对授权键必须 fail-closed：键被删 / 写成 null → 当场撤回 confirm。
+
+    普通键的「缺失 = 保留内存现值」规则对**授权**是 fail-open 的：另一个进程把授权键删掉
+    或写成 null 之后，本进程会一直拿着旧的 `always` 直到重启（而界面/文档都说"关掉立刻
+    生效"）。所以这一键单独处理：读不到授权就是没有授权。
+    """
+    cfg = Config(base=tmp_path)
+    cfg.set(TRUST_MODE_KEY, "always")
+    assert cfg.save() is True
+    assert cfg.get(TRUST_MODE_KEY) == "always"
+
+    path = tmp_path / config_mod.APP_DIR_NAME / "config.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+
+    raw[TRUST_MODE_KEY] = None
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert cfg.reload() is True
+    assert cfg.get(TRUST_MODE_KEY) == "confirm", "显式 null 没有撤回授权（fail-open）"
+
+    # 再打开一次，然后把键整个删掉
+    cfg.set(TRUST_MODE_KEY, "always")
+    assert cfg.save() is True
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw.pop(TRUST_MODE_KEY, None)
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    assert cfg.reload() is True
+    assert cfg.get(TRUST_MODE_KEY) == "confirm", "键被删掉后仍拿着旧授权（fail-open）"

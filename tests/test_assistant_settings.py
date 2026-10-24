@@ -369,3 +369,164 @@ def test_a_successful_save_clears_the_unsaved_note(tmp_path):
         assert drawer.save_status.isHidden()
     finally:
         drawer.deleteLater()
+
+
+# ------------------------------------------------------------------ P1-3 未保存草稿
+# 复审 P1-3：收起/切页之后重开抽屉，面板会再走一次 `refresh()`——它按配置重填控件，
+# 于是"改人设 → 收起 → 重开"的草稿当场蒸发，**没有任何提示**（普通行是点「保存」才
+# 提交的，用户没点过，磁盘上什么都没写，界面却回到了旧值）。
+# 契约：草稿归控件；只有「保存」成功或「撤销改动」才回读配置覆盖控件。
+
+PERSONA_DRAFT = "你是我的助理，说话短一点"
+
+
+def test_p1_3_a_plain_edit_is_unsaved_and_says_so(tmp_path):
+    """改一行 = 有未保存的改动：状态行要一直说得出来（不只在保存失败时）。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        assert drawer.is_dirty() is False, "刚打开的抽屉没有未保存的改动"
+        assert drawer.save_status.isHidden()
+
+        drawer.persona_edit.setPlainText(PERSONA_DRAFT)
+        assert drawer.is_dirty() is True
+        assert not drawer.save_status.isHidden(), "有草稿就要看得见"
+        assert "未保存" in drawer.save_status.text()
+
+        # 改回原样 = 没有改动（不拿"碰过控件"当脏）
+        drawer.persona_edit.setPlainText("")
+        assert drawer.is_dirty() is False
+        assert drawer.save_status.isHidden()
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_the_draft_survives_reopening_the_drawer(tmp_path):
+    """`activate()`（面板打开抽屉走这里）不重填控件：草稿是用户的，抽屉无权替他撤销。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        drawer.persona_edit.setPlainText(PERSONA_DRAFT)
+        drawer.rows["chat_agent_write_root"].setText(str(tmp_path / "ws"))
+        drawer.rows["chat_agent_tool_rounds"].setValue(3)
+
+        drawer.activate()          # 收起 → 重开（面板在打开时调这一条）
+
+        assert drawer.persona_edit.toPlainText() == PERSONA_DRAFT, "重开把草稿吞了"
+        assert drawer.rows["chat_agent_write_root"].text().endswith("ws")
+        assert drawer.rows["chat_agent_tool_rounds"].value() == 3
+        assert "未保存" in drawer.save_status.text()
+        assert cfg.get("assistant_persona") == "", "草稿不许悄悄写进配置"
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_only_saving_or_reverting_reads_the_config_back(tmp_path):
+    """回读配置只有两个合法入口：保存成功、或用户点「撤销改动」。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        drawer.persona_edit.setPlainText(PERSONA_DRAFT)
+        assert drawer.save() is True
+        assert drawer.is_dirty() is False, "保存成功之后不再是草稿"
+        assert drawer.save_status.isHidden()
+        assert cfg.get("assistant_persona") == PERSONA_DRAFT
+
+        drawer.persona_edit.setPlainText("第二版草稿")
+        assert drawer.is_dirty() is True
+        drawer.revert_btn.click()
+        assert drawer.persona_edit.toPlainText() == PERSONA_DRAFT, "撤销要回读配置/快照"
+        assert drawer.is_dirty() is False
+        assert drawer.save_status.isHidden()
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_a_failed_save_keeps_both_the_draft_and_the_reason(tmp_path):
+    """写盘失败：控件保留草稿，状态行说原因是"没存成"，而不是"改回原样"。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        cfg.save = lambda: False
+        drawer.persona_edit.setPlainText(PERSONA_DRAFT)
+        assert drawer.save() is False
+
+        drawer.activate()
+        assert drawer.persona_edit.toPlainText() == PERSONA_DRAFT
+        assert drawer.is_dirty() is True
+        assert "未保存" in drawer.save_status.text()
+        assert "磁盘" in drawer.save_status.text() or "权限" in drawer.save_status.text()
+    finally:
+        drawer.deleteLater()
+
+
+def test_p1_3_a_closed_panel_hands_the_draft_to_the_next_one(tmp_path):
+    """关窗口也不许静默丢：草稿交给下一次打开的抽屉（本次运行内保留）。
+
+    面板关闭时抽屉随窗口一起销毁，控件里的草稿留不住——所以关闭前先把"还没保存的
+    控件值"交出去；下一次打开的抽屉把它填回控件并继续显示「未保存」。
+    """
+    from pet.assistant.settings import AssistantSettingsDrawer, clear_draft
+
+    cfg = _cfg(tmp_path)
+    try:
+        first = AssistantSettingsDrawer(cfg)
+        try:
+            first.persona_edit.setPlainText(PERSONA_DRAFT)
+            first.stash_pending()
+        finally:
+            first.deleteLater()
+
+        second = AssistantSettingsDrawer(_cfg(tmp_path))
+        try:
+            assert second.persona_edit.toPlainText() == PERSONA_DRAFT, "关窗把草稿静默丢了"
+            assert second.is_dirty() is True
+            assert not second.save_status.isHidden()
+            assert "未保存" in second.save_status.text()
+            second.stash_pending()          # 用户又把它关了一次
+        finally:
+            second.deleteLater()
+
+        # 保存成功（或撤销改动）之后，暂存也要跟着作废：下一次打开的抽屉不该复活它
+        third = AssistantSettingsDrawer(_cfg(tmp_path))
+        try:
+            assert third.persona_edit.toPlainText() == PERSONA_DRAFT
+            assert third.save() is True
+        finally:
+            third.deleteLater()
+
+        fourth = AssistantSettingsDrawer(_cfg(tmp_path))
+        try:
+            assert fourth.persona_edit.toPlainText() == PERSONA_DRAFT  # 已经落盘
+            assert fourth.is_dirty() is False, "保存成功之后暂存还在（会复活成草稿）"
+            assert fourth.save_status.isHidden()
+        finally:
+            fourth.deleteLater()
+    finally:
+        clear_draft(_cfg(tmp_path))
+
+
+def test_p1_3_the_draft_set_matches_the_batch_save_set(tmp_path):
+    """草稿集合的机器对账：新增一行却忘了纳入 Dirty 追踪 = 又一次无声丢草稿。"""
+    from pet.assistant.settings import (
+        FORM_KEYS,
+        PERMISSION_KEYS,
+        TRUST_ROW_KEY,
+        AssistantSettingsDrawer,
+    )
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        assert set(drawer._form_values()) == set(FORM_KEYS), (
+            "`_form_values()` 与 FORM_KEYS 对不上（Dirty 判定会漏掉或多出一行）")
+        assert set(FORM_KEYS) | {TRUST_ROW_KEY} == set(PERMISSION_KEYS) | {"assistant_persona"}
+        assert TRUST_ROW_KEY not in FORM_KEYS, "授权档位即时写盘，不该被当成草稿"
+    finally:
+        drawer.deleteLater()

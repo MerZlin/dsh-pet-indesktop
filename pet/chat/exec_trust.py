@@ -15,6 +15,11 @@
    就不许免确认执行）。
 4. **记录只放关联键**：`request_id` / `recipe_id` / 风险档 / 请求摘要 / 档位，**没有
    argv，也没有任何参数正文**——这份文件的用途是"事后能对上号"，不是命令历史。
+5. **授权只认已经落盘的那一份（2026-10-25 复审 P0-1）**：`trust_active()` 读
+   `Config.persisted_get`（最后一次成功保存/读取的基线），不读未保存的草稿。`set()` 只改
+   共享内存，写盘要等目录锁、还可能失败；运行态若跟着内存走，那么「set 完成 → 还在等
+   锁」这段窗口里 worker 已经能免确认执行了。于是发布顺序是**先落盘、后生效**，
+   写盘失败/进行中时运行态**全程**仍是 `confirm`，不靠"失败回滚"假装事务。
 
 `confirm` 档必须与今天**逐位相同**：未授权时 `ask()` 原样转发给内层 broker，不写任何
 记录、不改任何返回值、不碰 `window`。`always` 档也不 `window.start()`：没有展示就没有
@@ -58,6 +63,7 @@ __all__ = [
     "trust_log_path",
     "trust_mode",
     "trust_mode_for",
+    "trust_mode_persisted",
 ]
 
 TRUST_CONFIRM = "confirm"
@@ -100,9 +106,41 @@ def trust_mode_for(config) -> str:
     return trust_mode(raw)
 
 
+def trust_mode_persisted(config) -> str:
+    """从配置读**已经落盘**的档位（未保存的草稿不算；读不到 → ``confirm``）。
+
+    这是运行态唯一该读的那一份（2026-10-25 复审 P0-1）：`set()` 改的是共享内存，
+    写盘要等目录锁、还可能失败。若授权跟着内存走，那么「set 完成 → 还卡在写盘」这段
+    窗口里 worker 已经能免确认执行，而这正是要堵的那一段。`Config.persisted_get`
+    返回的是最后一次成功保存/读取的基线，所以：
+
+    - 写盘**进行中** → 仍是改之前那一档；
+    - 写盘**失败** → 仍是改之前那一档（不靠"失败回滚"来假装事务）；
+    - 写盘**成功** → 基线已经换成新值，运行态随之生效（这才是"发布"）。
+
+    没有这个读口的配置对象（测试替身 / 每宠快照视图）回落 ``trust_mode_for``：
+    那些对象没有"草稿"概念，读到的就是它们唯一的那份真值。
+    """
+    if config is None:
+        return DEFAULT_TRUST_MODE
+    reader = getattr(config, "persisted_get", None)
+    if callable(reader):
+        try:
+            raw = reader("chat_agent_exec_trust_mode", DEFAULT_TRUST_MODE)
+        except Exception:  # noqa: BLE001 - 读崩只影响授权：按逐条确认处理
+            log.warning("读取已落盘授权档位失败（按逐条确认处理）", exc_info=True)
+            return DEFAULT_TRUST_MODE
+        return trust_mode(raw)
+    return trust_mode_for(config)
+
+
 def trust_active(config) -> bool:
-    """当前是否**免确认执行**（只回答这一件事，不含 `chat_agent_exec` 总开关）。"""
-    return trust_mode_for(config) == TRUST_ALWAYS
+    """运行态此刻是否**免确认执行**（只回答这一件事，不含 `chat_agent_exec` 总开关）。
+
+    读的是**已经落盘**的档位（见 :func:`trust_mode_persisted`）：写盘还没成功的档位
+    不构成授权。
+    """
+    return trust_mode_persisted(config) == TRUST_ALWAYS
 
 
 def trust_log_path(config_dir) -> Path:
@@ -117,25 +155,39 @@ def read_recent(config_dir, limit: int = 5) -> list[dict]:
     只读文件尾 ≤ :data:`RECENT_TAIL_BYTES`：这是一份旁证文件，不是账本，没必要为了
     显示 5 条去解析几十 KB。截断处可能留下半行（进程被杀、轮转竞态），坏行与半行
     一律跳过而不抛——读不出来由调用方如实显示"读不到"，不许假装没有记录。
+
+    **边界（2026-10-25 复审 P2-1）**：
+
+    - 长度与内容是**同一个句柄**（`fstat` + `read`）：先 `stat` 路径再另 `open` 会在轮转
+      竞态下量到旧代、读到新代（或反之），于是"读空"或者读错一代；
+    - 读取**有界**：只读 `fstat` 看到的那一段。无长度 `read()` 会把 stat 之后并发追加
+      进来的记录一起读进来——那不是这次快照，"最近 N 条"会越界；
+    - 只读**当前**文件、不回看 `.1`：轮转之后最近记录可能不足 5 条，这是设计取舍
+      （旁证文件不做账本式回放），不是读取失败。
     """
     text = str(config_dir or "").strip()
     if not text:
         return []
     path = trust_log_path(text)
     try:
-        size = path.stat().st_size
+        handle = path.open("rb")
     except OSError:
         return []
-    if size <= 0:
-        return []
-    start = max(0, size - RECENT_TAIL_BYTES)
-    try:
-        with path.open("rb") as handle:
+    with handle:
+        try:
+            size = os.fstat(handle.fileno()).st_size
+        except OSError:
+            log.warning("读取免确认记录失败：%s", path, exc_info=True)
+            return []
+        if size <= 0:
+            return []
+        start = max(0, size - RECENT_TAIL_BYTES)
+        try:
             handle.seek(start)
-            chunk = handle.read()
-    except OSError:
-        log.warning("读取免确认记录失败：%s", path, exc_info=True)
-        return []
+            chunk = handle.read(size - start)
+        except OSError:
+            log.warning("读取免确认记录失败：%s", path, exc_info=True)
+            return []
     lines = chunk.decode("utf-8", "replace").splitlines()
     if start > 0 and lines:
         lines = lines[1:]  # 首行可能是被截断的半行
@@ -202,35 +254,63 @@ class TrustConfirmBroker(ConfirmBroker):
         window: ConfirmDeadline,
         on_shown: Callable[[], None],
     ) -> ConfirmDecision:
-        mode = self._observed_mode()
-        if self._take_close(presentation.request_id) is not None or mode != TRUST_ALWAYS:
-            self._note_mode(mode)
-            # `confirm` 档（或已被关闭的请求）：原样转发——返回值、`window`、
-            # `on_shown` 的调用时机都与今天的确认面逐位相同。
-            return self._inner.ask(
-                presentation,
-                request_digest=request_digest,
-                window=window,
-                on_shown=on_shown,
-            )
-        if not self._record_auto(presentation, request_digest):
-            # fail-closed：写不出「这次是免确认执行」的证明，就不许免确认执行
-            return self._inner.ask(
-                presentation,
-                request_digest=request_digest,
-                window=window,
-                on_shown=on_shown,
-            )
-        # T5 的记账入口照调（扣确认预算 + 账本打 shown）：免确认执行同样是**一次授权**。
-        # 不调 `window.start()`：没有展示就没有 deadline，批准不会被判成迟到。
-        on_shown()
-        return ConfirmDecision(presentation.request_id, DECISION_ALLOW, request_digest)
+        """按档位回答；被关闭的请求绝不被免确认批准（**收尾必定清掉它的标记**）。
+
+        两处复核「这个请求已经被关掉了」：入口一次（close 早于 ask），**授权返回之前
+        再一次**（close 落在 ask 进行中——以前那一下不会撤回 allow，协调器虽然会挡执行，
+        但那条标记会一直留着）。两次都走同一条收尾：交给内层 broker（它已经收到过
+        `close()`，会按关闭原因回答，也不会弹卡）。
+
+        标记的生命周期是"这条请求"：`finally` 里把它清掉，字典不随执行次数只增不减。
+        唯一会留下标记的情形是 close 之后这条请求**再也没有 ask**（协调器在提问前就
+        取消了）；那种标记只为"迟到的 ask 不许被自动批准"而存在，数量与请求数同阶。
+        """
+        request_id = presentation.request_id
+        try:
+            mode = self._observed_mode()
+            if self._take_close(request_id) is not None or mode != TRUST_ALWAYS:
+                self._note_mode(mode)
+                # `confirm` 档（或已被关闭的请求）：原样转发——返回值、`window`、
+                # `on_shown` 的调用时机都与今天的确认面逐位相同。
+                return self._inner.ask(
+                    presentation,
+                    request_digest=request_digest,
+                    window=window,
+                    on_shown=on_shown,
+                )
+            if not self._record_auto(presentation, request_digest):
+                # fail-closed：写不出「这次是免确认执行」的证明，就不许免确认执行
+                return self._inner.ask(
+                    presentation,
+                    request_digest=request_digest,
+                    window=window,
+                    on_shown=on_shown,
+                )
+            # T5 的记账入口照调（扣确认预算 + 账本打 shown）：免确认执行同样是**一次授权**。
+            # 不调 `window.start()`：没有展示就没有 deadline，批准不会被判成迟到。
+            on_shown()
+            if self._take_close(request_id) is not None:
+                log.info("免确认执行在授权返回前被取消（request_id=%s）", request_id)
+                return self._inner.ask(
+                    presentation,
+                    request_digest=request_digest,
+                    window=window,
+                    on_shown=on_shown,
+                )
+            return ConfirmDecision(presentation.request_id, DECISION_ALLOW, request_digest)
+        finally:
+            self._forget_close(request_id)
 
     def close(self, request_id: str, reason: str) -> None:
         """原样委托（回合失效 / 取消 / 收尾都要能打断内层正在等待的 `ask()`）。"""
         with self._lock:
             self._closed[str(request_id)] = str(reason)
         self._inner.close(request_id, reason)
+
+    def unsettled_closes(self) -> tuple[str, ...]:
+        """还没被 `ask()` 收尾的关闭标记（诊断/测试读：正常收尾之后是空的）。"""
+        with self._lock:
+            return tuple(self._closed)
 
     def __getattr__(self, name: str):
         """观测口透传（`surface_available` / `presented` / `dialog_for` / 测试驱动口）。"""
@@ -244,6 +324,11 @@ class TrustConfirmBroker(ConfirmBroker):
         """取走「这个请求早到的关闭原因」（有 = 走内层，绝不自动批准）。"""
         with self._lock:
             return self._closed.pop(str(request_id), None)
+
+    def _forget_close(self, request_id: str) -> None:
+        """收尾：这条请求的关闭标记不再有用（`ask()` 返回之后它就是死账）。"""
+        with self._lock:
+            self._closed.pop(str(request_id), None)
 
     def _observed_mode(self) -> str | None:
         """现读档位；`None` = 读不出来（按未授权处理，**不**记为一次观测）。"""
