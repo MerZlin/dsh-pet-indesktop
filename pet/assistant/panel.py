@@ -117,6 +117,10 @@ class AssistantPanel(QDialog):
         self.store = session_view.store(config)
         self.session = self._get_session()
         self.service = service if service is not None else ChatService(parent=self)
+        # 档 B 静默记忆提炼（4.5.0）：与 AI 对话同一套实现、同一套护栏，只有两点不同——
+        # 记忆文件是助手自己的 `sessions[-inst]/assistant/memory.json`，模块闸读
+        # `feature_id="assistant"`（关掉助手就不提炼）。
+        self.service.memory_extract_hook = self._schedule_memory_extract
         self._bubbles: list[AssistantBubble] = []
         self._active_request_id: str | None = None
         #: 本轮 agent 运行环境（关闭时要拿它的执行协调器发布回合失效）
@@ -674,6 +678,31 @@ class AssistantPanel(QDialog):
             self.store.save(self.session)
         else:
             self.session = synced
+
+    def _schedule_memory_extract(self, user_text: str, reply_text: str, provider,
+                                 provider_config) -> None:
+        """档 B：回复完成后的静默记忆提炼（护栏/后台线程都在 `memory_extract` 里）。
+
+        `ChatService` 只给两样东西：本轮**用户原文**与**助手最终可见正文**——
+        工具 stdout / 文件正文 / 附件 / 审计行 / 步骤播报都不在这条链上，所以提炼
+        永远不会把"工具看到的东西"当成对话记下来。这里**不额外读** `activity`。
+
+        静默是硬要求：任何异常只写日志，绝不影响对话与落盘。
+        """
+        try:
+            from ..chat.memory_extract import schedule_extraction
+
+            schedule_extraction(
+                config=self.config,
+                memory_path=session_view.memory_path_for(self.config),
+                user_text=user_text,
+                reply_text=reply_text,
+                provider=provider,
+                provider_config=provider_config,
+                feature_id="assistant",
+            )
+        except Exception:  # noqa: BLE001 - 提炼是旁路，坏了不许影响对话
+            log.exception("助手记忆提炼调度失败（已静默）")
 
     # ------------------------------------------------------------ 收口
     def _supersede_in_flight_turn(self) -> None:

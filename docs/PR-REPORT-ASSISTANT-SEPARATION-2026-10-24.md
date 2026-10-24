@@ -207,10 +207,10 @@ background_service_gates）+ 工程门（config_schema/architecture/pr_report_di
 4. **`assistant_persona` 没有独立的"恢复默认"按钮**：清空文本框即回内置简版（行文案已写）；
    设置页功能卡的模块重置对它不生效（`no_resettable_rows` 里登记了原因）。
 5. **助手不做回复朗读**（裁决 5）：`chat_reply_voice_enabled` 只作用于 AI 对话。
-6. **后台自动提炼（`chat_memory_auto_extract`）没有接给助手**：理由写在 `pet/assistant/notes.py`
-   的模块 docstring（助手回复里大量是工具输出，自动提炼会把"工具看到的东西"当事实写进记忆）。
-   这条待办**没有**写进 `D:/dsh-pet-src/.scratch/BACKLOG.md`——那是主树的文件，本 worktree
-   不允许改主树；请主线代登记（或在本刀合入后由主线补一条）。
+6. ~~**后台自动提炼（`chat_memory_auto_extract`）没有接给助手**~~ ——
+   **已被后继切片替换（2026-10-24，`feat/45-assistant-memory`）**：助手现在接上了同一套
+   档 B 静默提炼，只写自己的 `memory.json`、只吃「用户原文 + 助手最终可见正文」。
+   变更与证据见本文 §六。
 7. **梦境整理（dream）没有接给助手**：`chat_memory_dream_*` 的行为完全没变，助手记忆不参与。
 8. **`reject_notice` 的文案复用**：助手记忆写失败时复用 chat 的同一函数，没有助手专属文案。
 9. **`schedule_list` 工具面仍返回全量任务**（设计 §4.5 已登记的风险），助手模型能看到
@@ -229,5 +229,68 @@ background_service_gates）+ 工程门（config_schema/architecture/pr_report_di
 2. **六项权限的发现性**：它们从设置页搬进助手抽屉后，从"设置→功能"看不到入口。
    可选：(a) 保持（本刀）；(b) 在功能卡片上加一句"权限在助手面板里"；(c) 在 AI 设置页留一行
    只读跳转。
-3. **助手是否要接后台自动提炼与 dream**：本刀明确不接（理由见 §4.6），若产品要接，
-   需要先定"哪些段落允许进记忆"的裁剪规则。
+3. ~~**助手是否要接后台自动提炼与 dream**~~：自动提炼**已接**（§六）；**dream 仍然不接**，
+   边界见 §六.3（dream 是"后台改写已有数据"，需要另一套审计与撤销口径）。
+
+
+## 六、后续变更：助手接入档 B 静默记忆提炼（2026-10-24，`feat/45-assistant-memory`）
+
+> 这一节替换上文 §4.6 / §5.3 的原结论。基线 `cd07464f`（= 本文正文那一刀合入后的主线）。
+
+### 6.1 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `pet/chat/memory_extract.py` | `schedule_extraction` 增 `feature_id: str = "chat"`，模块闸由写死的 `_fa.is_active("chat")` 改成 `_fa.is_active(feature_id)`。默认值不变 ⇒ AI 对话三个前端（现代窗/经典窗/快捷气泡）行为逐字节不变 |
+| `pet/assistant/panel.py` | 构造后 `service.memory_extract_hook = self._schedule_memory_extract`；该方法用**助手自己的** `memory_path_for(config)` + `feature_id="assistant"`，异常只写日志 |
+| `pet/assistant/settings.py` | 抽屉底部一句**静态说明**（无控件、无新键）："助手会沿用对话的记忆开关…只记关于你的事实；它不读也不写角色记忆" |
+
+### 6.2 为什么"不会把工具输出写成记忆"
+
+`ChatService._maybe_extract_memory` 只传两个字段：本轮**用户原文**（`_extract_user_text`，
+即最后一条纯文本 user 消息）与**助手最终可见正文**（`finished` 的 `text`）。工具 stdout、
+文件正文、附件、审计行、`activity` 步骤播报**都在这条链之外**，助手侧也没有额外去读
+`activity`——所以"工具看到的东西"进不了提炼正文。这条由
+`tests/test_assistant_memory_extract.py::test_transcript_carries_only_user_and_reply_text`
+反向钉住（断言 `fs_read` / `stdout` / `result_chars` / `正在读取` 都不在提炼请求里）。
+
+### 6.3 继承的护栏与仍然不接的部分
+
+**继承（与 chat 完全同一套实现，不复制）**：`chat_memory_enabled`、`chat_memory_auto_extract`、
+`chat_memory_extract_interval`（默认 5 轮）、30 秒限频、有效字符 ≥4、凭据闸
+（`ChatMemory.apply_ops` 拦截 sk-/AKIA/… 形态）、静默失败（异常只写日志）。
+唯一不同的是**模块闸**：助手未激活（`is_active("assistant")`，含它的硬依赖 `chat` 未启用
+的情况）→ 一次请求都不发。
+
+**仍然不接**：
+- **dream 整理（`chat_memory_dream_*`）**：它改的是"已有记忆"（合并重复/封存过时/提示矛盾），
+  需要用户可见的建议与撤销面；助手记忆刚起步、样本少，自动改写收益不明而风险是把用户的
+  助手记忆改乱。助手记忆不与角色记忆交叉，因此 dream 的"按角色整理"入口也自然看不到它。
+- **提炼的模型轮次归属**：助手提炼复用对话的 provider 与 `chat_memory_extract_interval`，
+  没有独立的成本键（不新增配置）。
+
+### 6.4 实测
+
+```
+QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_assistant_memory_extract.py     tests/test_chat_memory_extract.py                                   → 66 passed
+```
+
+- 助手提炼只写 `sessions[-inst]/assistant/memory.json`（`source="auto"`），**角色
+  `memory.json` 内容与存在性都不变**（有一例专门断言"角色记忆没被创建"）；
+- 提炼 prompt 里不含角色记忆正文；
+- 助手未激活 / 只启用助手但缺 `chat` 硬依赖 / 两个记忆开关任一关 / 用户文本过短 /
+  30 秒内重复 / 第 N 轮闸未到 → 都**一次请求都不发**；
+- 用户文本带 `sk-` 形态凭据 → 提炼结果被拒写，`memory.json` 零条目；
+- 面板只在**真实回复完成**后调 hook（失败终态不调）；
+- 性能（本机实测，`C:/Users/me/AppData/Local/Temp/assistant_memory_probe.py`，不入库）：
+
+| 项 | 值 |
+|---|---:|
+| 对话路径付的同步护栏（`schedule_extraction` 返回前） | **1.26 ms** |
+| 一次提炼端到端（后台线程，含模拟的 50 ms 网络往返） | **84.7 ms** |
+| 模型调用次数 | 1 |
+| 面板构造（含挂 hook） | 23.2 ms / 273.6 KiB（Python 堆峰值） |
+| 设置抽屉构造（本刀只加一个 `QLabel`） | 13.2 ms / 72.2 KiB |
+
+  面板构造路径没有新增控件（hook 只是一次属性赋值）；抽屉那句说明是一个静态 `QLabel`。
+  提炼的请求成本与 chat 完全一致（每 N 轮一次、单次非流式小请求）。

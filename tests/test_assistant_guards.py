@@ -120,12 +120,20 @@ def _character_context_literals(tree: ast.AST):
                     yield keyword.value.lineno
 
 
-def _feature_gate_lines(tree: ast.AST) -> set[int]:
-    """`is_active("assistant")` 这类**功能模块 id 位置**的行号。
+#: 认作"功能模块 id 位置"的关键字名（值必须是模块 id，不是存储命名空间）。
+_FEATURE_ID_KEYWORDS = frozenset({"feature_id"})
 
-    那里的 `"assistant"` 是 feature id（门控守卫要求字面量，见
-    `tests/test_feature_gate_guards.py::test_every_feature_has_a_gate_landing`），
-    与存储命名空间（`sessions/<character_id>/`）是两个概念。
+
+def _feature_gate_lines(tree: ast.AST) -> set[int]:
+    """**功能模块 id 位置**的行号：`is_active("assistant")` 与 `feature_id="assistant"`。
+
+    这两种位置上的 `"assistant"` 是 feature id：
+    - `is_active(...)` 必须写**字面量**——`tests/test_feature_gate_guards.py::test_every_feature_has_a_gate_landing`
+      按 AST 扫字面量认门控落点；
+    - `feature_id=` 是同一语义的参数化形态（记忆提炼的模块闸）。
+
+    它们与存储命名空间（`sessions/<character_id>/`）、消息角色（`ChatMessage.role`）
+    是三个不同的概念，本守卫只管第一种不被误用。
     """
     lines: set[int] = set()
     for node in ast.walk(tree):
@@ -137,11 +145,15 @@ def _feature_gate_lines(tree: ast.AST) -> set[int]:
             name = func.id
         elif isinstance(func, ast.Attribute):
             name = func.attr
-        if name != "is_active" or not node.args:
-            continue
-        first = node.args[0]
-        if isinstance(first, ast.Constant) and isinstance(first.value, str):
-            lines.add(first.lineno)
+        if name == "is_active" and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                lines.add(first.lineno)
+        for keyword in node.keywords:
+            if (keyword.arg in _FEATURE_ID_KEYWORDS
+                    and isinstance(keyword.value, ast.Constant)
+                    and isinstance(keyword.value.value, str)):
+                lines.add(keyword.value.lineno)
     return lines
 
 
@@ -304,6 +316,7 @@ def test_only_the_three_assistant_sources_carry_the_literal():
     - `namespace.py`：存储命名空间（唯一来源）
     - `cards.py`：消息角色常量（`ChatMessage.role` 的取值）
     - `entry.py`：功能模块 id（`is_active("assistant")`，门控守卫要求字面量）
+    - `panel.py`：功能模块 id（`feature_id="assistant"`，记忆提炼的模块闸）
 
     多一处意味着有人绕过了常量（例如在新模块里手写 `"assistant"` 当地址用）。
     """
@@ -321,4 +334,4 @@ def test_only_the_three_assistant_sources_carry_the_literal():
             carriers.append(path.relative_to(PET).as_posix())
     carriers.sort()
     assert carriers == ["assistant/cards.py", "assistant/entry.py",
-                        "assistant/namespace.py"], carriers
+                        "assistant/namespace.py", "assistant/panel.py"], carriers
