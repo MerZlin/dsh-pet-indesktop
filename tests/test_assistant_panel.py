@@ -46,6 +46,7 @@ from pet.config import Config  # noqa: E402
 from tests.agent_exec_harness import (  # noqa: E402
     PYTHON,
     SLOW,
+    GatedPort,
     make_coordinator,
     run_in_thread,
     submission,
@@ -678,6 +679,57 @@ def test_open_assistant_is_refused_without_the_chat_build(tmp_path, monkeypatch)
         assert getattr(inst, "assistant_panel", None) is None
     finally:
         _pump_deferred()
+
+
+def test_external_config_apply_never_imports_the_assistant_in_a_no_chat_build(monkeypatch):
+    """复审第二轮 P1-1：外部配置应用路径不许在 no-chat 产物里 import 助手包。
+
+    三端构建脚本对 no-chat 变体一律 ``--exclude-module pet.chat`` **和**
+    ``--exclude-module pet.assistant``。外部保存后 `_apply_external_config_change`
+    会走一次「通知已存在的面板」，无条件 import 就是 ``ModuleNotFoundError``：
+    用户改一个无关设置，整条运行期应用链断在这里。
+
+    判据沿用仓库既有那一条（`pet/__main__._assistant_available` 也是它）：
+    `module_manifest.module_present` 查表，不 import、不吞 ImportError。
+    """
+    import builtins
+
+    from pet import module_manifest
+    from pet.assistant import live_panels
+    from pet.services.assistant_panels import notify_open_panels
+
+    calls: list = []
+    monkeypatch.setattr(live_panels, "publish_to_open_panels",
+                        lambda instances=(): calls.append(tuple(instances)) or 1)
+    monkeypatch.setattr(module_manifest, "module_present", lambda name: False)
+    imported: list = []
+    real_import = builtins.__import__
+
+    def _spy(name, *args, **kwargs):
+        imported.append(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _spy)
+
+    assert notify_open_panels(()) == 0
+    assert calls == [], "no-chat 产物里不许假装刷新过面板"
+    assert [name for name in imported if name.startswith("pet.assistant")] == [], (
+        f"no-chat 产物里 import 了助手包：{imported}")
+
+
+def test_external_config_apply_refreshes_panels_when_the_assistant_is_built(monkeypatch):
+    """正面：产物带助手时这条通知照旧扇出（门控不能把正常变体一起关掉）。"""
+    from pet import module_manifest
+    from pet.assistant import live_panels
+    from pet.services.assistant_panels import notify_open_panels
+
+    calls: list = []
+    monkeypatch.setattr(live_panels, "publish_to_open_panels",
+                        lambda instances=(): calls.append(tuple(instances)) or 1)
+    monkeypatch.setattr(module_manifest, "module_present",
+                        lambda name: name in {"pet.assistant", "pet.chat"})
+    assert notify_open_panels(("inst",)) == 1
+    assert calls == [("inst",)]
 
 
 # ------------------------------------------------------------------ 抽屉（S5-2 / S6-6）
@@ -2269,6 +2321,147 @@ def test_p0_4_stop_also_revokes_the_turn_so_late_submits_are_refused(tmp_path):
     assert box["result"].status == "cancelled"
 
 
+# ------------------------------------------------------------------ P0-B：停止是原子的
+# 复审二轮阻断：停止以前是「先枚举在飞请求 → 再发布回合失效」两步。
+#   ① 两步之间进入 `_live` 的请求既不在枚举结果里，又受 T20「运行中不终止」保护 → 它照跑；
+#   ② 第二步发布的是「切换 user 来源的**当前**回合」，会把另一个窗口的当前回合一起作废、
+#      连它的待确认框一起关掉。
+# 契约：一个原子入口（同一把锁内先永久拒该回合的新提交、再登记取消意图），目标只有
+# 本窗口自己的 `(origin=user, turn_uid)`。
+
+
+@_needs_windows
+def test_p0_b_a_request_that_slips_into_running_during_the_stop_is_still_stopped(tmp_path):
+    """停止过程中才进入运行的请求也必须被停住。
+
+    旧的两步式停止在这里必漏：枚举时它还没登记（正卡在 `build`），等它进了 running，
+    T20 又不许终止运行中的任务。用例在「枚举」那一刻放行并把它推到 running，把那段窗口
+    显式构造出来；断言只看结论——停止之后这条执行不许继续跑。
+    """
+    config_dir, workspace = _exec_dirs(tmp_path)
+    broker = confirm_module.ManualConfirmBroker()
+    port = GatedPort(config_dir=str(config_dir), workspace_root=str(workspace))
+    port.build_gate = threading.Event()
+    coordinator = make_coordinator(
+        config_dir=str(config_dir), workspace_root=str(workspace), broker=broker, port=port)
+    coordinator.request_turn_supersede("t-race")
+
+    slipped: list[bool] = []
+
+    def _slip_into_running() -> bool:
+        port.build_gate.set()
+        broker.wait_until_asked(after=0)
+        broker.answer(broker.presentations()[-1].request_id, confirm_module.DECISION_ALLOW)
+        return _wait_until(
+            lambda: coordinator_module.RUNNING in {state for _rid, state in coordinator.in_flight()},
+            budget=20.0)
+
+    original = coordinator.in_flight_of_origin
+
+    def enumerate_then_slip(origin):
+        snapshot = original(origin)
+        # 旧实现的窗口：快照已经取走，请求随后才进入 running。
+        slipped.append(_slip_into_running())
+        return snapshot
+
+    coordinator.in_flight_of_origin = enumerate_then_slip  # type: ignore[method-assign]
+
+    thread, box = run_in_thread(lambda: coordinator.submit(submission(
+        {"argv": (PYTHON, "-c", "import time; time.sleep(4)"), "timeout_s": 30},
+        turn_uid="t-race")))
+    panel, _service, _cfg = _panel(tmp_path)
+    try:
+        assert port.build_entered.wait(WAIT), "提交没有走到 build（用例没构造出窗口）"
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-race")
+        panel._active_request_id = "rid-race"
+        panel._set_busy(True)
+        panel.stop_button.click()
+        port.build_gate.set()  # 原子入口没有枚举这一步：这里补上放行
+        thread.join(WAIT)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    result = box["result"]
+    assert result.status != "completed", (
+        f"停止之后这条执行还在跑（两步之间的窗口漏掉了它）：{result.status}/{result.code}"
+        f"（枚举时放行过：{slipped}）")
+    assert (result.status, result.code) in {
+        ("cancelled", "cancelled_before_start"),
+        ("cancelled", "cancelled_running"),
+        ("denied", "turn_superseded"),
+    }, result
+
+
+@_needs_windows
+def test_p0_b_stopping_one_window_spares_another_windows_running_turn(tmp_path):
+    """A 窗口点停止：B 窗口的当前回合不许被换掉，它的任务必须原样跑完。"""
+    config_dir, workspace = _exec_dirs(tmp_path)
+    broker = confirm_module.ManualConfirmBroker()
+    coordinator = make_coordinator(
+        config_dir=str(config_dir), workspace_root=str(workspace), broker=broker)
+    coordinator.request_turn_supersede("t-b")
+    thread, box = run_in_thread(lambda: coordinator.submit(submission(
+        {"argv": (PYTHON, "-c", "import time; time.sleep(1.5)"), "timeout_s": 30},
+        turn_uid="t-b")))
+    request_id = _approve_when_asked(broker)
+    assert _wait_until(lambda: coordinator.state_of(request_id) == coordinator_module.RUNNING)
+
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-a")  # A 窗口自己的回合，没有在飞请求
+        panel._active_request_id = "rid-a"
+        panel._set_busy(True)
+        panel.stop_button.click()
+        assert coordinator.turn_uid == "t-b", (
+            f"停止把另一个窗口的当前回合换掉了：{coordinator.turn_uid}")
+        assert coordinator.state_of(request_id) == coordinator_module.RUNNING, (
+            "停止把另一个窗口正在跑的任务停了")
+        thread.join(WAIT)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    result = box["result"]
+    assert (result.status, result.code) == ("completed", "ok"), result
+    assert service.stopped_calls == 1, "本窗口的模型流照旧要停"
+
+
+@_needs_windows
+def test_p0_b_stopping_one_window_leaves_another_windows_pending_confirm_alone(tmp_path):
+    """B 窗口的待确认请求不许被 A 窗口的停止关掉（关掉 = 替用户撤掉了别人的授权框）。"""
+    config_dir, workspace = _exec_dirs(tmp_path)
+    broker = confirm_module.ManualConfirmBroker()
+    coordinator = make_coordinator(
+        config_dir=str(config_dir), workspace_root=str(workspace), broker=broker)
+    coordinator.request_turn_supersede("t-b")
+    thread, box = run_in_thread(lambda: coordinator.submit(submission(
+        {"argv": (PYTHON, "-c", "pass"), "timeout_s": 30}, turn_uid="t-b")))
+    broker.wait_until_asked(after=0)
+    request_id = broker.presentations()[-1].request_id
+    assert broker.is_waiting(request_id)
+
+    panel, _service, _cfg = _panel(tmp_path)
+    try:
+        panel._active_runtime = types.SimpleNamespace(
+            exec_coordinator=coordinator, turn_uid="t-a")
+        panel._set_busy(True)
+        panel.stop_button.click()
+        assert coordinator.turn_uid == "t-b", f"当前回合被换掉了：{coordinator.turn_uid}"
+        assert broker.is_waiting(request_id), "停止把另一个窗口的确认框关掉了"
+        assert broker.answer(request_id, confirm_module.DECISION_ALLOW), (
+            "确认框已经不是可答状态（等于替用户拒了别人的授权）")
+        thread.join(WAIT)
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+    result = box["result"]
+    assert (result.status, result.code) == ("completed", "ok"), result
+
+
 # ------------------------------------------------------------------ P1-2：发布后刷新徽标
 # 外部写盘（独立设置进程 / watcher reload）之后只刷聊天窗，助手面板的顶部事实与免确认
 # 徽标停在旧值。契约：配置发布完成统一通知**已存在**的面板只刷新状态——不许顺手
@@ -2296,6 +2489,49 @@ def test_p1_2_an_external_publish_refreshes_the_badge_without_eating_drafts(tmp_
         assert not badge.isHidden(), "外部发布之后徽标必须跟上（现在还是旧结论）"
         assert drawer.rows["chat_agent_tool_rounds"].value() == 3, (
             "刷新状态把抽屉草稿吞了（这等于替用户撤销了他的改动）")
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_p1_2b_a_revocation_is_not_blocked_by_an_unsaved_draft(tmp_path):
+    """复审第二轮 P1-2：撤权不能被「还有别的未保存草稿」挡住。
+
+    设置面是 `SlotRoutedConfig`（主配置 + 每宠档案两路）。主配置有未保存草稿时
+    `reload()` 跳过 `_main.reload()`（保住编辑基线），于是外部入口已经把档位关掉，
+    本进程却仍读旧基线：broker 继续自动批准、徽标继续亮着。契约：**授权发布必须独立
+    于表单草稿同步**，徽标与 broker 读同一份**已提交**授权状态。
+    """
+    from pet.chat.exec_trust import trust_active
+    from pet.settings_slot_config import route_settings_config
+
+    main = Config(base=tmp_path)
+    main.set("chat_agent_exec_trust_mode", "always")
+    assert main.save() is True
+
+    cfg = route_settings_config(Config(base=tmp_path, instance_id="slot-0"))
+    panel = asst_panel.AssistantPanel(cfg, service=_FakeService())
+    try:
+        panel.refresh_status()
+        badge = _badge(panel)
+        assert trust_active(cfg) is True
+        assert not badge.isHidden()
+
+        # 用户在这张表单里改了别的设置还没保存（与授权无关的草稿）
+        cfg.set("chat_agent_tool_rounds", 3)
+        assert cfg._pending_main, "用例前提：主配置这一路有未保存草稿"
+
+        # 外部入口（独立设置进程）把免确认关掉
+        other = Config(base=tmp_path)
+        other.set("chat_agent_exec_trust_mode", "confirm")
+        assert other.save() is True
+
+        cfg.reload()
+        assert trust_active(cfg) is False, "撤权被未保存草稿挡住了"
+        panel.refresh_status()
+        assert badge.isHidden(), "撤权之后徽标必须消失（它与 broker 读同一份已提交值）"
     finally:
         panel.close()
         if shiboken6.isValid(panel):

@@ -402,3 +402,48 @@ def test_reload_save_gap_keeps_other_commit(tmp_path):
     cfg.set('on_top', False)
     assert cfg.save()
     assert _disk(cfg)['no_move'] is True
+
+
+TRUST_KEY = 'chat_agent_exec_trust_mode'
+
+
+def test_persisted_authorization_follows_the_committed_payload(tmp_path):
+    """P0-1（复审第二轮）：授权键的已落盘快照必须来自**本次提交的 payload**。
+
+    复现序列：A 的内存与基线都是 ``always``；B 已经把磁盘改成 ``confirm``；A 没有
+    reload，只保存一个**无关**设置。三方合并正确地保留了磁盘那份 ``confirm``（刚写出
+    的文件就是 confirm），但保存成功后基线被内存那份（``always``）覆盖——于是
+    ``persisted_get`` 继续宣称"已落盘的是 always"，运行态跟着它免确认执行。
+
+    授权键的已持久化快照因此不能复用「编辑差异基线」：基线回答的是"本地改了什么"，
+    而授权要问"磁盘上现在是哪一档"。
+    """
+    instance_a = Config(base=tmp_path)
+    instance_a.set(TRUST_KEY, 'always')
+    assert instance_a.save() is True
+    assert instance_a.persisted_get(TRUST_KEY) == 'always'
+
+    # 另一个入口（独立设置进程）把免确认关掉
+    instance_b = Config(base=tmp_path)
+    instance_b.set(TRUST_KEY, 'confirm')
+    assert instance_b.save() is True
+
+    # A 没 reload：只保存一个无关设置（op 与授权无关）
+    instance_a.set('on_top', not instance_a.get('on_top'))
+    assert instance_a.save() is True
+
+    assert _disk(instance_a)[TRUST_KEY] == 'confirm', "三方合并应保留磁盘上那份"
+    assert instance_a.persisted_get(TRUST_KEY) == 'confirm', (
+        "刚写出的文件是 confirm，运行态却还在说已落盘的是 always")
+
+
+def test_persisted_authorization_keeps_the_committed_value_after_a_failed_save(tmp_path, monkeypatch):
+    """写盘失败不许把授权快照推到内存草稿上（仍是磁盘那一档 = 未授权）。"""
+    cfg = Config(base=tmp_path)
+    assert cfg.save() is True
+    cfg.set(TRUST_KEY, 'always')
+    monkeypatch.setattr(cfg, '_write_save_payload',
+                        lambda *a, **k: (_ for _ in ()).throw(OSError('disk full')))
+    assert cfg.save() is False
+    assert cfg.persisted_get(TRUST_KEY) == 'confirm'
+    assert cfg.get(TRUST_KEY) == 'always', "失败要保留草稿供重试"

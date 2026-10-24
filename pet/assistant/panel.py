@@ -1337,8 +1337,12 @@ class AssistantPanel(QDialog):
         """「停止这一轮」：停模型流 **并且**把这一回合已经在跑的执行一起停掉。
 
         复审 P0-4：以前只调 `service.stop()`——那停的是模型流；`exec_shell` 正同步阻塞在
-        协调器里，命令照跑。停执行**只能**走协调器的取消入口（`request_cancel`），而且
-        必须按 `(origin=user, turn_uid)` 精确挑：调度器与其他窗口的任务一条都不许碰。
+        协调器里，命令照跑。停执行**只能**走协调器的取消入口，而且必须按
+        `(origin=user, turn_uid)` 精确挑：调度器与其他窗口的任务一条都不许碰。
+
+        复审二轮 P0-B：入口是**一个**原子调用（`cancel_turn`）而不是"先枚举、再作废"两步。
+        两步之间进入运行的那条请求，旧实现既枚举不到、又受 T20 保护，于是照跑；而第二步
+        发布的是"切换 user 来源的当前回合"，会把另一个窗口的确认框一起关掉。
 
         界面纪律：取消是异步的（终态由协调器线程产生，慢配方还要收尾清理），所以这里
         只说「正在停止」；`_on_stopped` / `_on_finished` / `_on_error` 到了才说结果。
@@ -1355,27 +1359,28 @@ class AssistantPanel(QDialog):
             tooltip="正在取消这一轮（包括已经在跑的配方），等它收尾。")
 
     def _cancel_current_turn_executions(self) -> tuple[str, ...]:
-        """取消本回合在飞的执行并作废这一回合（返回被取消的 request_id）。
+        """撤销本回合的执行（返回被登记取消意图的 request_id）。
 
-        「作废回合」不是多余的一步：停止与 `exec_shell` 的 `submit()` 可能交错——界面线程
-        刚发完停止，模型线程才把这一轮的执行提交进来。作废之后那条提交会被协调器以
-        `turn_superseded` 硬拒（零执行），而不是在用户已经点过停止之后接着跑。
+        只做一件事：把本窗口自己的 `turn_uid` 交给协调器的**原子**入口。那个入口在同一把
+        锁内先永久拒绝本回合的新提交、再登记现有请求的取消意图，所以"停止与 `submit()`
+        交错"的两种顺序都被覆盖：
+
+        - 提交还没登记进协调器（正卡在配方解析/建替身里）→ 它随后进闸门时看见"回合已撤销"，
+          `turn_superseded` 硬拒、零执行；
+        - 已经在跑 → 取消意图 + 执行器停止，终态由协调器线程收尾。
         """
         runtime = getattr(self, "_active_runtime", None)
         coordinator = getattr(runtime, "exec_coordinator", None)
         turn_uid = str(getattr(runtime, "turn_uid", "") or "")
-        if coordinator is None:
+        if coordinator is None or not turn_uid:
             return ()
         from ..chat import exec_runtime as exec_runtime_mod
 
         try:
-            cancelled = exec_runtime_mod.cancel_turn_executions(coordinator, turn_uid)
+            return exec_runtime_mod.cancel_turn_executions(coordinator, turn_uid)
         except Exception:  # noqa: BLE001 - 停止执行失败不许拦住"停模型流"
             log.exception("取消失败（本轮执行可能还在跑）")
-            cancelled = ()
-        if turn_uid:
-            self._supersede_in_flight_turn()
-        return cancelled
+            return ()
 
     def _is_current(self, request_id: str) -> bool:
         return self._active_request_id is not None and request_id == self._active_request_id
@@ -1534,27 +1539,25 @@ class AssistantPanel(QDialog):
 
     # ------------------------------------------------------------ 收口
     def _supersede_in_flight_turn(self) -> None:
-        """放弃本回合：向执行协调器发布一条**新回合**，让旧回合作废。
+        """关窗收口：撤销本窗口这一回合的执行，迟到的提交不许再跑。
 
         两个调用点，语义完全相同（"用户不要这一轮了"）：
 
         - **关窗**：关掉面板之后迟到的确认/提交不许继续执行；
-        - **停止**（复审 P0-4）：停止与 `exec_shell.submit()` 可能交错——界面线程刚点了
-          停止，模型线程才把这一轮的执行提交进来；作废之后那条提交被 `turn_superseded`
-          硬拒（零执行），而不是在用户点过停止之后接着跑。
+        - **停止**（复审 P0-4）：见 :meth:`_cancel_current_turn_executions`。
 
-        语义与"用户又输入了一句"完全相同（`ExecRuntime.bind_turn` 的同一条闸）：
-        旧 `turn_uid` 的迟到确认/提交会被协调器以 `turn_superseded` 硬拒。
+        复审二轮 P0-B：以前这里发布的是"切换 user 来源的当前回合"（`closed-<uuid>`）。那是
+        **另一个**回合的操作——同一进程里另一个窗口（或调度器接管的 user 回合）的当前回合
+        会被一起作废、连它的待确认框一起关掉。现在改成与停止同一个原子入口，目标只有本窗口
+        自己的 `(origin=user, turn_uid)`；认不出回合（没有活动回合）时什么都不做。
         没有执行器（默认关）时是空操作。
         """
         runtime = getattr(self, "_active_runtime", None)
-        coordinator = getattr(runtime, "exec_coordinator", None)
-        if coordinator is None:
-            return
-        try:
-            coordinator.request_turn_supersede(f"closed-{uuid.uuid4().hex}")
-        except Exception:  # noqa: BLE001 - 收口路径不许抛
-            log.exception("助手关窗时发布回合失效失败（不影响关窗）")
+        if runtime is not None:
+            try:
+                self._cancel_current_turn_executions()
+            except Exception:  # noqa: BLE001 - 收口路径不许抛
+                log.exception("助手关窗时撤销回合失败（不影响关窗）")
         self._active_runtime = None
 
     def _release(self) -> None:

@@ -2,16 +2,19 @@
 """受控执行 v2：产品装配（SPEC §1.15 / §2.4.1 / §2.6.6 / §2.5.6 / §3 架构末段）。
 
 一个进程**一个**执行器实例（不进任何服务注册表，§3）：协调器持有回合、预算、单槽与
-指纹账本，per-turn 新建会把它们全部打散。这里的职责只有四件：
+指纹账本，per-turn 新建会把它们全部打散。这里的职责只有五件：
 
 1. **开关**：`chat_agent_exec`（4.5.0 UX 返工起默认开）依赖 `chat_agent_tools`（§1.15）。关着时
    连探针都不跑——对话路径与没有该功能时逐调用一致。
 2. **启用前置**：`executor.check_enablement`（平台 / 提权令牌 / 自检探针，§2.4.1）+
    §2.6.6 的「工作区与保护根重叠」。任一不通过 → latch（§2.5.6），**不降级启用**。
 3. **恢复**：启用后立刻跑一次 `coordinator.recover()`（§2.5.5，只在启动后跑一次）。
-4. **回合发布与应用退出**：`bind_turn()` 在新用户输入时发布回合失效（T9b 的发布点，
-   输入线程）；`shutdown()` 对在途请求逐个 `request_cancel(..., "app_exit")`（T10c）。
-5. **确认面**：`_default_broker()` = `QtConfirmBroker`（接上既有的免打扰/全屏信号，
+4. **回合发布、停止与应用退出**：`bind_turn()` 在新用户输入时发布回合失效（T9b 的发布点，
+   输入线程）；`cancel_turn_executions()` 停止一个回合（走协调器的原子入口 `cancel_turn`）；
+   `shutdown()` 对在途请求逐个 `request_cancel(..., "app_exit")`（T10c）。
+5. **工作区固定**：装配过之后，执行工作区**在本次进程内固定**——改配置里的工作区既不换
+   实例、也不新建协调器（详见 :func:`exec_runtime_for`）。
+6. **确认面**：`_default_broker()` = `QtConfirmBroker`（接上既有的免打扰/全屏信号，
    `quiet_mode` 的唯一判据；免打扰期间请求走 `no_surface`，T6，不弹卡、零执行）
    外面套一层 `pet.chat.exec_trust.TrustConfirmBroker`（2026-10-25 授权档位）：
    `confirm` 档原样转发（与今天逐位相同），`always` 档**先写免确认记录再批准**，
@@ -176,12 +179,16 @@ def exec_runtime_for(
     返回 `None` 让工具不挂载——但那个协调器仍然保留在单例里，于是「禁用原因」看得见、
     「不再弹窗」也成立（闸门第 1 步）。
 
-    **换工作区不换协调器（复审 P0-3）**：单槽、取消意图、latch、预算、指纹账本全是
-    **实例内**状态，所以"键变了就新建一个"等于"换目录即可绕过单槽与 latch"。因此：
+    **换工作区不换协调器（复审 P0-3 / 二轮 P0-A）**：单槽、取消意图、latch、预算、指纹账本
+    全是**实例内**状态，所以"键变了就新建一个"等于"换目录即可绕过单槽与 latch"。二轮复审
+    把上一版的"有在飞请求或已 latch 时才不换"也证伪了：`_early_gate()` 占槽之后 `evaluate` /
+    `build` 在锁外跑，那段时间 `in_flight()` 是空的，于是照样能装配出**第二个**协调器——旧
+    引用（工具回合抓到的协调器、上一窗口的 `ExecRuntime`）仍然能向旧实例提交，两套单槽/预算
+    谁也不管谁。因此这里改成**执行工作区在本次进程内固定**：
 
-    1. 当前实例**有在飞请求或已 latch** → 保留它，记一条 warning，把工作区改动如实说成
-       "等当前执行结束或重启后生效"（设置页那一行同一条口径）；
-    2. latch 提到**:data:`_PROCESS_LATCH`**：重建的协调器立刻重新 latch，不许变干净；
+    1. 实例一旦装配，工作区键变化**既不替换实例、也不新建协调器**（只记一条 warning）；
+       要换工作区就必须重启应用——设置页那一行如实写"下次启动后生效"；
+    2. latch 提到**:data:`_PROCESS_LATCH`**：万一实例被重建，协调器立刻重新 latch，不许变干净；
     3. 恢复扫描每进程只跑一次（:data:`_RECOVERED`）：重建的实例不再扫 `exec-inflight/`。
     """
     if not exec_enabled(config):
@@ -192,16 +199,14 @@ def exec_runtime_for(
     global _RUNTIME, _RUNTIME_KEY, _PROCESS_LATCH, _RECOVERED
     with _LOCK:
         if _RUNTIME is not None:
-            # 先把当前实例上的 latch 记进进程级（任何一次装配都记，换目录之前也记）。
+            # 先把当前实例上的 latch 记进进程级（任何一次装配都记）。
             _remember_latch(_RUNTIME.coordinator)
-            if _RUNTIME_KEY == key:
-                return _RUNTIME
-            if _pinned_by_in_flight_or_latch(_RUNTIME):
+            if _RUNTIME_KEY != key:
                 log.warning(
-                    "工作区已改动（%s → %s），但执行器有在飞请求或已 latch："
-                    "沿用当前实例，改动等当前执行结束或重启后生效",
+                    "工作区已改动（%s → %s），但执行器的工作区在本次进程内固定："
+                    "沿用已装配的实例，改动要重启应用才生效",
                     _RUNTIME.workspace_root, workspace_root)
-                return _RUNTIME
+            return _RUNTIME
 
         registry = ExeRegistry.build(app_dir=app_dir or _app_dir())
         protected = _protected_roots(config, app_dir or _app_dir())
@@ -270,18 +275,6 @@ def exec_runtime_for(
     # 锁外装退出钩子：它自己也要取 `_LOCK`，`threading.Lock` 不可重入（锁内调用=自锁）。
     _install_exit_hook()
     return runtime
-
-
-def _pinned_by_in_flight_or_latch(runtime: "ExecRuntime") -> bool:
-    """当前实例能不能被换掉：有在飞请求（含确认等待/清理中）或已 latch → 不许换。"""
-    coordinator = runtime.coordinator
-    try:
-        if coordinator.latch is not None:
-            return True
-        return bool(coordinator.in_flight())
-    except Exception:  # noqa: BLE001 - 读不出来就按"不许换"（宁可留旧实例）
-        log.warning("读取执行器在飞状态失败（按不许换实例处理）", exc_info=True)
-        return True
 
 
 def _remember_latch(coordinator) -> None:
@@ -432,11 +425,25 @@ def reset_exec_runtime() -> None:
     _RECOVERED = False
 
 
-def cancel_turn_executions(coordinator, turn_uid: str, *, origin: str = ORIGIN_USER) -> tuple[str, ...]:
-    """停止一个回合：取消**本回合本来源**在飞的执行请求，返回被取消的 request_id。
+def cancel_turn_executions(
+    coordinator,
+    turn_uid: str,
+    *,
+    origin: str = ORIGIN_USER,
+    reason: str = "cancelled",
+) -> tuple[str, ...]:
+    """停止一个回合：调协调器的**原子**取消入口（`cancel_turn`），返回被登记意图的 request_id。
 
-    只发布取消意图（终态仍由协调器线程产生，§2.3.4），并且**只挑自己能认领的那一条**：
-    按 `(origin, turn_uid)` 精确匹配。不许按"最新一条"猜——猜错就是把别人的确认框撤掉，
+    复审二轮 P0-B：上一版在这里"先 `in_flight_of_origin()` 枚举、再逐个 `request_cancel()`"。
+    那是两步，中间可以插进一条新的提交（`_early_gate` 占槽之后 `evaluate`/`build` 都在锁外，
+    那段时间它是空的）；而且它还得靠调用方补一步"切换当前回合"才能挡住迟到的提交，那一步会
+    把别的窗口的回合一起作废。现在整件事由协调器在**同一把锁内**完成：
+
+    1. 先永久拒绝该 `(origin, turn_uid)` 的新提交（之后进闸门的提交落 `turn_superseded`）；
+    2. 再登记该回合现有请求的取消意图；锁外才通知 broker/handle。
+
+    只发布意图（终态仍由协调器线程产生，§2.3.4），并且**只挑自己能认领的那一条**：按
+    `(origin, turn_uid)` 精确匹配。不许按"最新一条"猜——猜错就是把别人的确认框撤掉，
     或者把调度器/别的窗口正在跑的任务杀掉。
 
     `turn_uid` 为空时返回空元组（认不出回合就不取消：宁可让用户再点一次停止，也不许
@@ -446,18 +453,7 @@ def cancel_turn_executions(coordinator, turn_uid: str, *, origin: str = ORIGIN_U
     if coordinator is None or not wanted:
         return ()
     try:
-        in_flight = coordinator.in_flight_of_origin(origin)
-    except Exception:  # noqa: BLE001 - 停止路径不许抛
-        log.exception("读取本回合在飞执行失败（本次不取消执行）")
+        return tuple(coordinator.cancel_turn(wanted, origin=origin, reason=reason))
+    except Exception:  # noqa: BLE001 - 停止路径不许抛，但也不许谎报已取消
+        log.exception("撤销回合执行失败（本次不取消执行）")
         return ()
-    cancelled: list[str] = []
-    for request_id, _state, live_turn in in_flight:
-        if str(live_turn or "") != wanted:
-            continue
-        try:
-            coordinator.request_cancel(request_id, "cancelled")
-        except Exception:  # noqa: BLE001 - 停止路径不许抛，但也不许谎报已取消
-            log.exception("取消本回合执行请求失败：%s", request_id)
-            continue
-        cancelled.append(str(request_id))
-    return tuple(cancelled)

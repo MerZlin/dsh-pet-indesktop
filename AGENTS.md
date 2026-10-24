@@ -381,9 +381,17 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   授权只跳过那张确认卡片，预算/单槽/指纹账本/工作区围栏/身份重算/latch/审计链一律不变，
   免确认记录 `exec-trust.jsonl` 写失败必须回落弹卡（fail-closed）。**授权只认已经落盘的
   那一份**：`trust_active()` 走 `Config.persisted_get`（先落盘、后生效），写盘进行中/失败
-  时运行态全程仍是 `confirm`；`reload` 对缺键与 `null` 一律收回 `confirm`。执行器是
-  **进程级**的：换工作区不换协调器（有在飞/已 latch 时保留现有实例），latch 与恢复扫描
-  都是进程级状态；助手「停止」按 `(origin=user, turn_uid)` 精确取消在飞执行并作废该回合。
+  时运行态全程仍是 `confirm`；`reload` 对缺键与 `null` 一律收回 `confirm`。这份"已落盘"
+  对授权键是**独立的已提交快照**（`_AUTHORIZATION_KEYS`），只由 `save()` 真正写出的
+  `payload` 与 `reload()` 读到的 `raw` 更新——不复用编辑差异基线（`save()` 成功后基线被
+  内存覆盖，会把别的进程已经改掉的旧授权复制回去）；主配置有未保存草稿时
+  `SlotRoutedConfig.reload()` 跳过整份重读，但仍调
+  `Config.refresh_persisted_authorization()` 单独刷新授权快照，撤权不被草稿挡住。执行器是
+  **进程级**的，且**执行工作区在本次进程内固定**：装配过之后改工作区既不换实例、也不新建
+  协调器（要换必须重启应用，设置页如实写"重启后生效"），latch 与恢复扫描都是进程级状态；
+  助手「停止」只走协调器的**原子**入口 `cancel_turn(turn_uid, origin)`——同一把锁内先永久
+  拒绝该回合的新提交、再登记该回合现有请求的取消意图，锁外才通知 broker/handle；它只作用于
+  `(origin, turn_uid)`，**不**切换任何来源的当前回合（那一步会把别的窗口的回合一起作废）。
 - Read `docs/PERSONA-PHRASES-PRESET-STORAGE-2026-09-08.md` before changing
   dialogue preset files (`pet/persona_presets/*.json`), phrase loading
   (`persona_phrases.py`), or expression-style semantics

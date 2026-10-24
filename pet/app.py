@@ -56,6 +56,7 @@ from .fun_image_popup import restore_ojingjing_windows
 from .runtime_cleanup import cleanup_stale_runtime_dirs
 from .session_watcher import install_session_watcher
 from .decode_fanout import DecodeFanoutHub
+from .services import assistant_panels
 from .services.divination import DivinationAssembly
 from .services.dream import DreamAssembly
 from .services.festival import FestivalAssembly
@@ -1765,9 +1766,8 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
                 refresh()
         _mac_set_dock_icon_visible(bool(self.config.get("show_dock_icon", True)))
         # 配置发布之后，已存在的助手面板只刷状态（复审 P1-2；细节见该函数）。
-        from .assistant.live_panels import publish_to_open_panels
-
-        publish_to_open_panels(getattr(self, "_instances", ()))
+        # 构建门控在 `services.assistant_panels`：no-chat 产物不带助手包（别在这里 import）。
+        assistant_panels.notify_open_panels(getattr(self, "_instances", ()))
 
     def _sync_shared_optional_services(self) -> None:
         """按配置重应用进程级共享子系统（联动读方 / 主动识屏）。

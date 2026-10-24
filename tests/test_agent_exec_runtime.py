@@ -277,10 +277,11 @@ def test_p1_2_quiet_mode_denies_instead_of_popping_a_card(qt_app, tmp_path):
     )
 
 
-# ---------------------------------------------------------------- P0-3：换工作区不换协调器
+# ---------------------------------------------------------------- P0-3 / P0-A：工作区在进程内固定
 # 单槽 / 取消意图 / latch / 预算 / 指纹账本都是**实例内**状态。以前工作区键一变就新建实例并
-# 替换 `_RUNTIME`，于是「换目录」等于「绕过单槽与 latch」。三条契约：
-#   ① 有在飞请求或已 latch 时**不许换**（保留实例 + 说清"改动要等执行结束/重启"）；
+# 替换 `_RUNTIME`，于是「换目录」等于「绕过单槽与 latch」。复审二轮（P0-A）把它彻底关掉：
+#   ① 装配过之后工作区**在本次进程内固定**——改键既不换实例也不新建协调器（要换就重启），
+#      因此不存在"两个协调器 / 旧引用脱离管理"这一类问题；
 #   ② latch 是**进程级**的：实例重建不许因此变干净；
 #   ③ 恢复扫描每进程只跑一次：重建的实例不再扫 `exec-inflight/`。
 
@@ -301,6 +302,7 @@ def _other_workspace(tmp_path) -> Path:
 
 
 def test_p0_3_a_latched_runtime_is_not_replaced_by_a_workspace_change(tmp_path):
+    """P0-A 之后这一条更强：**装配过就不换**，latch 与否都不换（工作区在进程内固定）。"""
     config_dir, workspace = _dirs(tmp_path)
     config = _Config(config_dir, workspace)
     runtime = exec_runtime_module.exec_runtime_for(
@@ -317,6 +319,7 @@ def test_p0_3_a_latched_runtime_is_not_replaced_by_a_workspace_change(tmp_path):
         enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
     )
     assert again is runtime, "换工作区把已 latch 的协调器换掉了（latch 与单槽一起被绕开）"
+    assert again.workspace_root == runtime.workspace_root, "工作区在进程内被换掉了"
     latch = again.coordinator.latch
     assert latch is not None and latch.reason == "platform_unsupported", "latch 被这次换目录清掉了"
     # 新实例那条路径会给它一个*能用*的启用结论；真跑一次必须仍然被第 1 道闸拒绝
@@ -327,6 +330,7 @@ def test_p0_3_a_latched_runtime_is_not_replaced_by_a_workspace_change(tmp_path):
 
 
 def test_p0_3_an_in_flight_request_pins_the_current_coordinator(tmp_path):
+    """在飞请求也照样落在同一个实例上（P0-A 之后它与"没有在飞请求"是同一条结论）。"""
     config_dir, workspace = _dirs(tmp_path)
     config = _Config(config_dir, workspace)
     broker = confirm_module.ManualConfirmBroker()
@@ -345,6 +349,8 @@ def test_p0_3_an_in_flight_request_pins_the_current_coordinator(tmp_path):
             enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
         )
         assert second is first, "有在飞请求时换工作区产生了第二个协调器（单槽/预算/账本被绕开）"
+        assert second.coordinator is first.coordinator, "产生第二个协调器 = 旧引用能向旧实例提交"
+        assert second.workspace_root == first.workspace_root, "在飞请求期间工作区被换掉了"
         assert exec_runtime_module.peek_exec_runtime() is first
         assert first.coordinator.is_busy(), "在飞请求还在占着单槽"
     finally:
@@ -400,35 +406,105 @@ def _submit_async(coordinator, turn_uid: str):
     )
 
 
-# ---------------------------------------------------------------- P0-4：按回合精确取消
+# ---------------------------------------------------------------- P0-A：工作区在进程内固定
+# 复审二轮阻断：只要装配过，改工作区不许再产生第二个实例/第二个协调器。旧引用（工具回合
+# 抓到的、上一窗口抓到的）能向旧协调器提交，两个协调器各自一套单槽/预算/取消意图，
+# 没有哪一把锁管得住它们。修法是取消"键变就新建"这条路径，而不是加退役协议：
+# 工作区**本次进程内**固定，要换只能重启应用。
+
+
+def test_p0_a_a_workspace_change_never_builds_a_second_coordinator(tmp_path):
+    """改键之后再取：还是**同一个实例、同一个协调器、同一个工作区**。"""
+    config_dir, workspace = _dirs(tmp_path)
+    first = _enable(_Config(config_dir, workspace))
+    assert first is not None
+    coordinator = first.coordinator
+
+    moved = _enable(_Config(config_dir, _other_workspace(tmp_path)))
+
+    assert moved is first, "改工作区又装配出一个新实例（旧引用会脱离管理）"
+    assert moved.coordinator is coordinator, "产生了第二个协调器"
+    assert moved.workspace_root == first.workspace_root, (
+        f"工作区在进程内被换掉了：{moved.workspace_root}")
+    assert exec_runtime_module.peek_exec_runtime() is first
+
+
+def test_p0_a_the_new_workspace_only_applies_after_a_restart(tmp_path):
+    """重启语义：`reset_exec_runtime()`（= 退出后再开）之后装配才拿到新工作区。"""
+    config_dir, workspace = _dirs(tmp_path)
+    first = _enable(_Config(config_dir, workspace))
+    moved_config = _Config(config_dir, _other_workspace(tmp_path))
+    assert _enable(moved_config) is first, "不重启就换工作区（这正是 P0-A 要关掉的路径）"
+
+    exec_runtime_module.reset_exec_runtime()  # = 关掉应用再打开
+    second = _enable(moved_config)
+
+    assert second is not None and second is not first
+    assert second.coordinator is not first.coordinator
+    assert second.workspace_root == str(exec_runtime_module.workspace_root_for(moved_config))
+    assert second.workspace_root != first.workspace_root
+
+
+def test_p0_a_the_single_slot_and_latch_still_hold_after_a_workspace_change(tmp_path):
+    """换键既不腾出单槽、也不洗掉 latch（这两条以前正是"换目录即可绕过"的部分）。"""
+    config_dir, workspace = _dirs(tmp_path)
+    config = _Config(config_dir, workspace)
+    broker = confirm_module.ManualConfirmBroker()
+    first = exec_runtime_module.exec_runtime_for(
+        config, broker=broker,
+        enablement=lambda: SimpleNamespace(enabled=True, code=None, detail=""),
+    )
+    assert first is not None
+    thread, box = _submit_async(first.coordinator, "t-frozen")
+    moved_workspace = _other_workspace(tmp_path)
+    try:
+        broker.wait_until_asked(after=0)
+        assert _enable(_Config(config_dir, moved_workspace)) is first
+        busy = first.coordinator.submit(
+            coordinator_module.Submission(
+                turn_uid="t-frozen", session_id="s1", character="0",
+                payload={"recipe_id": "py_version", "params": {}},
+            )
+        )
+        assert (busy.status, busy.code) == ("denied", "denied_busy"), (
+            f"换工作区把单槽一起腾出来了：{busy.status}/{busy.code}")
+    finally:
+        presentation = broker.presentations()[-1]
+        broker.answer(presentation.request_id, confirm_module.DECISION_DENY)
+        thread.join(30)
+    assert box["result"].status == "denied"
+
+    first.coordinator.latch_up("probe_failed", "injected")
+    again = _enable(_Config(config_dir, moved_workspace))
+    assert again is first, "已 latch 的实例被换掉了"
+    assert again.coordinator.latch is not None and again.coordinator.latch.reason == "probe_failed"
+    tool = tool_module.exec_tool(again.coordinator, turn_uid="t-after-change")
+    assert tool.handler({"recipe_id": "py_version", "params": {}}).code == "denied_exec_disabled"
+
+
+# ---------------------------------------------------------------- P0-4 / P0-B：按回合精确取消
 
 
 class _RecordingCoordinator:
-    """只实现协调器的**读/取消**接口：取消必须按 (origin, turn_uid) 精确挑。"""
+    """只实现**原子**取消入口：装配层的停止路径只许调这一个入口，不许自己枚举+逐个取消。"""
 
-    def __init__(self, entries) -> None:
-        self.entries = tuple(entries)
-        self.cancelled: list[tuple[str, str]] = []
+    def __init__(self, cancelled=()) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self.result = tuple(cancelled)
 
-    def in_flight_of_origin(self, origin):
-        return tuple(item[:3] for item in self.entries if item[3] == origin)
-
-    def request_cancel(self, request_id, reason="cancelled"):
-        self.cancelled.append((request_id, reason))
-        return SimpleNamespace(accepted=True)
+    def cancel_turn(self, turn_uid, origin=coordinator_module.ORIGIN_USER, *, reason="cancelled"):
+        self.calls.append((str(turn_uid), str(origin)))
+        return self.result
 
 
 def test_p0_4_cancelling_a_turn_only_touches_that_turn_and_origin():
-    """(request_id, state, turn_uid, origin)：只有本来源、本回合的那一条被取消。"""
-    coordinator_obj = _RecordingCoordinator([
-        ("mine", "running", "t-mine", coordinator_module.ORIGIN_USER),
-        ("other-turn", "running", "t-other", coordinator_module.ORIGIN_USER),
-        ("scheduler", "running", "t-mine", coordinator_module.ORIGIN_SCHEDULER),
-    ])
+    """`(origin, turn_uid)` 原样交给协调器：装配层不选人、不按"最新一条"猜。"""
+    coordinator_obj = _RecordingCoordinator(cancelled=("mine",))
     cancelled = exec_runtime_module.cancel_turn_executions(coordinator_obj, "t-mine")
     assert cancelled == ("mine",)
-    assert coordinator_obj.cancelled == [("mine", "cancelled")]
+    assert coordinator_obj.calls == [("t-mine", coordinator_module.ORIGIN_USER)], (
+        f"停止路径没有走原子入口（一次调用、目标回合 + 来源）：{coordinator_obj.calls}")
     # 没有回合身份的调用一律取消零条（宁可不取消，也不许按"最新一条"猜）
-    coordinator_obj.cancelled.clear()
+    coordinator_obj.calls.clear()
     assert exec_runtime_module.cancel_turn_executions(coordinator_obj, "") == ()
-    assert coordinator_obj.cancelled == []
+    assert coordinator_obj.calls == []

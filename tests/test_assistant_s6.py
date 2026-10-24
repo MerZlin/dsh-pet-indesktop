@@ -301,8 +301,15 @@ def test_remember_rejects_credentials_without_writing(tmp_path):
 
 # ------------------------------------------------------------------ 关闭收口
 class _Coordinator:
+    """只实现**原子**入口：关窗时撤销本窗口自己的回合，不许去切换别人的当前回合。"""
+
     def __init__(self):
+        self.cancelled: list[tuple[str, str]] = []
         self.superseded: list[str] = []
+
+    def cancel_turn(self, turn_uid, origin="user", *, reason="cancelled"):
+        self.cancelled.append((str(turn_uid), str(origin)))
+        return ()
 
     def request_turn_supersede(self, turn_uid, **_kwargs):
         self.superseded.append(str(turn_uid))
@@ -310,8 +317,9 @@ class _Coordinator:
 
 
 class _Runtime:
-    def __init__(self, coordinator):
+    def __init__(self, coordinator, turn_uid="t-close"):
         self.exec_coordinator = coordinator
+        self.turn_uid = turn_uid
 
 
 def test_close_supersedes_the_in_flight_turn(tmp_path):
@@ -332,8 +340,11 @@ def test_close_supersedes_the_in_flight_turn(tmp_path):
         panel.close()
         _pump()
 
-        assert coordinator.superseded, "关闭时必须发布回合失效（迟到的执行请求要能被硬拒）"
-        assert coordinator.superseded[0]
+        assert coordinator.cancelled == [("t-close", "user")], (
+            f"关闭时必须撤销**本窗口这一回合**的执行（迟到的提交要能被硬拒）：{coordinator.cancelled}")
+        assert coordinator.superseded == [], (
+            f"关窗不许切换 user 来源的当前回合（那会把别的窗口的回合一起作废）："
+            f"{coordinator.superseded}")
     finally:
         if service.worker.running:
             service.worker.running = False

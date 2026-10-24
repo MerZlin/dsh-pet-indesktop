@@ -284,9 +284,18 @@ class SlotRoutedConfig:
         """从磁盘重读两份配置（主配置 + 这只宠的档案快照）。
 
         主配置有草稿时保留编辑基线；Config.save 自行吸收最新磁盘。
+
+        **授权键例外（复审第二轮 P1-2）**：主配置那一路被草稿挡住时，撤权不能跟着一起
+        被挡住——外部入口已经把免确认关掉，而 broker 与徽标读的正是 `persisted_get`。
+        所以跳过主配置整份重读时，单独把授权键的已提交快照从磁盘刷新一次（只动授权快照，
+        不碰草稿、不碰编辑基线）。
         """
         if not self._pending_main:
             self._main.reload()
+        else:
+            refresh = getattr(self._main, "refresh_persisted_authorization", None)
+            if callable(refresh):
+                refresh()
         self._invalidate_slot_snapshot()
 
     def save(self) -> bool:

@@ -1099,6 +1099,13 @@ _NULL_ACCEPTING_KEYS = frozenset({"context_menu_layout", "rx", "ry", "screen_nam
 _MISSING = object()
 
 
+#: **授权键**：运行态输入（确认面每次 ``ask()`` 现读），所以"已经落盘的是哪一档"必须
+#: 单独记一份已提交快照，不能复用 :attr:`Config._save_baseline`。基线的职责是回答
+#: "本地改了什么"（三方合并的对照面），``save()`` 成功后它会被内存那份覆盖——而那份
+#: 内存可能还带着**别的进程已经改掉**的旧授权值（复审第二轮 P0-1）。
+_AUTHORIZATION_KEYS = frozenset({"chat_agent_exec_trust_mode"})
+
+
 def _keep_config_deletions(baseline: dict, local: dict, normalized: dict) -> None:
     for key in baseline.keys() | normalized.keys():
         if key not in local:
@@ -1216,6 +1223,9 @@ class Config:
         # （``tests/test_single_process_spawn.py`` 锁"整表落种入口不再使用"）。
         self.data = self._initial_data()
         self._save_baseline = copy.deepcopy(self.data)
+        # 授权键的**已提交快照**（见 `_AUTHORIZATION_KEYS` / `persisted_get`）：只在
+        # `reload()` 拿到可信快照、`save()` 真的写完 payload、以及显式刷新时更新。
+        self._persisted_auth: dict = {}
         self._reset_generation = None
         self._full_reset = False
         self.reload()
@@ -1589,6 +1599,8 @@ class Config:
         """
         if not self.path.is_file():
             # 盘上还没有这份配置：没有可核对的快照，内存里那份就是基线（不是失败）。
+            # 授权键照旧要有一个已提交值，而盘上**一个都没有** = 未授权（fail-closed）。
+            self._record_persisted_authorization(None)
             return True
         from . import config_write_lock as cwl
 
@@ -1881,6 +1893,8 @@ class Config:
         self.data["version"] = 4
         self._migrate_plaintext_keys_to_keyring()
         self._save_baseline = copy.deepcopy(self.data)
+        # 授权键的已提交快照来自**本次读到的 raw**（不是内存副本，也不复用基线）。
+        self._record_persisted_authorization(raw)
         for key in migrated:
             # 迁移改的是「本地」与「基线」两份，不摘基线就永远写不动：`save()` 只提交
             # 「本地 vs 基线」的差异，差异为零 = 盘上那份旧值一直留着，于是每次启动都
@@ -1910,19 +1924,77 @@ class Config:
         self._reset_generation = generation
         return True
 
+    def _record_persisted_authorization(self, source: dict | None) -> None:
+        """把本次**成功提交/读取**的授权值记成运行态快照（复审第二轮 P0-1）。
+
+        ``source`` 只有两个合法来源：``reload()`` 读到的 ``raw`` 与 ``save()`` 真正写出去
+        的 ``payload``。``None`` = 盘上什么都没有（授权键一律 fail-closed 到 `confirm`）。
+
+        为什么不复用 `_save_baseline`：基线是**编辑差异**的对照面，`save()` 成功后它被
+        内存那份覆盖，而内存可能还带着别的进程已经改掉的旧授权值（三方合并保住了磁盘上
+        的 `confirm`，基线却把 `always` 复制回去）。基线的答案始终是"本地改了什么"，
+        授权要问的是"磁盘上现在是哪一档"——所以它单独一份。
+        """
+        if not isinstance(source, dict):
+            self._persisted_auth = {
+                key: _clean_exec_trust_mode(None) for key in _AUTHORIZATION_KEYS}
+            return
+        self._persisted_auth = {
+            key: _clean_exec_trust_mode(source.get(key)) for key in _AUTHORIZATION_KEYS}
+
+    def refresh_persisted_authorization(self) -> bool:
+        """只把授权键的已提交快照更新成**磁盘上那一份**；草稿与编辑基线一个字节不动。
+
+        为什么需要这条窄口（复审第二轮 P1-2）：设置面是 ``SlotRoutedConfig``，主配置有
+        未保存草稿时它的 ``reload()`` 跳过 ``_main.reload()``（保住编辑基线，这是对的），
+        于是**撤权**也被"还有别的未保存草稿"挡住——外部入口已经关掉免确认，本进程的
+        broker 仍按旧快照自动批准、徽标继续亮着。授权是运行态输入，它的发布必须独立于
+        表单草稿同步：这里只读一次盘、只更新授权快照。
+
+        返回是否拿到一份可信快照：盘上没有这份配置（含被删）按**撤销**处理（照
+        ``reload()`` 缺键的口径收回 `confirm`，那是 fail-closed 方向）；锁抢不到/内容
+        损坏 → ``False``，快照保持上一次的已提交值（不把"读不出来"当成"没授权"，也不当成
+        "仍有授权"）。
+        """
+        if not self.path.is_file():
+            self._record_persisted_authorization(None)
+            return True
+        from . import config_write_lock as cwl
+
+        try:
+            with cwl.config_write_lock(self.dir):
+                raw, status = cwl.read_json_dict(self.path)
+        except (OSError, ValueError, cwl.ConfigWriteError) as exc:
+            logging.warning("刷新已落盘授权快照失败: %s (%s)", self.path, exc)
+            return False
+        if status == "missing":
+            self._record_persisted_authorization(None)
+            return True
+        if status != "ok" or not isinstance(raw, dict):
+            logging.warning("刷新已落盘授权快照时配置不可信: %s (%s)", self.path, status)
+            return False
+        self._record_persisted_authorization(raw)
+        return True
+
     def persisted_get(self, key, default=None):
-        """读**上一次成功落盘/读取**的那一份（`_save_baseline`），不读未保存的草稿。
+        """读**上一次成功提交**的那一份，不读未保存的草稿。
 
         为什么需要它（复审 P0-1）：授权档位是**运行态**输入（确认面每次 `ask()` 现读）。
         `set()` 改的是共享内存，`save()` 才落盘——如果运行态也跟着 `get()` 走，那么
         「set 完成 → 写盘还在等锁」这段窗口里 worker 已经能免确认执行了。授权只认**已经
-        落盘**的那一份：`_save_baseline` 只在 `save()` 的最后一步（原子替换之后）和
-        `reload()` 之后更新，所以写盘失败、写盘进行中、以及任何"只改了内存"的状态，
+        落盘**的那一份，所以写盘失败、写盘进行中、以及任何"只改了内存"的状态，
         `persisted_get` 都还是磁盘上那份。
 
-        与 :attr:`has_local_changes` 同源（那里判"内存是否偏离基线"，这里取基线）。
-        基线里没有这个键 → 返回 ``default``（授权键因此天然 fail-closed 到 `confirm`）。
+        授权键（``_AUTHORIZATION_KEYS``）读**独立的已提交快照**（复审第二轮 P0-1）：基线
+        只回答"本地改了什么"，`save()` 成功后它被内存覆盖，于是刚写出 confirm 的文件与
+        运行态的 `always` 自相矛盾。其余键维持旧口径（取基线），与
+        :attr:`has_local_changes` 同源；两条路上缺键都返回 ``default``（授权键因此天然
+        fail-closed 到 `confirm`）。
         """
+        if key in _AUTHORIZATION_KEYS:
+            committed = getattr(self, "_persisted_auth", None)
+            if isinstance(committed, dict) and key in committed:
+                return committed[key]
         baseline = getattr(self, "_save_baseline", None)
         if not isinstance(baseline, dict):
             return default
@@ -2793,6 +2865,9 @@ class Config:
                         self.dir / ".config-reset-generations.json",
                         {"version": 2, "generations": generations})
                 self._save_baseline = copy.deepcopy(self.data)
+                # 授权键的已提交快照来自**这次真的写出去的 payload**（复审第二轮 P0-1）：
+                # 基线刚被内存覆盖，而内存里可能还留着别的进程已经改掉的旧授权值。
+                self._record_persisted_authorization(payload)
                 self._reset_generation = generation
         except (OSError, ValueError, TypeError, cwl.ConfigWriteError) as exc:
             self.data = original

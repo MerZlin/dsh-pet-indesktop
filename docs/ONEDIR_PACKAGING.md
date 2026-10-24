@@ -358,6 +358,18 @@ Linux/macOS 跟着 `if [[ "$name" == *-chat ]]`（与两份 qss 同处）；可�
 [`PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md`](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)。
 注意已经发出去的旧 no-chat 包仍是坏的（带声明的产物一启动就抛），只能靠重发修。
 
+**核心代码引用可选包的地方都要门控**（2026-10-25 复审第二轮）：`--exclude-module` 只
+影响产物，源码树里那个 import 照样能跑通，所以"本地全绿、包一启动就炸"是这条链的默认
+失败形态。no-chat 变体把 `pet.chat` **和** `pet.assistant` 一起排掉，核心侧任何
+`pet.assistant.*` 的引用都必须是"查表 → 有才 import"（判据同上面那一条
+`module_present`，两个包一起问：助手硬依赖 chat 的工具内核）。现有例子：
+`pet/services/assistant_panels.py`（外部配置发布后通知已存在的助手面板，
+`AppShell._apply_external_config_change` 每次保存都会走）。不许用 `try/except
+ImportError` 兜底——那会把真正的坏依赖一起藏起来。守卫：
+`tests/test_assistant_panel.py` 的
+`test_external_config_apply_never_imports_the_assistant_in_a_no_chat_build`
+（查表说不存在 → 返回 0、零 import、不假装刷新过）。
+
 ### `keyring` 四个变体都带（2026-10-17 修正）
 
 2026-10-17 之前，三个构建脚本把 `keyring` 与 `pet.chat` 一起排除在 no-chat 变体之外

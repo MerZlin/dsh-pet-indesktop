@@ -172,7 +172,9 @@ recovery
 
 | 项 | 本刀口径 |
 |---|---|
-| 授权发布时机（P0-1） | 运行态读的是**已经落盘的那一份**：`trust_active()` → `Config.persisted_get`（最后一次成功保存/读取的基线），不读未保存的草稿。`set()` 之后、`save()` 还没回来（等目录锁）的整段时间里，执行仍按旧档位；写盘失败时**全程**仍是 `confirm`。不再用"先 set 再失败回滚"当伪事务——那段窗口里 worker 本来已经能免确认执行了 |
+| 授权发布时机（P0-1） | 运行态读的是**已经落盘的那一份**：`trust_active()` → `Config.persisted_get`（授权键的**已提交快照**，见下一行），不读未保存的草稿。`set()` 之后、`save()` 还没回来（等目录锁）的整段时间里，执行仍按旧档位；写盘失败时**全程**仍是 `confirm`。不再用"先 set 再失败回滚"当伪事务——那段窗口里 worker 本来已经能免确认执行了 |
+| 已落盘快照的来源（复审第二轮 P0-1） | 授权键的已提交快照**只**来自两处：`save()` 真的写出去的 `payload`、`reload()` 读到的 `raw`（`_AUTHORIZATION_KEYS` / `Config._record_persisted_authorization`）。**不复用 `_save_baseline`**——基线的职责是回答"本地改了什么"，`save()` 成功后它被内存覆盖，而内存可能还带着别的进程已经改掉的旧授权值（三方合并保留了磁盘的 `confirm`，基线却把 `always` 复制回去，刚写出的文件与运行态口供相反）。其余键的 `persisted_get` 口径一个字没改 |
+| 撤权传播（复审第二轮 P1-2） | 授权发布**独立于表单草稿同步**：设置面是 `SlotRoutedConfig`，主配置有未保存草稿时 `reload()` 跳过 `_main.reload()`（保住编辑基线），此时单独调 `Config.refresh_persisted_authorization()` 只刷新授权快照（`data` / `_save_baseline` 一个字节不动）。撤权不能被"还有别的未保存草稿"挡住；徽标与 broker 读同一份已提交值 |
 | 文案（P0-2） | 「仍然只在你设定的目录里」是**假承诺**：`py_run_file` 跑的是普通 Python（`recipes.PY_RUN_FILE` 的 `side_effects` 原文就是"无上限：当前用户权限的任意代码"）。改成如实表述：**入口文件与参数被限制在工作区，但被运行的代码仍可能读写工作区外的文件、联网、启动其他程序；不是沙箱，也不提权**。收起态那一行也带上后果（「直接跑内置配方里的代码（当前用户权限）」），不只说"内置配方" |
 | 保存失败提示（P1-1） | 按**恢复后的真实档位**生成：从 `always` 关回失败时真实状态仍是免确认执行，提示必须说「关闭未成功，现在仍在免确认执行」，不许固定说"已回退到逐条确认"。真值口径是 `trust_active()`（回退本身也可能失败） |
 | reload 授权键（P1-4） | `Config.reload()` 对**授权键单独一刀**：缺键与显式 `null` 都按 `_clean_exec_trust_mode(raw.get(...))` 收回 `confirm`（普通键的"缺失=保留内存现值"对授权是 fail-open 的：另一个进程删掉/写 null 之后本进程会一直拿着旧 `always` 直到重启） |
@@ -188,7 +190,12 @@ recovery
    同时出现「工作区」与「工作区外」，且不出现「只在…目录里」）、P1-1 两例（关闭失败说
    "仍在免确认执行"、开启失败说"已回退到逐条确认"）；`tests/test_config_schema.py` 新增
    P1-4 一例；`tests/test_assistant_panel.py` 新增 P1-2 一例（外部发布后徽标跟上、抽屉草稿
-   仍在）。改动前六例红，实现后全绿。
+   仍在）。改动前六例红，实现后全绿。复审第二轮又补三例：
+   `tests/test_config_concurrent_save.py`（另一个进程把档位关掉后，本实例保存无关设置的
+   三方合并保留了磁盘那份，`persisted_get` 必须跟着变成 `confirm`；写盘失败不许把快照推到
+   草稿上）、`tests/test_assistant_panel.py`（`SlotRoutedConfig` 有未保存草稿时外部撤权，
+   `trust_active` 变 False 且徽标消失；no-chat 产物里外部配置应用路径不 import 助手包、也
+   不假装刷新过）。同样先红后绿。
 3. **布局与可访问性**：无新增控件、无 QSS 变化；只改 `SettingRow` 的 hint/detail 与二次确认
    正文，行 key / `objectName` / `accessibleName` 不变。
 4. **跨平台**：无平台分支；文案与授权时机由 offscreen 用例钉住，真实 GUI 未截图。

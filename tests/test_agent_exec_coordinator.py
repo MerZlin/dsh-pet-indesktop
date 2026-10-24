@@ -1727,3 +1727,154 @@ def test_p1_1_the_source_line_must_be_a_single_bounded_string():
         coordinator.Submission(turn_uid="t1", source_note="x" * 401)
     with pytest.raises(TypeError):
         coordinator.Submission(turn_uid="t1", source_note=42)
+
+
+# --------------------------------------------------------------------------
+# P0-B：按**目标回合**的原子取消（`cancel_turn`）
+# --------------------------------------------------------------------------
+# 复审二轮阻断：助手「停止」以前是「先枚举在飞请求 → 再发布回合失效」两步。
+#   - 两步之间进入 `_live` 的请求既不在枚举结果里，也受 T20「运行中不终止」保护 → 照跑（漏杀）；
+#   - 第二步用的是「切换 user 来源的**当前**回合」，会把别的窗口的当前回合一起作废、连它
+#     的待确认框一起关掉（误撤）。
+# 契约只有一条：一个入口、**同一把锁内**先永久拒该回合的新提交、再登记该回合现有请求的
+# 取消意图；锁外才通知 broker/handle。
+
+
+def test_p0_b_cancel_turn_refuses_late_submissions_in_the_same_step(coord, broker, env_dirs):
+    """既有请求被取消，并且该回合之后的新提交一律 `turn_superseded`（不弹卡、不占槽）。"""
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    broker.wait_until_asked(after=0)
+    request_id = broker.presentations()[-1].request_id
+
+    cancelled = coord.cancel_turn("t1")
+
+    assert cancelled == (request_id,), f"目标回合的在飞请求没被取消：{cancelled}"
+    thread.join(WAIT)
+    # 它正卡在确认阶段：此刻「回合已撤销」与「取消意图」同时成立，`_apply_decision` 的既有
+    # 顺序是回合先行（本次不动那段），所以终态码落 `turn_superseded`。要紧的是零执行。
+    assert (box["result"].status, box["result"].code) == ("denied", "turn_superseded"), box["result"]
+    rows = terminal_rows_for(env_dirs[0], request_id)
+    assert len(rows) == 1 and rows[0]["status"] == "denied", f"必须恰好一条 denied 终态：{rows}"
+    late = coord.submit(submission({"argv": (PYTHON, "-c", QUICK)}))
+    assert (late.status, late.code) == ("denied", "turn_superseded"), late
+    assert broker.ask_count == 1, "被撤销的回合不许再弹确认框"
+    assert not coord.is_busy(), "单槽必须随拒绝路径一起交还"
+
+
+def test_p0_b_cancel_turn_after_approval_stops_before_launch(env_dirs, broker):
+    """已批准、未启动（正卡在确认侧重算里）→ 取消意图在原子段入口先赢：零 Resume。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.verify_gate = threading.Event()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t-approved")
+    thread, box = run_in_thread(lambda: coord.submit(
+        submission({"argv": (PYTHON, "-c", QUICK)}, turn_uid="t-approved")))
+    try:
+        _approve_when_asked(broker)
+        _wait_for(
+            lambda: coord.state_of(coord.in_flight_of_origin(coordinator.ORIGIN_USER)[0][0])
+            == coordinator.APPROVED_NOT_STARTED)
+        in_flight = coord.in_flight_of_origin(coordinator.ORIGIN_USER)
+        cancelled = coord.cancel_turn("t-approved")
+        assert cancelled == (in_flight[0][0],), cancelled
+    finally:
+        port.verify_gate.set()
+        thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("denied", "cancelled_before_start"), box["result"]
+    assert events_of(config_dir, "exec_end") == [], "没有启动过，就不许有 exec_end"
+
+
+def test_p0_b_a_request_still_in_build_when_the_stop_lands_is_refused(env_dirs, broker):
+    """停止那一刻它还没登记进 `_live`（正卡在 `build` 里）：照样硬拒、零执行、不弹卡。"""
+    config_dir, workspace = env_dirs
+    port = GatedPort(config_dir=config_dir, workspace_root=workspace)
+    port.build_gate = threading.Event()
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker, port=port)
+    coord.request_turn_supersede("t-late")
+    thread, box = run_in_thread(
+        lambda: coord.submit(submission({"argv": (PYTHON, "-c", QUICK)}, turn_uid="t-late")))
+    try:
+        assert port.build_entered.wait(WAIT), "提交没有走到 build（用例没构造出窗口）"
+        assert coord.in_flight_of_origin(coordinator.ORIGIN_USER) == (), "此刻它不该已经登记"
+
+        assert coord.cancel_turn("t-late") == (), "还没登记的请求没有可取消的 id"
+    finally:
+        port.build_gate.set()
+        thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("denied", "turn_superseded"), box["result"]
+    assert broker.ask_count == 0, "被撤销的回合不许弹确认框"
+    assert events_of(config_dir, "exec_request") == [], "T2 的 pending 审计行都不该出现"
+
+
+def test_p0_b_cancel_turn_stops_a_running_request(coord, broker):
+    """目标回合里**正在跑**的请求照样被取消（运行中的 handle 也要收到停止）。"""
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", SLOW), "timeout_s": 30})
+    request_id = _approve_when_asked(broker)
+    _wait_for(lambda: coord.state_of(request_id) == coordinator.RUNNING)
+    started = time.monotonic()
+
+    cancelled = coord.cancel_turn("t1")
+
+    assert cancelled == (request_id,), cancelled
+    thread.join(WAIT)
+    elapsed = time.monotonic() - started
+    assert (box["result"].status, box["result"].code) == ("cancelled", "cancelled_running"), box["result"]
+    assert elapsed < 20, f"命令没有被真的停住（耗时 {elapsed:.1f}s，慢配方要睡 30s）"
+
+
+def test_p0_b_cancel_turn_spares_another_turn_that_is_running(coord, broker):
+    """别的回合（同一来源）正在跑的任务一条都不许碰——T20 的既有结论也不许被这个入口改写。"""
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    request_id = _approve_when_asked(broker)
+    _wait_for(lambda: coord.state_of(request_id) == coordinator.RUNNING)
+    coord.request_turn_supersede("t-other")  # 另一个窗口/回合成为当前回合（运行中不迁移）
+
+    assert coord.cancel_turn("t-other") == (), "别的回合没有在飞请求，不该取消任何东西"
+    thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("completed", "ok"), box["result"]
+    assert coord.state_of(request_id) is None
+
+
+@pytest.mark.parametrize(
+    ("live_turn", "live_origin", "target_turn", "target_origin", "why"),
+    [
+        ("t-live", coordinator.ORIGIN_USER, "t-target", coordinator.ORIGIN_USER, "同一来源、别的回合"),
+        ("occ-1", coordinator.ORIGIN_SCHEDULER, "occ-1", coordinator.ORIGIN_USER, "同一回合号、别的来源"),
+    ],
+)
+def test_p0_b_cancel_turn_only_touches_the_target_origin_and_turn(
+    env_dirs, broker, live_turn, live_origin, target_turn, target_origin, why
+):
+    """取消按 `(origin, turn_uid)` 精确匹配：卡还在、答案还能用、任务照旧跑完。"""
+    config_dir, workspace = env_dirs
+    coord = make_coordinator(config_dir=config_dir, workspace_root=workspace, broker=broker)
+    coord.request_turn_supersede(live_turn, origin=live_origin)
+    thread, box = run_in_thread(
+        lambda: coord.submit(submission({"argv": (PYTHON, "-c", QUICK)},
+                                        turn_uid=live_turn, origin=live_origin)))
+    broker.wait_until_asked(after=0)
+    request_id = broker.presentations()[-1].request_id
+
+    assert coord.cancel_turn(target_turn, target_origin) == (), why
+    assert broker.is_waiting(request_id), f"{why}：待确认请求被关掉了"
+    assert broker.answer(request_id, "allow"), f"{why}：确认框已经不是可答状态"
+    thread.join(WAIT)
+
+    assert (box["result"].status, box["result"].code) == ("completed", "ok"), box["result"]
+
+
+def test_p0_b_an_empty_turn_uid_cancels_nothing(coord, broker):
+    """认不出回合就不取消：宁可让用户再点一次停止，也不许用"猜"来杀进程。"""
+    thread, box = _submit_async(coord, {"argv": (PYTHON, "-c", QUICK)})
+    request_id = _approve_when_asked(broker)
+    _wait_for(lambda: coord.state_of(request_id) == coordinator.RUNNING)
+
+    assert coord.cancel_turn("") == ()
+    assert coord.state_of(request_id) == coordinator.RUNNING
+
+    thread.join(WAIT)
+    assert (box["result"].status, box["result"].code) == ("completed", "ok"), box["result"]

@@ -6,7 +6,7 @@
 
 1. **状态只在协调器内迁移**（§2.3.2 标题）。所有迁移都发生在
    ``ExecCoordinator._lock`` 内；别的线程（输入线程、GUI「停止」）只**发布意图**
-   （``request_cancel`` / ``request_turn_supersede``），不写终态、不写审计。
+   （``request_cancel`` / ``cancel_turn`` / ``request_turn_supersede``），不写终态、不写审计。
    提交线程在确认等待与执行等待上是**阻塞**的，但它释放锁等待，所以不是「持锁阻塞」。
 2. **锁序固定**：``WorkspaceGate._lock`` → ``ExecCoordinator._lock``（§2.3.6）。取消入口与
    新输入发布**只**取协调器锁；写工具**只**取 gate 锁——没有任何路径反向取锁，因此无死锁
@@ -639,6 +639,10 @@ class ExecCoordinator:
         self._turn_generation = 0
         self._superseded: set[str] = set()
         self._revoked: set[str] = set()
+        #: 被明确撤销的回合（`cancel_turn`）：按 `(origin, turn_uid)` **成对**记。与
+        #: `_superseded` 分开是因为撤销一个回合只许影响那一个回合——同一 turn_uid 落在另一个
+        #: 来源上（调度器 occurrence / 别的窗口）不是"同一个回合"，不许被牵连。
+        self._cancelled: set[tuple[str, str]] = set()
         self._anomalies: list[str] = []
         self._finished: dict[str, ExecResult] = {}
         self._recovered = False
@@ -875,14 +879,21 @@ class ExecCoordinator:
         return origin
 
     def _turn_valid(self, turn_uid: str, origin: str = ORIGIN_USER) -> bool:
-        """回合有效性（调用方持锁）：必须是**该来源**的当前回合，且不在失效集合里。"""
+        """回合有效性（调用方持锁）：必须是**该来源**的当前回合，且不在失效/撤销集合里。
+
+        两个集合的检查都放在"就地接管"之前：被撤销的回合（:meth:`cancel_turn`）在任何时点
+        都不许借"该来源还没有当前回合"重新变成当前回合，否则停止之后一条迟到的提交就能
+        走完闸门。撤销集合按 `(origin, turn_uid)` 成对判定——撤销的只是那一个回合。
+        """
         if not turn_uid:
             return False
         state = self._turns[self._turn_state_of(origin)]
+        if turn_uid in self._superseded or (origin, turn_uid) in self._cancelled:
+            return False
         if not state.uid:
             state.uid = turn_uid  # 第一个回合就地接管（每个来源各自接管自己的第一个）
             return True
-        return turn_uid == state.uid and turn_uid not in self._superseded
+        return turn_uid == state.uid
 
     # ==================================================================
     # 取消入口（§2.3.4）
@@ -930,6 +941,66 @@ class ExecCoordinator:
         if handle is not None:
             handle.cancel(_EXECUTOR_STOP[reason])
         return CancelAck(accepted=True, intent_ts_mono=stamp, stage=stage)
+
+    def cancel_turn(
+        self,
+        turn_uid: str,
+        origin: str = ORIGIN_USER,
+        *,
+        reason: str = "cancelled",
+    ) -> tuple[str, ...]:
+        """按**目标回合**撤销：同一把锁内先永久拒该回合的新提交，再登记取消意图（§2.3.4 增补）。
+
+        与 :meth:`request_turn_supersede` 的分工是"撤销一个回合" vs "换一个新回合"，两者
+        不可互相代替：
+
+        - 这里**不改任何来源的当前回合**，因此别的窗口/定时回合的确认框与提交一条都不受
+          影响。用"切换 user 来源的当前回合"来代替撤销，等于替别的窗口作废了回合（它的
+          待确认请求会被 dismiss，它之后的提交会被 `turn_superseded` 硬拒）；
+        - 「拒新提交」与「登记取消意图」在**同一把锁内**完成，所以两步之间没有可插入的
+          窗口：那一刻还没登记进 ``_live`` 的提交（正卡在 `evaluate`/`build` 里）随后进入
+          ``_live`` 时，会在 T9b 的复查里看见"回合已失效"（`turn_superseded`，零执行）；
+        - 已经在跑的任务不会因为 T20（"运行中不因回合切换而迁移/终止"）被放过——那条结论
+          只描述**切换回合**的语义，本方法是"用户明确要求停这一个回合"。
+
+        只发布意图：终态、审计、账本、预算仍由请求自己的收尾路径产生。`CLEANING` 与已收尾
+        的不重复取消，已经登记过意图的也不覆盖（首个原因优先：`app_exit` 不会被降级成
+        `cancelled`）。`reason` 与 `request_cancel` 同一套封闭集合。
+
+        返回本次**新登记**意图的 request_id（回执与诊断用，不代表终态）。`turn_uid` 为空
+        时返回空元组——认不出回合就不取消，宁可让用户再点一次停止。
+        """
+        wanted = str(turn_uid or "")
+        if not wanted:
+            return ()
+        if reason not in _EXECUTOR_STOP:
+            raise ValueError(f"未知的取消原因族：{reason!r}")
+        self._turn_state_of(origin)  # 表外来源在这里就炸（来源标错 = 回合归属标错）
+        with self._lock:
+            # ① 永久拒绝该回合的新提交：撤销集合按 `(origin, turn_uid)` 成对记，`_turn_valid`
+            #    在闸门第 2 步、T9b 复查、原子段入口与提交临界区四处都看它。
+            self._cancelled.add((origin, wanted))
+            stamp = self._clock()
+            notify: list[tuple[str, bool, object | None]] = []
+            for request_id, live in self._live.items():
+                # ② 只认领自己能认领的那一条：按 `(origin, turn_uid)` 精确匹配。
+                if live.origin != origin or live.turn_uid != wanted:
+                    continue
+                if live.state in (CLEANING, TERMINAL) or request_id in self._cancel_intents:
+                    continue
+                self._cancel_intents[request_id] = _CancelIntent(reason, stamp)
+                notify.append((
+                    request_id,
+                    live.state in (PENDING_CONFIRM, APPROVED_NOT_STARTED),
+                    live.handle if live.state == RUNNING else None,
+                ))
+        # 锁外：关闭确认框（GUI 适配器可能是 queued signal）、唤醒执行器（执行器自己无 I/O）。
+        for request_id, needs_close, handle in notify:
+            if needs_close:
+                self.broker.close(request_id, reason)
+            if handle is not None:
+                handle.cancel(_EXECUTOR_STOP[reason])
+        return tuple(request_id for request_id, _close, _handle in notify)
 
     def _cancel_intent(self, request_id: str) -> _CancelIntent | None:
         with self._lock:
