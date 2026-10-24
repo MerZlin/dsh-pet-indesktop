@@ -12,7 +12,9 @@
 - 纯判定与素材解析在 :mod:`pet.action_sound`（Qt-free、chat-free）；
 - 本模块只做「壳的哪个对象回答哪个问题」的映射，且**每个判据都读既有对象**——
   语音通道、`_music_sing_active`、`SpriteSoundPlayer.last_play_at`、`quiet_mode`，
-  一个都不新造。
+  一个都不新造。语音通道由宿主注入（``shell.on_audio_channel``，见
+  :func:`speech_channel_busy`），因为壳只持有 ``QApplication``，拿不到 ``AppShell``
+  的服务。
 """
 from __future__ import annotations
 
@@ -53,15 +55,25 @@ def key_for(shell, sprite=None):
 def speech_channel_busy(shell) -> bool:
     """语音报时/台词/回复朗读是否正在发声（语音优先，动作音效让路）。
 
+    **通道由宿主注入**：``AppShell.start`` 把 ``VoiceAssembly.audio_channel`` 挂到
+    壳的 ``on_audio_channel`` 上。overlay 壳自己只持有 ``QApplication``（``shell.app``
+    **不是** ``AppShell``），早先按 ``shell.app.voice_chime_service`` 读的写法永远
+    读不到对象，于是语音在念时动作音效照样放行——判据必须走这条注入的桥。
+
     **不许为了判忙去懒创建通道**（那会让没开语音的用户凭空多一个合成后端）：
-    只读已存在的通道对象；拿不到就当没占用。
+    注入的读取只回答"已有的通道是哪个"；拿不到就当没占用。
     """
-    app = getattr(shell, "app", None)
-    service = getattr(app, "voice_chime_service", None)
-    if service is None:
+    provider = getattr(shell, "on_audio_channel", None)
+    if not callable(provider):
         return False
     try:
-        return not bool(service.channel_idle)
+        channel = provider()
+    except Exception:                       # noqa: BLE001 - 读不到 = 不占用
+        return False
+    if channel is None:
+        return False
+    try:
+        return not bool(channel.channel_idle)
     except Exception:                       # noqa: BLE001 - 读不到 = 不占用
         return False
 

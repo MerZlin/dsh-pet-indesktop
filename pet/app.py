@@ -2252,6 +2252,9 @@ class AppShell(DivinationAssembly, DreamAssembly, FestivalAssembly, SchedulerAss
             # AppShell，故直接取 self.speak_self_talk——写 self.shell 会
             # AttributeError（见 _precache 段同款注释）。
             self._overlay_shell.on_self_talk_speak = self.speak_self_talk
+            # 动作音效的「语音在念就让路」判据（#344）：壳只持有 QApplication，
+            # 拿不到本类持有的音频通道，所以把通道读取注入过去（同上一行的桥）。
+            self._overlay_shell.on_audio_channel = self.audio_channel
             self._overlay_shell.start()
             selector = getattr(self._overlay_shell, "select_slot", None)
             if self._slot_id is not None and callable(selector):

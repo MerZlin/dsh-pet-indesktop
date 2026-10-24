@@ -367,6 +367,83 @@ def test_queued_play_is_dropped_when_switched_off(tmp_path, qapp):
     assert played == [], "关掉之后不许补播排队中的那一声"
 
 
+@pytest.mark.parametrize("gate,attr,reason", [
+    ("quiet", "quiet", "quiet"),
+    ("speech", "speech_busy", "speech"),
+    ("music", "music_busy", "lyrics"),
+    ("click", "click_busy", "click"),
+])
+def test_queued_play_is_rechecked_against_each_gate(tmp_path, qapp, gate, attr, reason):
+    """排到下一轮事件循环的那一声，**发声前**必须重查全部优先级门。
+
+    提交只隔一轮事件循环，但那一轮里用户可能开了免打扰、语音可能开始念：提交时
+    的结论不能当成"现在还能响"。复核覆盖面 = ``decide`` 的四个占用门（开关另有
+    下面那条既有用例）。
+    """
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    flag = {"on": False}
+    setattr(player, attr, lambda: flag["on"])
+    assert player.on_clip_started(None, "涮火锅") is True, "提交时四个门都没关"
+    flag["on"] = True                         # 排队期间这一门翻了起来
+    _flush(qapp)
+    assert played == [], f"排队期间进入 {gate} 状态后不许出声"
+    assert player.last_reason == reason, "被挡下的原因必须可诊断（与 decide 同一套词）"
+
+
+def test_queued_recheck_reports_the_design_priority(tmp_path, qapp):
+    """复核次序与 ``decide`` 同一份：免打扰 > 语音 > 歌词 > 点击。"""
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    state = {"quiet": False, "speech": False, "music": False, "click": False}
+    player.quiet = lambda: state["quiet"]
+    player.speech_busy = lambda: state["speech"]
+    player.music_busy = lambda: state["music"]
+    player.click_busy = lambda: state["click"]
+    assert player.on_clip_started(None, "涮火锅") is True
+    state.update(quiet=True, speech=True, music=True, click=True)
+    _flush(qapp)
+    assert played == []
+    assert player.last_reason == "quiet", "多门同时翻起时报优先级最高的那一条"
+
+
+def test_blocked_queued_play_does_not_eat_the_next_slot(tmp_path, qapp):
+    """没响过的那一声不许占着节流额度（复核不能反向污染正常冷却语义）。"""
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    flag = {"on": False}
+    player.speech_busy = lambda: flag["on"]
+    assert player.on_clip_started(None, "涮火锅") is True, "提交时语音通道还空闲"
+    flag["on"] = True                         # 排队期间语音开始念
+    _flush(qapp)
+    assert played == []
+    # 同一段动作、假钟一格没走：额度归还了才能立刻再提交（否则被 min-gap /
+    # clip-cooldown 挡住——那等于"这一段因为一次没响而 8 秒不许响"）
+    flag["on"] = False
+    assert player.on_clip_started(None, "涮火锅") is True
+    _flush(qapp)
+    assert [path.name for path, _volume in played] == ["涮火锅.wav"]
+
+
+def test_switch_off_never_resolves_the_index(tmp_path):
+    """开关关着：预热与起播都不解析素材索引（默认关的机器一次盘都不扫）。"""
+    from pet import action_sound as a
+
+    calls: list = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": False, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: (calls.append(sprite) or a.SoundIndex()),
+        clock=_FakeClock())
+    player.warm()
+    assert calls == [], "关着的时候预热不许扫盘"
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert player.last_reason == "disabled"
+    assert calls == [], "关着的时候起播连索引都不解析"
+
+
 def test_player_caches_index_until_refresh(tmp_path):
     """索引缓存：同一目录不重复扫盘；显式 refresh 后能看到新素材。"""
     from pet import action_sound as a

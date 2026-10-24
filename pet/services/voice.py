@@ -241,6 +241,16 @@ class VoiceAssembly:
             channel.apply_config()
         return channel
 
+    def audio_channel(self):
+        """进程内唯一的语音音频通道（**只读**：不存在就返回 None，绝不懒创建）。
+
+        与 :meth:`ensure_audio_channel` 的唯一区别是"要不要为这次调用把通道建起
+        来"：只是**问一句**「现在有没有人在念」（动作音效让路，见
+        ``pet/action_sound_wiring.speech_channel_busy``）时，为这一问凭空起一套
+        合成后端/播放器是不可接受的副作用——没开语音的用户不该因此多一个后端。
+        """
+        return getattr(self, "voice_chime_service", None)
+
     def self_talk_voice_file(self, text: str) -> Path | None:
         """预缓存台词音频的查找路径；没有就返回 None。
 

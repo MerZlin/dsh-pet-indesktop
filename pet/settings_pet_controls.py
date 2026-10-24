@@ -414,6 +414,13 @@ def build_pet_controls(host) -> None:
     # 没有素材时打开它也没有声音——空态在「角色与素材」页如实写着。
     host.action_sound_check = ToggleSwitch(host)
     host.action_sound_check.setChecked(bool(host.config.get("action_sound_enabled", False)))
+    if not _is_overlay_topology():
+        # 动作音效的起播缝只挂在 sprite 上（``PetSprite.bind_clip`` → 行为控制器
+        # 的 on_clip_started，见 pet/screen_host/hosts.py），legacy 单窗（含直播
+        # 捕获模式）没有这条缝 ⇒ 打开也一声不响。留着活开关就是静默失效，故如实
+        # 置灰 + 说明（与本节其余只被某一种拓扑消费的行同一口径）。
+        host.action_sound_check.setEnabled(False)
+        host.action_sound_check.setToolTip("仅单合成窗（overlay）拓扑生效")
     host.action_sound_volume_spin = BrowserSpinBox(host)
     host.action_sound_volume_spin.setRange(0, 100)
     host.action_sound_volume_spin.setSuffix(" %")
