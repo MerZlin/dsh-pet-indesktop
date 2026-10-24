@@ -176,6 +176,35 @@ def test_write_to_config_preserves_unknown_ids(dialog, tmp_path, monkeypatch):
         dialog2.close()
 
 
+def test_write_to_config_carries_v1_migration_to_disk(tmp_path, monkeypatch):
+    """v1 盘上配置 + 设置页改一项 → 写回的是迁移后的集合（4.5.0 新模块不丢）。
+
+    半修会更糟：预览没迁移时设置页把 assistant 当未启用，用户存盘就把它从老
+    用户的盘上抹掉；所以预览与写回必须同源（``pending_enabled``）。
+    """
+    from pet.features import INTRODUCED_AFTER_V1, MIGRATION_BASELINE
+
+    v1_enabled = [fid for fid in MIGRATION_BASELINE
+                  if fid not in INTRODUCED_AFTER_V1 and fid != "music"]
+    cfg = Config(base=tmp_path)
+    cfg.set("feature_activation", {"version": 1, "enabled": v1_enabled})
+    assert cfg.save()
+    dlg = _dialog(tmp_path, monkeypatch)
+    try:
+        page = _page(dlg)
+        assert "assistant" in page.pending()
+        assert "music" not in page.pending()
+        page._cards["weather"].toggle.setChecked(False)
+        assert dlg._write_config() is True
+        saved = _read_disk(dlg.config)["feature_activation"]
+        assert saved["version"] == CURRENT_VERSION
+        assert "assistant" in saved["enabled"], "存盘把 4.5.0 新模块丢了"
+        assert "music" not in saved["enabled"], "迁移顺手重开了用户关掉的模块"
+        assert "weather" not in saved["enabled"]
+    finally:
+        dlg.close()
+
+
 # ------------------------------------------------------------------ 全部关闭 = 合法空集
 def test_disable_all_then_save_persists_empty_enabled_list(dialog):
     page = _page(dialog)

@@ -6,7 +6,10 @@
 1. **一次性迁移判定**：``feature_activation`` 为 ``None``（未判定）时，区分
    新装/升级写回初始启用集合——升级继承 ``MIGRATION_BASELINE``（全模块），
    新装默认纯核心（``PURE_CORE_FOR_NEW_INSTALL = True``，全部模块已过
-   「不出现、不启动、不写回」验收后于 2026-10-21 生效）。
+   「不出现、不启动、不写回」验收后于 2026-10-21 生效）。已判定但结构版本旧的
+   配置（v1，4.5.0 之前）**不**按「已判定即采信」处理：``_migrate_v1_to_v2``
+   只补 ``INTRODUCED_AFTER_V1``（4.5.0 新增模块），其余选择——包括用户主动关掉
+   的模块——原样保留；三个读盘点共用这一个纯函数。
 2. **本次运行快照**：主进程在创建任何可选服务之前 ``decide_and_freeze`` 一次，
    之后 ``is_active`` 只读快照——功能页写盘（下次启动生效）绝不影响本次运行。
 3. **写下次启动值**：``write_enabled`` 给功能管理页用，校验后整值提交。
@@ -21,12 +24,23 @@ from __future__ import annotations
 import logging
 import os
 
-from .features import FEATURES, MIGRATION_BASELINE, normalize_enabled
+from .features import (
+    FEATURES,
+    INTRODUCED_AFTER_V1,
+    MIGRATION_BASELINE,
+    normalize_enabled,
+)
 
 log = logging.getLogger(__name__)
 
 #: 启用集合结构的当前版本（不认识的高版本按损坏处理：保留原数据 + 诊断）。
-CURRENT_VERSION = 1
+#: v2（4.5.0）：4.5.0 新增了 ``assistant``（肥鱼助手）。v1 已判定的配置由
+#: :func:`_migrate_v1_to_v2` 补齐 ``INTRODUCED_AFTER_V1``——否则「版本一致就原样
+#: 采信」会让老用户的启用集合永远缺这个 id，菜单投影把它过滤掉（实机回归）。
+CURRENT_VERSION = 2
+
+#: 上一代结构版本（4.5.0 之前）：只在迁移分支里认，写盘一律写 ``CURRENT_VERSION``。
+V1_VERSION = 1
 
 #: 新装用户默认纯核心（enabled=[]）：全部 14 个模块已过「不出现、不启动、
 #: 不写回」门控验收（tests/test_feature_modules_gating.py 84 例），期 5 落地。
@@ -40,6 +54,49 @@ ENV_FEATURE_SNAPSHOT = "DSH_PET_FEATURE_SNAPSHOT"
 
 #: 本次运行冻结的启用集合；None = 未冻结（is_active 一律 True）。
 _snapshot: frozenset[str] | None = None
+
+
+def _migrate_v1_to_v2(raw: object) -> dict | None:
+    """v1 已判定集合 → 当前版本：只补 ``INTRODUCED_AFTER_V1``；None = 无需迁移。
+
+    为什么需要这一步：``decide_and_freeze`` 原本「版本一致就原样采信」，而 v1 的
+    启用列表里不可能有 4.5.0 才出现的模块——版本号不涨，老用户升级后这些模块在
+    快照里不存在，菜单投影（``context_menus/registry.available_ids``）就把它们
+    过滤掉。实机回归：老用户升级到 4.5.0 后右键菜单里没有「肥鱼助手」。
+
+    三条口径都不许松：
+
+    - **用户的选择原样保留**：老模块开着的继续开，关着的**继续关**——迁移不是
+      「恢复默认值」，顺手打开用户主动关掉的功能是另一种事故；
+    - **只补 ``INTRODUCED_AFTER_V1``**，补完去重（v1 列表里已经有它时不重复追加）；
+    - **未知 id 原样留在末尾**（降级回旧版本、再升级回来要写回）；元素级损坏照旧
+      抛 :class:`ValueError`，由调用方按「整体损坏」口径处理（保留原数据 + 诊断
+      + 保守全模块）。
+
+    形状不对（不是 v1 / ``enabled`` 不是数组）返回 None：那不是迁移能救的，
+    交给调用方的损坏分支。纯函数——不读配置、不写盘、不打日志；草稿/预览/快照
+    怎么用由调用方决定。
+    """
+    if not isinstance(raw, dict) or raw.get("version") != V1_VERSION:
+        return None
+    enabled_raw = raw.get("enabled")
+    if not isinstance(enabled_raw, list):
+        return None
+    enabled, unknown = normalize_enabled(enabled_raw)
+    merged = list(dict.fromkeys([*enabled, *INTRODUCED_AFTER_V1]))
+    return {"version": CURRENT_VERSION, "enabled": [*merged, *unknown]}
+
+
+def _current_version_view(raw: object) -> object:
+    """已判定值 → 当前版本视图：需要迁移就给迁移结果，否则原值原样返回。
+
+    三个读盘点（:func:`decide_and_freeze` / :func:`pending_enabled` /
+    :func:`freeze_for_settings_process`）共用这一条，避免「主进程修了、设置进程
+    还在按 v1 采信」的半修状态——那种半修更糟：设置页把新模块当未启用，用户一
+    存盘反而把它从盘上抹掉。
+    """
+    migrated = _migrate_v1_to_v2(raw)
+    return raw if migrated is None else migrated
 
 
 def _is_upgrade_install(config) -> bool:
@@ -68,6 +125,8 @@ def decide_and_freeze(config) -> frozenset[str]:
     """启动早期调用一次：完成迁移判定（若需要）并冻结本次运行快照。
 
     - 已判定（盘上有合法值）：直接冻结，未知 ID 进不了快照但保留在盘上；
+      v1 已判定的值先经 :func:`_migrate_v1_to_v2` 补齐 ``INTRODUCED_AFTER_V1``
+      （同样只进内存草稿，不主动落盘）；
     - 未判定（None）：按新装/升级置出初始集合——**只进内存草稿，不主动落盘**：
       判定是确定性的（同一份磁盘痕迹必然判出同一结果），进程死掉重判无妨；
       草稿随下一次自然配置保存落盘。启动链上主动 save 会过早触发 slot-0
@@ -87,6 +146,20 @@ def decide_and_freeze(config) -> frozenset[str]:
                  "升级" if upgrade else "新装", len(enabled))
         _snapshot = frozenset(enabled)
         return _snapshot
+    try:
+        migrated = _migrate_v1_to_v2(raw)
+    except ValueError:
+        # v1 列表元素级损坏（如 ["weather", 3]）：同整体损坏口径
+        log.warning("功能模块激活：v1 启用列表元素损坏（保留原数据，本次按全模块运行）")
+        _snapshot = frozenset(MIGRATION_BASELINE)
+        return _snapshot
+    if migrated is not None:
+        added = [fid for fid in INTRODUCED_AFTER_V1 if fid not in raw["enabled"]]
+        # 与 None 分支同口径：只进内存草稿，随下一次自然保存落盘（启动链零副作用）
+        config.set("feature_activation", migrated)
+        log.info("功能模块激活：配置 v%d → v%d 迁移，为老用户补齐 %d 个新模块: %s"
+                 "（随下次配置保存落盘）", V1_VERSION, CURRENT_VERSION, len(added), added)
+        raw = migrated
     if not isinstance(raw, dict) or raw.get("version") != CURRENT_VERSION \
             or not isinstance(raw.get("enabled"), list):
         log.warning("功能模块激活：配置值损坏或版本不认识（保留原数据，本次按全模块运行）: %r",
@@ -146,7 +219,9 @@ def pending_enabled(config) -> list[str]:
     raw = config.data.get("feature_activation")
     if isinstance(raw, dict) and isinstance(raw.get("enabled"), list):
         try:
-            enabled, _ = normalize_enabled(raw["enabled"])
+            # 预览也要迁移：否则设置页把 4.5.0 新增模块当未启用，用户改任何一项
+            # 存盘时就把「未启用」当真写进盘，等于把这些模块从老用户那儿撤掉
+            enabled, _ = normalize_enabled(_current_version_view(raw)["enabled"])
         except ValueError:
             return list(MIGRATION_BASELINE)
         return enabled
@@ -217,7 +292,8 @@ def freeze_for_settings_process(config) -> None:
             enabled = [] if (not upgrade and PURE_CORE_FOR_NEW_INSTALL) else list(MIGRATION_BASELINE)
     elif isinstance(raw, dict) and isinstance(raw.get("enabled"), list):
         try:
-            enabled, _ = normalize_enabled(raw["enabled"])
+            # 与主进程同一份迁移视图（设置页反映的「待生效」集合不能比主进程少）
+            enabled, _ = normalize_enabled(_current_version_view(raw)["enabled"])
         except ValueError:
             enabled = list(MIGRATION_BASELINE)
     else:

@@ -122,11 +122,24 @@ enabled.
 **Feature-module activation layer (2026-10-21, `pet/features.py` +
 `pet/feature_activation.py`).** Non-core capabilities (weather, divination,
 todo, festival, voice, music, chat, file_interpret, vision, proactive,
-agent_link, dynamic_island, quick_launch, system_tools) are gated by a global
-`feature_activation` set in `config.json` (`{"version": 1, "enabled": [...]}`;
-`null` = undecided → one-time migration: upgrades inherit everything, fresh
-installs get pure core). The main process freezes a snapshot before any
-optional service is built (`decide_and_freeze` in `pet/app.py`'s main
+agent_link, dynamic_island, quick_launch, system_tools, assistant) are gated by
+a global `feature_activation` set in `config.json` (`{"version": 2, "enabled":
+[...]}`; `null` = undecided → one-time migration: upgrades inherit everything,
+fresh installs get pure core). A config still carrying structure version 1
+(written before 4.5.0) is **migrated on read**, never trusted verbatim:
+`_migrate_v1_to_v2` adds only the ids in `features.INTRODUCED_AFTER_V1` (today
+`assistant`) and leaves every other choice — including modules the user turned
+off — exactly as it was (unknown ids stay; the result is an in-memory draft
+written by the next natural save, never a `save()` on the startup chain). All
+three on-disk read points share that one function (`decide_and_freeze`,
+`pending_enabled`, `freeze_for_settings_process`) so the main process and the
+settings process cannot disagree about what an upgraded user has. **Adding a
+module that upgraded users should inherit means registering it in
+`INTRODUCED_AFTER_V1`** — skipping that leaves it invisible to every user whose
+config is already decided; the guard is
+`tests/test_feature_activation.py::test_introduced_after_v1_is_registered_*`.
+The main process freezes a snapshot before any optional service is built
+(`decide_and_freeze` in `pet/app.py`'s main
 startup); the settings process freezes from the on-disk pending set
 (`freeze_for_settings_process`). All three gate layers share one predicate,
 `feature_activation.is_active(fid)` (unfrozen → always true; unknown id →

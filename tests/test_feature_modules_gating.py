@@ -87,6 +87,40 @@ def test_unfrozen_snapshot_shows_everything():
     assert {"weather", "weather_cities", "divination_draw", "chat"} <= ids
 
 
+def test_v1_upgrade_projection_shows_assistant(tmp_path):
+    """实机回归：老用户（v1 已判定配置）升级到 4.5.0 后右键菜单里必须有「肥鱼助手」。
+
+    盘上是真实的 v1 列表（16 项，没有 assistant），启动判定 → 菜单投影必须能
+    看见它；用户关掉的 music 则继续不可见。这条用例走的是「配置 → 判定 → 投影」
+    的完整链路，防止迁移只修了快照却漏了某一层。
+    """
+    from pet.config import Config
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    v1_enabled = [
+        "weather", "divination", "todo", "festival", "voice", "music", "chat",
+        "file_interpret", "vision", "proactive", "agent_link", "dynamic_island",
+        "quick_launch", "stream_capture", "cross_screen", "system_tools",
+    ]
+    cfg = Config(tmp_path)
+    cfg.set("feature_activation", {"version": 1, "enabled": v1_enabled})
+    assert cfg.save()
+    fa.decide_and_freeze(cfg)
+    ids = MENU_ACTIONS.available_ids(_FakePet())
+    assert "assistant" in ids, "老用户升级后右键菜单没有肥鱼助手"
+
+    # 用户主动关掉的模块不许被迁移顺手打开
+    fa.reset_snapshot_for_tests()
+    cfg2 = Config(tmp_path / "no-music")
+    cfg2.set("feature_activation",
+             {"version": 1, "enabled": [fid for fid in v1_enabled if fid != "music"]})
+    assert cfg2.save()
+    fa.decide_and_freeze(cfg2)
+    ids2 = MENU_ACTIONS.available_ids(_FakePet())
+    assert "assistant" in ids2
+    assert "music" not in ids2
+
+
 def test_menu_build_drops_empty_submenu_and_never_writes_layout_back(tmp_path):
     """布局解析（纯函数半）：不可用动作剔除后空子菜单丢弃、分隔线规整、输入不动。"""
     from pet.context_menus.registry import MENU_ACTIONS

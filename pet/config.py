@@ -1288,7 +1288,9 @@ class Config:
             # 功能模块激活集合（SPEC：.scratch/feature-modules/SPEC.md）：
             # None = 未判定（一次性迁移判定的信号，由 pet/feature_activation.
             # decide_and_freeze 在启动早期写回）；判定后为
-            # {"version": 1, "enabled": [...]}。合法空列表 = 用户明确选择纯核心。
+            # {"version": 2, "enabled": [...]}。合法空列表 = 用户明确选择纯核心。
+            # 结构版本由 pet/feature_activation.CURRENT_VERSION 决定（v1 已判定的
+            # 老配置在读取时经 _migrate_v1_to_v2 补齐新增模块，见该模块 docstring）。
             "feature_activation": None,
             "rx": None,
             "ry": None,
