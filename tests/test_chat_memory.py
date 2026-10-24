@@ -696,10 +696,6 @@ def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch):
         window.config.set("chat_memory_enabled", False)
         baseline = window.prompt_builder.build_messages(
             window.settings, window.character_id, [], "晚上吃什么",
-            # 4.5.0 人设化思维链：本窗扮演关着 ⇒ 装配口传的是 agent 口吻段
-            # （`thought_style.thought_mode`）。基线必须按同一口径组装，否则比的是
-            # 「有口吻段 vs 没有口吻段」，不是本条用例要钉的「记忆开 vs 关」。
-            thought_style="agent",
         )
         window.input.setPlainText("晚上吃什么")
         window.send_message()

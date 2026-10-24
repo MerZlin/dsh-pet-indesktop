@@ -414,7 +414,8 @@ def test_message_bubble_thinking_panel_collapses_when_answer_starts():
     bubble.finish_thinking()
     app.processEvents()
     assert not bubble.thinking_body.isVisible()
-    assert "已联网搜索并深度思考" in bubble.thinking_toggle.text()
+    assert "思考过程" in bubble.thinking_toggle.text()
+    assert "已联网搜索" in bubble.thinking_toggle.text()
     bubble.thinking_toggle.click()
     app.processEvents()
     assert bubble.thinking_body.isVisible()
@@ -507,7 +508,8 @@ def test_thinking_panel_survives_reopening_the_conversation(tmp_path):
     assert bubble.content == "晴天"
     assert not bubble.thinking_toggle.isHidden()
     assert not bubble.thinking_toggle.isChecked()  # 回显时收起
-    assert "已联网搜索并深度思考" in bubble.thinking_toggle.text()
+    assert "思考过程" in bubble.thinking_toggle.text()
+    assert "已联网搜索" in bubble.thinking_toggle.text()
     bubble.thinking_toggle.click()
     assert "先看搜索结果再回答" in bubble.thinking_body.text()
     # 思维链只用于回显，不进模型上下文
