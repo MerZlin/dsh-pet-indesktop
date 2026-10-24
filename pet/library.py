@@ -33,6 +33,7 @@ from PySide6.QtGui import QImage, QMovie
 from . import catalog
 from . import character_pack, frameseq_provision
 from . import pack_download
+from . import pack_runtime
 from . import perfstats
 from . import webm_clip
 from .webm_clip import WebMClip, session_ending
@@ -335,6 +336,14 @@ class MovieLibrary(QObject):
                     logging.getLogger(__name__).warning(
                         '安装事务收口失败: %s', pending, exc_info=True)
             self._asset_dir = catalog.resolve_character_video_dir(self.character_id)
+        # 主进程**实际加载**的版本 → 运行标记（终审：active.json 只说明"下次启动
+        # 用哪套"，停用后删包会删掉正在播放的素材；帧不是独占打开，占用挡不住）。
+        pack_runtime.mark_in_use(self._asset_dir)
+        # 切角色会丢弃旧库（不走 shutdown）：销毁时把这一套从运行标记里摘掉。
+        # 只捕获路径、不捕获 self——闭包持有 self 会让库对象留成回收不掉的环
+        # （tests/test_library_shared_media.py 的"最后一个库回收"用例盯着这条）。
+        self.destroyed.connect(
+            lambda *_a, pack=self._asset_dir: pack_runtime.release(pack))
         self._manifest = None
         self.manifest = catalog.load_character_manifest(self.character_id, self._asset_dir)
         self.folder_map: dict[str, str] = {}
@@ -1052,11 +1061,21 @@ class MovieLibrary(QObject):
             _ORPHAN_PROVISION_WORKERS.add(worker)
         reap_orphan_provision_workers()   # 顺手清掉此前已跑完的（廉价、幂等）
 
+    def _release_pack_runtime(self) -> None:
+        """退出/切换角色：把本库加载的版本从运行标记里摘掉（幂等）。
+
+        标记只回答"主进程此刻在播哪套"，所以库收口就必须摘——否则用户退出后
+        还要等 pid 死掉才能删（``pack_runtime.in_use_reason`` 的存活判定虽然兜底，
+        正常退出不该靠它）。
+        """
+        pack_runtime.release(getattr(self, "_asset_dir", None))
+
     def shutdown(self) -> None:
         """关闭素材库并收口所有已创建的 clip（WebM reader / 帧序列预取 worker）。"""
         if self._shutdown:
             return
         self._shutdown = True
+        self._release_pack_runtime()
         self.pause_warm()
         # 同角色媒体共享：本库若是预热责任持有者，退出前把责任交给仍活着的兄弟库
         #（见 _hand_off_shared_warm）——否则"主宠退出、子宠被提升"之后整份素材
