@@ -218,13 +218,17 @@ class SchedulerPanel(QDialog):
         self.refresh()
 
     def _warn_save_failed(self) -> None:
-        """可见提示：带上配置文件路径，否则"为什么没存上"用户无从查起。"""
+        """可见提示：带上配置文件路径，否则"为什么没存上"用户无从查起。
+
+        正文是**纯文本**：`QMessageBox` 不渲染 Markdown，写成 `**磁盘上**` 会让用户
+        看到一串星号。要强调就用中文引号，别用排版语法。
+        """
         path = str(getattr(self._config, "path", "") or "")
         QMessageBox.warning(
             self,
             "保存失败",
             "定时任务总开关没有写入磁盘，已经回到原来的状态。\n\n"
-            "任务是否运行跟着**磁盘上**的开关走（不是这一格勾选），所以这次改动没有生效。"
+            "任务是否运行跟着磁盘上的开关走（不是这一格勾选），所以这次改动没有生效。"
             + (f"\n\n配置文件：{path}" if path else ""),
         )
 

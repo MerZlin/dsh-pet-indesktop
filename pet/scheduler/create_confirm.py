@@ -12,7 +12,9 @@
 - **卡上不给 `task_id`、内部路径、模型给的理由**——理由属"说服材料"，确认卡不是说服界面。
 
 真实点击判定复用 v2 的 `_GuardedButton`（"用按钮 API 假装用户点了"必须拦下）：一个
-进程里只有一处实现，才不会出现"这扇门拦了、那扇门忘了"。
+进程里只有一处实现，才不会出现"这扇门拦了、那扇门忘了"。它和父窗归一、纯文本清洗一起
+住在 `pet/confirm_ui.py`（**不依赖 pet.chat**）——本模块顶层不许 import chat：
+no-chat 打包变体里定时任务的创建/取消会因此永远 `no_surface`。
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..chat.exec_confirm import _GuardedButton, sanitize_display, widget_parent
+from ..confirm_ui import _GuardedButton, sanitize_display, widget_parent
 from . import model
 
 __all__ = ["DECISION_VALUES", "QtScheduleConfirm", "ScheduleConfirmDialog"]

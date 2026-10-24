@@ -406,7 +406,16 @@ class SchedulerService(QObject):
         return presence
 
     def attach_todo_source(self, source) -> bool:
-        """接管待办 tick（§2.10）。`source.active` 为假 → 不接管（旧 30s 表继续跑）。"""
+        """接管待办 tick（§2.10）。`source.active` 为假 → 不接管（旧 30s 表继续跑）。
+
+        接管**改了排表候选集**，所以成功之后必须做两件事（缺一就是"接管了却没唤醒"）：
+
+        1. 立刻推进一拍：接管的这一瞬间窗内还没交付的那一档要当场交付（接管发生在
+           用户刚打开开关/刚启动的时刻，那一档本来就该响）；
+        2. 重新排表：待办的下一次到点是新的唤醒点。不重排时——调度器自己一条任务都
+           没有、又没有在途确认——`rearm()` 没有任何候选，表会直接停掉，而待办自己的
+           30s 表已经被停：**没有任何人在跑表**。
+        """
         if source is None or not bool(getattr(source, "active", False)):
             return False
         precheck = getattr(source, "precheck", None)
@@ -424,6 +433,9 @@ class SchedulerService(QObject):
                     fall_back("migration_failed")
                 self._todo_source = None
                 return False
+        self._tick_todo_source(self._now())
+        if self._started:
+            self.rearm()
         return True
 
     def detach_todo_source(self, reason: str = "scheduler_disabled") -> None:
@@ -524,11 +536,7 @@ class SchedulerService(QObject):
         self._last_missed = []
         for label, task_id in result.anomalies:
             self._audit(audit.EVENT_ANOMALY, code=label, task_id=task_id)
-        if self._todo_source is not None:
-            try:
-                self._todo_source.tick(now)
-            except Exception:  # noqa: BLE001 - todo 数据源失败不许影响调度
-                log.exception("待办数据源 tick 失败")
+        self._tick_todo_source(now)
         for decision in result.decisions:
             task = self.task_by_id(decision.task_id)
             if task is None:
@@ -1116,8 +1124,9 @@ class SchedulerService(QObject):
             self._armed_delay_ms = 0
             return
         now = self._now()
+        enabled = self._is_enabled()
         candidates: list[datetime] = []
-        if self._is_enabled():
+        if enabled:
             for task in self.enabled_tasks():
                 runtime = model.task_runtime(self._state, str(task.get("task_id") or ""))
                 nxt = timeline.next_planned_after(
@@ -1128,6 +1137,13 @@ class SchedulerService(QObject):
                 )
                 if nxt is not None:
                     candidates.append(nxt)
+        if self._todo_source is not None and enabled:
+            # 待办也是**候选**：接管的语义是"本服务的 tick 驱动待办"，所以下一档待办
+            # 到点必须是一个真实唤醒点。不把它算进来的形态是「接管成功、表却停了」——
+            # 调度器自己没有任务时 `rearm()` 无候选 → `timer.stop()` → 待办到点不响。
+            nxt = self._todo_next_fire(now)
+            if nxt is not None:
+                candidates.append(nxt)
         if self._pending:
             # 在途确认期间保持 ≤60s 一拍（撤回要靠它发现"人走了"，§2.6.3），但**不是**
             # 100ms 一拍：旧实现把 `now` 塞进候选，被 `MIN_ARM_MS` 钳成 10Hz，每一拍都
@@ -1142,6 +1158,27 @@ class SchedulerService(QObject):
         delay_ms = max(model.MIN_ARM_MS, min(model.MAX_REARM_MS, delay_ms))
         self._armed_delay_ms = delay_ms
         self._timer.start(delay_ms)
+
+    def _todo_next_fire(self, now: datetime):
+        """待办数据源给出的下一次唤醒时刻（算不出来/没有数据源 → ``None``）。"""
+        getter = getattr(self._todo_source, "next_fire", None)
+        if not callable(getter):
+            return None
+        try:
+            return getter(now)
+        except Exception:  # noqa: BLE001 - 算不出来只少一个唤醒点，不许炸掉重排
+            log.exception("待办下一次触发时刻算不出来（本次不参与排表）")
+            return None
+
+    def _tick_todo_source(self, now: datetime) -> None:
+        """驱动一次待办数据源（接管后本服务就是待办的唯一 tick，§2.10）。"""
+        source = self._todo_source
+        if source is None:
+            return
+        try:
+            source.tick(now)
+        except Exception:  # noqa: BLE001 - todo 数据源失败不许影响调度
+            log.exception("待办数据源 tick 失败")
 
     def armed_delay_ms(self) -> int:
         return self._armed_delay_ms

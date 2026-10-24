@@ -223,6 +223,22 @@ def test_a_save_that_raises_is_treated_the_same_way(qt_app, tmp_path, monkeypatc
     panel.close()
 
 
+def test_the_save_failure_warning_is_plain_text(qt_app, tmp_path, monkeypatch):
+    """`QMessageBox` 不渲染 Markdown：正文里出现 `**磁盘上**` 用户就看到一串星号。"""
+    harness = Harness(tmp_path)
+    config = _ConfigDouble(tmp_path, save_result=False)
+    warnings = _capture_warnings(monkeypatch)
+    panel = SchedulerPanel(harness.service, config=config)
+
+    panel.enable_box.setChecked(True)
+
+    assert warnings, "保存失败必须给可见提示"
+    body = warnings[0][2]
+    assert "磁盘上" in body
+    assert "**" not in body, f"模态框正文里有 Markdown 星号（会被原样显示）：{body!r}"
+    panel.close()
+
+
 def test_a_successful_save_keeps_the_toggle_and_starts_the_kernel(qt_app, tmp_path, monkeypatch):
     """方向验证：保存成功时界面/内存/内核三者一致，且不问用户任何问题。"""
     harness = Harness(tmp_path)

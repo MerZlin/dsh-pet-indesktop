@@ -10,13 +10,17 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime
+import time
+from datetime import datetime, timedelta
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+from PySide6.QtCore import QEventLoop
 from PySide6.QtWidgets import QApplication
 
+from pet.scheduler import engine
+from pet.scheduler import model
 from pet.scheduler import service as service_module
 from pet.scheduler import store, timeline
 from pet.scheduler.todo_adapter import (
@@ -27,6 +31,7 @@ from pet.scheduler.todo_adapter import (
     todo_occurrence_key,
 )
 from pet.services.scheduler import SchedulerAssembly
+from pet.services.todo import TodoAssembly
 from pet.todo.reminder import (
     TodoReminderService,
     TodoStore,
@@ -35,6 +40,11 @@ from pet.todo.reminder import (
 )
 from tests.scheduler_harness import FakeDelivery, Harness, MutableClock
 
+#: 本文件建起来的主机（真装配族 + 真服务）；用例收尾统一停表。
+#: 与 `scheduler_harness.stop_all` 同一个理由：断言失败也要停表，否则残留的
+#: 真实 QTimer 会在后续用例里响（实机踩过 access violation）。
+_LIVE_HOSTS: list = []
+
 
 @pytest.fixture(autouse=True)
 def _harness_cleanup():
@@ -42,6 +52,9 @@ def _harness_cleanup():
     yield
     from tests.scheduler_harness import stop_all
 
+    for host in list(_LIVE_HOSTS):
+        host.shutdown()
+    _LIVE_HOSTS.clear()
     stop_all()
 
 
@@ -265,20 +278,31 @@ def _assembled(tmp_path):
     reminder = _reminder(tmp_path)
     shell = _AssemblyShell(_AssemblyConfig(tmp_path), reminder)
     shell.assemble_scheduler()
-    assert shell.attach_todo_tick_source(reminder) is True
+    # 待办服务启动时的那一步登记（真路径由 `TodoReminderService.start()` 调用）。此刻
+    # 调度器对象在、表还没起来，所以结论是"归待办自己"：返回的是**当下的结论**（真接管
+    # 成功才 True），不是"以后会接管"的预测——预测型返回值会让两套表都停着。
+    assert shell.attach_todo_tick_source(reminder) is False
+    assert shell.todo_tick_owner == "todo"
     shell._sync_scheduler_service()  # noqa: SLF001 - 装配入口（assemble 只建对象不启动）
     assert shell.scheduler_service is not None
+    assert shell.todo_tick_owner == "scheduler"
     return shell, reminder
 
 
 def test_p2_turning_the_panel_switch_off_hands_the_todo_tick_back(qt_app, tmp_path):
-    """面板关总开关 → 待办自己的 30s 表必须起来，且调度器不再驱动待办（不许两套表）。"""
+    """面板关总开关 → 待办自己的 30s 表必须起来，且调度器不再驱动待办（不许两套表）。
+
+    顺序照真面板：`_on_enabled_toggled` 先落盘（`_persist`）再 `on_enabled_changed`。
+    内核的开关真值是 `enabled_provider`（读配置），所以替身必须按同一个顺序翻配置，
+    否则测的是"面板从没写盘"的状态——那不是任何用户的路径。
+    """
     shell, reminder = _assembled(tmp_path)
     service = shell.scheduler_service
     assert service._todo_source is not None, "接管状态下调度器才是唯一 tick"  # noqa: SLF001
     assert reminder._timer.isActive() is False  # noqa: SLF001
 
-    service.on_enabled_changed(False)  # 面板勾掉「启用定时任务」走的就是这一行
+    shell.config.set("scheduler_enabled", False)  # 面板先落盘
+    service.on_enabled_changed(False)  # 再动内核（面板这一行）
 
     assert reminder._timer.isActive() is True, "关掉调度器后待办提醒必须继续跑"  # noqa: SLF001
     assert service._todo_source is None, "关掉后调度器不许再驱动待办"  # noqa: SLF001
@@ -290,9 +314,11 @@ def test_p2_turning_it_back_on_takes_the_tick_over_again(qt_app, tmp_path):
     """消融方向：再打开时回到单一内核（否则待办自己的表 + 调度器两套都在跑）。"""
     shell, reminder = _assembled(tmp_path)
     service = shell.scheduler_service
+    shell.config.set("scheduler_enabled", False)
     service.on_enabled_changed(False)
     assert reminder._timer.isActive() is True  # noqa: SLF001
 
+    shell.config.set("scheduler_enabled", True)
     service.on_enabled_changed(True)
 
     assert reminder._timer.isActive() is False, "重新接管后待办不许自己再跑一张表"  # noqa: SLF001
@@ -311,3 +337,285 @@ def test_p2_the_config_path_still_hands_the_tick_back(qt_app, tmp_path):
     assert reminder._timer.isActive() is True  # noqa: SLF001
     assert service._todo_source is None  # noqa: SLF001
     service.stop()
+
+
+# ------------------------------------------------- P2-A：tick 归属状态机 + 接管后的唤醒
+#
+# 缺陷现场（「重新接管待办后没有有效唤醒」）：`service.on_enabled_changed(True)` 的顺序是
+# 「先 replan/rearm，再通知装配层接管」。那一刻数据源还摘着、调度器也可能一条任务都没有
+# ⇒ `rearm()` 没有候选 ⇒ `timer.stop()`。随后 `on_scheduler_toggled(True)` 才把源挂回来、
+# 把待办自己的 30s 表停掉——于是**没有任何人在跑表**，待办到点不再提醒。
+# 另一半同源：「默认关启动」的用户 `_pending_todo_source` 从未被赋值（待办的 `start()`
+# 只在 `_scheduler_wanted()` 为真时才接管），面板里打开调度器时无源可接管，待办自己的表
+# 还照跑——两个对象对「tick 归谁」各有一套判断。
+#
+# 下面用**真装配族 + 真待办服务 + 真调度器服务**覆盖四种状态（启动即开 / 启动关 /
+# 开→关 / 关→开）。只替换墙钟：`armed_delay_ms()` 断言"排到了哪一刻"，真事件循环里等
+# 它自己响一次，证明"到点能触发"且只发一次。
+
+class _TickConfig:
+    """主机配置替身（读写口与真 `Config` 同形；总开关与待办偏好都在这里）。"""
+
+    def __init__(self, config_dir, *, scheduler_enabled: bool) -> None:
+        self.dir = str(config_dir)
+        self.instance_id = ""
+        self.path = str(config_dir / "config.json")
+        self.data = {
+            "scheduler_enabled": bool(scheduler_enabled),
+            "todo_reminder_enabled": True,
+            "todo_reminder_lead_minutes": 0,
+            "todo_reminder_speak": False,
+            "system_notifications_enabled": True,
+            "chat_agent_write_enabled": False,
+        }
+
+    def get(self, key, default=None):
+        return self.data.get(key, default)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def chat_settings(self):
+        return None
+
+
+class _TickHost(TodoAssembly, SchedulerAssembly):
+    """真装配族（`TodoAssembly` + `SchedulerAssembly`）+ 真服务，**只**换墙钟。
+
+    谁在跑表只有 `todo_tick_owner` 一个结论：输入是两个事实（总开关要不要调度器、
+    调度器真的起来了没有），不是两个可以互相猜的布尔。
+    """
+
+    def __init__(self, config, *, clock) -> None:
+        self.config = config
+        self.win = _FakeWin()
+        self.modern_settings_dialog = None
+        self.chat_settings_dialog = None
+        self.notifies: list[tuple] = []
+        self.todo_service = None
+        self.todo_panel = None
+        self.scheduler_service = None
+        self.scheduler_panel = None
+        self._clock = clock
+
+    # ---- 待办服务的宿主面（与 `_FakeApp` 同一个最小面） -------------------
+
+    def system_notify(self, title, message, *, on_click=None, duration_ms=5000):
+        self.notifies.append((title, message, on_click))
+
+    def ensure_audio_channel(self):
+        return None
+
+    # ---- 调度器的唯一构造点（`runtime.build_service` 的同一张接线，只换时钟） ----
+
+    def _ensure_scheduler_service(self):
+        if self.scheduler_service is None:
+            self.scheduler_service = service_module.SchedulerService(
+                config_dir=self.config.dir,
+                instance_id="",
+                store_override=store.SchedulerStore(self.config.dir),
+                delivery=FakeDelivery(),
+                presence_provider=lambda: engine.presence_snapshot(),
+                enabled_provider=lambda: bool(self.config.get("scheduler_enabled", False)),
+                coordinator_provider=lambda: None,
+                tool_runner=None,
+                clock=self._clock,
+                confirmed_by=None,
+                spawn=lambda name, target: target(),
+                on_toggle=self.on_scheduler_toggled,
+            )
+        return self.scheduler_service
+
+    def shutdown(self) -> None:
+        service = self.scheduler_service
+        if service is not None:
+            try:
+                service.stop()
+            except Exception:  # noqa: BLE001 - 收尾失败不许连累后续用例
+                pass
+        todo = self.todo_service
+        if todo is not None:
+            try:
+                todo.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _assemble(tmp_path, clock, *, scheduler_enabled: bool = True):
+    """按 `AppShell` 的启动顺序装配并同步（真装配族 + 真服务，时钟由调用方给）。"""
+    host = _TickHost(_TickConfig(tmp_path, scheduler_enabled=scheduler_enabled), clock=clock)
+    host.assemble_todo()
+    host.assemble_scheduler()
+    host._sync_todo_service()  # noqa: SLF001 - 启动顺序见 app.py（todo → scheduler）
+    host._sync_scheduler_service()  # noqa: SLF001
+    _LIVE_HOSTS.append(host)
+    return host
+
+
+def _boot(tmp_path, *, scheduler_enabled: bool):
+    """按 `AppShell` 的启动顺序装配；返回"到点前 1 秒"的可注入时钟与那一刻。
+
+    待办时间就是本地墙钟的 `HH:MM`（本函数从同一份墙钟推出 `due`），所以断言与时区
+    无关；时钟只比 `due` 早 1 秒，接管后 `armed_delay_ms()` 应是 ≈1000ms（不用等 30s）。
+    """
+    local_now = datetime.now().astimezone()
+    due = (local_now + timedelta(minutes=10)).replace(second=0, microsecond=0)
+    clock = MutableClock(due - timedelta(seconds=1))
+    TodoStore(todo_items_path(tmp_path)).save(
+        [new_todo_item("站会", "daily", due.strftime("%H:%M"))]
+    )
+    return _assemble(tmp_path, clock, scheduler_enabled=scheduler_enabled), clock, due
+
+
+def _pump_until(app, predicate, *, timeout: float = 5.0) -> bool:
+    """真事件循环里等一个条件成立（不用固定 sleep 猜时序；预算给到 CI 慢机上）。"""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return bool(predicate())
+
+
+def test_p2a_startup_enabled_arms_a_real_wakeup_for_the_next_todo(qt_app, tmp_path):
+    """启动即开：接管后定时器必须真的排到下一次待办，并在那一刻响一次。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    assert host.todo_tick_owner == "scheduler"
+    assert service._todo_source is not None  # noqa: SLF001
+    assert host.todo_service._timer.isActive() is False  # noqa: SLF001
+
+    assert service.timer.isActive() is True, "接管后排表必须真的起来（否则到点没人醒）"
+    delay = service.armed_delay_ms()
+    assert 900 <= delay <= 1100, f"排到的不是下一次待办（{delay}ms）"
+
+    clock.moment = due + timedelta(seconds=2)
+    assert _pump_until(qt_app, lambda: bool(host.win.bubbles)), "到点了却没有提醒"
+    assert len(host.win.bubbles) == 1
+    # 不会双发：再复算两次也不该冒出第二条（同一条 occurrence 只发一次）
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "同一个 occurrence 不许再发一次"
+
+
+def test_p2a_startup_disabled_keeps_own_tick_then_panel_enable_takes_over(qt_app, tmp_path):
+    """启动关：待办自己跑；面板里打开总开关后必须接管+排表+到点响。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=False)
+    assert host.scheduler_service is None
+    assert host.todo_tick_owner == "todo"
+    assert host.todo_service._timer.isActive() is True  # noqa: SLF001
+
+    host.config.set("scheduler_enabled", True)  # 面板先落盘（同 _on_enabled_toggled）
+    service = host._ensure_scheduler_service()  # noqa: SLF001 - 打开面板时懒建对象
+    service.on_enabled_changed(True)  # 用户勾上「启用定时任务」
+
+    assert host.todo_tick_owner == "scheduler"
+    assert service._todo_source is not None  # noqa: SLF001
+    assert host.todo_service._timer.isActive() is False  # noqa: SLF001
+    assert service.timer.isActive() is True
+    assert 900 <= service.armed_delay_ms() <= 1100
+
+    clock.moment = due + timedelta(seconds=2)
+    assert _pump_until(qt_app, lambda: bool(host.win.bubbles)), "接管后到点没有提醒"
+    assert len(host.win.bubbles) == 1
+
+
+def test_p2a_turning_it_off_stops_the_kernel_and_restores_the_own_tick(qt_app, tmp_path):
+    """开→关：调度器停表并摘源，待办自己的 30s 表恢复。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+
+    host.config.set("scheduler_enabled", False)
+    service.on_enabled_changed(False)
+
+    assert host.todo_tick_owner == "todo"
+    assert service._todo_source is None  # noqa: SLF001
+    assert service.timer.isActive() is False, "关掉后调度器不许还留着唤醒"
+    assert host.todo_service._timer.isActive() is True, "关掉后待办必须自己继续跑"  # noqa: SLF001
+
+
+def test_p2a_turning_it_back_on_takes_over_and_wakes_again(qt_app, tmp_path):
+    """开→关→开：回到单一内核，并且重新排到下一次待办（不是"接管了但没表"）。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+
+    host.config.set("scheduler_enabled", False)
+    service.on_enabled_changed(False)
+    host.config.set("scheduler_enabled", True)
+    service.on_enabled_changed(True)
+
+    assert host.todo_tick_owner == "scheduler"
+    assert host.todo_service._timer.isActive() is False  # noqa: SLF001
+    assert service._todo_source is not None  # noqa: SLF001
+    assert service.timer.isActive() is True
+    assert 900 <= service.armed_delay_ms() <= 1100
+
+    clock.moment = due + timedelta(seconds=2)
+    assert _pump_until(qt_app, lambda: bool(host.win.bubbles)), "重新接管后到点没有提醒"
+    assert len(host.win.bubbles) == 1
+
+
+def test_p2a_exactly_one_table_runs_in_every_state(qt_app, tmp_path):
+    """四态总表：任意时刻恰好一套 tick——不会两套同时推进，也不会一套都没有。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+
+    def active_tables() -> list[str]:
+        tables = []
+        if host.todo_service._timer.isActive():  # noqa: SLF001
+            tables.append("todo")
+        if service.timer.isActive():
+            tables.append("scheduler")
+        return tables
+
+    assert active_tables() == ["scheduler"]  # 启动即开
+    host.config.set("scheduler_enabled", False)
+    service.on_enabled_changed(False)  # 开→关
+    assert active_tables() == ["todo"]
+    host.config.set("scheduler_enabled", True)
+    service.on_enabled_changed(True)  # 关→开
+    assert active_tables() == ["scheduler"]
+
+    # 起点是"启动关"时也一样：装配完就只有待办自己那张表
+    other, _clock, _due = _boot(tmp_path / "startup-off", scheduler_enabled=False)
+    assert other.todo_service._timer.isActive() is True  # noqa: SLF001
+    assert other.scheduler_service is None
+
+
+
+def test_p2a_a_daily_todo_already_past_today_still_keeps_a_wakeup(qt_app, tmp_path):
+    """今天那一档已经过了：表也必须留在明天的到点上（表一停，明天也不会响）。"""
+    local = datetime.now().astimezone()
+    noon = local.replace(hour=12, minute=0, second=0, microsecond=0)  # 本地今天 12:00
+    TodoStore(todo_items_path(tmp_path)).save([new_todo_item("站会", "daily", "08:00")])
+    host = _assemble(tmp_path, MutableClock(noon))
+    service = host.scheduler_service
+    assert host.todo_tick_owner == "scheduler"
+    assert service.timer.isActive() is True, "今天这一档已过就停表的话，明天那一档永远不响"
+    assert service.armed_delay_ms() == model.MAX_REARM_MS, (
+        "明天那一档离得远，按重排上限一拍（不是 0 = 表停着）"
+    )
+
+
+def test_p2a_next_fire_looks_past_todays_occurrence(qt_app, tmp_path):
+    """`next_fire` 的判据本身：daily 看两天、once 只看自己那天（都是纯函数）。"""
+    reminder = _reminder(tmp_path)
+    TodoStore(todo_items_path(tmp_path)).save([new_todo_item("站会", "daily", "08:00")])
+    reminder.apply_config()
+    source = TodoSource(reminder, scheduler=None, owns=True)
+
+    moment = datetime(2026, 9, 4, 12, 0)  # 今天 08:00 已经过了
+    nxt = source.next_fire(moment)
+    assert nxt is not None and nxt.replace(tzinfo=None) == datetime(2026, 9, 5, 8, 0)
+
+    # 提前档 5 分钟：今天 11:57 的提前档已过，下一次是明天 07:55（早于 08:00）
+    reminder._prefs["lead_minutes"] = 5  # noqa: SLF001 - 纯函数入参，等价于 apply_config 的钳制结果
+    nxt = source.next_fire(datetime(2026, 9, 4, 11, 57, 30))
+    assert nxt is not None and nxt.replace(tzinfo=None) == datetime(2026, 9, 5, 7, 55)
+
+    # once 条目过了自己那天就没有下一次（不许拿"明天"顶替）
+    once = new_todo_item("交报告", "once", "08:00", "2026-09-04")
+    TodoStore(todo_items_path(tmp_path)).save([once])
+    reminder.apply_config()
+    assert source.next_fire(datetime(2026, 9, 4, 12, 0)) is None

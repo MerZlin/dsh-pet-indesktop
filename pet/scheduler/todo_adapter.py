@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -89,6 +89,44 @@ def _payload_slots(raw_items) -> list[str]:
             if isinstance(value, str) and value:
                 slots.append(value)
     return slots
+
+
+def _local_naive(moment) -> datetime:
+    """aware → 本地 naive（`advance_todo_state` 要的就是这一种）。
+
+    转换只在 `TodoSource` 里做一次：`tick()` 与 `next_fire()` 用同一份换算，两处
+    各算一次时区就是两套语义。
+    """
+    if isinstance(moment, datetime) and moment.tzinfo is not None:
+        return moment.astimezone().replace(tzinfo=None)
+    return moment
+
+
+def _upcoming_fires(item: dict, lead_minutes: int, now: datetime) -> list[datetime]:
+    """一条待办接下来可能响的时刻（本地 naive，未过滤"已经过去"）。
+
+    与 :func:`pet.todo.reminder.advance_todo_state` 的触发时刻同源（提前档 = 正点档 -
+    `lead_minutes`；正点档 = 条目自己的 `HH:MM`），差别只在**看几天**：daily 是每天一次，
+    所以要看今天与明天两档（今天那一档可能已经过去）；once 只有自己那天一次。
+    """
+    time_text = todo_reminder._normalize_hhmm(item.get("time"))
+    if not time_text:
+        return []
+    hour, minute = (int(part) for part in time_text.split(":"))
+    if str(item.get("kind") or "") == "daily":
+        days = (now.date(), now.date() + timedelta(days=1))
+    else:
+        day_text = todo_reminder._normalize_iso_date(item.get("date"))
+        if not day_text:
+            return []
+        days = (date.fromisoformat(day_text),)
+    moments: list[datetime] = []
+    for day in days:
+        due = datetime(day.year, day.month, day.day, hour, minute)
+        if lead_minutes > 0:
+            moments.append(due - timedelta(minutes=lead_minutes))
+        moments.append(due)
+    return moments
 
 
 class TodoSource:
@@ -178,9 +216,7 @@ class TodoSource:
         """
         if not self._owns:
             return []
-        moment = now
-        if isinstance(moment, datetime) and moment.tzinfo is not None:
-            moment = moment.astimezone().replace(tzinfo=None)
+        moment = _local_naive(now)
         items = self._reminder.items()
         prefs = getattr(self._reminder, "_prefs", {}) or {}
         if not bool(prefs.get("enabled", True)):
@@ -219,3 +255,38 @@ class TodoSource:
                     continue
                 out[(item.get("id"), phase)] = f"{fire_dt.date().isoformat()}T{time_text}#{phase}"
         return out
+
+    # ---- 唤醒 ------------------------------------------------------------
+
+    def next_fire(self, now):
+        """下一次该醒的待办时刻（aware；与 :meth:`tick` 同一套算法），没有则 ``None``。
+
+        **为什么必须有它**：接管之后本服务是待办唯一的 tick，而 `rearm()` 只按"候选
+        时刻"排表。待办到点不算候选时，调度器自己没有任务就会把表停掉——接管成功、
+        却永远没人推进待办，用户侧的形态是"设了提醒，到点什么都不响"。接管那一刻
+        窗内还没交付的那一档由 `tick()` 当场交付（见 `attach_todo_source`），所以这里
+        只返回**严格晚于** `now` 的时刻：把"已经到点"塞回来会得到 `now`，被
+        `MIN_ARM_MS` 钳成 100ms 一拍的忙等（同 `_PENDING_REARM_S` 那条注释）。
+
+        **daily 必须看两天**：`pet.todo.reminder._fire_datetimes` 只回答"现在该判哪一次
+        occurrence"，所以"今天 08:00 那一档已经过了"的条目在那里拿不到未来时刻。只按它
+        算的话，接管一个"只剩今天已过那一档"的待办会得到零候选 → 表停 → **明天也不会
+        响**（本批次修的就是这一类"表停了"的失效模式）。
+        """
+        if not self._owns:
+            return None
+        moment = _local_naive(now)
+        prefs = getattr(self._reminder, "_prefs", {}) or {}
+        if not bool(prefs.get("enabled", True)):
+            return None
+        lead_minutes = int(prefs.get("lead_minutes", 0) or 0)
+        best: datetime | None = None
+        for item in self._reminder.items() or ():
+            if not isinstance(item, dict) or not item.get("enabled"):
+                continue
+            for fire_dt in _upcoming_fires(item, lead_minutes, moment):
+                if fire_dt <= moment:
+                    continue
+                if best is None or fire_dt < best:
+                    best = fire_dt
+        return None if best is None else best.astimezone()
