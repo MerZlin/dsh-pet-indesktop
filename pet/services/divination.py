@@ -30,6 +30,10 @@ from .. import feature_activation as feature_activation_mod
 class DivinationAssembly:
     """每日一签的装配面（``AppShell`` 的基类之一；调用顺序由 app.py 决定）。"""
 
+    #: 进程级音频通道的登记（求值次序 40，与拆分前 ``_chime_wanted`` 的 ``or`` 链
+    #: 逐位一致）：抽签语音要不要念，由本族的判据自己申报，通道不点名本族。
+    CHIME_SPEAK_PREDICATES = ((40, "_divination_speak_wanted"),)
+
     def _divination_speak_wanted(self) -> bool:
         """抽签语音播报是否开启——它同样复用报时服务的音频通道。
 

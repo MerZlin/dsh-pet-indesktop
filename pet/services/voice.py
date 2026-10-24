@@ -16,10 +16,19 @@
 通道判据 ``_chime_wanted()`` 是上面六者的**并**：任一个要念，通道就得在；
 ``_sync_chime_service()`` 是它唯一的启停点，回复朗读器随通道同生共死。
 
+**第二刀（同一分支）：并集与让位钩子不再反向读别的族。** 拆分前这条并集是通道
+逐个点名另外三个族的私有判据（``_festival_speak_wanted`` / ``_divination_speak_wanted``
+/ ``_todo_speak_wanted``）写出来的，让位钩子则直接摸 ``festival_service``——通道
+因此知道了别人的内部结构。现在**每个使用者在自己的模块里登记**
+（``CHIME_SPEAK_PREDICATES`` / ``CHIME_YIELD_HOOK``，见
+``pet/services/chime_consumers.py``），本文件只剩聚合规则：并集怎么算、钩子往哪注入。
+求值仍是同步现场调用，判据与钩子都还在原处，行为与信号时序不变。
+
 **为什么归它**：这些能力的共同资产只有一条通道（一套 edge-tts/本地合成与播放）。
 把「回复朗读」拆去 chat、把「点击自言自语」拆去别处，会让"通道什么时候可以释放"
 这条判断被切成三份——正是拆分前 ``_chime_wanted`` 那段注释在防的事故形态（开关能
-存、点了没声的死开关）。所以按**资产**（通道）而不是按**入口**（谁在用）划界。
+存、点了没声的死开关）。所以按**资产**（通道）而不是按**入口**（谁在用）划界；
+而「谁要念」由使用者自己申报，通道不替它们记住。
 
 **零行为变化**：方法体逐字节搬自 ``pet/app.py``，``self`` 仍是宿主 ``AppShell``；
 唯一差异是个别方法体内相对 import 深度 +1。
@@ -32,10 +41,19 @@ from pathlib import Path
 from .. import feature_activation as feature_activation_mod
 from ..voice import self_talk as self_talk_voice
 from ..voice.chime_service import VoiceChimeService
+from . import chime_consumers
 
 
 class VoiceAssembly:
     """语音通道与朗读使用者的装配面（``AppShell`` 的基类之一）。"""
+
+    #: 本族对「通道该不该存在」的两条贡献（点击自言自语朗读 / 助手回复朗读）。
+    #: 其余使用者（节日语音、抽签语音、待办播报）在各自的模块里登记同名属性，
+    #: 通道只执行并集——见 ``pet/services/chime_consumers.py``。次序 30/60 与拆分前
+    #: ``_chime_wanted`` 的 ``or`` 链逐位一致（报时自带开关在链首，节日 20，抽签 40，
+    #: 待办 50）。
+    CHIME_SPEAK_PREDICATES = ((30, "_self_talk_speak_wanted"),
+                             (60, "_chat_reply_voice_wanted"))
 
     def assemble_voice(self) -> None:
         """在 ``AppShell.__init__`` 的字段区装配本族：通道槽 + 回复朗读器槽，按判据懒建。
@@ -60,35 +78,39 @@ class VoiceAssembly:
         # 报时自身开启，或节日语音 / 点击自言自语朗读 / 抽签语音 / 待办语音播报 /
         # 助手回复朗读需要这条音频通道（六者共用一套合成与播放，因此"通道是否存在"
         # 取决于其中之一是否需要）。
+        # 并集由各使用者**在自己的模块里登记**（``CHIME_SPEAK_PREDICATES``），这里只
+        # 执行聚合规则：通道不再点名别的模块的谓词，改一个使用者的判据不必回来改这里。
         # 语音模块未激活：整条通道不建——其它模块的「念出来」是语音提供的可选
         # 增强，模块没了增强自然失效（文字照出）。
         if not feature_activation_mod.is_active("voice"):
             return False
-        return (
-            bool(self.config.get("voice_chime_enabled", False))
-            or self._festival_speak_wanted()
-            or self._self_talk_speak_wanted()
-            or self._divination_speak_wanted()
-            or self._todo_speak_wanted()
-            or self._chat_reply_voice_wanted()
-        )
+        if bool(self.config.get("voice_chime_enabled", False)):
+            return True
+        for predicate in chime_consumers.speak_predicates(self):
+            if predicate():
+                return True
+        return False
 
     def _ensure_chime_service(self):
         """懒创建语音报时服务（报时 / 手动触发 / 节日语音播报共用）。"""
         if getattr(self, "voice_chime_service", None) is None:
             service = VoiceChimeService(self)
-            # 让位钩子：报时每次到点前先问节日提醒这一分钟要不要说话。
-            # 用钩子而非让节日去"抢"通道，是为了与两个 QTimer 的触发先后解耦。
-            service.yield_slot = self._chime_should_yield
+            # 让位钩子：报时每次到点前先问「本分钟让不让位」。用钩子而非让节日去
+            # "抢"通道，是为了与两个 QTimer 的触发先后解耦。钩子由需要让位的那一族
+            # 自己登记（``CHIME_YIELD_HOOK``）：通道只负责注入，它不知道是谁在回答。
+            service.yield_slot = chime_consumers.yield_hook(self)
             self.voice_chime_service = service
         return self.voice_chime_service
 
-    def _chime_should_yield(self, chime_slot: str) -> bool:
-        """报时让位判定（注入到 VoiceChimeService.yield_slot）。"""
-        service = getattr(self, "festival_service", None)
-        if service is None:
-            return False
-        return service.should_speak_at(chime_slot)
+    def _chime_consumers_changed(self) -> None:
+        """某个使用者的「要不要念」变了 → 通道整体重同步。
+
+        使用者只陈述事实（我这一族的开关变了），要不要起/停通道、要不要连带走
+        回复朗读器，是通道自己的收口决定——那段顺序只写一份，在
+        ``_sync_chime_service``。这里是同步调用而不是排队：保存设置后立刻收敛的
+        语义依赖它当场生效（``_sync_festival_service`` 的末尾、也是唯一调用点）。
+        """
+        self._sync_chime_service()
 
     def _sync_chime_service(self) -> None:
         """按配置启停语音报时服务（以及共用通道的回复朗读）；关闭时释放服务对象。"""

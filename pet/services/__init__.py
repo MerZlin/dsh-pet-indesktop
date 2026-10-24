@@ -9,11 +9,12 @@
 | 模块 | 拥有的服务 | 判据（模块闸 ∧ 行为键） |
 | --- | --- | --- |
 | ``todo.py`` | ``TodoReminderService`` + 待办面板引用 | ``todo`` ∧ ``todo_reminder_enabled`` |
-| ``festival.py`` | ``FestivalReminderService`` | ``festival`` ∧ ``festival_reminder_enabled`` |
+| ``festival.py`` | ``FestivalReminderService`` + 报时让位判据 | ``festival`` ∧ ``festival_reminder_enabled`` |
 | ``voice.py`` | ``VoiceChimeService``（进程级音频通道）+ ``ChatReplyReader`` + 台词语音 | ``voice`` ∧ 六个使用者之一 |
 | ``divination.py`` | ``DivinationService`` | ``divination`` ∧ ``normalize_divination_config()["enabled"]`` |
 | ``dream.py`` | ``DreamScheduler``（chat 驻留线程） | ``chat`` ∧ 本进程启用聊天 |
 | ``scheduler.py`` | ``SchedulerService``（Personal Agent v3 定时任务内核）+ 待办 tick 接管 | ``scheduler_enabled``（D15 默认关，开关在任务面板） |
+| ``chime_consumers.py`` | 不是服务：音频通道的**使用者登记**词汇表（``CHIME_SPEAK_PREDICATES`` / ``CHIME_YIELD_HOOK`` + 解析） | —（纯函数，无 import 副作用） |
 
 **为什么是基类而不是参数化的装配对象**：这些装配体读的是同一个宿主上的状态
 （``self.config`` / ``self._instances`` / ``self._overlay_shell``），而且彼此之间有
@@ -31,13 +32,25 @@
 内联形态。它的判据是 ``scheduler_enabled``（不进功能模块激活集），装配钩子插在
 ``assemble_todo`` 之后——调度器要接管待办 tick，待办服务必须先建好。
 
-**未解耦清单（留给下一刀）**：
+**未解耦清单（留给下一刀）**：首拆时登记的三处窄耦合已在同一分支的第二刀收口，
+现在清单为空。收口内容与理由留在下面（是记录，不是待办）：
 
-1. ``VoiceAssembly._chime_wanted`` 反向读 festival / divination / todo 三个族的
-   speak 判据——通道是共享资产，判据天然是"或"关系；
-2. ``FestivalAssembly._sync_festival_service`` 末尾调用 ``_sync_chime_service``；
-3. ``VoiceAssembly._ensure_chime_service`` 注入的让位钩子读 ``festival_service``。
+1. ~~``VoiceAssembly._chime_wanted`` 反向读 festival / divination / todo 三个族的
+   speak 判据~~ → 改为**使用者自登记**：每个族在自己的装配类上写
+   ``CHIME_SPEAK_PREDICATES = ((次序, 谓词名), ...)``，通道只做并集
+   （``chime_consumers.speak_predicates``）。次序显式登记，与拆分前的 ``or`` 链
+   逐位一致——判据仍在各自模块里原样求值，没有一次调用变成排队或缓存。
+2. ~~``FestivalAssembly._sync_festival_service`` 末尾调用 ``_sync_chime_service``~~ →
+   改为 ``_chime_consumers_changed()``：节日只陈述「我这个使用者变了」，起/停通道
+   与摘/挂回复朗读器的顺序仍只有通道那一份实现。**调用本身保留**：三处保存链与
+   托盘 toggle 里通道同步并非都排在节日之后（``_modern_settings_finished`` 的
+   兜底序列与 ``_apply_external_config_change`` 都是先 chime 后 festival），删掉这次
+   同步就会让「关掉节日语音后通道仍活着」重新出现——那是行为变化，不在本刀范围。
+3. ~~``VoiceAssembly._ensure_chime_service`` 注入的让位钩子读 ``festival_service``~~ →
+   钩子实现 ``_chime_should_yield`` 搬回 ``festival.py``（答案只取决于节日状态），
+   通道用 ``chime_consumers.yield_hook`` 注入，不再知道是谁在回答。
 
-三者都是**运行期只读配置**的窄耦合，改成显式注册/回推会把"保存设置后立刻收敛"
-变成异步，风险大于收益，故本刀原样保留。
+三处都仍是**同步、运行期只读配置**的窄耦合——本刀改的是「谁知道谁」与「谁拥有
+哪段逻辑」，不是时序。真正会把它们变成异步的方案（显式注册对象 / 回推）依旧不做：
+保存设置后立刻收敛的语义比省一层调用更值钱。
 """
