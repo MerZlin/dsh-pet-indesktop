@@ -157,56 +157,57 @@ def _inside_characters_root(folder: Path) -> bool:
 
 
 def delete_refusal(version_dir) -> str:
-    """删除/安排删除前的**只判不删**检查（空字符串 = 可以往下走）。
+    """安排删除前的**只判不删**检查（空字符串 = 可以往下走）。
 
-    三条拒绝理由按优先级排列，每条都点明下一步怎么做：
+    四条拒绝理由按优先级排列，每条都点明下一步怎么做：
     1. 目标不是 ``<角色根>/<id>/<版本>`` 形状（防止被拼出来的路径删到根之外）；
     2. 目标是**当前启用**的那套（先停用：否则用户下次启动突然没素材，
        而且看不出是谁删的）；
-    3. 判断不出主程序在不在（实例锁读不出来）：不做猜测，先关闭桌宠主程序。
+    3. 活动指针 ``active.json`` 存在但**读不懂**：没法确认它是不是正在用的那套，
+       先修好指针或停用该角色；
+    4. 包里残留旧版（未发布）的包内标记 ``.delete-requested.json``：有人手改过，
+       请先手动处理那个文件。
 
-    第 3 条只覆盖"判断不出"：**主程序活着不再是硬拒绝**——跨进程确认不了它在读
-    哪一套（每包运行标记已因失准被移除，见 ``pet/pack_runtime.py``），所以运行
-    期间的删除改成"安排到下次启动"（见 :func:`delete_pack`），否则设置页只能从
-    主程序拉起、用户永远走不到可删状态。
+    **实例锁不在拒绝理由里**（诊断用途）：删除动作一律是"安排到下次启动"
+    （见 :func:`delete_pack`），不依赖"主程序此刻是否持锁"这种可能被骗的判定。
     """
     folder = Path(version_dir)
     if not _inside_characters_root(folder):
         return "不是角色包目录（已拒绝删除）"
-    if _is_active(folder):
+    state = pack_runtime.active_state(folder)
+    if state == pack_runtime.ACTIVE_YES:
         return "这套正在使用：先点「停用」再删除"
-    if pack_runtime.main_process_verdict() == pack_runtime.VERDICT_UNKNOWN:
-        return pack_runtime.in_use_reason(folder)
+    if state == pack_runtime.ACTIVE_UNKNOWN:
+        return ("该角色的活动指针（active.json）读不出来：不确定这套是否正在使用，"
+                "先点「停用」或修好 active.json 再删除")
+    if pack_runtime.has_legacy_marker(folder):
+        return ("这套里有旧版留下的删除标记（.delete-requested.json）：请先手动删掉"
+                "那个文件，再重新安排删除")
     return ""
 
 
 def delete_pack(version_dir) -> tuple[bool, str]:
-    """删除一套已安装的角色包：主程序不在就**现在删**，在就**安排下次启动删**。
+    """安排删除一套角色包：**只写标记，不当场删**（唯一 rmtree 在启动清理里）。
 
-    拒绝的理由见 :func:`delete_refusal`，每一种都如实回原因（不许"点了没反应"）。
-    安排删除同样有失败面（标记写不进去）：写失败返回 False + 原因，**绝不谎报**
-    "已安排"——谎报会让用户以为包已经删了。
+    为什么不看主程序在不在：主程序允许在实例锁没真正持有时启动，设置进程就会把
+    "锁文件缺失"当成"没人用"而当场 rmtree 掉正在播放的素材。所以删除动作与锁彻底
+    解耦——任何合法且非活动的包都写 ``<角色根>/<id>/.delete-requested/<版本>.json``，
+    由主程序**下次启动时、任何素材库/角色枚举之前**统一删除
+    （``pack_runtime.cleanup_requested``，接线见 ``pet/app.py::main``）。
 
-    标记由主程序下次启动时在素材库/角色枚举之前清理（``pack_runtime
-    .cleanup_requested``，接线见 ``pet/app.py::main``）。
+    两种失败都如实返回（不许"点了没反应"，更不许谎报已安排）：拒绝见
+    :func:`delete_refusal`；标记写不进去返回 False + 原因。
     """
     folder = Path(version_dir)
     refusal = delete_refusal(folder)
     if refusal:
         return False, refusal
-    if pack_runtime.main_process_verdict() == pack_runtime.VERDICT_ALIVE:
-        try:
-            pack_runtime.request_delete(folder)
-        except OSError as exc:
-            logging.getLogger(__name__).warning('安排删除角色包失败: %s', exc)
-            return False, f"安排删除失败（未能写入删除标记）：{exc}"
-        return True, "已安排删除：退出并下次启动后生效"
     try:
-        shutil.rmtree(folder)
+        pack_runtime.request_delete(folder)
     except OSError as exc:
-        logging.getLogger(__name__).warning('删除角色包失败: %s', exc)
-        return False, f"删除失败：{exc}"
-    return True, f"已删除 {folder.name}"
+        logging.getLogger(__name__).warning('安排删除角色包失败: %s', exc)
+        return False, f"安排删除失败（未能写入删除标记）：{exc}"
+    return True, "已安排删除：下次启动后生效"
 
 
 def cancel_delete_pack(version_dir) -> tuple[bool, str]:
@@ -345,26 +346,46 @@ def installed_packs(root: Path | str | None = None) -> list[dict]:
             "bytes": total_bytes,
         })
     # 「当前使用」= active.json 指针指向的那套（不是版本号最高的那套）。
-    # 「不能现在删的原因」= 桌宠主程序还开着（跨进程确认不了它在读哪一套，所以主
-    # 程序在跑时每套都算：指针被「停用」删掉之后，播放器仍捧着某个目录逐帧读，见
-    # pack_runtime）。两者都可能为空字符串。
-    # 「已安排删除」= 包目录里留着「下次启动删除」标记：卡片改显示取消入口。
+    # 「诊断提示」= 主程序是否在跑 / 锁读不读得出来（只影响文案，不影响删除：
+    # 删除一律安排到下次启动，见 pack_runtime）。都可能为空字符串。
+    # 「已安排删除」= 包目录外留着「下次启动删除」标记：卡片改显示取消入口。
     for row in out:
         row["active"] = _is_active(row["path"])
+        row["active_unknown"] = (pack_runtime.active_state(row["path"])
+                                 == pack_runtime.ACTIVE_UNKNOWN)
         row["in_use"] = pack_runtime.in_use_reason(row["path"])
         row["pending_delete"] = pack_runtime.is_delete_requested(row["path"])
     out.sort(key=lambda r: (r["id"], r["folder"]))
     return out
 
 
+def pending_deletions(root: Path | str | None = None) -> list[dict]:
+    """所有「已安排删除」的项（**含残包**），设置页据此给取消入口。
+
+    为什么不从 :func:`installed_packs` 派生：那里按 ``character.json`` 枚举，删到
+    一半的残包根本没有索引、会整个消失，于是用户既看不到"已安排删除"，也点不到
+    「取消删除」——标记成了 UI 上的黑洞。所以这里独立枚举标记，并标出
+    ``residue``（没有可用索引、只剩残留目录）。
+
+    返回项：``{"id", "folder", "path", "residue", "requested_at", "pid"}``。
+    """
+    base = Path(root) if root is not None else characters_root()
+    installed = {Path(row["path"]) for row in installed_packs(base)}
+    rows: list[dict] = []
+    for item in pack_runtime.list_requested(base):
+        row = dict(item)
+        row["residue"] = Path(item["path"]) not in installed
+        rows.append(row)
+    return rows
+
+
 def _is_active(folder: Path) -> bool:
-    """该版本是否是所在角色的活动包（读 `active.json`，坏指针一律 False）。"""
-    pointer = folder.parent / "active.json"
-    try:
-        doc = json.loads(pointer.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(doc, dict) and doc.get("use") == folder.name
+    """该版本是否是所在角色的活动包（三态里的"明确是"，见 pack_runtime.active_state）。
+
+    指针**读不懂**时必须报"不活动"（卡片按普通包渲染），删除侧另有一条拒绝理由
+    兜住——不能因为读不懂就把这套当"没人用"。
+    """
+    return pack_runtime.active_state(folder) == pack_runtime.ACTIVE_YES
 
 
 def _fmt_mb(n: int) -> str:
@@ -520,11 +541,11 @@ def _on_disable_clicked(character_id: str, button: QPushButton | None = None,
 
 def _on_delete_clicked(version_dir, card: "_PackCard | None" = None,
                        on_changed=None) -> None:
-    """「删除」按钮回调：**先确认再删**，成功/失败/取消三个终态都要看得见。
+    """「删除」按钮回调：**先确认再安排**，成功/失败/取消三个终态都要看得见。
 
-    主程序在跑时这一步是"安排删除"（下次启动生效）：确认框把这件事说清楚，别让
-    用户以为点完就没了。明知会被拒（形状不对 / 当前启用 / 判断不出主程序）就不弹
-    确认框——直接把原因写在卡片上。
+    删除永远是"安排到下次启动"（当场不删任何素材）：确认框把这件事说清楚，别让
+    用户以为点完就没了。明知会被拒（形状不对 / 当前启用 / 活动指针读不懂 /
+    旧版包内标记残留）就不弹确认框——直接把原因写在卡片上。
     """
     from PySide6.QtWidgets import QMessageBox
 
@@ -537,14 +558,10 @@ def _on_delete_clicked(version_dir, card: "_PackCard | None" = None,
             except RuntimeError:
                 pass
         return
-    deferred = pack_runtime.main_process_verdict() == pack_runtime.VERDICT_ALIVE
-    if deferred:
-        prompt = (f"确定安排删除「{folder.name}」吗？\n\n桌宠主程序正在运行（不能当场删"
-                  f"正在播放的素材）：退出并下次启动后删除，期间可以取消。")
-    else:
-        prompt = f"确定删除「{folder.name}」吗？\n\n删除后这套素材要从网上下载才能恢复。"
     answer = QMessageBox.question(
-        widget_parent(card), "安排删除角色包" if deferred else "删除角色包", prompt,
+        widget_parent(card), "安排删除角色包",
+        f"确定安排删除「{folder.name}」吗？\n\n"
+        f"下次启动桌宠时删除（现在不会删正在用的素材），期间可以取消。",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         QMessageBox.StandardButton.No)
     if answer != QMessageBox.StandardButton.Yes:
@@ -1211,8 +1228,10 @@ def build_content(dialog=None) -> QWidget:
 
     def _installed_section() -> SettingsSection:
         packs = installed_packs()
+        pending_rows = pending_deletions()
+        residues = [row for row in pending_rows if row.get("residue")]
         updates = holder.get("updates") or {}
-        if packs:
+        if packs or residues:
             rows = []
             for p in packs:
                 canvas = p.get("canvas") or [0, 0]
@@ -1267,8 +1286,13 @@ def build_content(dialog=None) -> QWidget:
                         lambda _checked=False, path=p["path"], c=card, sec=_refresh_installed:
                         _on_delete_clicked(path, c, sec))
                     card.add_action(delete)
-                    if in_use:
-                        # 主程序在跑 ⇒ 删除只能是"安排"：这条要看得见（不只 tooltip）。
+                    if p.get("active_unknown"):
+                        card.add_extra(_InfoRow(
+                            content, "活动指针读不出来",
+                            "不确定这套是否正在使用：先点「停用」或修好 active.json，"
+                            "再安排删除"))
+                    elif in_use:
+                        # 主程序在跑（或锁读不出来）只是提示：删除一律安排到下次启动。
                         card.add_extra(_InfoRow(content, in_use,
                                                 "确认后写入「下次启动删除」标记，期间可取消"))
                 if update_to and not pending:
@@ -1276,6 +1300,24 @@ def build_content(dialog=None) -> QWidget:
                         content, f"有新版本 {update_to}",
                         "同一角色、同变体、同画质的新包已发布；在下面「可下载」里下载后"
                         "再「使用这套」即可切换（重启生效）。"))
+                rows.append(card)
+            for row in residues:
+                # 残包：没有可用索引（删到一半被打断），installed_packs 里根本没有它。
+                # 但它带着「已安排删除」标记 —— 取消入口必须照样在，否则标记就成了
+                # UI 上的黑洞（终审 Astra）。
+                seg = row["folder"].split("-")
+                card = _PackCard(f"角色包残留 · {seg[0]}", _BADGE_PENDING_DELETE,
+                                 "只剩残留目录，没有可用的索引（上次删除被中断）",
+                                 parent=content)
+                undo = QPushButton("取消删除")
+                undo.setToolTip("撤掉「下次启动删除」：残留目录保持原样")
+                undo.clicked.connect(
+                    lambda _checked=False, path=row["path"], c=card, sec=_refresh_installed:
+                    _on_cancel_delete_clicked(path, c, sec))
+                card.add_action(undo)
+                card.add_extra(_InfoRow(content, "已安排删除（残包）",
+                                        "下次启动会再次删除；也可以取消删除，"
+                                        "但这套已经玩不了，取消后建议重新下载"))
                 rows.append(card)
             rows.append(_InfoRow(content, "动作音效", action_sound_status()))
             return SettingsSection("已安装的角色包", rows, content)

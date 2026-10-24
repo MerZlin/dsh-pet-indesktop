@@ -17,15 +17,15 @@
 4. 兜底用的实例锁目录跟着 ``PET_PACK_DIR`` 漂：覆盖了角色根之后，设置进程去错
    目录找锁，"主程序还在跑"变成假阴性。
 
-**结论**：跨进程能可靠回答的只有一件事——**桌宠主程序还活着吗**。判据降到这一条：
+**结论**：跨进程能可靠回答的只有"桌宠主程序还活着吗"，而它**不可靠到能决定删除**
+（主程序允许在实例锁没真正持有时启动，设置进程就会把"锁文件缺失"当"没人用"）。
+所以删除不再依赖任何运行时判定：
 
-- 主程序活着 → 所有角色包一律拒删（没法确认它正在读哪一套，保守到底）；
-- 主程序不在（锁文件缺失、持有者已退出、或那个 pid 已被别的进程复用）→ 允许
-  删除，``active.json`` 的指针保护照旧（启用中的那套另有一条拒绝理由）；
-- 锁文件在、但读不出持有者（内容损坏、权限读不到）→ **保守拒删并说明白**：
-  宁可让用户重试一次，也不假装"没人用"。
+- **所有**合法且非活动的删除都写成"下次启动生效"的待删请求（见下），当场绝不
+  ``rmtree``；实例锁只剩诊断/提示用途（``in_use_reason``），不参与删除安全；
+- 唯一的 ``rmtree`` 路径是**主程序启动时的清理**（那时它自己就是唯一进程）。
 
-用户目标"绝不误删运行中的素材"优先于"少拒几次"，所以这里刻意不看包、只看进程。
+用户目标"绝不误删运行中的素材"优先于"点完立刻消失"，所以这里刻意不赌锁。
 
 **锁在哪里**：``_default_base() / APP_DIR_NAME / overlay-instance.lock``
 （= ``app.main`` 的 ``config_dir``，主进程启动时全程持有），与 ``PET_PACK_DIR``
@@ -39,13 +39,17 @@
 假装不安全。进程创建时刻只用来识别 pid 复用（锁写入时刻早于该进程启动 ⇒ 它不
 可能是当初的持有者）。
 
-**下次启动删除（本模块的第二半职责）**：主程序活着时设置页删不掉包，而设置页只能
-由主程序拉起——如果只能拒删，用户永远走不到"可删"的状态。所以主程序活着时的删除
-改成**用户请求**：``request_delete`` 写
-``<角色根>/<id>/.delete-requested/<版本目录名>.json``（请求时间 + pid），
-``cleanup_requested`` 在**下一次主程序启动时、任何素材库或角色枚举之前**把对应目录
-整个删掉。标记是"用户意图"，不是"运行时事实"——它不需要跨进程推断，也不会像运行
-标记那样被别的库关闭动作改写；写失败一律如实报错（绝不谎报已安排）。
+**下次启动删除（本模块的第二半职责）**：删除一律是**用户请求 + 启动清理**：
+
+- ``request_delete`` 写 ``<角色根>/<id>/.delete-requested/<版本目录名>.json``
+  （请求时间 + pid），幂等；``cancel_delete`` 撤回（并回收空掉的标记目录）；
+- ``cleanup_requested`` 在**下一次主程序启动时、任何素材库或角色枚举之前**把它们
+  删掉——那是进程生命周期里唯一"没有别人在用素材"的时刻；
+- ``list_requested`` 给设置页用：待删列表**独立于** ``installed_packs``，
+  所以部分删除后只剩残包（没有 ``character.json``）也还能看见并取消。
+
+标记是"用户意图"，不是"运行时事实"——不需要跨进程推断，也不会像运行标记那样被
+别的库关闭动作改写；写失败一律如实报错（绝不谎报已安排）。
 
 标记**必须在包目录之外**：``shutil.rmtree`` 删到一半失败时（Windows 上文件被占用
 很常见）包里的内容已经少了一部分，标记若在包内可能已被那个失败的动作删掉，
@@ -84,8 +88,13 @@ REQUEST_SUFFIX = ".json"
 REQUEST_VERSION = 1
 
 #: 角色包的活动指针（与 ``character_packs_page._is_active`` 同义）。清理时用它做
-#: 最后一道保险：标记写完之后标记的目录又被启用（手改文件等），不许在启动时删掉。
+#: 最后一道保险：标记写完之后标记的目录又被启用（手改文件等），不许在启动时删掉；
+#: 指针**读不懂**时按"未知"处理并跳过（见 :func:`active_state`）。
 _ACTIVE_POINTER = "active.json"
+
+#: 旧版（未发布）把待删标记写在**包内**用的文件名：只用来识别并请人手动处理，
+#: 不参与任何自动删除——包里出现它说明有人手改过，不许猜。
+LEGACY_MARKER_NAME = ".delete-requested.json"
 
 
 # --------------------------------------------------------------------- 锁的位置
@@ -211,22 +220,19 @@ def main_process_pid(config_dir=None) -> int:
 
 
 def in_use_reason(pack_dir, *, config_dir=None) -> str:
-    """该包为什么**不能现在就删**；返回用户能读的原因（空字符串 = 没有这层原因）。
+    """给用户看的**诊断提示**：主程序是不是正在跑、锁读不读得出来。
 
-    判据与 ``pack_dir`` 无关（参数保留给调用点表达意图）：主程序活着时它正在读
-    哪一套跨进程答不准。三种结论对应三条文案——活着 → 删除安排到下次启动；
-    判断不出 → 保守拒删（连安排也不做）；没有主程序 → 立即删。
+    它**不参与删除安全**：删除一律走"下次启动生效"的包外标记，锁只影响这句提示
+    文案。三种结论——活着 → 说明删除会安排在下次启动；读不出 → 说明只影响诊断；
+    没有主程序 → 没有可说的（空字符串）。
     """
     if not str(pack_dir or "").strip():
         return ""
     verdict, pid = _verdict(config_dir)
     if verdict == VERDICT_ALIVE:
-        return f"主程序（进程 {pid}）正在运行：删除会安排在下次启动生效。"
+        return f"主程序（进程 {pid}）正在运行：删除会在下次启动生效。"
     if verdict == VERDICT_UNKNOWN:
-        logger.debug("实例锁读不出持有者，按保守口径拒删: %s",
-                     instance_lock_path(config_dir))
-        return ("无法确认主程序是否在运行（实例锁读不出来）：不做猜测，"
-                "先关闭桌宠主程序再删除。")
+        return "实例锁读不出来（只影响这句提示，不影响删除）：删除会在下次启动生效。"
     return ""
 
 
@@ -278,8 +284,13 @@ def request_delete(pack_dir) -> None:
     绝不吞异常：调用方必须能把"没安排成功"如实告诉用户（谎报比拒删更糟）。
     每包一份文件，没有跨进程共享内容的读改写，所以不需要锁；标记在包外，所以
     包目录只读/被占用也不影响"安排"这一步。
+
+    **幂等**：已经有标记就直接返回，不重写（``requested_at`` 保持第一次的时间，
+    用户连点几下删除也不会有多个请求或时间漂移）。
     """
     path = request_path(pack_dir)
+    if is_delete_requested(pack_dir):
+        return
     doc = {"version": REQUEST_VERSION, "folder": Path(pack_dir).name,
            "requested_at": time.time(), "pid": os.getpid(), "app": "dsh-pet"}
     tmp = path.with_name(path.name + ".tmp")
@@ -317,13 +328,80 @@ def _prune_request_dir(marker_dir: Path) -> None:
         pass          # 还有别的待删包 / 已经被别人删掉：都不是问题
 
 
-def _is_active_folder(folder: Path) -> bool:
-    """该版本目录是否是所在角色的活动包（坏指针一律 False）。"""
+#: 活动包指针的三态：不存在 / 明确指向别处 / 存在但读不懂。
+#: 「读不懂」**绝不能**当"不活动"——那等于让损坏的指针把正在用的包送进删除流程。
+ACTIVE_NO = "no"
+ACTIVE_YES = "yes"
+ACTIVE_UNKNOWN = "unknown"
+
+
+def active_state(folder) -> str:
+    """该版本目录在它所在角色里的活动状态（``ACTIVE_NO/YES/UNKNOWN``）。
+
+    三态而不是布尔：``active.json`` 不存在 → 明确不活动；存在且 ``use`` 指向本
+    目录 → 活动；指向别的目录 → 不活动；**存在但读不出/不是 dict/``use`` 不是
+    字符串 → 未知**。未知的语义是"别动它"（删除、清理都要退让）。
+    """
+    folder = Path(folder)
+    pointer = folder.parent / _ACTIVE_POINTER
     try:
-        doc = json.loads((folder.parent / _ACTIVE_POINTER).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if not pointer.exists():
+            return ACTIVE_NO
+        text = pointer.read_text(encoding="utf-8")
+    except OSError:
+        return ACTIVE_UNKNOWN
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return ACTIVE_UNKNOWN
+    if not isinstance(doc, dict):
+        return ACTIVE_UNKNOWN
+    use = doc.get("use")
+    # 与 catalog.character_pack_active 同一条合法性口径：`use` 必须是单段名字
+    # （带分隔符/上跳的"指针"是坏指针，不能让这种值把某一套判成"明确不活动"）。
+    if (not isinstance(use, str) or not use or use in (".", "..")
+            or any(ch in use for ch in ("/", "\\"))):
+        return ACTIVE_UNKNOWN
+    return ACTIVE_YES if use == folder.name else ACTIVE_NO
+
+
+def legacy_marker_path(pack_dir) -> Path:
+    """旧版（未发布）放在**包内**的待删标记路径：只用来识别 + 提示，不参与删除。"""
+    return Path(pack_dir) / LEGACY_MARKER_NAME
+
+
+def has_legacy_marker(pack_dir) -> bool:
+    """包里是否残留旧版包内标记（这种包要先让人手动处理，别自动当成待删）。"""
+    try:
+        return legacy_marker_path(pack_dir).exists()
+    except OSError:
         return False
-    return isinstance(doc, dict) and doc.get("use") == folder.name
+
+
+def _resolve_inside(path: Path, base: Path) -> Path | None:
+    """``path`` 解析成真实路径后必须仍在 ``base`` 之内；否则/解析不了 → None。"""
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    try:
+        real.relative_to(base)
+    except ValueError:
+        return None
+    return real
+
+
+def _lexists(path: Path) -> bool:
+    """路径本身在不在（含悬空 junction/软链），与"能不能解析成真实路径"分开判。
+
+    这个区分是必要的：**真不存在**才算孤儿（可以清标记）；**在但解析不了**
+    （悬空链接、越界的 junction）一律保留标记——那不是"包已删掉"，是"有人动过
+    文件系统"，不许当成可以顺手清掉的垃圾。
+    """
+    try:
+        return os.path.lexists(path)
+    except OSError:
+        return False
 
 
 def cleanup_requested(root=None) -> list[str]:
@@ -333,49 +411,81 @@ def cleanup_requested(root=None) -> list[str]:
     标记的路径反推**（``<角色根>/<id>/.delete-requested/<版本>.json`` →
     ``<角色根>/<id>/<版本>``），标记文件里的字段只作诊断，不参与决定删哪个目录。
 
-    失败语义只有三条，都是为了"下次还能重试"：
+    **边界用解析后的真实路径判**（终审 Astra）：角色根、标记、目标都先
+    ``resolve(strict=True)``，要求解析后仍在解析后的根之内，且目标恰好是
+    ``<根>/<id>/<版本>`` 两层。这样 `<id>` 或 `<版本>` 被换成 junction/软链指到
+    根外时，删的是"根外的东西"这件事根本不会发生——遇到这种形态一律**拒绝并保留
+    标记**（也不当孤儿清掉：那会把"有人动过手脚"当成"包已不存在"）。
 
-    - ``rmtree`` 抛错（含删到一半失败）→ **保留标记** + 一条 warning，下次启动再来；
-      标记在包外，删包的动作碰不到它，所以这条真的成立；
-    - 标记目录在标记之后又被设成了活动包（手改文件等）→ 跳过删除并保留标记：
-      启动时删掉正在用的那套，比多留一个包糟得多；
-    - 包已经不在了（外部删除/上次删完没来得及清标记）→ 清掉孤儿标记。
+    失败语义只有四条，全都是"下次还能重试"：
+
+    - ``rmtree`` 抛错（含删到一半失败）→ **保留标记** + warning，下次启动再来；
+      标记在包外，删包的动作碰不到它；
+    - 标记之后这套又被设成了活动包，或活动指针读不懂 → 跳过删除并保留标记；
+    - 目标/标记解析不了或越界 → 跳过并保留标记（不动根外任何东西）；
+    - 包已经不在了（明确解析不到、且不是坏链接）→ 清掉孤儿标记。
     """
-    base = Path(root) if root is not None else characters_root()
+    base_raw = Path(root) if root is not None else characters_root()
     removed: list[str] = []
     orphans = 0
+    try:
+        base = base_raw.resolve(strict=True)
+    except (OSError, RuntimeError):
+        logger.warning("角色根解析失败，跳过待删清理（保留全部标记）: %s", base_raw)
+        return removed
     try:
         markers = sorted(base.glob(f"*/{REQUEST_DIR}/*{REQUEST_SUFFIX}"))
     except OSError:
         logger.warning("枚举待删角色包失败（保留全部标记）: %s", base, exc_info=True)
         return removed
     for marker in markers:
-        try:
-            rel = marker.relative_to(base)
-        except ValueError:
-            continue                      # 越界（符号链接等）：不碰
+        # 标记自身必须在根内：标记目录被换成指向根外的 junction/软链时，解析会落
+        # 到根外 —— 这种标记不认、更不删（否则等于替别人的目录做删除）。
+        real_marker = _resolve_inside(marker, base)
+        if real_marker is None:
+            logger.warning("待删标记解析不到角色根内，保留不动: %s", marker)
+            continue
+        rel = real_marker.relative_to(base)
         if len(rel.parts) != 3 or rel.parts[1] != REQUEST_DIR:
             continue                      # 只认 <角色根>/<id>/<标记目录>/<版本>.json
         cid = rel.parts[0]
         version = rel.parts[2][: -len(REQUEST_SUFFIX)]
         if not cid or not version or version in (".", ".."):
             continue
-        folder = base / cid / version
-        if not folder.is_dir():
-            # 包已不在：把孤儿标记清掉，别让它一直占着位置
-            if _drop_marker(marker):
+        id_dir = _resolve_inside(base / cid, base)
+        if id_dir is None:
+            logger.warning("角色目录解析不到角色根内，保留标记不动: %s", base / cid)
+            continue
+        target_raw = id_dir / version
+        if not _lexists(target_raw):
+            # 路径本身都不存在（不是悬空链接）：孤儿标记，清掉它别一直占位置
+            if _drop_marker(real_marker):
                 orphans += 1
             continue
-        if _is_active_folder(folder):
-            logger.warning("已安排删除的包又是当前启用包：跳过清理并保留标记 %s", folder)
+        target = _resolve_inside(target_raw, base)
+        if target is None:
+            logger.warning("待删目标解析不到角色根内（junction/软链越界？），保留标记: %s",
+                           target_raw)
+            continue
+        if target.parent != id_dir or target.name != version:
+            logger.warning("待删目标不是 <角色根>/<id>/<版本> 的实体目录，保留标记: %s",
+                           target_raw)
+            continue
+        state = active_state(target)
+        if state == ACTIVE_YES:
+            logger.warning("已安排删除的包又是当前启用包：跳过清理并保留标记 %s", target)
+            continue
+        if state == ACTIVE_UNKNOWN:
+            logger.warning("活动指针读不懂，不确定这套是否在用：跳过清理并保留标记 %s",
+                           target)
             continue
         try:
-            shutil.rmtree(folder)
+            shutil.rmtree(target)
         except OSError as exc:
             logger.warning("清理已安排删除的角色包失败（保留标记，下次启动重试）: %s (%s)",
-                           folder, exc)
+                           target, exc)
             continue
-        _drop_marker(marker)
+        _drop_marker(real_marker)
         removed.append(f"{cid}/{version}")
     if orphans:
         logger.info("已清理 %d 个失效的待删标记（包已不存在）", orphans)
@@ -391,3 +501,52 @@ def _drop_marker(marker: Path) -> bool:
         return False
     _prune_request_dir(marker.parent)
     return True
+
+
+def list_requested(root=None) -> list[dict]:
+    """所有待删标记（含**残包**：只剩残留目录、已经没有可用索引的那种）。
+
+    设置页要能看见"已安排删除"并给出取消入口，而残包在 ``installed_packs`` 里
+    根本不存在（没有 ``character.json``）——所以待删列表必须独立枚举标记，不能
+    只靠已安装卡片。返回项按 ``<id>/<版本>`` 排序：
+
+    ``{"id", "folder", "path", "requested_at", "pid", "pack_exists"}``
+    """
+    base_raw = Path(root) if root is not None else characters_root()
+    out: list[dict] = []
+    try:
+        markers = sorted(base_raw.glob(f"*/{REQUEST_DIR}/*{REQUEST_SUFFIX}"))
+    except OSError:
+        return out
+    for marker in markers:
+        try:
+            rel = marker.relative_to(base_raw)
+        except ValueError:
+            continue
+        if len(rel.parts) != 3 or rel.parts[1] != REQUEST_DIR:
+            continue
+        cid = rel.parts[0]
+        version = rel.parts[2][: -len(REQUEST_SUFFIX)]
+        if not cid or not version or version in (".", ".."):
+            continue
+        requested_at = 0.0
+        pid = 0
+        try:
+            doc = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = None
+        if isinstance(doc, dict):
+            try:
+                requested_at = float(doc.get("requested_at") or 0.0)
+            except (TypeError, ValueError):
+                requested_at = 0.0
+            try:
+                pid = int(doc.get("pid") or 0)
+            except (TypeError, ValueError):
+                pid = 0
+        pack = base_raw / cid / version
+        out.append({"id": cid, "folder": version, "path": pack,
+                    "requested_at": requested_at, "pid": pid,
+                    "pack_exists": pack.is_dir()})
+    out.sort(key=lambda row: (row["id"], row["folder"]))
+    return out
