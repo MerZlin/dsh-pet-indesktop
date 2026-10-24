@@ -9,16 +9,19 @@
 3. 给界面喂执行卡片快照（`progress` 回调，由装配层注入；没有界面时是 None）。
 
 **审计归属**（§2.5.1）：本工具 `audit_mode="none"`——通用 JSONL 一行都不写，执行事件
-只由 `pet/agent_exec/audit.py` 按专用 schema 落盘。因此这里**不碰** `AgentAuditLog`，
-也**不许**向 `ToolRegistry.run` 抛异常（异常分派由协调器按状态做，抛上来就会变成
-「外层异常分支」这条潜在旁路）。
+只由 `pet/agent_exec/audit.py` 按专用 schema 落盘。因此这里**不碰** `AgentAuditLog`。
+
+**唯一允许抛的异常是 `ToolError`**（参数形状不合契约，例如 `params` 给成数组）：
+注册表把它翻成一条失败结果 + 原因码，模型能自我纠正，协调器根本没被调用。协调器
+本身的拒绝/失败/取消/超时全按状态回来——那些**不许**变成异常，否则会落到注册表的
+「外层异常分支」这条潜在旁路。
 """
 
 from __future__ import annotations
 
 from typing import Callable
 
-from .agent_tools import ToolOutcome, ToolSpec
+from .agent_tools import ToolError, ToolOutcome, ToolSpec
 
 __all__ = ["EXEC_TOOL_NAME", "CardSnapshot", "exec_tool", "format_exec_result"]
 
@@ -167,11 +170,22 @@ def exec_tool(
     def handler(args: dict) -> ToolOutcome:
         payload = args if isinstance(args, dict) else {}
         params = payload.get("params")
+        # 非 dict 的 `params`（模型按位置给的数组、或一个字符串）**必须拒**：
+        # 折成 `{}` 等于"用户以为它给了参数，实际按缺省值跑"，而且卡上还会显示
+        # 一次正常执行。口径与 `fs_write` 的严格参数一致（`ToolError` + 原因码），
+        # 而不是静默降级。`null`/缺省仍然是"没有参数"（`py_version` 这类配方靠它）。
+        if params is not None and not isinstance(params, dict):
+            raise ToolError(
+                "params 必须是具名参数对象（例如 {\"script\": \"hello.py\"}）："
+                f"现在给的是 {type(params).__name__}，按位置给的数组会被这里丢掉，"
+                "所以这次没有提交，也没有弹确认框。",
+                code="tool_args_type",
+            )
         submission = Submission(
             turn_uid=str(turn_uid or ""),
             session_id=str(session_id or ""),
             character=str(character or ""),
-            payload={"recipe_id": payload.get("recipe_id"), "params": params if isinstance(params, dict) else {}},
+            payload={"recipe_id": payload.get("recipe_id"), "params": params or {}},
         )
         recipe_id = str(payload.get("recipe_id") or "")
         if progress is not None:

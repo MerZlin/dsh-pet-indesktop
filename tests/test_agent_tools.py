@@ -654,6 +654,48 @@ def test_planner_prompt_only_advertises_mounted_tools(tmp_path):
     assert "fs_read" not in web_prompt and "memory_remember" not in web_prompt
 
 
+def _schedule_specs() -> list:
+    """五条 `schedule_*` 的最小替身（名字与 `pet/scheduler/tools.TOOL_NAMES` 同形）。"""
+    return [
+        at.ToolSpec(name, "定时任务", {"type": "object", "properties": {}},
+                    lambda args: at.ToolOutcome("ok"))
+        for name in ("schedule_create", "schedule_list", "schedule_cancel",
+                     "schedule_pause", "schedule_resume")
+    ]
+
+
+def test_planner_prompt_advertises_the_schedule_group_only_when_mounted(tmp_path):
+    """`schedule_*` 挂上了，planner 提示词就要有触发指引；没挂时一个字都不许提。
+
+    探针来历：五条 `schedule_*` 从 v3 起就挂在对话侧（`agent_registry` 总会尝试
+    装配），但 planner 提示词的工具组里从来没有它们——模型只能靠工具 schema 那点名
+    字自己猜"能不能建定时任务"，于是「到点提醒我」这种明确请求被当作闲聊答掉。
+    """
+    mounted = at.ToolRegistry(at._fs_tools((tmp_path,)) + _schedule_specs())
+    prompt = at.planner_prompt(mounted)
+    assert "schedule_create" in prompt and "schedule_list" in prompt
+    assert "schedule_cancel" in prompt and "schedule_pause" in prompt
+    assert "schedule_resume" in prompt
+    assert "定时" in prompt, "指引要说清触发条件（用户明确要求定时/提醒/取消任务）"
+
+    plain = at.ToolRegistry(at._fs_tools((tmp_path,)))
+    plain_prompt = at.planner_prompt(plain)
+    for name in ("schedule_create", "schedule_list", "schedule_cancel"):
+        assert name not in plain_prompt, f"没挂 {name} 却宣传了它"
+
+
+def test_planner_prompt_has_no_empty_group_when_only_web_is_mounted():
+    """只挂网络工具时不出现空组：空组会在提示词里留一行空白，模型读成"缺了一段"。"""
+    web_registry = at.ToolRegistry(at._web_tools(
+        type("C", (), {"verify_ssl": True})(),
+        type("S", (), {"fetch_pages": True, "max_results": 5})()))
+    prompt = at.planner_prompt(web_registry)
+    head = prompt.split("可用工具如下", 1)[1].split("工具返回的内容", 1)[0]
+    assert head.startswith("——") or "\n- " in head
+    assert "\n\n" not in head, f"工具组里出现了空行（空组）：{head!r}"
+    assert "schedule_" not in head
+
+
 def test_device_names_refused_even_if_exists(tmp_path):
     """Windows 设备名（NUL/CON/COM1…）一律拒绝：exists() 判定依环境而异，
     判存在时 open().read() 会永久阻塞聊天工作线程（k3 审查建议 4）。"""

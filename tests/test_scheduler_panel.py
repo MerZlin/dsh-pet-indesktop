@@ -23,6 +23,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
 from pet.scheduler import create_confirm, engine, model, timeline
+from pet.scheduler import panel as panel_module
 from pet.scheduler.panel import SchedulerPanel
 from tests.scheduler_harness import Harness, MutableClock, notify_action
 from datetime import datetime, timezone
@@ -148,3 +149,92 @@ def test_confirm_round_trip_from_a_worker_thread(qt_app, tmp_path):
     dialogs[0].deny_button.click()
     thread.join(5.0)
     assert result.get("decision") == create_confirm.DECISION_DENY
+
+
+# ---------------------------------------------------------------- 总开关（P1：保存失败）
+#
+# 缺陷现场：`save()` 失败（返回 False / 抛异常）时面板照样 `on_enabled_changed(checked)`
+# ——界面显示已开启、内核被启动，盘上还是关的。重启后一条任务也不跑，而用户记得
+# 自己开过。这条路径没有"下次再存"的机会（面板关掉草稿就没了）。
+
+class _ConfigDouble:
+    """总开关落盘的替身：`save()` 的返回值 / 抛异常可注入。"""
+
+    def __init__(self, config_dir, *, save_result=True, raise_on_save=False) -> None:
+        self.dir = config_dir
+        self.instance_id = ""
+        self.path = str(config_dir / "config.json")
+        self._data = {"scheduler_enabled": False}
+        self.save_result = save_result
+        self.raise_on_save = raise_on_save
+        self.saves = 0
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+    def set(self, key, value):
+        self._data[key] = value
+
+    def save(self):
+        self.saves += 1
+        if self.raise_on_save:
+            raise OSError("disk full")
+        return self.save_result
+
+
+def _capture_warnings(monkeypatch):
+    seen: list[tuple] = []
+    monkeypatch.setattr(
+        panel_module, "QMessageBox",
+        type("_Box", (), {"warning": staticmethod(lambda *args, **kwargs: seen.append(args))}),
+    )
+    return seen
+
+
+def test_a_failed_save_reverts_the_toggle_and_never_starts_the_kernel(qt_app, tmp_path, monkeypatch):
+    harness = Harness(tmp_path)
+    config = _ConfigDouble(tmp_path, save_result=False)
+    warnings = _capture_warnings(monkeypatch)
+    panel = SchedulerPanel(harness.service, config=config)
+
+    panel.enable_box.setChecked(True)  # 用户点开
+
+    assert panel.enable_box.isChecked() is False, "保存失败必须回退界面"
+    assert config.get("scheduler_enabled") is False, "内存值也要回退（否则下次保存会偷偷带上）"
+    assert harness.service.started is False, "内核不许进到「界面开、盘上关」的状态"
+    assert warnings, "必须给可见提示"
+    assert "保存失败" in warnings[0][1]
+    assert config.path in warnings[0][2]
+    panel.close()
+
+
+def test_a_save_that_raises_is_treated_the_same_way(qt_app, tmp_path, monkeypatch):
+    harness = Harness(tmp_path)
+    config = _ConfigDouble(tmp_path, raise_on_save=True)
+    warnings = _capture_warnings(monkeypatch)
+    panel = SchedulerPanel(harness.service, config=config)
+
+    panel.enable_box.setChecked(True)
+
+    assert panel.enable_box.isChecked() is False
+    assert config.get("scheduler_enabled") is False
+    assert harness.service.started is False
+    assert warnings
+    panel.close()
+
+
+def test_a_successful_save_keeps_the_toggle_and_starts_the_kernel(qt_app, tmp_path, monkeypatch):
+    """方向验证：保存成功时界面/内存/内核三者一致，且不问用户任何问题。"""
+    harness = Harness(tmp_path)
+    config = _ConfigDouble(tmp_path)
+    warnings = _capture_warnings(monkeypatch)
+    panel = SchedulerPanel(harness.service, config=config)
+
+    panel.enable_box.setChecked(True)
+
+    assert panel.enable_box.isChecked() is True
+    assert config.get("scheduler_enabled") is True
+    assert config.saves == 1
+    assert harness.service.started is True
+    assert warnings == []
+    panel.close()
