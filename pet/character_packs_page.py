@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
 from . import pack_download as pd
+from . import pack_runtime
 from .confirm_ui import widget_parent
 from .settings_widgets import CollapsibleGroup, SettingsSection
 from .updater import REPO, _trusted_https_url
@@ -142,22 +143,38 @@ def _inside_characters_root(folder: Path) -> bool:
     return len(rel.parts) == 2
 
 
-def delete_pack(version_dir) -> tuple[bool, str]:
-    """删除一套已安装的角色包（**破坏性**，页面上先确认再调用）。
+def delete_refusal(version_dir) -> str:
+    """删除前的**只判不删**检查（空字符串 = 可以删）。
 
-    拒绝三种情况，每一种都如实回原因（不许"点了没反应"）：
+    三条拒绝理由按优先级排列，每条都点明下一步怎么做：
     1. 目标不是 ``<角色根>/<id>/<版本>`` 形状（防止被拼出来的路径删到根之外）；
     2. 目标是**当前启用**的那套（先停用再删：否则用户下次启动突然没素材，
        而且看不出是谁删的）；
-    3. 删不掉（被占用/权限）。
+    3. 目标正被一个活着的桌宠主进程加载/播放（先退出主程序）。
+
+    第 3 条独立于第 2 条：指针随时会被「停用」删掉，而播放器手里的目录还是这套
+    ——只删指针再删包，就会删掉正在逐帧读取的素材（终审）。
+    """
+    folder = Path(version_dir)
+    if not _inside_characters_root(folder):
+        return "不是角色包目录（已拒绝删除）"
+    if _is_active(folder):
+        return "这套正在使用：先点「停用」再删除"
+    return pack_runtime.in_use_reason(folder)
+
+
+def delete_pack(version_dir) -> tuple[bool, str]:
+    """删除一套已安装的角色包（**破坏性**，页面上先确认再调用）。
+
+    拒绝的理由见 :func:`delete_refusal`，每一种都如实回原因（不许"点了没反应"）。
+    删不掉（被占用/权限）同样如实返回失败。
 
     停用指针不会被顺手清掉：目标不是活动包时指针本来就不指向它。
     """
     folder = Path(version_dir)
-    if not _inside_characters_root(folder):
-        return False, "不是角色包目录（已拒绝删除）"
-    if _is_active(folder):
-        return False, "这套正在使用：先点「停用」再删除"
+    refusal = delete_refusal(folder)
+    if refusal:
+        return False, refusal
     try:
         shutil.rmtree(folder)
     except OSError as exc:
@@ -289,9 +306,12 @@ def installed_packs(root: Path | str | None = None) -> list[dict]:
             "parts": parts,
             "bytes": total_bytes,
         })
-    # 「当前使用」= active.json 指针指向的那套（不是版本号最高的那套）
+    # 「当前使用」= active.json 指针指向的那套（不是版本号最高的那套）。
+    # 「正在使用」= 一个活着的桌宠主进程已经加载它（指针停用后仍然算：播放器
+    # 还捧着那个目录逐帧读，见 pack_runtime）。两者都可能为空字符串。
     for row in out:
         row["active"] = _is_active(row["path"])
+        row["in_use"] = pack_runtime.in_use_reason(row["path"])
     out.sort(key=lambda r: (r["id"], r["folder"]))
     return out
 
@@ -457,10 +477,22 @@ def _on_disable_clicked(character_id: str, button: QPushButton | None = None,
 
 def _on_delete_clicked(version_dir, card: "_PackCard | None" = None,
                        on_changed=None) -> None:
-    """「删除」按钮回调：**先确认再删**，成功/失败/取消三个终态都要看得见。"""
+    """「删除」按钮回调：**先确认再删**，成功/失败/取消三个终态都要看得见。
+
+    明知会被拒（当前启用 / 主程序正在播放）就不弹确认框——直接把原因写在卡片上：
+    问了再拒只是多一次点击，也让用户以为"再多点几次就能删"。
+    """
     from PySide6.QtWidgets import QMessageBox
 
     folder = Path(version_dir)
+    refusal = delete_refusal(folder)
+    if refusal:
+        if card is not None:
+            try:
+                card.set_info(refusal)
+            except RuntimeError:
+                pass
+        return
     answer = QMessageBox.question(
         widget_parent(card), "删除角色包",
         f"确定删除「{folder.name}」吗？\n\n删除后这套素材要从网上下载才能恢复。",
@@ -1140,11 +1172,17 @@ def build_content(dialog=None) -> QWidget:
                         _on_use_clicked(path, btn, c))
                     card.add_action(use)
                     delete = QPushButton("删除")
-                    delete.setToolTip("删除这套已安装的素材（下载过的分件会一起删掉）")
+                    in_use = p.get("in_use") or ""
+                    delete.setToolTip(
+                        in_use or "删除这套已安装的素材（下载过的分件会一起删掉）")
                     delete.clicked.connect(
                         lambda _checked=False, path=p["path"], c=card, sec=_refresh_installed:
                         _on_delete_clicked(path, c, sec))
                     card.add_action(delete)
+                    if in_use:
+                        # 正在播放的这套删不掉，理由要**看得见**（不是只在 tooltip 里）：
+                        # 用户点删除时卡片会把它写成终态文案，这里先说一遍。
+                        card.add_extra(_InfoRow(content, "这套暂时不能删除", in_use))
                 if update_to:
                     card.add_extra(_InfoRow(
                         content, f"有新版本 {update_to}",
