@@ -513,29 +513,31 @@ class ActionSoundPlayer:
         # 的预留（见 ``_safe_play``）。
         self._last_play_at = now
         self._clip_played[name] = now
-        self._submit(path, decision.volume, name, now)
+        self._submit(path, name, now)
         return True
 
-    def _submit(self, path: Path, volume: float, clip: str = "",
+    def _submit(self, path: Path, clip: str = "",
                 reserved_at: float | None = None) -> None:
         try:
             from PySide6.QtCore import QTimer
             from PySide6.QtWidgets import QApplication
 
             if QApplication.instance() is not None:
-                QTimer.singleShot(
-                    0, lambda: self._safe_play(path, volume, clip, reserved_at))
+                QTimer.singleShot(0, lambda: self._safe_play(path, clip, reserved_at))
                 return
         except Exception:                   # noqa: BLE001 - 无 Qt 环境同步直放
             pass
-        self._safe_play(path, volume, clip, reserved_at)
+        self._safe_play(path, clip, reserved_at)
 
-    def _safe_play(self, path: Path, volume: float, clip: str = "",
+    def _safe_play(self, path: Path, clip: str = "",
                    reserved_at: float | None = None) -> None:
         """真正发声前复核一遍优先级门（推迟的那一轮里判据可能已经翻了）。
 
         复核只判开关/免打扰/占用（即 ``decide`` 的前五条），**不**判节流：那两项
         是提交时为这一声预留的额度，重判等于每一堆队都被自己挡住。
+
+        **音量也取复核那一份**（``decision.volume``）：排队期间用户把音量调到 0，
+        这一声就该静音——沿用排队时报下的旧音量等于把用户刚按下的静音吞掉一次。
         """
         decision = self._decide()
         if not decision.play:
@@ -545,7 +547,7 @@ class ActionSoundPlayer:
             self._release_reservation(clip, reserved_at)
             return
         try:
-            self._play(Path(path), volume)
+            self._play(Path(path), decision.volume)
         except Exception:                   # noqa: BLE001 - 无音频设备：静默降级
             log.debug("动作音效播放失败（静默降级）: %s", path, exc_info=True)
 

@@ -367,6 +367,38 @@ def test_queued_play_is_dropped_when_switched_off(tmp_path, qapp):
     assert played == [], "关掉之后不许补播排队中的那一声"
 
 
+def test_queued_play_uses_the_rechecked_volume(tmp_path, qapp):
+    """排队期间音量被改（含改成 0）：真正发声用的是复核那一刻的音量。
+
+    提交时把音量一起塞进 ``QTimer`` 的回调就等于"用户在这几毫秒里静音了，下一声
+    仍按排队时的旧音量响一次"——音量与开关/免打扰/占用同属复核面，必须取复核
+    回报的 ``Decision.volume``，而不是排队时那一份。
+    """
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    wav = _wav(pack / "sounds" / "涮火锅.wav")
+    played: list[tuple[Path, float]] = []
+    cfg = {"action_sound_enabled": True, "action_sound_volume": 0.7}
+    player = a.ActionSoundPlayer(
+        config=cfg, index_for=lambda _sprite=None: a.load_sound_index(pack),
+        play=lambda path, vol: (played.append((path, vol)) or True), clock=_FakeClock())
+    assert player.on_clip_started(None, "涮火锅") is True
+    cfg["action_sound_volume"] = 0.0          # 排队期间被调成静音
+    _flush(qapp)
+    assert played == [(wav, pytest.approx(0.0))], (
+        "静音之后不许按排队时的旧音量补响一声")
+
+    # 反向也要取复核值：排队期间音量被调大，照新音量响
+    player._clock.now += max(a.MIN_GAP_S, a.CLIP_COOLDOWN_S) + 0.01
+    played.clear()
+    cfg["action_sound_volume"] = 0.25
+    assert player.on_clip_started(None, "涮火锅") is True
+    cfg["action_sound_volume"] = 0.9
+    _flush(qapp)
+    assert played == [(wav, pytest.approx(0.9))]
+
+
 @pytest.mark.parametrize("gate,attr,reason", [
     ("quiet", "quiet", "quiet"),
     ("speech", "speech_busy", "speech"),

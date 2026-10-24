@@ -10,7 +10,9 @@
 （全局，不随角色变）"，人设行明确 **留空 = 内置简版大肥鱼助手**。
 
 保存语义：抽屉里的改动先落在控件上，点「保存」才写 `Config` 并落盘——与设置页
-"保存才生效"同一条纪律，不做即时写入。
+"保存才生效"同一条纪律，不做即时写入。保存失败时那条「未保存」提示会一直留在抽屉里
+（收起再打开也在，因为内存 `Config` 已被 `set()` 改过、磁盘还是旧值），直到保存成功
+或用户点「撤销改动」（后者放弃内存草稿并回读磁盘快照）。
 """
 
 from __future__ import annotations
@@ -60,6 +62,10 @@ class AssistantSettingsDrawer(QFrame):
         self.setObjectName("assistant-settings")
         self.rows: dict[str, QWidget] = {}
         self._hints: dict[str, str] = {}
+        #: 还没成功落盘的改动说明（空串 = 没有未保存状态）。`refresh()` 不许清它：
+        #: 面板每次重开抽屉都会 refresh，而 `Config.set()` 已经改过**内存**，磁盘
+        #: 仍是旧值——回读只是让控件对齐那份草稿，不构成"已经存好了"。
+        self._unsaved_reason = ""
         self._build()
         self.refresh()
 
@@ -204,7 +210,7 @@ class AssistantSettingsDrawer(QFrame):
         self.revert_btn = QPushButton("撤销改动", self)
         self.revert_btn.setObjectName("assistantSettingsRevert")
         self.revert_btn.setProperty("variant", "ghost")
-        self.revert_btn.clicked.connect(self.refresh)
+        self.revert_btn.clicked.connect(self.revert)
         actions.addWidget(self.save_btn)
         actions.addWidget(self.revert_btn)
         actions.addStretch(1)
@@ -246,8 +252,15 @@ class AssistantSettingsDrawer(QFrame):
 
     def refresh(self) -> None:
         cfg = self.config
-        # 回读磁盘上的值 = 控件与配置重新对齐，之前那条"未保存"提示就不成立了。
-        self.save_status.hide()
+        # 未保存的提示**不因回读而消失**（终审第二次）：重开抽屉/切页都会走到这里，
+        # 而这时内存 cfg 里仍是那份没写进磁盘的草稿——清掉提示等于告诉用户"存好了"。
+        # 只有保存成功（`save`）与用户点「撤销改动」（`revert`）才清。
+        if self._unsaved_reason:
+            self.save_status.setText(self._unsaved_reason)
+            self.save_status.show()
+        else:
+            self.save_status.setText("")
+            self.save_status.hide()
         self._tools.setChecked(bool(cfg.get("chat_agent_tools", True)))
         try:
             rounds = int(cfg.get("chat_agent_tool_rounds", 5) or 5)
@@ -293,14 +306,29 @@ class AssistantSettingsDrawer(QFrame):
             self._report_unsaved(
                 "未保存：配置没能写到磁盘（磁盘空间或权限），改动重启后会丢失。")
             return False
+        self._unsaved_reason = ""
         self.save_status.hide()
         self.refresh()
         self.settings_saved.emit()
         return True
 
+    def revert(self) -> None:
+        """「撤销改动」：放弃内存草稿、回读磁盘/配置快照，并清掉未保存提示。
+
+        只回读控件不够：`set()` 改的是 `Config` 的**内存**，下一次无关的保存会把它
+        当成"本地差异"一并写盘。所以走既有的 `discard_unsaved_drafts()`——退回最后
+        一次成功保存/读取的那份基线，并按磁盘核对一次（它自己保证不写盘）。
+        """
+        self._unsaved_reason = ""
+        discard = getattr(self.config, "discard_unsaved_drafts", None)
+        if callable(discard):
+            discard()
+        self.refresh()
+
     def _report_unsaved(self, reason: str) -> None:
         """把"没保存成功"写进 UI；同时清掉控件上的"已同步"错觉（不回读配置）。"""
-        self.save_status.setText(str(reason))
+        self._unsaved_reason = str(reason)
+        self.save_status.setText(self._unsaved_reason)
         self.save_status.show()
 
     # ------------------------------------------------------------ 摘要

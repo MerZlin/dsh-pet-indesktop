@@ -120,6 +120,51 @@ def test_settings_row_lives_in_the_assistant_drawer(tmp_path, monkeypatch):
         dialog.deleteLater()
 
 
+def test_dialog_strict_ownership_hides_anonymous_rows(tmp_path):
+    """严格归属（助手备用窗口用）：没有 character 的匿名老行不算自己的。
+
+    默认口径（匿名行属于所有人）是角色侧的升级兼容，助手继承它就会显示角色的
+    历史工具记录；对话框必须能把这个开关传下去，且默认不变。
+    """
+    _qapp()
+    day_rows = []
+    for index, owner in enumerate(("", "assistant")):
+        row = {
+            "ts": datetime.now().astimezone().replace(microsecond=0).isoformat(timespec="seconds"),
+            "tool": "fs_list",
+            "args": {},
+            "ok": True,
+            "code": "",
+            "result_chars": 1,
+            "duration_ms": 1.0,
+            "turn": f"turn-{index}",
+            "session": f"session-{index}",
+        }
+        if owner:
+            row["character"] = owner
+        day_rows.append(json.dumps(row, ensure_ascii=False))
+    (tmp_path / "chat-agent-audit.jsonl").write_text(
+        "\n".join(day_rows) + "\n", encoding="utf-8")
+
+    strict = AgentTimelineDialog(tmp_path, "", "assistant", strict_ownership=True)
+    try:
+        assert strict.strict_ownership is True
+        assert _pump_until(lambda: strict.task_count >= 1)
+        assert strict.task_count == 1, "匿名老行属于角色的历史，严格归属不许继承"
+    finally:
+        strict.close()
+        strict.deleteLater()
+
+    loose = AgentTimelineDialog(tmp_path, "", "assistant")
+    try:
+        assert loose.strict_ownership is False, "默认口径不变（角色侧兼容）"
+        assert _pump_until(lambda: loose.task_count >= 2)
+        assert loose.task_count == 2
+    finally:
+        loose.close()
+        loose.deleteLater()
+
+
 def test_stats_copy_separates_audit_tail_from_task_cap(tmp_path):
     """两种「不全」各有各的文案：审计只统计最近 N 条 ≠ 当日任务超过上限（低 12）。"""
     from pet.chat import agent_timeline as timeline
