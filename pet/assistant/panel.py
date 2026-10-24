@@ -7,13 +7,16 @@
 `ThinkingPanel`、`ExecTaskCard`、执行卡片总线，以及**唯一的授权面**（确认卡在
 `exec_runtime` → `exec_confirm`，本面板不碰授权）。
 
-四条硬要求（§7.2）：
+四条硬要求（§7.2，4.5.0 UX 返工后仍成立）：
 
-1. 顶部常驻：**模型名 · 工作区 · 权限状态**（读的就是 `build_agent_runtime` 那批键，
-   摘要和真实闸门不会各说一套）；
-2. 中间是消息区（含执行卡片落点），左侧是助手会话列表 + 新建，底部是输入；
-3. reasoning 折叠的标题是「思考中… / 思考过程」（`ThinkingPanel` 自带），正文过
-   `safe_reasoning` 的凭据闸；
+1. 顶部常驻一行**轻量事实**：模型名 · 工作区（默认配置下就这两项；只有用户真的关掉
+   了什么才追加「只读 / 工具已关闭」，执行开着时旁边一枚「命令需确认」小 chip）。读的
+   就是 `build_agent_runtime` 那批键，摘要和真实闸门不会各说一套；这里**不再**有
+   「权限 只读」式的警句墙（用户反馈：一屏安全警告太丑、太吓人）；
+2. 中间是消息区（含执行卡片落点）+ 真正的空态，左侧是助手会话列表 + 新建，底部是
+   悬浮输入面；
+3. reasoning 折叠的标题是「思考中… / 思考过程」（`ThinkingPanel`，助手这格关掉表情
+   前缀），正文过 `safe_reasoning` 的凭据闸；
 4. 失败/被拒**照实显示**（原因码原样上屏），不卖萌遮盖、不把没做到的显示成完成。
 
 生命周期（与聊天窗同一条）：每窗一个 `ChatService`；关窗走
@@ -27,7 +30,7 @@ import logging
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -52,12 +55,15 @@ from . import notes as notes_mod
 from . import session as session_view
 from . import turn as turn_mod
 from .cards import (
+    AVATAR_SIZE,
     ROLE_ASSISTANT,
     ROLE_USER,
     STATE_FAILED,
     STATE_STOPPED,
     STATE_STREAMING,
     AssistantBubble,
+    AssistantEmptyState,
+    AvatarView,
 )
 from .persona import resolve_persona
 
@@ -65,6 +71,12 @@ log = logging.getLogger(__name__)
 
 #: 默认强调色（取不到主题时用；与 `pet/chat/modern_styles.qss` 的鲸鱼蓝一致）。
 DEFAULT_ACCENT = "#4a5fa8"
+
+#: 顶部高度与侧栏宽度（4.5.0 UX 返工的布局令牌；与 `assistant_styles.qss` 同值）。
+HEADER_HEIGHT = 78
+SIDEBAR_WIDTH = 210
+#: 右侧抽屉（设置 / 任务记录）：380px，够放两张卡片又不把消息区挤没。
+DRAWER_WIDTH = 380
 
 #: 会话列表里一条的标题长度上限（长标题会把侧栏挤宽）。
 TITLE_CHARS = 28
@@ -152,6 +164,8 @@ class AssistantPanel(QDialog):
         #: 本轮 agent 运行环境（关闭时要拿它的执行协调器发布回合失效）
         self._active_runtime = None
         self._busy = False
+        #: 视图是否"贴在底部"（用户往上翻就停跟；有新内容/自己滚到底就恢复）
+        self._stick_to_bottom = True
 
         self._build()
         self._style()
@@ -181,94 +195,88 @@ class AssistantPanel(QDialog):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        header = QFrame(self)
-        header.setObjectName("assistant-header")
-        header_layout = QVBoxLayout(header)
-        header_layout.setContentsMargins(14, 10, 14, 10)
-        header_layout.setSpacing(3)
-        self.title_label = QLabel("肥鱼助手", header)
-        self.title_label.setObjectName("assistant-title")
-        self.status_label = QLabel("", header)
-        self.status_label.setObjectName("assistant-status")
-        self.state_label = QLabel("就绪", header)
-        self.state_label.setObjectName("assistant-state")
-        header_layout.addWidget(self.title_label)
-        header_layout.addWidget(self.status_label)
-        header_layout.addWidget(self.state_label)
-
-        # 顶部右侧：设置 / 任务记录（都是右侧抽屉的两页，S5-2 / S6-6）
-        tools_row = QHBoxLayout()
-        tools_row.setContentsMargins(0, 0, 0, 0)
-        tools_row.setSpacing(6)
-        tools_row.addStretch(1)
-        self.settings_button = QPushButton("设置", header)
-        self.settings_button.setObjectName("assistant-open-settings")
-        self.settings_button.setProperty("variant", "ghost")
-        self.task_log_button = QPushButton("任务记录", header)
-        self.task_log_button.setObjectName("assistant-open-tasklog")
-        self.task_log_button.setProperty("variant", "ghost")
-        tools_row.addWidget(self.settings_button)
-        tools_row.addWidget(self.task_log_button)
-        header_layout.addLayout(tools_row)
-        outer.addWidget(header)
+        outer.addWidget(self._build_header())
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
         outer.addLayout(body, 1)
 
-        sidebar = QFrame(self)
-        sidebar.setObjectName("assistant-sidebar")
-        sidebar.setFixedWidth(190)
-        sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(10, 10, 10, 10)
-        sidebar_layout.setSpacing(8)
-        self.new_session_button = QPushButton("+ 新对话", sidebar)
-        self.new_session_button.setObjectName("assistant-new-session")
-        self.session_list = QListWidget(sidebar)
-        self.session_list.setObjectName("assistant-session-list")
-        # 会话标题是单行：过长就省略，不要在侧栏里长出一条横向滚动条
-        self.session_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.session_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.session_list.setWordWrap(False)
-        sidebar_layout.addWidget(self.new_session_button)
-        sidebar_layout.addWidget(self.session_list, 1)
-        body.addWidget(sidebar)
+        body.addWidget(self._build_sidebar())
 
-        main = QVBoxLayout()
-        main.setContentsMargins(12, 12, 12, 12)
-        main.setSpacing(8)
-        body.addLayout(main, 1)
+        # 主区（消息 + 输入）是一张白底的大面：窗口底是暖灰白，主区纯白，
+        # 侧栏浅灰绿——三块面的层级靠色温与 1px 边框，不靠阴影或圆角卡片阵。
+        self.main_frame = QFrame(self)
+        self.main_frame.setObjectName("assistant-main")
+        main = QVBoxLayout(self.main_frame)
+        main.setContentsMargins(18, 16, 18, 12)
+        main.setSpacing(10)
+        body.addWidget(self.main_frame, 1)
 
+        # 消息区与空态共用一个栈：没有消息时是真正的欢迎面（居中的头像 + 标题 +
+        # 三个建议），而不是一片空白加一个"新对话"按钮。
         self.conversation = QScrollArea(self)
         self.conversation.setObjectName("assistant-conversation")
         self.conversation.setWidgetResizable(True)
+        self.conversation.setFrameShape(QFrame.Shape.NoFrame)
+        # 竖着滚就好：气泡自己会换行，横向滚动条只会是一条永远不该出现的干扰线。
+        self.conversation.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.conversation_body = QWidget(self.conversation)
         self.conversation_body.setObjectName("assistant-conversation-body")
         self.conversation_layout = QVBoxLayout(self.conversation_body)
-        self.conversation_layout.setContentsMargins(6, 6, 6, 6)
-        self.conversation_layout.setSpacing(10)
+        self.conversation_layout.setContentsMargins(2, 2, 2, 2)
+        self.conversation_layout.setSpacing(12)
         self.conversation_layout.addStretch(1)
         self.conversation.setWidget(self.conversation_body)
-        main.addWidget(self.conversation, 1)
+
+        self.empty_state = AssistantEmptyState(self)
+        self.empty_state.suggestion_picked.connect(self._on_suggestion)
+        self.conversation_stack = QStackedWidget(self)
+        self.conversation_stack.setObjectName("assistant-conversation-stack")
+        self.conversation_stack.addWidget(self.empty_state)
+        self.conversation_stack.addWidget(self.conversation)
+        main.addWidget(self.conversation_stack, 1)
+
+        # 一轮的状态行（就绪 / 正在处理… / 完成 / 失败：原因原文）：贴着输入区上方
+        # 右对齐。失败原因可能很长，所以它占的是整行宽度、可换行——不做省略号。
+        state_row = QHBoxLayout()
+        state_row.setContentsMargins(2, 0, 2, 0)
+        state_row.addStretch(1)
+        self.state_label = QLabel("就绪", self)
+        self.state_label.setObjectName("assistant-state")
+        self.state_label.setWordWrap(True)
+        self.state_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.state_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        state_row.addWidget(self.state_label, 0)
+        main.addLayout(state_row)
 
         composer = QFrame(self)
         composer.setObjectName("assistant-composer")
         composer_layout = QHBoxLayout(composer)
-        composer_layout.setContentsMargins(10, 8, 10, 8)
+        composer_layout.setContentsMargins(14, 8, 10, 8)
         composer_layout.setSpacing(8)
         self.input = QPlainTextEdit(composer)
         self.input.setObjectName("assistant-input")
-        self.input.setPlaceholderText("要它做什么？（Enter 发送，Shift+Enter 换行）")
-        self.input.setFixedHeight(64)
-        self.send_button = QPushButton("发送", composer)
+        self.input.setPlaceholderText("要肥鱼帮你做什么？ Enter 发送")
+        self.input.setFrameShape(QFrame.Shape.NoFrame)
+        self.input.setFixedHeight(44)
+        self.send_button = QPushButton("↑", composer)
         self.send_button.setObjectName("assistant-send")
+        self.send_button.setFixedSize(34, 34)
+        self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_button.setToolTip("发送（Enter）")
+        self.send_button.setAccessibleName("发送")
+        self.send_button.setAutoDefault(False)
+        self.send_button.setDefault(False)
         self.stop_button = QPushButton("停止", composer)
         self.stop_button.setObjectName("assistant-stop")
+        self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.hide()
         composer_layout.addWidget(self.input, 1)
-        composer_layout.addWidget(self.send_button, 0)
-        composer_layout.addWidget(self.stop_button, 0)
+        composer_layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignBottom)
+        composer_layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignBottom)
         main.addWidget(composer)
 
         # 右侧抽屉（裁决 6：抽屉，**不是**常驻第三栏）。**首次打开才建**：
@@ -279,6 +287,81 @@ class AssistantPanel(QDialog):
         self.settings_drawer = None
         self.task_log_drawer = None
         self._body_layout = body
+        self._sync_empty_state()
+
+    def _build_header(self) -> QFrame:
+        """78px 顶部：圆形头像 + 「肥鱼助手」+ 一行事实（模型 · 工作区）+ 轻量按钮。
+
+        4.5.0 UX 返工：这里**不再**是"权限 只读"这种警句式大字墙，默认也看不到任何
+        安全警告——默认配置下的这一行只有模型与工作区；执行开着时旁边一枚
+        「命令需确认」小 chip 把"执行仍要确认"这件事说清楚（事实，不是警告）。
+        """
+        header = QFrame(self)
+        header.setObjectName("assistant-header")
+        header.setFixedHeight(HEADER_HEIGHT)
+        row = QHBoxLayout(header)
+        row.setContentsMargins(18, 10, 18, 10)
+        row.setSpacing(12)
+
+        self.header_avatar = AvatarView(AVATAR_SIZE, header)
+        row.addWidget(self.header_avatar, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        titles = QVBoxLayout()
+        titles.setContentsMargins(0, 0, 0, 0)
+        titles.setSpacing(3)
+        self.title_label = QLabel("肥鱼助手", header)
+        self.title_label.setObjectName("assistant-title")
+        self.status_label = QLabel("", header)
+        self.status_label.setObjectName("assistant-status")
+        titles.addWidget(self.title_label)
+        titles.addWidget(self.status_label)
+        row.addLayout(titles, 0)
+        row.addStretch(1)
+
+        self.exec_chip = QLabel("命令需确认", header)
+        self.exec_chip.setObjectName("assistant-chip")
+        self.exec_chip.setToolTip("执行命令前每次都弹确认框；确认只覆盖那一次")
+        self.exec_chip.hide()
+        row.addWidget(self.exec_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # 顶部右侧：设置 / 任务记录（右侧抽屉的两页，S5-2 / S6-6）——两个轻量描边
+        # pill，不是两块灰色方块。
+        self.settings_button = QPushButton("设置", header)
+        self.settings_button.setObjectName("assistant-open-settings")
+        self.settings_button.setProperty("variant", "pill")
+        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_button.setAutoDefault(False)
+        self.task_log_button = QPushButton("任务记录", header)
+        self.task_log_button.setObjectName("assistant-open-tasklog")
+        self.task_log_button.setProperty("variant", "pill")
+        self.task_log_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.task_log_button.setAutoDefault(False)
+        row.addWidget(self.settings_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        row.addWidget(self.task_log_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        return header
+
+    def _build_sidebar(self) -> QFrame:
+        """210px 会话栏：全宽的「新对话」pill + 会话列表（选中浅 accent 底）。"""
+        sidebar = QFrame(self)
+        sidebar.setObjectName("assistant-sidebar")
+        sidebar.setFixedWidth(SIDEBAR_WIDTH)
+        sidebar_layout = QVBoxLayout(sidebar)
+        sidebar_layout.setContentsMargins(12, 14, 12, 12)
+        sidebar_layout.setSpacing(10)
+        self.new_session_button = QPushButton("＋ 新对话", sidebar)
+        self.new_session_button.setObjectName("assistant-new-session")
+        self.new_session_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.new_session_button.setAutoDefault(False)
+        self.session_list = QListWidget(sidebar)
+        self.session_list.setObjectName("assistant-session-list")
+        self.session_list.setFrameShape(QFrame.Shape.NoFrame)
+        # 会话标题是单行：过长就省略，不要在侧栏里长出一条横向滚动条
+        self.session_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.session_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.session_list.setWordWrap(False)
+        sidebar_layout.addWidget(self.new_session_button)
+        sidebar_layout.addWidget(self.session_list, 1)
+        return sidebar
 
     def _style(self) -> None:
         self.setStyleSheet(load_stylesheet(self.config))
@@ -292,6 +375,13 @@ class AssistantPanel(QDialog):
         self.task_log_button.clicked.connect(self.open_task_log)
         self.compaction_applied.connect(self._on_compaction_applied)
         self.input.installEventFilter(self)
+        self.input.textChanged.connect(self._sync_send_enabled)
+        # 消息区的可用宽度会随窗口与抽屉变化：视口一变就把气泡的宽度上限重算一遍。
+        self.conversation.viewport().installEventFilter(self)
+        bar = self.conversation.verticalScrollBar()
+        bar.rangeChanged.connect(self._on_scroll_range_changed)
+        bar.valueChanged.connect(self._on_scroll_value_changed)
+        self._sync_send_enabled()
         self.service.started.connect(self._on_started)
         self.service.delta.connect(self._on_delta)
         self.service.activity.connect(self._on_activity)
@@ -312,6 +402,8 @@ class AssistantPanel(QDialog):
                 if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                     self.send_message()
                     return True
+        elif obj is self.conversation.viewport() and event.type() == QEvent.Type.Resize:
+            self._sync_bubble_widths()
         return super().eventFilter(obj, event)
 
     # ------------------------------------------------------------ 顶部摘要
@@ -321,6 +413,12 @@ class AssistantPanel(QDialog):
     def refresh_status(self) -> None:
         self.settings = self.config.chat_settings()
         self.status_label.setText(self.status_text())
+        # 「命令需确认」只在执行真的开着时出现：默认配置下顶部一枚警告也不该有。
+        self.exec_chip.setVisible(turn_mod.needs_confirmation(self.config))
+
+    def chip_visible(self) -> bool:
+        """顶部的「命令需确认」chip 现在看得见吗（测试/视觉自审用）。"""
+        return not self.exec_chip.isHidden()
 
     def state_text(self) -> str:
         return self.state_label.text()
@@ -342,7 +440,7 @@ class AssistantPanel(QDialog):
 
             self.drawer = QFrame(self)
             self.drawer.setObjectName("assistant-drawer")
-            self.drawer.setFixedWidth(360)
+            self.drawer.setFixedWidth(DRAWER_WIDTH)
             drawer_layout = QVBoxLayout(self.drawer)
             drawer_layout.setContentsMargins(0, 0, 0, 0)
             drawer_layout.setSpacing(0)
@@ -434,12 +532,42 @@ class AssistantPanel(QDialog):
         return self.input.toPlainText()
 
     def input_enabled(self) -> bool:
+        """现在还能不能发下一句（忙的时候不能）。"""
+        return not self._busy and self.input.isEnabled()
+
+    def send_enabled(self) -> bool:
+        """发送键是不是活的：空输入 / 忙的时候都禁用（空输入按下去只会什么都不发生）。"""
         return self.send_button.isEnabled()
+
+    def _sync_send_enabled(self) -> None:
+        self.send_button.setEnabled(
+            not self._busy and bool(self.input_text().strip()))
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
-        self.send_button.setEnabled(not self._busy)
         self.stop_button.setVisible(self._busy)
+        self._sync_send_enabled()
+
+    # ------------------------------------------------------------ 空态
+    def empty_state_visible(self) -> bool:
+        """消息区现在显示的是空态（欢迎面）吗。"""
+        return self.conversation_stack.currentWidget() is self.empty_state
+
+    def _sync_empty_state(self) -> None:
+        """有消息就看消息区，没消息就看欢迎面。"""
+        self.conversation_stack.setCurrentWidget(
+            self.conversation if self._bubbles else self.empty_state)
+
+    def suggestion_texts(self) -> list[str]:
+        return self.empty_state.suggestion_texts()
+
+    def pick_suggestion(self, text: str) -> None:
+        """点一枚建议 chip：**只填进输入框并聚焦**，绝不替用户按发送。"""
+        self.set_input_text(str(text))
+        self.input.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _on_suggestion(self, text: str) -> None:
+        self.pick_suggestion(text)
 
     # ------------------------------------------------------------ 会话
     def _current_session_id(self) -> str:
@@ -502,13 +630,26 @@ class AssistantPanel(QDialog):
             bubble.setParent(None)
             bubble.deleteLater()
         self._bubbles = []
+        self._sync_empty_state()
 
     def _add_bubble(self, role: str, text: str = "") -> AssistantBubble:
         bubble = AssistantBubble(role, text, self.conversation_body)
         self.conversation_layout.insertWidget(self.conversation_layout.count() - 1, bubble)
         self._bubbles.append(bubble)
+        self._sync_empty_state()
+        self._sync_bubble_widths()
         self._scroll_to_bottom()
         return bubble
+
+    def _sync_bubble_widths(self) -> None:
+        """把消息区的可用宽度发给每一格（内容宽度 + 角色上限 + 可用宽度三者取小）。
+
+        这一步是必需的：富文本自动换行的 `QLabel` 自己报的首选宽度很小，不夹一遍的
+        话气泡会被布局挤成一条窄柱（真机截图里正是这样）。
+        """
+        available = max(0, self.conversation.viewport().width() - 8)
+        for bubble in self._bubbles:
+            bubble.apply_available_width(available)
 
     def _load_session(self) -> None:
         self._clear_bubbles()
@@ -526,8 +667,30 @@ class AssistantPanel(QDialog):
         self._scroll_to_bottom()
 
     def _scroll_to_bottom(self) -> None:
+        """贴底：用户没往上翻的时候，内容长高多少就跟到多底。
+
+        只 `setValue(maximum())` 是不够的——此刻布局还没算完，`maximum()` 是**旧**
+        范围（失败原因、步骤行都会让这一格瞬间长高）。所以真正负责跟底的是
+        `rangeChanged`：范围一变就跳到底，除非用户自己往上滚了（`_stick_to_bottom`
+        在 `valueChanged` 里按"是否还在底部"重算）。
+        """
+        self._stick_to_bottom = True
         bar = self.conversation.verticalScrollBar()
         bar.setValue(bar.maximum())
+
+    def _scroll_to_bottom_soon(self) -> None:
+        """等这一轮的布局算完再滚一次（贴底标志先立上，范围变化会自己跟上去）。"""
+        self._stick_to_bottom = True
+        QTimer.singleShot(0, self._scroll_to_bottom)
+
+    def _on_scroll_range_changed(self, _minimum: int, _maximum: int) -> None:
+        if self._stick_to_bottom:
+            bar = self.conversation.verticalScrollBar()
+            bar.setValue(bar.maximum())
+
+    def _on_scroll_value_changed(self, value: int) -> None:
+        bar = self.conversation.verticalScrollBar()
+        self._stick_to_bottom = value >= bar.maximum() - 4
 
     # ------------------------------------------------------------ 发送
     def send_message(self) -> None:
@@ -676,6 +839,7 @@ class AssistantPanel(QDialog):
         self._set_busy(False)
         self._set_state("完成")
         self.refresh_sessions()
+        self._scroll_to_bottom_soon()
 
     def _on_error(self, request_id: str, text: str) -> None:
         if not self._is_current(request_id):
@@ -699,6 +863,8 @@ class AssistantPanel(QDialog):
         # 失败照实写进状态行（含原因原文，只过凭据闸），不美化
         self._set_state(f"失败：{reason}", kind=STATE_FAILED)
         self.refresh_sessions()
+        # 原因原文可能很长：滚到底，别让它被裁在视口下面
+        self._scroll_to_bottom_soon()
 
     def _on_stopped(self, request_id: str) -> None:
         if not self._is_current(request_id):
@@ -716,6 +882,7 @@ class AssistantPanel(QDialog):
         self._set_busy(False)
         self._set_state("已停下（未完成）", kind="stopped")
         self.refresh_sessions()
+        self._scroll_to_bottom_soon()
 
     @staticmethod
     def _bubble_records(bubble) -> tuple[str, list]:

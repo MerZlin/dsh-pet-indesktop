@@ -318,13 +318,15 @@ def test_defaults_snapshot_matches_current(tmp_path):
 
 
 #: **安全开关**的有效默认值必须一直是「关」。加进这份名单是为了让「默认值被改成开」
-#: 在 CI 上直接红，而不是靠评审员记得：
-#: - `chat_agent_exec`（受控执行 v2 §1.15）：一次确认 = 一次「当前用户权限」的执行，
-#:   默认开等于新装用户一装上就具备执行能力；
-#: - `chat_agent_write_enabled`（v0.5 受控写）：同一族，参照项。
+#: 在 CI 上直接红，而不是靠评审员记得。
+#:
+#: 2026-10-24 助手 UX 返工：`chat_agent_exec` / `chat_agent_write_enabled` 已按用户
+#: 反馈（"安全划太死"）改为**默认开**，因此从本名单移除。默认开的是**能力**不是
+#: 授权：执行仍然每次弹确认框（确认面只有 `pet/chat/exec_confirm` 一个，没有任何
+#: 「免确认」配置键——`tests/test_assistant_defaults.py` 双向钉住），写入仍然只在
+#: 唯一的桌面工作区里、带备份与撤销。反过来，定时任务的无人值守执行不受这次改动
+#: 影响，仍然默认关。
 MUST_DEFAULT_OFF = {
-    "chat_agent_exec": False,
-    "chat_agent_write_enabled": False,
     # v3 定时任务（spec D15）：无人值守执行放大了误伤，默认关是产品裁决。
     "scheduler_enabled": False,
 }

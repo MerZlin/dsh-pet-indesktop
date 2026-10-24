@@ -7,8 +7,9 @@
 
 六条边界：
 
-1. **默认关**：只有 ``chat_agent_write_enabled=True`` 时，装配点才会把工作区
-   根交给这里并注册 ``fs_write`` / ``fs_edit`` / ``fs_undo`` / ``fs_move``。
+1. **只在开关打开时装配**：只有 ``chat_agent_write_enabled=True`` 时，装配点才会把
+   工作区根交给这里并注册 ``fs_write`` / ``fs_edit`` / ``fs_undo`` / ``fs_move``。
+   4.5.0 起这个开关**出厂即开**（用户反馈"安全划太死"），关掉就一个写工具都不挂。
 2. **唯一工作区根**：写面与只读白名单严格分离；所有路径都经 realpath +
    ``_within`` + 设备名/保留名校验，``..``、目录联接/符号链接逃逸一律拒绝。
 3. **原子写 + 备份**：同目录临时文件 + flush + ``os.replace``；目标已存在时先
@@ -89,7 +90,10 @@ UNDO_LOCK_ATTEMPTS = 3
 #: 移动的原样备份区与 journal 区（都在 ``.feiyu-backup`` 之下，同级互不干扰）。
 MOVED_BACKUP_DIR_NAME = "_moved"
 MOVE_JOURNAL_DIR_NAME = "_moves"
-WORKSPACE_DIR_NAME = "肥鱼工作区"
+#: 旧默认工作区目录名（4.4.0 及以前：``<桌面>/肥鱼工作区``）。4.5.0 起默认工作区就是
+#: 桌面根目录本身，这个名字只剩迁移识别用：``pet/config`` 拿它认出旧配置
+#: （``LEGACY_AGENT_WORKSPACE_DIR_NAME``，同值，由 tests/test_assistant_defaults.py 钉住）。
+LEGACY_WORKSPACE_DIR_NAME = "肥鱼工作区"
 _BACKUP_STAMP_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
 _INVALID_FILENAME_CHARS = frozenset('<>:"|?*')
@@ -97,8 +101,8 @@ _STRICT_TREE_ENV = ("WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432
 
 
 def _fallback_default_root() -> Path:
-    """Qt 不可用 / 未传默认值时的兜底：家目录下的桌面/肥鱼工作区。"""
-    return Path.home() / "Desktop" / WORKSPACE_DIR_NAME
+    """Qt 不可用 / 未传默认值时的兜底：家目录下的桌面（与配置默认根同一个位置）。"""
+    return Path.home() / "Desktop"
 
 
 def _real(path) -> Path:
@@ -333,7 +337,7 @@ def _workspace_root(root) -> Path:
 
 
 def _outside_message(root: Path) -> str:
-    return f'这个位置不在肥鱼工作区里（只能写工作区目录：{root}）'
+    return f'这个位置不在助手的工作区里（只能写工作区目录：{root}）'
 
 
 def resolve_workspace_path(raw, root=None) -> Path:

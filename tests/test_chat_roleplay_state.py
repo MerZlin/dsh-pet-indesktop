@@ -399,9 +399,20 @@ def test_scene_change_never_leaks_the_old_scene_into_the_prompt():
 
 
 # ---------------------------------------------------------------- 4. 硬红线
+def _runtime_fields(runtime) -> dict:
+    """把 AgentRuntime 的字段摊成文本（**不用 `dataclasses.asdict`**）。
+
+    4.5.0 起执行开关默认开，`AgentRuntime.exec_coordinator` 会挂上一个真实的协调器：
+    `asdict` 会深拷贝它（`copy.deepcopy` 撞上带锁的对象直接 TypeError）。这里要的只是
+    "字段值里有没有出现状态正文"，按字段逐个 `str()` 就够，也不改动产品代码。
+    """
+    from dataclasses import fields
+
+    return {field.name: str(getattr(runtime, field.name)) for field in fields(runtime)}
+
+
 def test_state_never_reaches_the_planner_or_the_tool_surface(tmp_path):
     """状态与场景卡正文不进 AgentRuntime、planner prompt、工具 schema/结果。"""
-    from dataclasses import asdict
 
     from pet.chat.agent_tools import agent_registry, build_agent_runtime, planner_prompt
     from pet.chat.providers import _recent_dialogue
@@ -426,7 +437,7 @@ def test_state_never_reaches_the_planner_or_the_tool_surface(tmp_path):
 
     surface = json.dumps(
         {
-            "runtime": {k: str(v) for k, v in asdict(runtime).items()},
+            "runtime": _runtime_fields(runtime),
             "planner": planner,
             "dialogue": dialogue,
             "schemas": registry.schemas(),
@@ -1228,8 +1239,6 @@ def test_the_runtime_only_holds_the_guard_not_the_roleplay_state(tmp_path):
     这是把「绝不进 AgentRuntime」改成准确表述之后的机器化口径：guard 之外的
     runtime 字段、planner prompt、工具 schema、最近对话里都不许出现状态内容。
     """
-    from dataclasses import asdict
-
     from pet.chat.agent_tools import agent_registry, build_agent_runtime, planner_prompt
     from pet.chat.providers import _recent_dialogue
     from pet.config import Config
@@ -1245,7 +1254,7 @@ def test_the_runtime_only_holds_the_guard_not_the_roleplay_state(tmp_path):
     assert runtime is not None
     # ① guard 形态：场景卡/人物卡原文只在这一档里
     assert runtime.status_guard == (SCENE_A, CAST_A)
-    dumped = {k: str(v) for k, v in asdict(runtime).items()}
+    dumped = _runtime_fields(runtime)
     assert SCENE_A in dumped["status_guard"] and CAST_A in dumped["status_guard"]
     others = {k: v for k, v in dumped.items() if k != "status_guard"}
     for text in (SCENE_A, CAST_A, NAME, THREAD, STATE_HEADER):

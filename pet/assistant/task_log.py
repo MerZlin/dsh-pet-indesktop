@@ -18,7 +18,15 @@ from __future__ import annotations
 from datetime import datetime
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..chat.agent_timeline import load_day
 from .namespace import ASSISTANT_NAMESPACE
@@ -46,6 +54,55 @@ def _task_line(task) -> str:
     return f"{when}  {title}  [{tools}]  {outcome}"
 
 
+class _TaskCard(QFrame):
+    """一条任务一张轻卡片：上行「时间 + 标题」，下行「工具 + 结果」。
+
+    刻意不是一整行灰文：时间/标题/工具/结果各有各的字号与颜色，失败那行用语义色，
+    原因码照原文写在里面（不美化、不截断成"部分成功"）。
+    """
+
+    def __init__(self, task, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistantTaskLogRow")
+        self._text = _task_line(task)
+        failed = [tool for tool in task.tools if not tool.ok]
+        self.setProperty("ok", not failed)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(3)
+
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        when = QLabel(task.started.astimezone().strftime("%H:%M"), self)
+        when.setObjectName("assistantTaskLogTime")
+        title = QLabel(str(task.title or "").strip() or "（无标题任务）", self)
+        title.setObjectName("assistantTaskLogTitle")
+        title.setWordWrap(True)
+        head.addWidget(when, 0)
+        head.addWidget(title, 1)
+        layout.addLayout(head)
+
+        tools = "、".join(tool.name for tool in task.tools) or "无工具"
+        if failed:
+            reasons = "、".join(
+                f"{tool.name}:{tool.code or '失败'}" for tool in failed[:3])
+            detail = f"{tools} · ⚠ {reasons}"
+        else:
+            detail = f"{tools} · ✓ 完成"
+        detail_label = QLabel(detail, self)
+        detail_label.setObjectName("assistantTaskLogDetail")
+        detail_label.setProperty("ok", not failed)
+        detail_label.setWordWrap(True)
+        detail_label.setTextFormat(Qt.TextFormat.PlainText)
+        detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(detail_label)
+
+    def row_text(self) -> str:
+        return self._text
+
+
 class TaskLogDrawer(QFrame):
     """助手任务记录（抽屉的一页；只读）。"""
 
@@ -59,33 +116,42 @@ class TaskLogDrawer(QFrame):
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(16, 16, 14, 16)
+        root.setSpacing(10)
 
         header = QVBoxLayout()
+        header.setSpacing(4)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
         title = QLabel("任务记录", self)
         title.setObjectName("assistant-drawer-title")
-        self.subtitle = QLabel("只显示助手自己干过的事；只读、只在本机。", self)
-        self.subtitle.setObjectName("settingHint")
-        self.subtitle.setWordWrap(True)
-        header.addWidget(title)
-        header.addWidget(self.subtitle)
-        root.addLayout(header)
-
         self.refresh_btn = QPushButton("刷新", self)
         self.refresh_btn.setObjectName("assistantTaskLogRefresh")
-        self.refresh_btn.setProperty("variant", "ghost")
+        self.refresh_btn.setProperty("variant", "pill")
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.setAutoDefault(False)
         self.refresh_btn.clicked.connect(self.refresh)
-        root.addWidget(self.refresh_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        title_row.addWidget(self.refresh_btn)
+        header.addLayout(title_row)
+        self.subtitle = QLabel("只显示助手自己干过的事；只读、只在本机。", self)
+        self.subtitle.setObjectName("assistant-drawer-summary")
+        self.subtitle.setWordWrap(True)
+        header.addWidget(self.subtitle)
+        root.addLayout(header)
 
         self.scroll = QScrollArea(self)
         self.scroll.setObjectName("assistantTaskLogScroll")
         self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget(self.scroll)
         body.setObjectName("assistantTaskLogBody")
         self._body_layout = QVBoxLayout(body)
-        self._body_layout.setContentsMargins(2, 2, 2, 2)
-        self._body_layout.setSpacing(6)
+        self._body_layout.setContentsMargins(0, 0, 0, 0)
+        self._body_layout.setSpacing(8)
         self._body_layout.addStretch(1)
         self.scroll.setWidget(body)
         root.addWidget(self.scroll, 1)
@@ -94,6 +160,7 @@ class TaskLogDrawer(QFrame):
         self.empty_label.setObjectName("assistantTaskLogEmpty")
         self.empty_label.setProperty("hint", True)
         self.empty_label.setWordWrap(True)
+        self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         root.addWidget(self.empty_label)
 
         self.error_label = QLabel("", self)
@@ -143,12 +210,8 @@ class TaskLogDrawer(QFrame):
         tasks = list(self._tasks)[:MAX_ROWS]
         self.empty_label.setVisible(not tasks)
         for task in tasks:
-            label = QLabel(_task_line(task), self)
-            label.setObjectName("assistantTaskLogRow")
-            label.setWordWrap(True)
-            label.setTextFormat(Qt.TextFormat.PlainText)
-            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            self._body_layout.insertWidget(self._body_layout.count() - 1, label)
+            card = _TaskCard(task, self)
+            self._body_layout.insertWidget(self._body_layout.count() - 1, card)
 
     # ------------------------------------------------------------ 查询（测试/面板用）
     def task_count(self) -> int:
@@ -160,7 +223,7 @@ class TaskLogDrawer(QFrame):
         for index in range(self._body_layout.count() - 1):
             widget = self._body_layout.itemAt(index).widget()
             if widget is not None and widget.objectName() == "assistantTaskLogRow":
-                out.append(widget.text())
+                out.append(widget.row_text())
         return out
 
     def empty_hint_visible(self) -> bool:

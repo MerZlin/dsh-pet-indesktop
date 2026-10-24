@@ -4,7 +4,7 @@
 一个进程**一个**执行器实例（不进任何服务注册表，§3）：协调器持有回合、预算、单槽与
 指纹账本，per-turn 新建会把它们全部打散。这里的职责只有四件：
 
-1. **开关**：`chat_agent_exec` 默认关，且依赖 `chat_agent_tools`（§1.15）。关着时
+1. **开关**：`chat_agent_exec`（4.5.0 UX 返工起默认开）依赖 `chat_agent_tools`（§1.15）。关着时
    连探针都不跑——对话路径与没有该功能时逐调用一致。
 2. **启用前置**：`executor.check_enablement`（平台 / 提权令牌 / 自检探针，§2.4.1）+
    §2.6.6 的「工作区与保护根重叠」。任一不通过 → latch（§2.5.6），**不降级启用**。
@@ -59,7 +59,7 @@ def _truthy(value) -> bool:
 
 
 def exec_enabled(config) -> bool:
-    """总开关：`chat_agent_exec` **默认关**，且依赖 `chat_agent_tools` 开（§1.15）。"""
+    """总开关：`chat_agent_exec`（4.5.0 起默认开）且依赖 `chat_agent_tools` 开（§1.15）。"""
     if config is None:
         return False
     if not _truthy(config.get("chat_agent_tools", True)):

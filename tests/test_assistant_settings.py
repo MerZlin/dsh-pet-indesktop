@@ -188,7 +188,8 @@ def test_drawer_copy_does_not_leak_markdown_emphasis(tmp_path):
         task_log.deleteLater()
 
 
-def test_drawer_shows_the_model_and_permission_summary(tmp_path):
+def test_drawer_shows_the_model_and_workspace_summary(tmp_path):
+    """抽屉顶部的摘要同样是**事实**（模型 · 工作区），不是「权限 …」警句。"""
     from pet.assistant.settings import AssistantSettingsDrawer
 
     cfg = _cfg(tmp_path)
@@ -196,7 +197,54 @@ def test_drawer_shows_the_model_and_permission_summary(tmp_path):
     try:
         summary = drawer.summary_text()
         assert cfg.chat_settings().active_config.model in summary
-        assert "权限" in summary
+        assert "工作区" in summary
+        assert "权限" not in summary
+        assert drawer.summary_label.text() == summary
+    finally:
+        drawer.deleteLater()
+
+
+def test_drawer_groups_its_rows_into_three_light_cards(tmp_path):
+    """抽屉是三张轻卡片（能力 / 工作区 / 人设与记忆），不是一列长墙。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+    from pet.settings_widgets import SettingsSection
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        assert drawer.section_titles() == ["能力", "工作区", "人设与记忆"]
+        sections = drawer.findChildren(SettingsSection)
+        assert len(sections) == 3
+        for section in sections:
+            # 每张卡片都是既有 SettingsCard 令牌（白底细边 + 行间分隔线）
+            assert section.findChild(object, "settingsCard") is not None
+        # 六项权限键都还在这三张卡片里（一个都没丢）
+        for key in AGENT_ROWS:
+            assert key in drawer.rows, key
+    finally:
+        drawer.deleteLater()
+
+
+def test_drawer_copy_is_short_and_names_the_defaults(tmp_path):
+    """每行 1–2 句、写清默认值；不再有「全局设置 / 不随角色变化」的大字墙。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        labels = [child.text() for child in drawer.findChildren(object)
+                  if child.metaObject().className() == "QLabel"
+                  and callable(getattr(child, "text", None))]
+        assert not [text for text in labels if "不随角色变化" in text], "重复的作用域大字墙要删掉"
+        assert not [text for text in labels if "全局设置" in text]
+
+        write_root = drawer.hint_for("chat_agent_write_root")
+        assert "默认就是桌面" in write_root
+        assert "可以换成别的文件夹" in write_root, "可自选这件事要写出来"
+        assert "每次执行都会弹一次确认框" in drawer.hint_for("chat_agent_exec")
+
+        for key in AGENT_ROWS:
+            hint = drawer.hint_for(key)
+            assert hint, f"{key} 缺少说明"
+            assert len(hint) <= 130, f"{key} 的说明太长（{len(hint)} 字）：{hint}"
     finally:
         drawer.deleteLater()
 
@@ -280,15 +328,15 @@ def test_revert_clears_the_unsaved_note_from_the_disk_snapshot(tmp_path):
     drawer = AssistantSettingsDrawer(cfg)
     try:
         cfg.save = lambda: False
-        drawer.rows["chat_agent_write_enabled"].setChecked(True)
+        drawer.rows["chat_agent_write_enabled"].setChecked(False)
         assert drawer.save() is False
         assert not drawer.save_status.isHidden()
 
         drawer.revert_btn.click()
         assert drawer.save_status.isHidden(), "撤销之后提示必须消失"
         assert drawer.save_status.text() == ""
-        assert cfg.get("chat_agent_write_enabled") is False, "撤销要退回磁盘/基线快照"
-        assert drawer.rows["chat_agent_write_enabled"].isChecked() is False
+        assert cfg.get("chat_agent_write_enabled") is True, "撤销要退回磁盘/基线快照"
+        assert drawer.rows["chat_agent_write_enabled"].isChecked() is True
     finally:
         drawer.deleteLater()
 
