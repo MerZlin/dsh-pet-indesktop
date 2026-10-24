@@ -73,6 +73,9 @@ from ..agent_exec.confirm import (
     ConfirmDeadline,
     ConfirmPresentation,
 )
+# 防伪造的可见面零件住在 `pet/confirm_ui.py`（不依赖 pet.chat）：定时任务确认卡与
+# 本模块共用同一份实现。这里 import 回来只为**保兼容**（旧名仍是本模块的 API）。
+from ..confirm_ui import BIDI_CONTROLS, _GuardedButton, sanitize_display, widget_parent
 
 __all__ = [
     "BIDI_CONTROLS",
@@ -83,85 +86,15 @@ __all__ = [
     "widget_parent",
 ]
 
-#: 双向控制符（含九种显式嵌入/覆盖与三个孤立标记）：显示前一律剥掉。
-BIDI_CONTROLS = frozenset(
-    [chr(code) for code in range(0x202A, 0x202F)]
-    + [chr(code) for code in range(0x2066, 0x206A)]
-    + ["\u200e", "\u200f"]
-)
-
 #: 展示期最多等多久「窗口真的建出来」（GUI 线程忙时别把 60s 预算算进去）。
 _SHOW_TIMEOUT_S = 5.0
 #: 对话框内容区的最大高度：再长的 argv 只让滚动条变长，按钮永远在页脚（§1.7 末条）。
 _CONTENT_MAX_HEIGHT = 320
 
 
-def sanitize_display(text: object) -> str:
-    """把任意文本变成可安全显示的纯文本：去控制字符、去双向控制符、统一换行。"""
-    body = "" if text is None else str(text)
-    out: list[str] = []
-    for char in body:
-        if char in BIDI_CONTROLS:
-            continue
-        code = ord(char)
-        if code == 0x09:
-            out.append("    ")
-        elif char in ("\r", "\n"):
-            out.append("\n")
-        elif code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
-            out.append(f"\\x{code:02x}")
-        else:
-            out.append(char)
-    return "".join(out)
-
-
 def title_for(tier: int) -> str:
     """标题由程序生成（L3 的红色警示体现在标题与首行风险文案上）。"""
     return "确认执行（高风险：L3）" if int(tier) >= 3 else "确认执行（L2：效果可枚举）"
-
-
-def widget_parent(parent: object) -> QWidget | None:
-    """把候选父窗归一成 `QWidget`（两个确认框的 `_present` 共用这一处判定）。
-
-    `QDialog(parent=...)` 只接受 `QWidget`。overlay 拓扑下 `app.win` 是 `OverlayShell`
-    （QObject，不是 QWidget）：原样当 parent 会在对话框**构造期**抛 `TypeError`，而建窗发生
-    在 queued 槽里——异常被 Qt 吞掉，调用线程只能等到 `_SHOW_TIMEOUT_S` 后按 `no_surface`
-    收场（用户感受到的是"让它建个定时任务"永远失败）。非 QWidget 一律按"无父窗"处理：
-    对话框照常独立弹出，只是不跟随某个窗口。
-    """
-    return parent if isinstance(parent, QWidget) else None
-
-
-class _GuardedButton(QPushButton):
-    """只接受**真实鼠标按下-释放**的按钮。
-
-    Qt 的 `QAbstractButton.click()` 会合成 `pressed → released → clicked`，所以「有没有
-    `pressed` 信号」区分不出程序化激活；能区分的是「有没有真的收到过鼠标按下事件」。
-    这个子类只在 `mousePressEvent` 里置位，`clicked` 发出之后立刻清掉——`click()` /
-    `animateClick()` / `QMetaObject.invokeMethod(..., "click")` 都不经过这条路径。
-
-    诚实边界：同进程代码投递**真实鼠标事件**（`QTest.mouseClick`）仍然能通过——那等价于
-    已经能执行任意代码（§0.4），本层拦的是「用按钮 API 假装用户点了」。
-    """
-
-    def __init__(self, text: str, parent=None) -> None:
-        super().__init__(text, parent)
-        self._real_press = False
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 接口
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._real_press = True
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 接口
-        try:
-            super().mouseReleaseEvent(event)  # 内部同步发 clicked：此刻标记仍然有效
-        finally:
-            self._real_press = False
-
-    @property
-    def had_real_press(self) -> bool:
-        return self._real_press
 
 
 @dataclass

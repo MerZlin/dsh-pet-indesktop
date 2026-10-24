@@ -1,0 +1,288 @@
+# 调度器接回待办后的真实唤醒、no-chat 变体的确认面依赖方向（2026-10-24）
+
+> **基线**：`1a719ed2`（`docs: 补齐审查修复报告索引与结构预算余量`）
+> **分支**：`fix/45-scheduler-todo-nonchat`　**日期**：2026-10-24
+> **范围**：10 个文件（实现 5 改 + 1 新建、测试 3 改 + 1 新建，另加本文档）
+> **关联**：[调度器工具面契约补齐](PR-REPORT-SCHEDULER-CONTRACT-2026-10-24.md)
+> （上一批把"关开关交还待办 tick"补齐，本批修的是**反方向**：重新接管之后的唤醒）、
+> [确认卡的父窗归一](PR-REPORT-SCHEDULER-CONFIRM-PARENT-2026-10-24.md)、
+> [no-chat 变体的 chat 声明与可用性判据](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)
+
+## 一、核心特性
+
+两个缺陷，一个共同点是"**看起来接管了 / 看起来能导入，实际什么都不会发生**"。
+
+| # | 缺陷 | 用户看到什么 | 修法 |
+|---|---|---|---|
+| A | 待办 tick 由谁推进没有唯一真值；重新接管后也没有重新排表 | 面板里关掉再打开「启用定时任务」→ 待办到点**不提醒**，界面上没有任何提示；默认关启动的用户打开开关后，调度器拿不到待办（它还自己跑自己的 30s 表） | 装配层建立**唯一归属状态机**（`TodoTickOwner`），输入只有事实、输出只有结论；`TodoSource` 新增 `next_fire()`，`rearm()` 把"下一档待办到点"算作候选；`attach_todo_source()` 成功后补一拍 + 重排 |
+| B | `pet/scheduler/create_confirm.py` 顶层 `import ..chat.exec_confirm` | no-chat 打包变体（PyInstaller `--exclude-module pet.chat`）里**定时任务的创建/取消永远失败**（永远 `no_surface`），产物与源码树行为不一致 | 把确认面的通用 UI 零件（`widget_parent` / `_GuardedButton` / `sanitize_display` / `BIDI_CONTROLS`）搬进 `pet/confirm_ui.py`（不在 `pet.chat` 下），`create_confirm` 依赖新模块，`exec_confirm` 继续 re-export 旧名 |
+
+顺手修：任务面板保存失败模态框正文里的 Markdown 星号（`QMessageBox` 不渲染 Markdown，
+用户看到的是 `**磁盘上**` 原文）。
+
+**红线 / 不变量**：
+
+- 接管与否**只有一个结论**（`todo_tick_owner`），不再靠两个布尔互相猜；
+- 任何时刻**恰好一套 tick**：不会两套同时推进，也不会一套都没有；
+- 接管失败 / 体检不过 / 迁移冲突一律回退待办自己的 30s 表（"没人 tick"比"两套都跑"更糟，
+  沿用 v3 D1 的既有取舍）；
+- 待办的触发语义（提前档 / 正点档 / 宽限窗 / 出窗静默盖戳 / once 归档）逐位不变：
+  `next_fire()` 只回答"下一次该醒的时刻"，不参与判定；
+- 归一化 / 真实点击判定 / 纯文本清洗**仍然只有一处实现**（`pet/confirm_ui.py`）；
+- 零新增配置键、零新增线程、零新增网络 / 系统调用；不改 `roleplay_state.py`、
+  `compaction.py`、`prompt.py`、`chat/widgets.py`、`app.py`、构建脚本与行数预算。
+
+## 二、修改文件说明
+
+### 实现
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/services/scheduler.py` | +130 / −61 | **待办 tick 归属状态机**。① 新增 `TodoTickOwner`（`absent`/`todo`/`scheduler`）与只读属性 `todo_tick_owner`；② `assemble_scheduler()` 初始化 `_pending_todo_source`（**谁**是这个进程的待办服务，与总开关无关）与 `_todo_tick_owner`（**现在**归谁）；③ 新增 `_scheduler_running()`（对象在 ≠ 表在跑）、`_todo_tick_desired()`（唯一判据）、`_apply_todo_tick_state()`（唯一落地口，并记下实际归属）；④ `attach_todo_tick_source()` 无条件登记源，返回值改成**当下结论**（真接管成功才是 `True`），旧实现是"以后会接管"的预测——预测型返回值会让两套表都停着；⑤ `_attach_pending_todo_source()` 改成返回 bool，失败**不再清空** `_pending_todo_source`（清了就变成下次无法接管）；⑥ `_sync_scheduler_service()` 关闭分支先停内核、再走状态机交还、最后才释放对象（面板开着时摘源要落在活着的服务上），并且"wanted 但服务建不出来"也走交还（旧实现直接 `return`，谁都不 tick）；⑦ `release_todo_tick()` / `on_scheduler_toggled()` 都只是状态机的入口 |
+| `pet/scheduler/service.py` | +44 / −7 | 接管即唤醒。① `attach_todo_source()` 成功之后 `_tick_todo_source(now)`（接管这一刻窗内还没交付的那一档当场交付）+ `rearm()`（`_started` 时）；② `rearm()` 新增待办候选：`self._todo_source` 在场时把 `next_fire(now)` 并入候选集，**不并入库就等于接管成功后表直接停**；③ `replan_now()` 里内联的 `_todo_source.tick` 抽成 `_tick_todo_source()`，与 ① 共用一份（两处各写一份就是两套错误处理）；④ 新增 `_todo_next_fire()`（算不出来只少一个唤醒点，不许炸掉重排） |
+| `pet/scheduler/todo_adapter.py` | +75 / −4 | 唤醒时刻的唯一算法。① 新增 `TodoSource.next_fire(now)`：返回**严格晚于 now** 的下一次到点（把"已经到点"塞回来会得到 `now`，被 `MIN_ARM_MS` 钳成 100ms 一拍忙等）；② 新增 `_upcoming_fires()` 看**两天**——`pet.todo.reminder._fire_datetimes` 只回答"现在该判哪一次 occurrence"，"今天 08:00 那一档已过"的条目在那里拿不到未来时刻，只按它算会得到零候选 → 表停 → **明天也不响**（本轮实测踩到）；③ 新增 `_local_naive()`，`tick()` 与 `next_fire()` 共用一次时区换算 |
+| `pet/confirm_ui.py` | +95（新） | 确认面的通用 UI 零件：`BIDI_CONTROLS`、`sanitize_display`、`widget_parent`、`_GuardedButton`，代码逐字节搬自 `pet.chat.exec_confirm`（含全部注释里的纪律说明），只依赖 Qt。落在 `pet/` 顶层：依赖方向是"确认面 → 通用零件"，不是"定时任务 → chat" |
+| `pet/chat/exec_confirm.py` | +3 / −70 | 四个符号改为从 `..confirm_ui` import 回来，`__all__` 不变（旧名仍是本模块 API，保兼容）。本模块其余行为零改动 |
+| `pet/scheduler/create_confirm.py` | +4 / −2 | 顶层依赖从 `..chat.exec_confirm` 换成 `..confirm_ui`；模块 docstring 写出这条纪律（no-chat 变体里否则永远 `no_surface`） |
+| `pet/scheduler/panel.py` | +6 / −2 | 保存失败模态框正文去掉 Markdown 星号（`**磁盘上**` → `磁盘上`），docstring 写明 `QMessageBox` 是纯文本控件 |
+
+### 测试
+
+| 文件 | 增删 | 覆盖 |
+|---|---|---|
+| `tests/test_scheduler_todo.py` | +312 / −4 | 新增 P2-A 段：用**真装配族**（`TodoAssembly` + `SchedulerAssembly`）+ 真 `TodoReminderService` + 真 `SchedulerService`（只注入墙钟）覆盖四种状态——启动即开 / 启动关（含面板里打开）/ 开→关 / 关→开，另加"四态总表"（任意时刻恰好一套 tick）、"今天那一档已过仍要留着明天的唤醒点"、`next_fire` 的纯函数判据（daily 看两天、once 只看自己那天、提前档 5 分钟）。唤醒用真 `QTimer` + 真事件循环验证（时钟只比到点早 1 秒，不用等 30s）。旧 P2 三条按真面板顺序（**先落盘、再动内核**）补上配置翻转 |
+| `tests/test_scheduler_no_chat_confirm.py` | +185（新） | 缺陷 B：子进程用 `sys.meta_path` 屏蔽 `pet.chat`，断言 `pet.scheduler.create_confirm` 仍能导入、`QWidget`/`QObject` 父窗下都能建卡、`runtime.build_service()` 的 `confirmer` 不是 `None`、`sys.modules` 里零 `pet.chat`；静态守卫"`create_confirm.py` 顶层不许 import `pet.chat`"；chat 变体不变（四名 re-export 且与 `pet.confirm_ui` **同一对象**，清洗/真实按下判定行为照旧） |
+| `tests/test_scheduler_panel.py` | +16 / −0 | 保存失败模态框正文是纯文本（含 `磁盘上`、不含 `**`） |
+
+### 未改动（故意）
+
+`pet/app.py`（骨架，`open_scheduler_panel` / `_scheduler_panel_finished` 一行未动）、
+`pet/services/todo.py`、`pet/todo/reminder.py`（`start_own_tick` / `stop` 原样复用）、
+`pet/scheduler/runtime.py`（`build_service` 的接线一字未改）、
+`roleplay_state.py` / `compaction.py` / `prompt.py` / `chat/widgets.py`、三份构建脚本、
+行数预算常量。
+
+## 三、实现要点
+
+### A. 为什么必须是状态机
+
+改动前，"待办 tick 归谁"有两处各自记录：服务上的 `_todo_source`（挂着没有）与装配层
+的 `_pending_todo_source`（"这是谁的 tick"，但**只在总开关为真时才写**）。两者在三条
+路径上说不同的话：
+
+| 路径 | 改动前 | 结果 |
+|---|---|---|
+| 启动即开 | `start()`（replan/rearm，此时源还摘着）→ 通知接管 → 挂源 + 停待办表 | 表已停、源刚挂 ⇒ **零唤醒**，待办到点不响 |
+| 启动关 → 面板打开 | 待办 `start()` 时 `wanted` 为假 → 不登记源 | 面板打开开关后 **无源可接管**，待办自己那张表还在跑 |
+| 关 → 开 | 同第一行 | 同第一行（表停、源挂） |
+
+现在只有两个字段：`_pending_todo_source`（**谁**，与开关无关）与 `_todo_tick_owner`
+（**现在**归谁）。后者永远由 `_todo_tick_desired()` 现算（事实：总开关 + `service.started`
++ 实现期回退开关 `owns_todo_tick`），由 `_apply_todo_tick_state()` 落地并记下**实际**
+归属（接管失败时结论是 `todo`，不是"以为接管了"）。面板、配置同步、待办服务启动三条
+路径都汇到这一个口，`release_todo_tick()` / `on_scheduler_toggled()` 只是它的别名。
+
+`attach_todo_tick_source()` 的返回值也改成"当下的结论"：旧实现返回"以后会接管"的预测，
+待办服务据此停掉自己的 30s 表，而接管方可能根本没把表排上——那正是"两套都停着"的
+形态。改后返回值只可能是"现在真的接管成功"，其余情况待办自己跑表。
+
+### B. 唤醒靠"候选集"而不是新增表
+
+`rearm()` 的语义是"按最早的下一个候选时刻排单次表，没有候选就停表"（空转期零唤醒，
+S3）。待办成为数据源之后，"下一档待办到点"必须**也是一个候选**，否则接管成功那一刻
+（调度器自己没有任务、也没有在途确认）候选集为空 → `timer.stop()` → 谁都不推进待办。
+
+`TodoSource.next_fire(now)` 只回答"下一次该醒的时刻"：
+
+- 只返回**严格晚于 now** 的时刻。把"已经到点"塞回候选会得到 `now`，被 `MIN_ARM_MS`
+  钳成 100ms 一拍（同 `_PENDING_REARM_S` 那条注释里的历史事故）；
+- **daily 看两天**：今天那一档可能已经过去，而它明天还要响——只按
+  `_fire_datetimes`（回答"现在该判哪一次 occurrence"）算会得到零候选，表停，明天也不响。
+  这一条是本轮实测踩到的（见 §五 探针 2）；
+- once 只看自己那天；越过自己那天就没有下一次（不许拿"明天"顶替）；
+- 触发时刻与 `advance_todo_state` 同源（提前档 = 正点档 − `lead_minutes`），不新造判定。
+
+接管那一拍的动作顺序：`attach_todo_source()` → 迁移盖戳 → **立刻 tick 一次**（窗内还没
+交付的那一档当场交付）→ `rearm()`（把下一次到点排上）→ 装配层 `todo.stop()`。三步
+之间没有事件循环，所以不存在"两边都不跑"或"两边都跑"的窗口。
+
+### C. 依赖方向：确认面 → 通用零件
+
+`widget_parent` / `_GuardedButton` / `sanitize_display` 原先住在 `pet.chat.exec_confirm`，
+于是 `create_confirm` 顶层 `import pet.chat`：no-chat 变体里 `runtime.build_service()`
+那次 import 抛 `ModuleNotFoundError`，被 `except` 吞成 `confirmer = None`，`create_task`
+/ 取消一律 `no_surface`。搬到 `pet/confirm_ui.py` 之后依赖方向是"两个确认面 → 通用零件"，
+两个包互不 import；`exec_confirm` 继续 re-export 旧名（测试断言两边是**同一个对象**，
+所以"这扇门拦了、那扇门忘了"的形态仍然不可能出现）。
+
+## 四、性能分析
+
+**方法（可复现）**：取样脚本 `%TEMP%\bench_batch.py`（同目录另存，内容见下）；
+环境 Windows 11 / Python 3.13.8 / PySide6（本机），`QT_QPA_PLATFORM=offscreen`，
+`timeit.repeat(number=n, repeat=5)` 取**最优**值。
+
+| 指标 | 实测 | 归属 |
+|---|---|---|
+| `TodoSource.next_fire`（1 条待办） | **8.76 µs/次**（n=2000） | 新增，每次 `rearm()` 一次 |
+| `TodoSource.next_fire`（5 条待办） | **21.56 µs/次**（n=2000） | 同上 |
+| `TodoSource.next_fire`（100 条待办，条目上限） | **330.50 µs/次**（n=2000） | 同上（最坏） |
+| `replan_now()+rearm()`（0 任务 / 5 条待办 / 一个 tick） | **139.22 µs/次**（n=500，含 `next_fire` 的 21.6 µs） | 热路径（≤60s 一拍） |
+| 状态机落到 `scheduler`（真接管：建源 + 迁移 + 一拍 + 重排 + 落盘） | **3082.90 µs/次**（n=200，5 条待办） | 新增，一次开关点击一次 |
+| 状态机落到 `todo`（摘源 + 起表） | **1.34 µs/次**（n=200） | 同上 |
+| `pet.confirm_ui` 冷导入 | **232.3 ms**（中位，n=5，独立进程） | 新增模块（大头是 PySide6） |
+| `pet.chat.exec_confirm` 冷导入（改动前 `create_confirm` 拖进来的链） | **434.5 ms**（中位，n=5） | 对照 |
+| `pet.scheduler.create_confirm` 冷导入（改动后） | **286.0 ms**（中位，n=5） | 变**轻**（不再拖 `pet.chat` + `agent_exec`） |
+
+**结论（逐条）**：
+
+1. **稳态开销**：每拍（≤60s 一次，见第 2 条）多出 `next_fire()` 的 8.76–330.50 µs，
+   即 139.22 µs 的整拍里约 15%（5 条待办）；按 60s 一拍折算 **0.0002% CPU**（139 µs / 60 s）。
+   `attach_todo_source` 成功后多一拍 `tick` + 一次 `rearm`，与既有 tick 同量级。
+2. **新增路径成本与频率**：状态机一次 1.34 µs（交还）～3.08 ms（真接管，其中含
+   `TodoSource` 构造、盖戳迁移与两次落盘），**一次开关点击一次**。唤醒频率：接管前
+   调度器"只有待办"的形态下候选集为空 → 表停（**零唤醒，也零交付**，这正是缺陷）；
+   接管后**每个候选存在期间 ≤ 1 拍 / `MAX_REARM_MS`（60s）**——与"有定时任务"的既有
+   形态完全同一档，没有新增唤醒上限（`MAX_REARM_MS` 未改）。没有候选时仍然**零唤醒**。
+3. **系统调用 / 网络 / 磁盘 / 线程**：零新增。每拍不变（一次 `replan` + 一次待办 tick；
+   待办 tick 只在条目变化时落盘，沿用 `set_items` 的既有语义）；没有新线程、没有新
+   timer（仍是同一个 `QTimer`）、没有新网络。
+4. **内存 / 缓存**：零增长。状态机只多两个字段（一个引用 + 一个枚举）；`next_fire`
+   不建缓存；`pet/confirm_ui` 只是把已有代码换了个文件（净新增 0 逻辑行）。
+
+## 五、实机运行记录
+
+全部证据来自**本机真环境**（Windows 11、真 PySide6、offscreen 平台；真 `QApplication`、
+真 `QTimer`、真事件循环、真 `TodoReminderService`/`SchedulerService`/`TodoStore`/落盘）。
+探针脚本不进仓库：`%TEMP%\probe_a.py`（缺陷 A 四态）、`%TEMP%\probe_b.py`（缺陷 B）。
+
+### 1. 缺陷 A 的现场复现（改动**前**，原样输出）
+
+```
+$ python %TEMP%\probe_a.py
+1 startup-on      : todo_timer=False scheduler_timer=False armed_ms=0 attached=True  pending_source=True
+1 bubbles: 0                     ← 接管成功、表却停着：待办到点不响
+2 startup-off     : todo_timer=True  scheduler_timer=None  armed_ms=None attached=None pending_source=False
+2 after-enable    : todo_timer=True  scheduler_timer=False armed_ms=0    attached=False pending_source=False
+2 bubbles: 0                     ← 面板里打开开关：无源可接管，两套表并存
+3 after-disable   : todo_timer=True  scheduler_timer=False armed_ms=0    attached=False pending_source=True
+4 after-reenable  : todo_timer=False scheduler_timer=False armed_ms=0    attached=True  pending_source=True
+4 bubbles: 0                     ← 关→开之后没有任何人在跑表
+```
+
+### 2. 同一个探针（改动**后**）
+
+```
+1 startup-on      : owner='scheduler' todo_timer=False scheduler_timer=True armed_ms=1000 attached=True pending_source=True
+1 bubbles: 1                     ← 排到下一次到点（1000ms），到点响一次
+2 startup-off     : owner='todo'      todo_timer=True  scheduler_timer=None armed_ms=None attached=None pending_source=True
+2 after-enable    : owner='scheduler' todo_timer=False scheduler_timer=True armed_ms=1000 attached=True pending_source=True
+2 bubbles: 1                     ← 关机启动的用户打开开关后也真的接管+唤醒
+3 after-disable   : owner='todo'      todo_timer=True  scheduler_timer=False armed_ms=0    attached=False pending_source=True
+4 after-reenable  : owner='scheduler' todo_timer=False scheduler_timer=True armed_ms=1000 attached=True pending_source=True
+4 bubbles: 1
+```
+
+**同一探针顺手抓到的第二个缺陷**（本轮新增回归的来历）：把待办时间设成"今天已经过了"，
+`next_fire` 第一版只按 `_fire_datetimes` 算，得到零候选：
+
+```
+SchedulerService.replan_now+rearm（0 任务 / 5 条待办）：armed_ms: 0  timer active: False
+```
+
+即"今天这一档已过 → 表停 → 明天那一档永远不响"。改成看两天后：
+
+```
+armed_ms: 60000  timer active: True
+```
+
+### 3. 缺陷 B 的现场复现（改动**前**，原样 traceback）
+
+```
+$ python %TEMP%\probe_b.py     # sys.meta_path 屏蔽 pet.chat，然后 import create_confirm
+  File "D:\dsh-pet-wt-fix-schedtodo\pet\scheduler\create_confirm.py", line 39, in <module>
+    from ..chat.exec_confirm import _GuardedButton, sanitize_display, widget_parent
+  File "C:\Users\me\AppData\Local\Temp\probe_b.py", line 11, in find_spec
+    raise ImportError("no-chat build: %s is excluded" % name)
+ImportError: no-chat build: pet.chat is excluded
+```
+
+改动后同一命令：`OK: <function widget_parent at 0x…>`。子进程里进一步断言了
+`runtime.build_service()` 的 `confirmer` 不是 `None`、`QWidget`/`QObject` 父窗都能建卡，
+这两条已固化成 `tests/test_scheduler_no_chat_confirm.py`。
+
+### 4. 用户可见行为的确认（面板文案）
+
+跑 `tests/test_scheduler_panel.py::test_the_save_failure_warning_is_plain_text`（捕获
+`QMessageBox.warning` 的实参）确认正文从
+
+`任务是否运行跟着**磁盘上**的开关走（不是这一格勾选），所以这次改动没有生效。`
+
+变成
+
+`任务是否运行跟着磁盘上的开关走（不是这一格勾选），所以这次改动没有生效。`
+
+### 5. 无法自动验证 / 未验
+
+- **真可见窗口**：本机全程 offscreen，没有起可见窗口、没有人工点过确认卡与面板；
+  "到点响一次"的证据是 fake win 的 `show_bubble` 计数 + 真 `QTimer` 回调，不是肉眼看气泡。
+- **no-chat 产物的真实运行**：证据是子进程屏蔽 `pet.chat` 的等价条件 + 静态守卫，
+  **没有真 PyInstaller `--exclude-module pet.chat` 构建**（按指令构建不在本批范围）。
+- **30s 表的真实 tick**：回归只断言 `QTimer.isActive()` 与"接管后排到 1000ms 并真响一次"，
+  没有等 30s 观察待办自己的表跑一拍（按指令不真等 30s）。
+- 全量 pytest 未跑（按指令只跑聚焦族）。
+
+## 六、测试与验证
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet/ tests/` | **All checks passed** |
+| 编译 | `python -m py_compile`（8 个实现文件 + 3 个测试文件） | 通过 |
+| 调度器族 | `pytest -q tests/test_scheduler_{engine,model,panel,runtime,service,timeline,todo,tools}.py tests/test_scheduler_no_chat_confirm.py` | **235 passed**（16.1 s） |
+| 待办 / 确认面族 | `pytest -q tests/test_todo_reminder.py tests/test_confirm_surface_parent.py tests/test_agent_exec_confirm_ui.py` | **74 passed**（5.3 s） |
+| 架构 / 报告纪律 | `pytest -q tests/test_architecture.py tests/test_pr_report_discipline.py` | **306 passed**（5.7 s） |
+| 功能模块守卫 | `pytest -q tests/test_feature_modules_gating.py tests/test_feature_gate_guards.py tests/test_module_manifest.py` | **291 passed**（42.8 s） |
+| 本批合计 | 上面 11 个文件 + 架构/纪律（一条命令） | **600 passed**（24.4 s） |
+
+**先红后绿**：新增 P2-A 五条 + `next_fire` 两条在改动前是
+`AttributeError: '_TickHost' object has no attribute 'todo_tick_owner'`
+（状态机不存在）；`tests/test_scheduler_no_chat_confirm.py` 在改动前收集期即
+`ImportError: cannot import name 'confirm_ui' from 'pet'`，子进程那一条对应的现场
+traceback 见 §五-3。
+
+**消融（逐条回退，证明断言能区分新旧实现）**：
+
+| 回退的东西 | 结果 |
+|---|---|
+| `rearm()` 不再把待办下一次到点并入候选 | **4 failed / 1 passed**（三条唤醒 + 四态总表） |
+| `attach_todo_source()` 不再补一拍 + 重排 | **4 failed / 1 passed**（同上） |
+| `attach_todo_tick_source()` 恢复"总开关关着就不登记源" | **1 failed**（启动关→面板打开那条，`todo` vs `absent`） |
+| `next_fire()` 退回只按 `_fire_datetimes`（daily 只看今天） | **2 failed**（"今天那一档已过仍要留唤醒点" + `next_fire` 纯函数判据：`assert (None is not None)`） |
+| `create_confirm` 顶层改回 `..chat.exec_confirm` | **2 failed**（子进程 no-chat + 静态守卫） |
+| 面板正文改回 `**磁盘上**` | **1 failed**（纯文本断言） |
+
+## 七、已知限制与后续
+
+1. **「待办提醒关了、调度器还挂着旧源」是既有缺陷，本批没动**：`_sync_todo_service()`
+   关闭时只 `todo_service.stop()` 并把 `self.todo_service` 置空，**没有通知调度器摘源**，
+   于是已接管的 `TodoSource` 仍攥着那个对象、`_prefs` 仍是关之前的快照——用户关掉
+   「待办提醒」后，到点仍可能收到待办提醒（改动前后行为一致，本批未修）。
+   要修需要一条"源已退役"的回调（或在 `_todo_tick_desired` 里判"登记的源还是不是宿主
+   上那个 `todo_service`"），会碰到 `pet/services/todo.py` 的释放链，**留给下一批**。
+2. **≤60s 一拍的轮询**：接管后只要存在候选（含下一档待办），表就按 `MAX_REARM_MS`
+   上限睡（与既有"有定时任务"同档）。`MAX_REARM_MS` 是 §2.3.3 防自旋/时钟回拨的既有
+   常量，本批不改；要更长睡眠得先解决时钟回拨的重新对齐问题。
+3. `next_fire` 的最坏成本随条目数线性（100 条 = 330 µs/拍）。条目上限 `TODO_ITEMS_LIMIT`
+   = 100，故上限可算；若将来放宽上限或改成"每分钟都要算"，需要按 item 预计算缓存。
+4. **真机可见行为未验**（见 §五-5）：气泡上屏、面板文案、确认卡点击都只有 offscreen
+   证据。建议合入前由主代理在真机上点一次「关开关 → 重新打开 → 等下一次待办到点」。
+5. 未跑全量 pytest（按指令）。
+
+## 八、风险与回滚
+
+- **影响面**：调度器装配层与其服务（`pet/services/scheduler.py`、`pet/scheduler/`），
+  待办的 tick 归属；确认面依赖方向（`pet/confirm_ui.py` 新文件 + 两个确认面各一行
+  import）；面板一句文案。`app.py` 与其它服务族零改动。
+- **没有新增配置键、没有迁移、没有落盘格式变化**：状态全部在内存里，重启后按事实重算。
+- **回滚**：`git revert` 后无残留状态——`todo_items.json` 的 `fired_*_slot` 一直没被删
+  （回退路径依赖它），`scheduler-state` 的 `__todo__` 盖戳是既有形态；唯一的行为回退是
+  "重新接管后表停"的老缺陷回来（`tests/test_scheduler_todo.py` 的 P2-A 段会立刻变红）。
