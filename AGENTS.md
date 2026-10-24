@@ -420,19 +420,23 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   file, dead holder, or pid reused because the process started after the lock file
   was written) → `character_packs_page.delete_pack` removes the directory **now**
   (`active.json` still refuses the enabled pack); main process alive → it writes
-  `characters_root/<id>/<version>/.delete-requested.json` and reports
+  `characters_root/<id>/.delete-requested/<version>.json` and reports
   "已安排删除：退出并下次启动后生效" (a marker write failure must be reported as a
   failure, never as "arranged"), and the **main process start** deletes those
   directories in `pet/app.py::_cleanup_requested_pack_deletions`, called from
   `main()` right after `_setup_logging` and before `AppShell` — i.e. before the first
   character-pack read in the process (`MovieLibrary.__init__` →
   `catalog.character_pack_pending_dirs` / `resolve_character_video_dir` /
-  `load_character_manifest`). Cleanup never runs anywhere else (the settings process
-  does not even import `pet.app`); a failed cleanup keeps the marker so the next
-  start retries, and a marked pack that became active is skipped instead of deleted.
-  While marked, the pack refuses "使用这套" and `pack_download.install_part`, and the
-  card offers only "取消删除". Lock-dir and cleanup seams are pinned in
-  `tests/conftest.py::_isolate_main_process_lock`; keep
+  `load_character_manifest`). The marker lives **outside** the pack directory on
+  purpose: `shutil.rmtree` that fails halfway has already eaten part of the pack, so
+  an in-pack marker could be the very thing the failed delete removed — the retry
+  contract needs the marker to survive. Cleanup resolves its target from the marker
+  path (`<root>/<id>/<version>`), skips a marked pack that became active, drops
+  orphan markers whose pack is gone, and keeps the marker on failure so the next start
+  retries. Cleanup never runs anywhere else (the settings process does not even import
+  `pet.app`). While marked, the pack refuses "使用这套" and
+  `pack_download.install_part`, and the card offers only "取消删除". Lock-dir and
+  cleanup seams are pinned in `tests/conftest.py::_isolate_main_process_lock`; keep
   `tests/test_pack_in_use_guard.py` green when touching deletion, that marker, or
   the lock.
 - Action-sound priority (`pet/action_sound.py`) is resolved by one `decide`

@@ -41,11 +41,15 @@
 
 **下次启动删除（本模块的第二半职责）**：主程序活着时设置页删不掉包，而设置页只能
 由主程序拉起——如果只能拒删，用户永远走不到"可删"的状态。所以主程序活着时的删除
-改成**用户请求**：``request_delete`` 在包目录里写 ``.delete-requested.json``
-（路径 + 自己的时间/pid），``cleanup_requested`` 在**下一次主程序启动时、任何素材库
-或角色枚举之前**把这个目录整个删掉。标记是"用户意图"，不是"运行时事实"——它不需要
-跨进程推断，也不会像运行标记那样被别的库关闭动作改写；写失败一律如实报错（绝不
-谎报已安排）。
+改成**用户请求**：``request_delete`` 写
+``<角色根>/<id>/.delete-requested/<版本目录名>.json``（请求时间 + pid），
+``cleanup_requested`` 在**下一次主程序启动时、任何素材库或角色枚举之前**把对应目录
+整个删掉。标记是"用户意图"，不是"运行时事实"——它不需要跨进程推断，也不会像运行
+标记那样被别的库关闭动作改写；写失败一律如实报错（绝不谎报已安排）。
+
+标记**必须在包目录之外**：``shutil.rmtree`` 删到一半失败时（Windows 上文件被占用
+很常见）包里的内容已经少了一部分，标记若在包内可能已被那个失败的动作删掉，
+"保留标记下次重试"就成了空话。放在同级隐藏目录里，删包碰不到标记，重试语义才成立。
 """
 from __future__ import annotations
 
@@ -71,9 +75,12 @@ VERDICT_NONE = "none"
 VERDICT_ALIVE = "alive"
 VERDICT_UNKNOWN = "unknown"
 
-#: 「下次启动删除」标记：放在**包目录自己的**目录里（每包一份，没有跨进程共享
-#: 文件，也就没有读改写竞态）；主程序启动早期按它清理。
-REQUEST_NAME = ".delete-requested.json"
+#: 「下次启动删除」标记：**放在包目录之外**（``<角色根>/<id>/.delete-requested/
+#: <版本目录名>.json``）。每包一份、没有跨进程共享文件的读改写；放在包外是因为
+#: ``rmtree`` 删到一半失败时包内的东西可能已经少了一半——标记在包里就可能被顺手
+#: 删掉，"保留标记下次重试"就不成立了。主程序启动早期按它清理。
+REQUEST_DIR = ".delete-requested"
+REQUEST_SUFFIX = ".json"
 REQUEST_VERSION = 1
 
 #: 角色包的活动指针（与 ``character_packs_page._is_active`` 同义）。清理时用它做
@@ -239,9 +246,22 @@ def characters_root() -> Path:
 
 
 # ------------------------------------------------------- 「下次启动删除」标记
+def request_dir(pack_dir) -> Path:
+    """该角色放待删标记的目录：``<角色根>/<id>/.delete-requested/``。"""
+    return Path(pack_dir).parent / REQUEST_DIR
+
+
 def request_path(pack_dir) -> Path:
-    """该版本目录的「下次启动删除」标记路径。"""
-    return Path(pack_dir) / REQUEST_NAME
+    """该版本目录的「下次启动删除」标记路径（**在包目录之外**）。
+
+    ``characters_root()/<id>/.delete-requested/<版本目录名>.json``——每包一份、与
+    被删目录同级而非其内。**这个位置是必须的**：``shutil.rmtree`` 删到一半失败时
+    （Windows 上某个文件被占用很常见）目录里的东西已经少了一部分，标记若在包内，
+    它可能正好已经被删掉，"保留标记供下次重试"就成了空话。放到同级的隐藏目录后，
+    删包的动作碰不到标记，重试语义天然成立。
+    """
+    pack = Path(pack_dir)
+    return pack.parent / REQUEST_DIR / f"{pack.name}{REQUEST_SUFFIX}"
 
 
 def is_delete_requested(pack_dir) -> bool:
@@ -256,13 +276,15 @@ def request_delete(pack_dir) -> None:
     """写「下次启动删除」标记（原子写；写不进去就抛 ``OSError``）。
 
     绝不吞异常：调用方必须能把"没安排成功"如实告诉用户（谎报比拒删更糟）。
-    每包一份文件，没有跨进程共享内容的读改写，所以不需要锁。
+    每包一份文件，没有跨进程共享内容的读改写，所以不需要锁；标记在包外，所以
+    包目录只读/被占用也不影响"安排"这一步。
     """
     path = request_path(pack_dir)
-    doc = {"version": REQUEST_VERSION, "requested_at": time.time(),
-           "pid": os.getpid(), "app": "dsh-pet"}
+    doc = {"version": REQUEST_VERSION, "folder": Path(pack_dir).name,
+           "requested_at": time.time(), "pid": os.getpid(), "app": "dsh-pet"}
     tmp = path.with_name(path.name + ".tmp")
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
@@ -275,14 +297,24 @@ def request_delete(pack_dir) -> None:
 
 def cancel_delete(pack_dir) -> bool:
     """撤销「下次启动删除」（幂等）。返回是否真的撤掉了一个已有请求。"""
+    path = request_path(pack_dir)
     try:
-        request_path(pack_dir).unlink()
+        path.unlink()
     except FileNotFoundError:
         return False
     except OSError as exc:
         logger.warning("撤销安排删除失败: %s (%s)", pack_dir, exc)
         return False
+    _prune_request_dir(path.parent)
     return True
+
+
+def _prune_request_dir(marker_dir: Path) -> None:
+    """标记目录空掉就删掉它（别在角色目录里留一个空壳隐藏目录）。"""
+    try:
+        marker_dir.rmdir()
+    except OSError:
+        pass          # 还有别的待删包 / 已经被别人删掉：都不是问题
 
 
 def _is_active_folder(folder: Path) -> bool:
@@ -297,29 +329,43 @@ def _is_active_folder(folder: Path) -> bool:
 def cleanup_requested(root=None) -> list[str]:
     """主程序启动早期调用：删掉上次安排的包，返回被删目录（``<id>/<版本>``）。
 
-    只在素材库/角色枚举**之前**跑一次（接线点见 ``pet/app.py::main``）。失败语义
-    只有两条，都是为了"下次还能重试"：
+    只在素材库/角色枚举**之前**跑一次（接线点见 ``pet/app.py::main``）。**目标由
+    标记的路径反推**（``<角色根>/<id>/.delete-requested/<版本>.json`` →
+    ``<角色根>/<id>/<版本>``），标记文件里的字段只作诊断，不参与决定删哪个目录。
+
+    失败语义只有三条，都是为了"下次还能重试"：
 
     - ``rmtree`` 抛错（含删到一半失败）→ **保留标记** + 一条 warning，下次启动再来；
-      绝不允许"删了一半就把标记清掉当成功"；
+      标记在包外，删包的动作碰不到它，所以这条真的成立；
     - 标记目录在标记之后又被设成了活动包（手改文件等）→ 跳过删除并保留标记：
-      启动时删掉正在用的那套，比多留一个包糟得多。
+      启动时删掉正在用的那套，比多留一个包糟得多；
+    - 包已经不在了（外部删除/上次删完没来得及清标记）→ 清掉孤儿标记。
     """
     base = Path(root) if root is not None else characters_root()
     removed: list[str] = []
+    orphans = 0
     try:
-        markers = sorted(base.glob(f"*/*/{REQUEST_NAME}"))
+        markers = sorted(base.glob(f"*/{REQUEST_DIR}/*{REQUEST_SUFFIX}"))
     except OSError:
         logger.warning("枚举待删角色包失败（保留全部标记）: %s", base, exc_info=True)
         return removed
     for marker in markers:
-        folder = marker.parent
         try:
-            rel = folder.relative_to(base)
+            rel = marker.relative_to(base)
         except ValueError:
             continue                      # 越界（符号链接等）：不碰
-        if len(rel.parts) != 2:
-            continue                      # 只认 <角色根>/<id>/<版本>
+        if len(rel.parts) != 3 or rel.parts[1] != REQUEST_DIR:
+            continue                      # 只认 <角色根>/<id>/<标记目录>/<版本>.json
+        cid = rel.parts[0]
+        version = rel.parts[2][: -len(REQUEST_SUFFIX)]
+        if not cid or not version or version in (".", ".."):
+            continue
+        folder = base / cid / version
+        if not folder.is_dir():
+            # 包已不在：把孤儿标记清掉，别让它一直占着位置
+            if _drop_marker(marker):
+                orphans += 1
+            continue
         if _is_active_folder(folder):
             logger.warning("已安排删除的包又是当前启用包：跳过清理并保留标记 %s", folder)
             continue
@@ -329,5 +375,19 @@ def cleanup_requested(root=None) -> list[str]:
             logger.warning("清理已安排删除的角色包失败（保留标记，下次启动重试）: %s (%s)",
                            folder, exc)
             continue
-        removed.append(f"{rel.parts[0]}/{rel.parts[1]}")
+        _drop_marker(marker)
+        removed.append(f"{cid}/{version}")
+    if orphans:
+        logger.info("已清理 %d 个失效的待删标记（包已不存在）", orphans)
     return removed
+
+
+def _drop_marker(marker: Path) -> bool:
+    """删掉一个标记文件（连带空掉的标记目录）；失败只记日志。"""
+    try:
+        marker.unlink()
+    except OSError as exc:
+        logger.warning("删除待删标记失败（保持原样，下次再试）: %s (%s)", marker, exc)
+        return False
+    _prune_request_dir(marker.parent)
+    return True
