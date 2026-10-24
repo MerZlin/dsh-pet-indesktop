@@ -375,6 +375,8 @@ class ActionSoundPlayer:
     bind_clip``）。播放提交用 ``QTimer.singleShot(0, ...)`` 推迟到下一轮事件
     循环（与 ``SpriteSoundPlayer._submit`` 同一纪律：``play_sound`` 是同步阻塞，
     在 tick/绑定点直调会把这一拍拖慢）；无 QApplication 时退化为同步直放。
+    **推迟的那一轮里判据还会变**（用户开免打扰、语音开始念、点击音刚响），所以
+    真正发声前按同一份优先级再复核一遍（见 ``_safe_play``）。
 
     索引缓存：按 ``key_for(sprite)``（缺省 = sprite 身份）缓存，
     ``refresh()`` 清空（切角色/装完新素材后调用）。
@@ -405,6 +407,9 @@ class ActionSoundPlayer:
         self._last_play_at: float | None = None
         self._clip_played: dict[str, float] = {}
         self.last_reason: str = ""
+        #: 已经提交、却在真正发声前被复核挡下的声数（诊断用：能分辨"提交时就挡了"
+        #: 与"排队后判据翻了"）
+        self.queued_blocked: int = 0
 
     # ---------------------------------------------------------------- 配置面
     def _cfg_get(self, key: str, default):
@@ -462,6 +467,22 @@ class ActionSoundPlayer:
         self._index_cache.clear()
 
     # ---------------------------------------------------------------- 播放
+    def _decide(self, *, clip: str = "", last_play_at: float | None = None,
+                clip_played_at: float | None = None) -> Decision:
+        """把当前配置面与占用判据交给 ``decide``（优先级只有那一份实现）。"""
+        return decide(
+            now=self._clock(),
+            clip=clip,
+            enabled=self._enabled(),
+            volume=self._volume(),
+            speech_busy=_safe_bool(self.speech_busy),
+            music_busy=_safe_bool(self.music_busy),
+            click_busy=_safe_bool(self.click_busy),
+            quiet=_safe_bool(self.quiet),
+            last_play_at=last_play_at,
+            clip_played_at=clip_played_at,
+        )
+
     def decide_for(self, sprite, clip: Any) -> tuple[Decision, Path | None]:
         """当前时刻该不该为 ``clip`` 出声（纯判定 + 解析结果）。
 
@@ -470,18 +491,8 @@ class ActionSoundPlayer:
         链上出现得比"真的有素材"多得多）。
         """
         name = normalize_clip_name(clip)
-        decision = decide(
-            now=self._clock(),
-            clip=name,
-            enabled=self._enabled(),
-            volume=self._volume(),
-            speech_busy=_safe_bool(self.speech_busy),
-            music_busy=_safe_bool(self.music_busy),
-            click_busy=_safe_bool(self.click_busy),
-            quiet=_safe_bool(self.quiet),
-            last_play_at=self._last_play_at,
-            clip_played_at=self._clip_played.get(name),
-        )
+        decision = self._decide(clip=name, last_play_at=self._last_play_at,
+                                clip_played_at=self._clip_played.get(name))
         if not decision.play:
             return decision, None
         path = self.index(sprite).path_for(name)
@@ -496,30 +507,61 @@ class ActionSoundPlayer:
         if not decision.play or path is None:
             return False
         now = self._clock()
+        name = normalize_clip_name(clip)
+        # 提交即占额度（``_last_play_at`` / 逐动作冷却）：同一拍里多只宠或多段动画
+        # 一起起播时，排在后面的几声彼此也要算间隔——复核不判节流，靠的就是这里
+        # 的预留（见 ``_safe_play``）。
         self._last_play_at = now
-        self._clip_played[normalize_clip_name(clip)] = now
-        self._submit(path, decision.volume)
+        self._clip_played[name] = now
+        self._submit(path, decision.volume, name, now)
         return True
 
-    def _submit(self, path: Path, volume: float) -> None:
+    def _submit(self, path: Path, volume: float, clip: str = "",
+                reserved_at: float | None = None) -> None:
         try:
             from PySide6.QtCore import QTimer
             from PySide6.QtWidgets import QApplication
 
             if QApplication.instance() is not None:
-                QTimer.singleShot(0, lambda: self._safe_play(path, volume))
+                QTimer.singleShot(
+                    0, lambda: self._safe_play(path, volume, clip, reserved_at))
                 return
         except Exception:                   # noqa: BLE001 - 无 Qt 环境同步直放
             pass
-        self._safe_play(path, volume)
+        self._safe_play(path, volume, clip, reserved_at)
 
-    def _safe_play(self, path: Path, volume: float) -> None:
-        if not self._enabled():
-            return                          # 排队期间被关掉 → 不发声
+    def _safe_play(self, path: Path, volume: float, clip: str = "",
+                   reserved_at: float | None = None) -> None:
+        """真正发声前复核一遍优先级门（推迟的那一轮里判据可能已经翻了）。
+
+        复核只判开关/免打扰/占用（即 ``decide`` 的前五条），**不**判节流：那两项
+        是提交时为这一声预留的额度，重判等于每一堆队都被自己挡住。
+        """
+        decision = self._decide()
+        if not decision.play:
+            self.last_reason = decision.reason
+            self.queued_blocked += 1
+            log.debug("动作音效在排队后被挡下（%s），本声不播", decision.reason)
+            self._release_reservation(clip, reserved_at)
+            return
         try:
             self._play(Path(path), volume)
         except Exception:                   # noqa: BLE001 - 无音频设备：静默降级
             log.debug("动作音效播放失败（静默降级）: %s", path, exc_info=True)
+
+    def _release_reservation(self, clip: str, reserved_at: float | None) -> None:
+        """把提交时占下的节流额度还给"没响过"的这一声。
+
+        没发声却留着 ``_last_play_at`` / 冷却时刻，会让同一段动作在冷却期内一声也
+        不许响（"因为一次没响，所以 8 秒不许响"）。只回滚**仍属于本次提交**的那
+        一格（值相等才动）：后来者已经覆盖过就不许倒退，正常冷却语义不受影响。
+        """
+        if reserved_at is None:
+            return
+        if self._last_play_at == reserved_at:
+            self._last_play_at = None
+        if clip and self._clip_played.get(clip) == reserved_at:
+            del self._clip_played[clip]
 
     # ---------------------------------------------------------------- 诊断
     def status(self, sprite=None) -> dict:
@@ -532,4 +574,5 @@ class ActionSoundPlayer:
             "enabled": self._enabled(),
             "volume": self._volume(),
             "last_reason": self.last_reason,
+            "queued_blocked": self.queued_blocked,
         }
