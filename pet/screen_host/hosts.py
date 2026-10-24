@@ -283,6 +283,8 @@ class ScreenHosts:
         # 唱歌续播判据（window.py:2595-2601）：行为层不查音频，只问这一面。缺它
         # 则唱歌 clip 播完走掷骰链——约 60% 概率被切到随机动作，唱歌循环碎裂。
         host.behavior.sing_continue_provider = lambda: self._music_sing_active
+        # 动作专属音效（issue #344）：动画起播出口。未接线 = 无声（默认关闭）。
+        host.behavior.on_clip_started = self._action_sound_started
         host.collision.add_collision_listener(self._on_collision_squash)
         host.collision.add_collision_listener(self._on_collision_probe)
         host.collision.add_collision_listener(self._on_collision_sound)

@@ -1218,6 +1218,10 @@ class Config:
             "click_sound_enabled": True,  # 点击 Q 弹音效
             "click_sound_pack": _default_click_sound_pack(),
             "click_sound_volume": 0.70,
+            # 动作专属音效（issue #344）：随角色包下发/自定义覆盖，默认**关**
+            # （没有素材时它就是空态；有素材也要用户显式打开才出声）
+            "action_sound_enabled": False,
+            "action_sound_volume": 0.70,
             "slingshot_enabled": True,  # 弹弓弹射
             "throw_strength": "standard",  # gentle / standard / strong / crazy
             "idle_low_fps_enabled": False,  # 闲置降帧（灰度默认关）：长时间无交互时动画隔帧呈现
@@ -1617,6 +1621,8 @@ class Config:
             "click_sound_enabled",
             "click_sound_pack",
             "click_sound_volume",
+            "action_sound_enabled",
+            "action_sound_volume",
             "slingshot_enabled",
             "throw_strength",
             "idle_low_fps_enabled",
@@ -2176,6 +2182,12 @@ class Config:
         self.data["quiet_also_on_fullscreen"] = _bool_or_default(
             self.data.get("quiet_also_on_fullscreen"), DEFAULT_QUIET_ALSO_ON_FULLSCREEN
         )
+        # 动作专属音效（issue #344）：两键都是**全局**偏好（音效素材随角色包下发，
+        # 不按宠各存一份）：布尔同规防手写 "false" 误开，音量夹到 [0, 1]。
+        self.data["action_sound_enabled"] = _bool_or_default(
+            self.data.get("action_sound_enabled"), False)
+        self.data["action_sound_volume"] = _float_or_default(
+            self.data.get("action_sound_volume"), 0.70, 0.0, 1.0)
         # 黄金回旋 / 边缘探头：与其它布尔键同规，防手改字符串布尔误开。
         self.data["golden_spin_on_click"] = _bool_or_default(self.data.get("golden_spin_on_click"), False)
         self.data["golden_spin_direct"] = _bool_or_default(self.data.get("golden_spin_direct"), False)

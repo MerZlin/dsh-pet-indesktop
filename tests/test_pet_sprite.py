@@ -463,3 +463,52 @@ def test_mirror_frame_falls_back_to_mirrored_without_flipped(monkeypatch):
     assert sprite._rebuild_pixmap() is True
 
     assert sprite._hit_image == with_flipped, "回退分支必须与 flipped 逐像素一致"
+
+
+def test_bind_clip_forwards_clip_started_hook():
+    """动作音效接缝（#344）：clip 真的起播后才转发一次 (sprite, name)。"""
+    clip = FakeClip()
+    sprite = _make_sprite(clip)
+    seen = []
+    sprite._clip_started_cb = lambda s, name: seen.append((s, name))
+
+    assert sprite.bind_clip("walk") is True
+    assert seen == [(sprite, "walk")]
+
+    seen.clear()
+    sprite.restart_clip()          # 圈内续播不是新起播：不重复触发
+    assert seen == []
+
+
+def test_clip_started_hook_not_called_when_movie_missing():
+    """换绑被拒（素材库没有这段）不该出声。"""
+    class _EmptyLib(FakeLibrary):
+        def movie(self, name, allow_swap=False):
+            raise KeyError(name)
+
+    sprite = PetSprite(_EmptyLib(FakeClip()), scale=0.5)
+    seen = []
+    sprite._clip_started_cb = lambda s, name: seen.append(name)
+    assert sprite.bind_clip("不存在") is False
+    assert seen == []
+
+
+def test_clip_started_hook_exception_does_not_break_bind():
+    clip = FakeClip()
+    sprite = _make_sprite(clip)
+
+    def boom(_s, _name):
+        raise RuntimeError("音效炸了")
+
+    sprite._clip_started_cb = boom
+    assert sprite.bind_clip("walk") is True      # 绑定照旧成功
+
+
+def test_close_clears_clip_started_hook():
+    """释放后不再转发起播（已移除的宠物不该再触发声音）。"""
+    clip = FakeClip()
+    sprite = _make_sprite(clip)
+    seen = []
+    sprite._clip_started_cb = lambda s, name: seen.append(name)
+    sprite.close()
+    assert sprite._clip_started_cb is None

@@ -827,3 +827,47 @@ recovery
    离线性能实测 / 实机运行记录）并在 [`INDEX.md`](INDEX.md) 的「PR 报告存档」登记。
    `CONTEXT.md` 无新概念需要登记（「每日一签」的口径写在 `pet/divination/__init__.py` 的模块
    docstring 与设置页文案里）。
+
+### 2026-10-24 — 新增全局键 `action_sound_enabled` / `action_sound_volume`（「点击与音效 → 动作音效」两行）
+
+本刀**新增 2 个持久设置键与 2 行设置项**（issue #344 动作专属音效的开关与音量），
+不改任何既有键的默认值、归属与保存语义。契约与素材口径见
+[`ACTION-SOUND-PACK-CONTRACT.md`](ACTION-SOUND-PACK-CONTRACT.md)；交付证据见
+[`PR-REPORT-ASSET-MARKET2-ACTION-SOUND-2026-10-24.md`](PR-REPORT-ASSET-MARKET2-ACTION-SOUND-2026-10-24.md)。
+
+| 项 | 本刀口径 |
+|---|---|
+| setting_id / 行键 | `action_sound_enabled`、`action_sound_volume`（行键与配置键同名，`pet/config.py::Config._initial_data`） |
+| 归属 | 「互动」域 →「点击与音效」标签 →「点击反馈」组，排在「试听音效」之后（动作音效是点击音效的同一类环境音，读者在同一组里比较） |
+| 标题 / 说明 | 「动作音效」/「动画播放时播放该动作的专属音效（随角色包下发，或用自定义 wav 覆盖）。默认关闭；语音报时 / 歌词播放 / 点击音效正在发声时自动让路，不会打断它们。」；「动作音效音量」/「调整动作音效的音量（全局生效，与这只桌宠的点击/碰撞音量分开）。」 |
+| default | `action_sound_enabled = False`（**关**）、`action_sound_volume = 0.70`。理由：仓库当前没有官方音效素材（issue #344 只有需求、无音频），默认开 = 让用户面对"开了也没声音"；主动打扰型能力默认关与 `voice_chime_enabled` / `todo_reminder_speak` / `festival_reminder_speak` 同口径；关着时用户可见行为与改动前逐字相同 |
+| 保存时机 / commit_policy | `immediate`（随设置窗关闭的既有 `_write_config` 写回，不新增写盘路径） |
+| capability / 平台可用性 | 三端都创建、无平台分支。实际出声依赖本机音频设备（与点击音效同一条 winmm/Qt 回退链）；设备不可用时静默降级为"动画照播、不出声"，不弹错 |
+| 依赖 | 依赖「动作素材」（角色包的 `sounds/` 或自定义覆盖）。**没有素材时两行照常可见**——空态由「桌宠 → 角色与素材」页的「动作音效：0 段」如实说明，开关不做假禁用（素材可能随时补上） |
+| 迁移 | **两个新键**：老配置没有它们 → 取默认（升级用户呈现不变）；`Config.reload` 白名单、`_normalize_pet_settings` 的 `_bool_or_default` / `_float_or_default` 归一同步登记（`tests/test_config_schema.py` 两份快照钉住；手写字符串 `"false"` 不会被误开） |
+| 恢复 | 无需恢复路径：失败面只有写盘失败（走既有设置窗关闭闸门）与"没有素材/设备不可用"，后者只丢声音、不影响动画 |
+| 披露层级 | `primary`（就在「点击反馈」组里，不进任何折叠） |
+| 默认值标记 | 行键与顶层配置键同名 ⇒ 按 `settings_default_marks` 的既有回落规则可比默认值；音量控件按百分比显示，故在 `_ROW_DEFAULT_PATHS` 登记 `("action_sound_volume", 100)`（`action_sound_enabled` 显式登记为顶层同名键，保证标记与单项重置可用） |
+| 为什么是全局而不是每宠 | 音效素材随**角色包**走，同一角色在不同宠物上不该有两个音量真相；与 `collision_*` 那一族的全局口径一致，行说明里明写「全局生效，与这只桌宠的点击/碰撞音量分开」，不做第二份 per-pet 真值 |
+| 不做 | 不新增音效包选择器（`click_sound_pack` 是点击音的源，动作音效走"动画同名"这一条固定规则）；不新增逐段试听（无素材可试听）；不新增压缩音频（mp3/ogg）开关；不新增语速/音调键 |
+
+准出对应：
+
+1. **契约**：键、默认值、归属、依赖、平台可见性、披露层级、保存时机逐条见上表；
+   两个全新键，无旧键/旧入口/旧别名需要去向。行与控件由
+   `tests/test_settings_interaction_tabs.py` / `test_desktop_pet_features.py` 按实际构造断言，
+   保存回写由 `tests/test_settings_pet_tabs.py` 覆盖（与本刀新增的
+   `tests/test_action_sound.py` / `tests/test_pack_sound_part.py` 同批）。
+2. **TDD**：先写失败回归（`tests/test_action_sound.py` 24 条 + `tests/test_pack_sound_part.py`
+   12 条），实现前 `ImportError: cannot import name 'action_sound'` 与
+   `分件含不允许的文件类型: sounds/涮火锅.wav` 两类红，实现后全绿；设置面
+   `tests/test_settings_default_marks.py` 在两行未登记默认值路径时**红**（默认态出现
+   「已修改」标记），登记后转绿。
+3. **布局与可访问性**：两行都是标准 `SettingRow`（ToggleSwitch + BrowserSpinBox），
+   默认宽度下无裁切；文案为纯中文短语，长文案由既有 `heightForWidth` 换行；
+   键盘可达（Qt 默认 tab 链），标记/重置按既有机制。
+4. **跨平台**：产品代码无平台分支；真实 GUI 验收仅本机 Windows（截图见 PR 报告），
+   macOS / Linux 未跑（不推断）。
+5. **视觉与文档**：本节即变更记录；契约文档
+   [`ACTION-SOUND-PACK-CONTRACT.md`](ACTION-SOUND-PACK-CONTRACT.md) 与
+   [`PACK-PUBLISHING.md`](PACK-PUBLISHING.md) §9 同步互链，并在 [`INDEX.md`](INDEX.md) 登记。

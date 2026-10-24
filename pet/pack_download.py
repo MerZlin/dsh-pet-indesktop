@@ -82,6 +82,14 @@ class DownloadError(RuntimeError):
     """下载/校验失败。"""
 
 
+class DownloadCancelled(DownloadError):
+    """用户暂停/中止这次下载。
+
+    **半成品保留**（``.part`` 原样留着，Range 续传从断点接着下）——所以它是
+    "取消"而不是"失败"：调用方要把它当独立终态显示，不许伪装成失败重试。
+    """
+
+
 @dataclass(frozen=True)
 class Part:
     name: str
@@ -211,12 +219,16 @@ def _hash_file(path: Path) -> str:
 
 def download_part(part: Part, target_dir: str | os.PathLike, *,
                   timeout: float = 30.0,
-                  progress: Callable[[int, int], None] | None = None) -> Path:
+                  progress: Callable[[int, int], None] | None = None,
+                  cancel: Callable[[], bool] | None = None) -> Path:
     """下载一个分件（支持断点续传），返回已校验的正式文件路径。
 
     续传协议：已存在 ``<name>.part`` 时，用 ``Range: bytes=<已收字节>-`` 请求剩余
     部分；服务端不支持 Range（回 200 而非 206）时，**丢弃已收字节从头下**——
     宁可从零重来，也不把整段内容追加到半截文件上。
+
+    ``cancel``（可选）：返回 True 时抛 :class:`DownloadCancelled` 中止本次下载，
+    **半成品原样保留**（下次从这里续传）——用户点「暂停」走这条路，不是失败。
     """
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -232,11 +244,12 @@ def download_part(part: Part, target_dir: str | os.PathLike, *,
     with _TargetLock(target_dir, timeout=0.1,
                      name=final.name + ".dl.lock", what="下载"):
         return _download_locked(part, final, partial,
-                                timeout=timeout, progress=progress)
+                                timeout=timeout, progress=progress, cancel=cancel)
 
 
 def _download_locked(part: Part, final: Path, partial: Path, *,
-                     timeout: float, progress: Callable[[int, int], None] | None) -> Path:
+                     timeout: float, progress: Callable[[int, int], None] | None,
+                     cancel: Callable[[], bool] | None = None) -> Path:
     """已持下载锁的下载主体（见 :func:`download_part`）。
 
     **断流自动重试**（实机踩出来的需求：到 GitHub 的链路每十几 MB 掉一次，
@@ -249,7 +262,8 @@ def _download_locked(part: Part, final: Path, partial: Path, *,
         last_error = ""
         for attempt in range(1, _TRANSIENT_RETRIES + 1):
             try:
-                _download_one(url, partial, part, timeout=timeout, progress=progress)
+                _download_one(url, partial, part, timeout=timeout, progress=progress,
+                              cancel=cancel)
                 if partial.stat().st_size != part.bytes:
                     raise DownloadError(
                         f"字节数不符: 期望 {part.bytes} 实收 {partial.stat().st_size}")
@@ -258,6 +272,8 @@ def _download_locked(part: Part, final: Path, partial: Path, *,
                     raise DownloadError(f"sha256 不符: 期望 {part.sha256} 实得 {actual}")
                 os.replace(partial, final)
                 return final
+            except DownloadCancelled:
+                raise                       # 用户暂停：立刻收口，半成品留给续传
             except urllib.error.HTTPError as exc:
                 # 永久 HTTP 错误（404/403/410…）：同址重试无意义，立即换下一个
                 # 地址（P2：原来按瞬断重试 10 次，白等 ~32s 才换源）
@@ -276,8 +292,11 @@ def _download_locked(part: Part, final: Path, partial: Path, *,
                         pass
                     last_error = str(exc)
                     break
-                # 截短（字节数不符）：半成品保留，续传重试
+                # 截短（字节数不符）：半成品保留，续传重试。用户在这之前点了
+                # 「暂停」就不许继续重试（否则"暂停"要再等十轮才停）。
                 last_error = str(exc)
+                if cancel is not None and cancel():
+                    raise DownloadCancelled("已暂停（断点已保留）")
                 if attempt < _TRANSIENT_RETRIES:
                     time.sleep(min(1.5 * attempt, 4.0))
         errors.append(f"{url}: {last_error}")
@@ -291,7 +310,8 @@ _TRANSIENT_RETRIES = 10
 
 
 def _download_one(url: str, partial: Path, part: Part, *,
-                  timeout: float, progress: Callable[[int, int], None] | None) -> None:
+                  timeout: float, progress: Callable[[int, int], None] | None,
+                  cancel: Callable[[], bool] | None = None) -> None:
     have = partial.stat().st_size if partial.is_file() else 0
     if have > part.bytes:
         partial.unlink(missing_ok=True)
@@ -323,6 +343,9 @@ def _download_one(url: str, partial: Path, part: Part, *,
                 out.write(chunk)
                 if progress:
                     progress(received, part.bytes)
+                if cancel is not None and cancel():
+                    # 已写入的字节就是续传点：抛之前先让它落盘（with 退出时 flush）
+                    raise DownloadCancelled("已暂停（断点已保留）")
 
 
 # ------------------------------------------------------------------ 安装
@@ -339,8 +362,16 @@ RECEIPT_NAME = "install-receipt.json"
 MAX_UNPACK_BYTES = 8 * 1024 ** 3     # 解包总字节 8 GiB
 MAX_UNPACK_FILES = 200_000           # 文件数上限
 MAX_MEMBER_BYTES = 64 * 1024 ** 2    # 单文件 64 MiB（一帧正常 < 1 MiB）
-#: 分件里允许出现的文件类型（帧 + 元数据/sidecar，没有别的）
-_ALLOWED_SUFFIXES = frozenset({".webp", ".json"})
+#: 分件里允许出现的文件类型（帧 + 元数据/sidecar + 音效，没有别的）。
+#: ``.wav`` 是 issue #344 的动作音效：与帧序列**同一分件、同一笔安装事务**，
+#: 只收无损 PCM 容器（不做转码、不落第二套缓存）。
+_ALLOWED_SUFFIXES = frozenset({".webp", ".json", ".wav"})
+#: 音效子目录（相对版本目录）：``sounds/<动画名>.wav``
+SOUND_DIR = "sounds"
+#: 单个分件最多携带的音效段数（106 段动画的整包留足余量；防清单膨胀）
+MAX_SOUND_COUNT = 1024
+#: 单个音效文件上限（10 秒 48kHz 立体声 PCM16 ≈ 1.9MB，留足余量）
+MAX_SOUND_BYTES = 32 * 1024 * 1024
 #: Windows 保留名（NTFS 会静默改写或拒绝，包内容不允许依赖平台净化行为）
 _WIN_RESERVED = ({"con", "prn", "aux", "nul"}
                  | {f"com{i}" for i in range(1, 10)} | {f"lpt{i}" for i in range(1, 10)})
@@ -545,6 +576,18 @@ def recover_target(target_dir: Path) -> dict:
                         rolled_back += 1
                     except OSError:
                         pass
+            # 音效同一口径（issue #344）：只有 "new" 的新文件才允许删。
+            sound_files = doc.get("sound_files")
+            for rel, how in (sound_files.items() if isinstance(sound_files, dict) else []):
+                if how != "new":
+                    continue
+                dst = target_dir / str(rel)
+                if dst.is_file():
+                    try:
+                        dst.unlink()
+                        rolled_back += 1
+                    except OSError:
+                        pass
     for stage in list(target_dir.glob(f"{STAGE_PREFIX}*")):
         shutil.rmtree(stage, ignore_errors=True)
         removed += 1
@@ -650,6 +693,20 @@ def _rollback_placed(target_dir: Path, part_doc: dict, sidecars: list | None = N
                 dst.unlink()
             except OSError:
                 pass
+    # 音效（issue #344）：没有旧备份的新文件要删掉，有旧备份的由下面的
+    # ``__old__`` 循环恢复（与 sidecar 完全同一条纪律）。
+    for sound in part_doc.get("sounds") or []:
+        if not isinstance(sound, dict):
+            continue
+        rel = sound.get("file")
+        if not isinstance(rel, str):
+            continue
+        dst = target_dir / rel
+        if dst.is_file() and not dst.with_name(dst.name + OLD_SUFFIX).exists():
+            try:
+                dst.unlink()
+            except OSError:
+                pass
     for old in list(target_dir.rglob(f"*{OLD_SUFFIX}")):
         final = old.with_name(old.name[: -len(OLD_SUFFIX)])
         try:
@@ -697,11 +754,19 @@ def _roll_forward_journal(target_dir: Path) -> dict:
         sidecar_names = list(sidecars_doc) if isinstance(sidecars_doc, dict) else []
         sidecars_missing = [n for n in sidecar_names
                             if not (target_dir / str(n)).is_file()]
-        if declared and (len(clips) != len(declared) or sidecars_missing):
+        # 音效同进退（issue #344）：声明了却没就位（缺文件/摘要不符）= 这次落地
+        # 损坏，按同一条纪律回滚，绝不"半个分件"进索引。
+        sounds_declared = part_doc.get("sounds") or []
+        if not isinstance(sounds_declared, list):
+            sounds_declared = []
+        sounds_ok = _sounds_on_disk(target_dir, part_doc) if sounds_declared else []
+        sounds_missing = len(sounds_declared) - len(sounds_ok)
+        if declared and (len(clips) != len(declared) or sidecars_missing
+                         or sounds_missing):
             logging.getLogger(__name__).warning(
-                '安装事务内容不完整（%d/%d 段在盘，缺 sidecar %s），'
+                '安装事务内容不完整（%d/%d 段在盘，缺 sidecar %s，缺音效 %d 段），'
                 '回滚本次落地，分件按未安装处理',
-                len(clips), len(declared), sidecars_missing or "无")
+                len(clips), len(declared), sidecars_missing or "无", sounds_missing)
             _rollback_placed(target_dir, part_doc, sidecar_names)
         elif clips:
             try:
@@ -829,7 +894,76 @@ def _validate_part_doc(part_doc) -> list:
         })
     except ValueError as exc:
         raise DownloadError(f"part.json 过不了运行时索引解析: {exc}") from exc
+    _validate_sounds(part_doc)      # 可选音效清单（issue #344），非法即抛
     return clips
+
+
+def _validate_sounds(part_doc) -> list[dict]:
+    """``part.json`` 里可选的 ``sounds`` 清单（动作音效，issue #344）。
+
+    契约（与 ``clips`` 同一把尺：不可信输入、路径防穿越、摘要必填）：
+
+    - 只许放在 ``sounds/`` 下、只许 ``.wav``；
+    - ``name`` = 动画名（与 ``videos/<category>/<动画名>`` 同名），段内不得重复；
+    - ``sha256`` 必填（安装期逐文件校验，缺摘要 = 无从确认内容，拒）。
+    """
+    raw = part_doc.get("sounds")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise DownloadError("part.json sounds 必须是数组")
+    if len(raw) > MAX_SOUND_COUNT:
+        raise DownloadError(f"part.json sounds 段数超限（{len(raw)} > {MAX_SOUND_COUNT}）")
+    from .character_pack import safe_rel_dir
+    out: list[dict] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise DownloadError(f"part.json sounds[{i}] 必须是对象")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise DownloadError(f"part.json sounds[{i}].name 必须是非空字符串")
+        try:
+            rel = safe_rel_dir(item.get("file"), f"sounds[{i}].file")
+        except ValueError as exc:
+            raise DownloadError(f"音效路径非法: {exc}") from exc
+        if not rel.startswith(f"{SOUND_DIR}/"):
+            raise DownloadError(f"音效文件必须放在 {SOUND_DIR}/ 下: {rel}")
+        if not rel.lower().endswith(".wav"):
+            raise DownloadError(f"音效文件必须是 .wav: {rel}")
+        sha = str(item.get("sha256") or "").lower()
+        if not _SHA_RE.match(sha):
+            raise DownloadError(f"part.json sounds[{i}].sha256 非法: {sha!r}")
+        size = item.get("bytes", 0)
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise DownloadError(f"part.json sounds[{i}].bytes 非法: {size!r}")
+        key = name.strip()
+        if key in seen:
+            raise DownloadError(f"音效名字重复: {key}")
+        seen.add(key)
+        out.append({"name": key, "file": rel, "sha256": sha, "bytes": size})
+    return out
+
+
+def _sounds_on_disk(target_dir: Path, part_doc: dict) -> list[dict]:
+    """日志声明的音效中，**磁盘上确实就位**的那几条（摘要 + 字节双证）。"""
+    out: list[dict] = []
+    for sound in part_doc.get("sounds") or []:
+        if not isinstance(sound, dict):
+            continue
+        rel = sound.get("file")
+        if not isinstance(rel, str):
+            continue
+        path = target_dir / rel
+        if not path.is_file():
+            continue
+        try:
+            if _hash_file(path) != str(sound.get("sha256") or ""):
+                continue
+        except OSError:
+            continue
+        out.append(sound)
+    return out
 
 
 def _check_release_identity(target_dir: Path, part_doc: dict) -> None:
@@ -891,6 +1025,17 @@ def _check_release_identity(target_dir: Path, part_doc: dict) -> None:
             raise DownloadError(
                 f"同路径不同内容，拒绝覆盖: {name}"
                 "（发行目录不可变：内容变了必须新版本号）")
+    # 音效同一条纪律：同名音效必须是同一份内容（一致 = 幂等重装，不同 = 抬版本号）
+    old_sounds = {str(s.get("name")): s for s in current.get("sounds") or []
+                  if isinstance(s, dict)}
+    for sound in _validate_sounds(part_doc):
+        old_sound = old_sounds.get(sound["name"])
+        if old_sound is None:
+            continue
+        if str(old_sound.get("sha256", "")).lower() != sound["sha256"]:
+            raise DownloadError(
+                f"音效内容与已装发行不符，拒绝覆盖: {sound['name']}"
+                "（发行目录不可变：内容变了必须新版本号）")
 
 
 def _verify_clip_playable(clip_dir: Path, clip: dict, canvas) -> str:
@@ -950,6 +1095,16 @@ def _merge_index(target_dir: Path, part_doc: dict) -> Path:
         by_name[clip["name"]] = clip
     current["clips"] = [by_name[k] for k in sorted(by_name)]
     current["parts"] = sorted({c.get("part", "core") for c in current["clips"]})
+    # 音效清单（issue #344）：与 clips 同一份索引、同一次提交——安装状态只有
+    # character.json 一处真相，不存在"第二个音效清单文件"。老包没有这一段，
+    # 合并时不写空数组（索引里不凭空多出一个键）。
+    sound_list = part_doc.get("sounds")
+    if isinstance(sound_list, list) and sound_list:
+        by_sound = {str(s.get("name")): s for s in current.get("sounds") or []
+                    if isinstance(s, dict)}
+        for sound in sound_list:
+            by_sound[str(sound["name"])] = sound
+        current["sounds"] = [by_sound[k] for k in sorted(by_sound)]
     from .character_pack import parse_index
     parse_index(current)          # 非法即抛，不落盘
     tmp = index_path.with_name(index_path.name + ".tmp")
@@ -1023,6 +1178,23 @@ def _install_locked(archive: Path, target_dir: Path, *, verify: bool) -> dict:
                     bad.append(f"{clip['name']}: {problem}")
         if bad:
             raise DownloadError("分件校验失败，未安装: " + "; ".join(bad[:5]))
+        # 音效（issue #344）：与帧序列同一笔安装事务、同一套摘要契约。摘要不符
+        # 或分件里根本没有那个文件 → 整件不落地（宁可不装，也不装一个"看起来有
+        # 音效、播出来是别的东西"的包）。
+        sounds = _validate_sounds(part_doc)
+        bad_sounds: list[str] = []
+        for sound in sounds:
+            src = staging / sound["file"]
+            if not src.is_file():
+                bad_sounds.append(f"{sound['name']}: 分件里缺文件（{sound['file']}）")
+                continue
+            if src.stat().st_size > MAX_SOUND_BYTES:
+                bad_sounds.append(f"{sound['name']}: 超过单文件上限 {MAX_SOUND_BYTES}")
+                continue
+            if verify and _hash_file(src) != sound["sha256"]:
+                bad_sounds.append(f"{sound['name']}: 内容摘要不符")
+        if bad_sounds:
+            raise DownloadError("音效校验失败，未安装: " + "; ".join(bad_sounds[:5]))
         # 事务日志：帧逐个落地与索引合并是两步，中间崩掉会留下「目录在、索引
         # 没有」的半装状态。先落日志（phase=place），全部放完改 phase=merge，
         # 合并成功才删 —— 启动期据此前滚，不必等下一次安装（终审）。
@@ -1097,6 +1269,27 @@ def _install_locked(archive: Path, target_dir: Path, *, verify: bool) -> dict:
             # 又不在日志里 = 漏删）。登记在前，恢复按"有则删、缺则忍"处理，
             # 残余窗口只可能多删一个没放成的（无害），不可能漏删。
             journal["sidecars"][name] = "replaced" if had_old else "new"
+            _write_journal(target_dir, journal)
+            tmp = dst.with_name(dst.name + ".tmp")
+            shutil.copyfile(src, tmp)
+            os.replace(tmp, dst)
+        # 音效落地（issue #344）：与 clip/sidecar 同提交同回滚。先记账后落地
+        # （同 sidecar 纪律），旧文件改名 ``__old__`` 留到索引提交之后才删。
+        for sound in sounds:
+            rel = sound["file"]
+            src = (staging / rel).resolve()
+            dst = (target_dir / rel).resolve()
+            if not src.is_relative_to(staging_resolved) or not dst.is_relative_to(root_resolved):
+                raise DownloadError(f"音效路径越界: {rel}")
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            old = dst.with_name(dst.name + OLD_SUFFIX)
+            had_old = dst.exists()
+            if old.exists():
+                old.unlink()
+            if had_old:
+                dst.rename(old)
+                old_dirs.append(old)
+            journal.setdefault("sound_files", {})[rel] = "replaced" if had_old else "new"
             _write_journal(target_dir, journal)
             tmp = dst.with_name(dst.name + ".tmp")
             shutil.copyfile(src, tmp)

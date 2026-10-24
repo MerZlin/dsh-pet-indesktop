@@ -2367,6 +2367,8 @@ class ModernSettingsDialog(QDialog):
         self.config.set("click_sound_enabled", click_sound_enabled)
         self.config.set("click_sound_pack", click_sound_pack)
         self.config.set("click_sound_volume", click_sound_volume)
+        self.config.set("action_sound_enabled", self.action_sound_check.isChecked())
+        self.config.set("action_sound_volume", float(self.action_sound_volume_spin.value()) / 100.0)
         # 只在真正需要时预热：点击音效处于启用状态，且本次写回改变了启用开关或音效包。
         # 音量变化/未改动不需要重建 QSoundEffect；开关从关到开已由勾选回调即时预热，
         # 因此普通“打开设置再关闭”不应在每次落盘都创建 QtMultimedia 音频对象。

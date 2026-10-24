@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar,
                                QPushButton, QVBoxLayout, QWidget)
 
 from . import pack_download as pd
+from .confirm_ui import widget_parent
 from .settings_widgets import CollapsibleGroup, SettingsSection
 from .updater import REPO, _trusted_https_url
 
@@ -69,7 +71,8 @@ def app_supports(app_min: str) -> bool:
     return have + (0,) * (n - len(have)) >= want + (0,) * (n - len(want))
 
 
-def _on_use_clicked(version_dir, button: QPushButton | None = None) -> None:
+def _on_use_clicked(version_dir, button: QPushButton | None = None,
+                    card=None) -> None:
     """按钮回调：写活动包指针（**重启后生效**），结果**显示在按钮上**。
 
     终审：激活失败只记日志 = 用户以为成功了。成功 → 按钮变「已选择，重启后生效」
@@ -87,6 +90,12 @@ def _on_use_clicked(version_dir, button: QPushButton | None = None) -> None:
         else:
             button.setText("使用这套（core 不完整，不可激活）")
             button.setEnabled(True)
+    if card is not None and not ok:
+        try:
+            card.set_info("这套的日常动作（待机/移动/转向/点击/拖拽）不完整，"
+                          "先把 core 分件下全再启用。")
+        except RuntimeError:
+            pass
     if not ok:
         logging.getLogger(__name__).warning('激活素材包被拒绝（core 不闭环？）: %s', version_dir)
 
@@ -100,6 +109,132 @@ def use_pack(version_dir) -> bool:
     """
     from . import character_pack as cp
     return cp.set_active(Path(version_dir))
+
+
+def enable_pack(version_dir) -> bool:
+    """「启用」= 写活动包指针（与「使用这套」同一件事，二期把它叫对名字）。"""
+    return use_pack(version_dir)
+
+
+def disable_pack(character_id) -> tuple[bool, str]:
+    """「停用」= 删掉活动包指针，回退到内置素材（**重启后生效**）。
+
+    停用不删素材：装的那几套还在列表里，随时能再启用。没有指针时说清楚
+    "本来就没启用"，不许回一个假的成功。
+    """
+    pointer = characters_root() / str(character_id) / "active.json"
+    if not pointer.is_file():
+        return False, "该角色当前没有启用角色包（无需停用）"
+    try:
+        pointer.unlink()
+    except OSError as exc:
+        logging.getLogger(__name__).warning('停用角色包失败: %s', exc)
+        return False, f"停用失败：{exc}"
+    return True, "已停用角色包，回退内置素材（重启后生效）"
+
+
+def _inside_characters_root(folder: Path) -> bool:
+    """``<角色根>/<角色 id>/<版本目录>`` 且真的存在——删除的唯一准入形状。"""
+    try:
+        rel = Path(folder).resolve().relative_to(characters_root().resolve())
+    except (OSError, ValueError):
+        return False
+    return len(rel.parts) == 2
+
+
+def delete_pack(version_dir) -> tuple[bool, str]:
+    """删除一套已安装的角色包（**破坏性**，页面上先确认再调用）。
+
+    拒绝三种情况，每一种都如实回原因（不许"点了没反应"）：
+    1. 目标不是 ``<角色根>/<id>/<版本>`` 形状（防止被拼出来的路径删到根之外）；
+    2. 目标是**当前启用**的那套（先停用再删：否则用户下次启动突然没素材，
+       而且看不出是谁删的）；
+    3. 删不掉（被占用/权限）。
+
+    停用指针不会被顺手清掉：目标不是活动包时指针本来就不指向它。
+    """
+    folder = Path(version_dir)
+    if not _inside_characters_root(folder):
+        return False, "不是角色包目录（已拒绝删除）"
+    if _is_active(folder):
+        return False, "这套正在使用：先点「停用」再删除"
+    try:
+        shutil.rmtree(folder)
+    except OSError as exc:
+        logging.getLogger(__name__).warning('删除角色包失败: %s', exc)
+        return False, f"删除失败：{exc}"
+    return True, f"已删除 {folder.name}"
+
+
+def _split_folder(folder: str) -> tuple[str, str, str]:
+    """版本目录名 → ``(version, variant, WxH)``；形状不符时按原名兜底。"""
+    parts = str(folder).rsplit("-", 2)
+    if len(parts) != 3:
+        return str(folder), "base", ""
+    return parts[0], parts[1], parts[2]
+
+
+def available_updates(rows, packs) -> dict[str, str]:
+    """已安装套 → 可更新到的版本号（``{"<id>/<folder>": "2.1.0"}``）。
+
+    判据只认**同一条产品线**：同角色 id、同变体、同画布；版本号更大才算更新
+    （变体/分辨率是并存的另一套，不是这一套的更新）。纯函数，不联网——清单
+    由调用方给（页面在后台拉取成功后重算）。
+    """
+    best: dict[str, tuple[tuple[int, ...], str]] = {}
+    for pack in packs or ():
+        try:
+            pack_version = _version_tuple(pack.version)
+            pack_canvas = (int(pack.canvas[0]), int(pack.canvas[1]))
+        except (AttributeError, TypeError, ValueError, IndexError):
+            continue
+        for row in rows or ():
+            if row.get("id") != pack.id:
+                continue
+            version, variant, _wh = _split_folder(row.get("folder"))
+            if variant != pack.variant:
+                continue
+            try:
+                row_canvas = (int(row["canvas"][0]), int(row["canvas"][1]))
+            except (KeyError, TypeError, ValueError, IndexError):
+                continue
+            if row_canvas != pack_canvas:
+                continue
+            if pack_version <= _version_tuple(version):
+                continue
+            key = f"{row['id']}/{row['folder']}"
+            current = best.get(key)
+            if current is None or pack_version > current[0]:
+                best[key] = (pack_version, str(pack.version))
+    return {key: value[1] for key, value in best.items()}
+
+
+def action_sound_status(root=None) -> str:
+    """动作音效的一句话状态（空态必须如实，不许写"已就绪"）。
+
+    取活动包（没有活动包就取列表里第一套）作为扫描对象；素材来自
+    ``pet.action_sound`` 的三层解析（安装清单 > 包内同名/manifest > 自定义覆盖）。
+    """
+    from . import action_sound
+
+    base = Path(root) if root is not None else characters_root()
+    rows = installed_packs(base)
+    target = next((r["path"] for r in rows if r.get("active")), None)
+    if target is None and rows:
+        target = rows[0]["path"]
+    if target is None:
+        return "动作音效：还没有已安装的角色包（角色包未提供音效素材）"
+    index = action_sound.load_sound_index(target, _data_dir_for(base))
+    if not len(index):
+        return "动作音效：0 段（角色包未提供，可放自定义 wav 覆盖）"
+    return f"动作音效：已就绪 {len(index)} 段（随角色包/自定义目录）"
+
+
+def _data_dir_for(base: Path) -> Path:
+    """配置目录（自定义音效 ``sounds/actions/`` 落在这里）。"""
+    base = Path(base)
+    return base.parent if base.name == "characters" else base
+
 
 
 def characters_root() -> Path:
@@ -299,6 +434,60 @@ def _badge_installed(done: int, total: int) -> str:
     return f"<span style='color:#3d9a50'>●</span> 已装 {done}/{total}"
 
 
+def _badge_update(version: str) -> str:
+    """有更新（黄点）：远端清单里有同一条产品线的更高版本。"""
+    return f"<span style='color:#c08a2e'>●</span> 可更新 {version}"
+
+
+def _on_disable_clicked(character_id: str, button: QPushButton | None = None,
+                        card: "_PackCard | None" = None) -> None:
+    """「停用」按钮回调：结果**显示在卡片上**（失败不许静默）。"""
+    ok, text = disable_pack(character_id)
+    if card is not None:
+        try:
+            card.set_info(text)
+        except RuntimeError:
+            pass
+    if button is not None:
+        try:
+            button.setEnabled(not ok)
+        except RuntimeError:
+            pass
+
+
+def _on_delete_clicked(version_dir, card: "_PackCard | None" = None,
+                       on_changed=None) -> None:
+    """「删除」按钮回调：**先确认再删**，成功/失败/取消三个终态都要看得见。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    folder = Path(version_dir)
+    answer = QMessageBox.question(
+        widget_parent(card), "删除角色包",
+        f"确定删除「{folder.name}」吗？\n\n删除后这套素材要从网上下载才能恢复。",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No)
+    if answer != QMessageBox.StandardButton.Yes:
+        if card is not None:
+            try:
+                card.set_info("已取消删除")
+            except RuntimeError:
+                pass
+        return
+    ok, text = delete_pack(folder)
+    if not ok:
+        if card is not None:
+            try:
+                card.set_info(text)
+            except RuntimeError:
+                pass
+        return
+    if on_changed is not None:
+        try:
+            on_changed()
+        except Exception:      # noqa: BLE001 - 重建失败不改删除结果
+            logging.getLogger(__name__).debug('删完刷新失败', exc_info=True)
+
+
 def _preview_pixmap(target: Path) -> QPixmap | None:
     """包预览图：core 的 idle 第一段首帧（96×54；读不到就给 None，卡片显示占位）。"""
     try:
@@ -412,6 +601,8 @@ class _BatchDownloader(QWidget):
     progressed = Signal(str)
     #: 数值进度（got, total）：卡片进度条用，与文字进度同一次采样发出。
     progress_value = Signal(object, object)
+    #: 用户暂停（独立终态；当前分件的断点保留，已装完的分件不重复下载）
+    paused = Signal(str)
 
     def __init__(self, pack, parts, target_dir: Path, parent=None, *,
                  on_installed=None, on_changed=None):
@@ -421,12 +612,16 @@ class _BatchDownloader(QWidget):
         self._target = target_dir
         self._on_installed = on_installed
         self._on_changed = on_changed
+        self._cancel = False
+        self._state = "idle"
         total = sum(p.bytes for p in self._parts)
-        self._btn = QPushButton(f"一键下载全部（{_fmt_mb(total)}）", self)
+        self._idle_label = f"一键下载全部（{_fmt_mb(total)}）"
+        self._btn = QPushButton(self._idle_label, self)
         self._btn.clicked.connect(self._start)
         self._status = QLabel("", self)
         self._status.setObjectName("settingHint")
         self.done.connect(self._on_done)
+        self.paused.connect(self._on_paused)
         self.progressed.connect(self._status.setText)
 
     def button(self) -> QPushButton:
@@ -436,7 +631,15 @@ class _BatchDownloader(QWidget):
         return self._status
 
     def _start(self) -> None:
-        self._btn.setEnabled(False)
+        if self._state == "downloading":
+            # 同一个按钮兼作「暂停」：当前分件的中断由 download_part 的 cancel 接住
+            self._cancel = True
+            self._status.setText("正在暂停…（当前分件的断点会保留）")
+            return
+        self._cancel = False
+        self._state = "downloading"
+        self._btn.setText("暂停")
+        self._btn.setEnabled(True)
 
         def work() -> None:
             try:
@@ -448,7 +651,6 @@ class _BatchDownloader(QWidget):
                 probe = self._target
                 while not probe.exists() and probe != probe.parent:
                     probe = probe.parent
-                import shutil
                 free = shutil.disk_usage(probe).free
                 need = (sum(p.bytes for p in missing)
                         + int(sum((p.unpacked_bytes or p.bytes) for p in missing) * 1.2))
@@ -460,24 +662,40 @@ class _BatchDownloader(QWidget):
                         f"下载 {part.name}（{i}/{len(missing)}，{_fmt_mb(part.bytes)}）…")
                     archive = pd.download_part(
                         part, self._target,
+                        cancel=lambda: self._cancel,
                         progress=lambda got, total: self.progress_value.emit(got, total))
+                    if self._cancel:
+                        raise pd.DownloadCancelled("已暂停（断点已保留）")
                     pd.install_part(archive, self._target)
                     try:
                         archive.unlink()
                     except OSError:
                         pass
                 self.done.emit("全部已安装，重启后生效", True)
+            except pd.DownloadCancelled as exc:
+                self.paused.emit(str(exc) or "已暂停（断点已保留）")
             except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
                 self.done.emit(f"失败：{_friendly_error(exc)}", False)
 
         threading.Thread(target=work, daemon=True,
                          name=f"pack-dl-all-{self._pack.id}").start()
 
+    def _on_paused(self, text: str) -> None:
+        self._state = "paused"
+        try:
+            self._status.setText(text)
+            self._btn.setText("继续下载")
+            self._btn.setEnabled(True)
+        except RuntimeError:
+            pass
+
     def _on_done(self, text: str, ok: bool) -> None:
         # 按钮/状态标签可能已随卡片重建被删（逻辑对象活着、可见对象死了）：
         # 与 _RegistryLoader._emit 同纪律，死了就丢，_rerender 会重建出新状态。
+        self._state = "done" if ok else "failed"
         try:
             self._status.setText(text)
+            self._btn.setText(self._idle_label if ok else "重试")
             self._btn.setEnabled(not ok)
         except RuntimeError:
             pass
@@ -499,6 +717,8 @@ class _Downloader(QWidget):
     progressed = Signal(str)
     #: 数值进度（got, total）：卡片进度条用。
     progress_value = Signal(object, object)
+    #: 用户暂停（独立终态：不是失败、不删断点）
+    paused = Signal(str)
 
     def __init__(self, part: pd.Part, target_dir: Path, parent=None, *,
                  on_installed=None, on_changed=None):
@@ -507,11 +727,14 @@ class _Downloader(QWidget):
         self._target = target_dir
         self._on_installed = on_installed
         self._on_changed = on_changed
+        self._cancel = False
+        self._state = "idle"      # idle / downloading / paused / failed / done
         self._btn = QPushButton(f"下载 {part.name}（{_fmt_mb(part.bytes)}）", self)
         self._btn.clicked.connect(self._start)
         self._status = QLabel("", self)
         self._status.setObjectName("settingHint")
         self.done.connect(self._on_done)
+        self.paused.connect(self._on_paused)
         self.progressed.connect(self._status.setText)
 
     def button(self) -> QPushButton:
@@ -521,7 +744,15 @@ class _Downloader(QWidget):
         return self._status
 
     def _start(self) -> None:
-        self._btn.setEnabled(False)
+        if self._state == "downloading":
+            # 同一个按钮兼作「暂停」：worker 逐块检查这个标记，半成品留着
+            self._cancel = True
+            self._status.setText("正在暂停…（断点会保留）")
+            return
+        self._cancel = False
+        self._state = "downloading"
+        self._btn.setText("暂停")
+        self._btn.setEnabled(True)
         self._status.setText("下载中…")
 
         def work() -> None:
@@ -531,7 +762,7 @@ class _Downloader(QWidget):
                 probe = self._target
                 while not probe.exists() and probe != probe.parent:
                     probe = probe.parent
-                free = __import__("shutil").disk_usage(probe).free
+                free = shutil.disk_usage(probe).free
                 # 压缩包 + 解包余量（清单带 unpacked_bytes 时按真实解包体积 +20%）
                 unpacked = self._part.unpacked_bytes or self._part.bytes
                 need = self._part.bytes + int(unpacked * 1.2)
@@ -540,11 +771,14 @@ class _Downloader(QWidget):
                         f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
                 archive = pd.download_part(
                     self._part, self._target,
+                    cancel=lambda: self._cancel,
                     progress=lambda got, total: (
                         self.progressed.emit(
                             f"下载中 {got // 1048576}/{total // 1048576} MB"
                             f"（{got * 100 // max(1, total)}%）"),
                         self.progress_value.emit(got, total)))
+                if self._cancel:
+                    raise pd.DownloadCancelled("已暂停（断点已保留）")
                 pd.install_part(archive, self._target)
                 try:
                     archive.unlink()
@@ -552,16 +786,29 @@ class _Downloader(QWidget):
                     pass
                 # 重启生效：装完只改磁盘与指针，播放进程下次启动时校验并应用
                 self.done.emit("已安装，重启后生效", True)
+            except pd.DownloadCancelled as exc:
+                self.paused.emit(str(exc) or "已暂停（断点已保留）")
             except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
                 self.done.emit(f"失败：{_friendly_error(exc)}", False)
 
         threading.Thread(target=work, daemon=True, name=f"pack-dl-{self._part.name}").start()
 
+    def _on_paused(self, text: str) -> None:
+        self._state = "paused"
+        try:
+            self._status.setText(text)
+            self._btn.setText("继续下载")
+            self._btn.setEnabled(True)
+        except RuntimeError:
+            pass
+
     def _on_done(self, text: str, ok: bool) -> None:
         # 按钮/状态标签可能已随卡片重建被删（逻辑对象活着、可见对象死了）：
         # 与 _RegistryLoader._emit 同纪律，死了就丢，_rerender 会重建出新状态。
+        self._state = "done" if ok else "failed"
         try:
             self._status.setText(text)
+            self._btn.setText("已安装" if ok else "重试")
             self._btn.setEnabled(not ok)
         except RuntimeError:
             pass
@@ -659,11 +906,12 @@ class _DownloadSection(QObject):
     """
 
     def __init__(self, urls, layout: QVBoxLayout, content: QWidget, *,
-                 on_installed=None):
+                 on_installed=None, on_registry=None):
         super().__init__(content)
         self._layout = layout
         self._content = content
         self._on_installed = on_installed
+        self._on_registry = on_registry
         self._section = SettingsSection("可下载", [
             _InfoRow(content, "正在拉取角色包列表…", "网络慢或源不可达时不会卡住设置页"),
         ], content)
@@ -701,6 +949,11 @@ class _DownloadSection(QObject):
         by_pack: dict = {}
         for pack, part in entries:
             by_pack.setdefault(pack, []).append(part)
+        if self._on_registry is not None:
+            try:
+                self._on_registry(list(by_pack))
+            except Exception:      # noqa: BLE001 - 更新徽标失败不许影响下载区
+                logging.getLogger(__name__).debug('更新提示刷新失败', exc_info=True)
         rows = []
         for pack, parts in by_pack.items():
             target = characters_root() / pack.id / pack.folder_name()
@@ -853,6 +1106,7 @@ def build_content(dialog=None) -> QWidget:
 
     def _installed_section() -> SettingsSection:
         packs = installed_packs()
+        updates = holder.get("updates") or {}
         if packs:
             rows = []
             for p in packs:
@@ -861,20 +1115,48 @@ def build_content(dialog=None) -> QWidget:
                 seg = p["folder"].split("-")
                 version = seg[0]
                 variant = f" · {seg[1]}" if len(seg) >= 3 and seg[1] != "base" else ""
-                badge = _BADGE_ACTIVE if p.get("active") else _BADGE_INSTALLED
+                update_to = updates.get(f"{p['id']}/{p['folder']}")
+                if p.get("active"):
+                    badge = _BADGE_ACTIVE
+                elif update_to:
+                    badge = _badge_update(update_to)
+                else:
+                    badge = _BADGE_INSTALLED
                 card = _PackCard(f"{quality}角色包 · {version}{variant}", badge,
                                  f"{p['clips']} 段动画 · 约 {_fmt_mb(p['bytes'])}",
                                  preview=_preview_pixmap(p["path"]), parent=content)
-                if not p.get("active"):
+                if p.get("active"):
+                    # 启用/停用同一套指针：停用 = 回退内置素材（重启后生效）
+                    stop = QPushButton("停用")
+                    stop.setToolTip("停用后回退内置素材；已装的角色包不会被删除")
+                    stop.clicked.connect(
+                        lambda _checked=False, cid=p["id"], btn=stop, c=card:
+                        _on_disable_clicked(cid, btn, c))
+                    card.add_action(stop)
+                else:
                     use = QPushButton("使用这套")
                     use.clicked.connect(
-                        lambda _checked=False, path=p["path"], btn=use: _on_use_clicked(path, btn))
+                        lambda _checked=False, path=p["path"], btn=use, c=card:
+                        _on_use_clicked(path, btn, c))
                     card.add_action(use)
+                    delete = QPushButton("删除")
+                    delete.setToolTip("删除这套已安装的素材（下载过的分件会一起删掉）")
+                    delete.clicked.connect(
+                        lambda _checked=False, path=p["path"], c=card, sec=_refresh_installed:
+                        _on_delete_clicked(path, c, sec))
+                    card.add_action(delete)
+                if update_to:
+                    card.add_extra(_InfoRow(
+                        content, f"有新版本 {update_to}",
+                        "同一角色、同变体、同画质的新包已发布；在下面「可下载」里下载后"
+                        "再「使用这套」即可切换（重启生效）。"))
                 rows.append(card)
+            rows.append(_InfoRow(content, "动作音效", action_sound_status()))
             return SettingsSection("已安装的角色包", rows, content)
         return SettingsSection("已安装的角色包", [
             _InfoRow(content, "暂无已安装的角色包",
                      "角色素材会装到用户数据目录；下面的「可下载」里可直接安装。"),
+            _InfoRow(content, "动作音效", action_sound_status()),
         ], content)
 
     holder: dict = {}
@@ -890,12 +1172,18 @@ def build_content(dialog=None) -> QWidget:
         holder["section"] = _installed_section()
         layout.insertWidget(max(0, idx), holder["section"])
 
+    def _on_registry(packs) -> None:
+        """清单到手后重算「可更新」徽标（更新提示的唯一来源是远端清单）。"""
+        holder["updates"] = available_updates(installed_packs(), packs)
+        _refresh_installed()
+
     holder["section"] = _installed_section()
     layout.addWidget(holder["section"])
 
     # 后台拉取官方清单（jsdelivr 镜像组）：绝不在 GUI 线程联网（终审 B12）。
     # 清单不内置——发新素材包不需要用户更新应用。
-    _DownloadSection(registry_urls(), layout, content, on_installed=_refresh_installed)
+    _DownloadSection(registry_urls(), layout, content, on_installed=_refresh_installed,
+                     on_registry=_on_registry)
 
     layout.addStretch(1)
     content.setProperty("contentMaxWidth", 720)
