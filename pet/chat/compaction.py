@@ -347,7 +347,8 @@ def _run(
     roleplay = merge_extraction(base_state, fields) if base_state else {}
     summary = {"text": text, "covered": list(covered_ids), "updated_at": utc_now()}
     session_updated_at = _commit_summary(
-        store, character_id, session_id, summary, roleplay=roleplay or None)
+        store, character_id, session_id, summary, roleplay=roleplay or None,
+        expect_scene_rev=str(base_state.get("scene_rev") or ""))
     if not session_updated_at:
         return
     if callable(on_summary):
@@ -377,7 +378,7 @@ def _session_roleplay(store, character_id: str, session_id: str) -> dict[str, An
 
 def _commit_summary(
     store, character_id: str, session_id: str, summary: dict[str, Any],
-    *, roleplay: dict[str, Any] | None = None,
+    *, roleplay: dict[str, Any] | None = None, expect_scene_rev: str = "",
 ) -> str:
     """在会话读写锁内 load → 写 summary（+ 可选的扮演状态）→ **一次** save。
 
@@ -385,6 +386,13 @@ def _commit_summary(
     此时一个字节都不动它——保留旧状态是设计稿写明的要求（宁可旧，不要错）。
     有产出时与 summary 在**同一个会话对象、同一次 save** 里落盘：不会出现
     「摘要换了、状态还是旧的」这种半截组合，也不新增第二条写盘通道。
+
+    ``expect_scene_rev`` 是**发起这次压缩时**盘上状态的场景指纹（
+    `roleplay_state.scene_rev`）。提交时拿它与锁内刚读到的 fresh 状态比对
+    （2026-10-24 复核缺陷 2）：压缩请求是后台跑的，期间用户可能已经换卡——这次
+    摘要总结的还是旧卡的历史，它的 cast/threads 属于旧场景，挂到新卡的
+    `scene_rev` 上就是错状态。不一致时**保留 fresh 状态、丢掉抽取结果**，
+    summary 照常写（摘要与"当前是哪一版场景卡"无关，压掉的历史该被压掉）。
 
     返回落盘后的 ``session.updated_at``；失败/会话已删返回空串。前端据此同步
     ``updated_at``，避免下次 append 把这次纯摘要写入误判成「外部新增消息」。
@@ -395,7 +403,7 @@ def _commit_summary(
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
-        if roleplay is not None:
+        if _scene_still_matches(fresh, expect_scene_rev, roleplay):
             fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
@@ -407,11 +415,23 @@ def _commit_summary(
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
-        if roleplay is not None:
+        if _scene_still_matches(fresh, expect_scene_rev, roleplay):
             fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
         return str(getattr(fresh, "updated_at", "") or "")
+
+
+def _scene_still_matches(fresh, expect_scene_rev: str, roleplay=None) -> bool:
+    """这份抽取结果能不能写进 ``fresh``：只有"发起时那一场戏还在盘上"才行。
+
+    ``roleplay`` 为 None（这次没有可信产出）→ 不写；``expect_scene_rev`` 为空
+    （发起时根本没有状态）→ 不写（v2 不替 v1 起头）。
+    """
+    if roleplay is None or not expect_scene_rev:
+        return False
+    current = clean_state(getattr(fresh, "roleplay", None))
+    return str(current.get("scene_rev") or "") == expect_scene_rev
 
 
 def _complete(provider, messages: list[dict[str, Any]], config, *, max_tokens: int = 600) -> str:

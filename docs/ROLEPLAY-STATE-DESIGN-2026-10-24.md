@@ -70,7 +70,7 @@ v1 整块 ≤300 字符。v2 增加 `cast`（≤5 项，每项 name≤12、note�
 
 | 选项 | 判定与理由 |
 |---|---|
-| `AgentRuntime` | 否。frozen、每回合新建、不落盘；消费者就是工具面，会破坏两张皮与可信/不可信边界 |
+| `AgentRuntime` | 否。frozen、每回合新建、不落盘；消费者就是工具面，会破坏两张皮与可信/不可信边界。**现状澄清（2026-10-24 R2 复核）**：`AgentRuntime.status_guard` / `config.agent_status_guard_strict` 确实持有场景卡与人物卡原文，但只作「不许复述」的禁播片段——不进 planner prompt、不进工具 schema/结果；不进 runtime 的是**扮演状态块本身**（`render_state` 正文与 `cast`/`threads` 结构）。原文「绝不进」的措辞不准确，见 `PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` §九 |
 | 独立 sidecar | 否。删会话要成对删除，多一条孤儿清理路径；还有被当会话列出的先例风险 |
 | `.meta` 索引 | 否。它是派生缓存，损坏会按会话内容自愈补写，不能放不可推导状态 |
 | 每宠 config | 否。角色级设定，不是会话级运行时状态 |
