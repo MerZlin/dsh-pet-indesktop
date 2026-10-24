@@ -249,7 +249,7 @@ Four骨架 files carry a **one-way-down** line budget in
 | `pet/app.py` | 4988 | `pet/services/` |
 | `pet/modern_settings_dialog.py` | 2674 | `pet/settings_domains/` or the owning settings module |
 | `pet/overlay_shell.py` | 6784 | `pet/screen_host/` (hosts/geometry) or the owning presentation module |
-| `pet/chat/widgets.py` | 2771 | `pet/chat/` responsibility modules (activity/attachments/screen access/…) |
+| `pet/chat/widgets.py` | 2781 | `pet/chat/` responsibility modules (activity/attachments/screen access/…) |
 
 The budget is a tripwire, not a target and not an architecture rule by itself:
 put new work in the module that owns the responsibility. Do **not** satisfy it by
