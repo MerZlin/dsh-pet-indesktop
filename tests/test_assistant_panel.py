@@ -1446,15 +1446,18 @@ def _solid_pixmap(size: int = 64):
     return pixmap
 
 
-def test_pet_thumbnail_comes_from_the_pet_window(tmp_path):
-    """品牌、空态、消息里三处头像都是**当前桌宠缩略图**（同一个类、同一条取图链）。"""
+def test_brand_avatars_reuse_the_application_icon(tmp_path):
+    """品牌、空态、消息里三处头像都直接复用**桌宠软件图标**，与宿主帧无关。"""
+    from pet.application_icon import load_application_icon
+
+    assert not load_application_icon().isNull(), "测试环境应能读到 assets/icon.ico"
     cfg = Config(base=tmp_path)
     service = _FakeService()
-    pet = _FakePetWindow(_solid_pixmap())
-    panel = asst_panel.AssistantPanel(cfg, service=service, pet_window=pet)
+    panel = asst_panel.AssistantPanel(cfg, service=service)
     try:
-        assert panel.brand_mark.has_pixmap(), "侧栏品牌要用桌宠缩略图"
-        assert panel.empty_state.avatar.has_pixmap(), "空态大图要用桌宠缩略图"
+        assert not panel.windowIcon().isNull(), "窗口图标也要用软件图标"
+        assert panel.brand_mark.has_pixmap(), "侧栏品牌要用软件图标"
+        assert panel.empty_state.avatar.has_pixmap(), "空态大图要用软件图标"
         rid = _send(panel, service, "看看下载")
         service.finished.emit(rid, "看完了")
         app.processEvents()
@@ -1467,43 +1470,28 @@ def test_pet_thumbnail_comes_from_the_pet_window(tmp_path):
         _pump_deferred()
 
 
-def test_pet_thumbnail_falls_back_to_the_idle_frame(tmp_path, monkeypatch):
-    """宿主给不出图标时，退到当前角色 idle 首帧（真机第二档回退）。"""
-    from PySide6.QtGui import QPixmap
+def test_icon_loading_failure_falls_back_to_a_placeholder(tmp_path, monkeypatch):
+    """图标文件坏了也只是占位圆，面板不能因此变成故障点。"""
+    from PySide6.QtGui import QIcon
 
+    import pet.application_icon as application_icon
     from pet.assistant import chrome
 
-    monkeypatch.setattr(
-        chrome, "_idle_frame_pixmap",
-        lambda character_id, size: _solid_pixmap(max(8, size)))
-    cfg = Config(base=tmp_path)
-    service = _FakeService()
-    pet = _FakePetWindow()  # icon_pixmap 返回空
-    panel = asst_panel.AssistantPanel(cfg, service=service, pet_window=pet)
+    monkeypatch.setattr(application_icon, "load_application_icon", lambda: QIcon())
+    chrome._ICON_CACHE.clear()
     try:
-        assert panel.brand_mark.has_pixmap(), "第二档回退没接上"
-        assert panel.empty_state.avatar.has_pixmap()
-        sizes = chrome.pet_thumbnail(
-            88, pet_window=pet, config=cfg, allow_idle_fallback=True)
-        assert isinstance(sizes, QPixmap) and not sizes.isNull()
+        panel, _, _ = _panel(tmp_path)
+        try:
+            assert panel.brand_mark.has_pixmap() is False
+            assert panel.empty_state.avatar.has_pixmap() is False
+            for widget in (panel.brand_mark, panel.empty_state.avatar):
+                assert widget.objectName() == "assistant-pet-avatar"
+                assert not widget.grab().isNull()
+        finally:
+            panel.deleteLater()
+            _pump_deferred()
     finally:
-        panel.deleteLater()
-        _pump_deferred()
-
-
-def test_pet_thumbnail_placeholder_without_a_pet_window(tmp_path):
-    """没有桌宠宿主时是**简洁占位圆**（不画字印、不读鲸蛙图，也不去解 webm）。"""
-    panel, _, _ = _panel(tmp_path)
-    try:
-        assert panel.brand_mark.has_pixmap() is False
-        assert panel.empty_state.avatar.has_pixmap() is False
-        for widget in (panel.brand_mark, panel.empty_state.avatar):
-            assert widget.objectName() == "assistant-pet-avatar"
-            # 占位也要能画出来（不许抛）
-            assert not widget.grab().isNull()
-    finally:
-        panel.deleteLater()
-        _pump_deferred()
+        chrome._ICON_CACHE.clear()
 
 
 def test_intent_cards_stack_when_the_column_is_narrow(tmp_path):

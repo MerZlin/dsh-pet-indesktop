@@ -54,6 +54,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..application_icon import load_application_icon
 from ..chat import agent_progress
 from ..chat.activity_view import ExecCardPresenter
 from ..chat.lifecycle import release_window_when_idle
@@ -167,6 +168,8 @@ class AssistantPanel(QDialog):
         self.pet_window = pet_window
         self.setObjectName("assistant-window")
         self.setWindowTitle("肥鱼助手")
+        # 与托盘/任务栏/安装包同一个软件图标；无边框后任务栏仍读这一份。
+        self.setWindowIcon(load_application_icon())
         # 无边框：顶部自定义拖动区 + 右上最小化/关闭 + 右下 QSizeGrip。关窗仍然走
         # `closeEvent → release_window_when_idle`（见模块 docstring），不另开收口路径。
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)

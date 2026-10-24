@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
 """助手面板的自绘零件（蓝白工作台，第三版）。
 
-这里只放 **QSS 说不清** 的东西：桌宠缩略图、意图卡箭头、状态点、侧栏条目委托、
+这里只放 **QSS 说不清** 的东西：软件图标、意图卡箭头、状态点、侧栏条目委托、
 右下角的 resize 提示。两条纪律：
 
-1. **品牌是桌宠本人**：左上角、消息里的助手头像、空态大图，三处都是同一张**当前桌宠
-   缩略图**（圆/超椭圆裁切）。取图顺序是 `pet_window.icon_pixmap()` →
-   当前角色 idle 首帧（`animation_thumbnail.decode_representative_frame`）→ 一枚简洁
-   占位圆。**不画字印、不放鲸蛙图片**。
+1. **品牌直接复用桌宠软件图标**：左上角、消息里的助手头像、空态大图，三处都是
+   `pet.application_icon.load_application_icon()` 的同一份图标（圆裁切）——不从当前帧
+   或动画里现取、不在构造时解码 webm；图标加载失败才退回一枚简洁占位圆。
 2. **图标走共享矢量 provider**：`pet/context_menus/icons.py` 的语义单色线稿是既有图标
    语言（`add/send/stop/settings/todo/minimize/exit/search/file/todo`），本模块只把它们
    按面板的蓝灰重新覆色（`tinted_icon`），不新画一套图标。
@@ -17,7 +16,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -43,8 +41,8 @@ RAIL_ROW_HEIGHT = 34
 #: 会话条目右侧相对时间的数据角色（`QListWidgetItem.setData`）。
 TIME_ROLE = Qt.ItemDataRole.UserRole + 1
 
-#: 缩略图缓存：键是 (角色 id, 目标边长)。解码一次就够，面板里三处头像共用。
-_THUMB_CACHE: dict[tuple[str, int], QPixmap] = {}
+#: 软件图标缓存：键是目标边长。三处头像共用同一份 QPixmap，不重复解码。
+_ICON_CACHE: dict[int, QPixmap] = {}
 
 
 def _rgba(value: str, alpha: int) -> QColor:
@@ -87,64 +85,29 @@ def format_relative_time(value, *, now: datetime | None = None) -> str:
     return local.strftime("%m-%d")
 
 
-def character_of(config) -> str:
-    """当前角色 id（取不到就用目录默认角色）。"""
-    try:
-        from .. import catalog
+def app_icon_pixmap(size: int) -> QPixmap:
+    """**软件图标**（`assets/icon.ico`，托盘/任务栏同一个文件）。
 
-        default = catalog.DEFAULT_CHARACTER
-    except Exception:  # noqa: BLE001 - 裁剪包里没有 catalog 时退回空串
-        default = ""
-    try:
-        value = str(config.get("character", "") or "").strip() if config is not None else ""
-    except Exception:  # noqa: BLE001 - 配置读取失败只影响头像
-        value = ""
-    return value or default
-
-
-def _cropped(pixmap: QPixmap) -> QPixmap:
-    """裁掉帧四周的透明留白（角色在原画布里往往只占中间一小块）。
-
-    与 `PetWindow._crop_icon_pixmap` 同一个思路：按 alpha 掩码取包围盒。不裁的话
-    88px 的头像里只有一只很小的桌宠，看起来像"加载失败"。
+    直接复用 `load_application_icon()`，不再从当前桌宠帧或动画里现取：图标是产品的
+    固定身份，和窗口/托盘一致；也不在面板构造时解码 webm。加载失败返回空 QPixmap，
+    由 `PetAvatar` 画占位圆。
     """
-    if pixmap is None or pixmap.isNull():
-        return QPixmap()
-    try:
-        from PySide6.QtGui import QBitmap, QRegion
-
-        image = pixmap.toImage()
-        bounds = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
-        if bounds.isValid() and not bounds.isEmpty():
-            return QPixmap.fromImage(image.copy(bounds))
-    except Exception:  # noqa: BLE001 - 裁切失败就用原图，不许因此没有头像
-        log.debug("桌宠缩略图裁切失败（用原图）", exc_info=True)
-    return pixmap
-
-
-def _idle_frame_pixmap(character_id: str, size: int) -> QPixmap:
-    """当前角色 idle 首帧（磁盘/内存都有缓存，128px 缩略图级）。"""
-    key = (f"idle:{character_id}", int(size))
-    cached = _THUMB_CACHE.get(key)
+    side = max(1, int(size))
+    cached = _ICON_CACHE.get(side)
     if cached is not None:
         return cached
     pixmap = QPixmap()
     try:
-        from .. import catalog
-        from ..animation_thumbnail import decode_representative_frame
+        from ..application_icon import load_application_icon
 
-        root = Path(catalog.resolve_character_video_dir(character_id))
-        idle_dir = root / "idle"
-        candidates = sorted(idle_dir.glob("*.webm")) if idle_dir.is_dir() else []
-        if not candidates:
-            candidates = sorted(root.glob("**/*.webm"))
-        if candidates:
-            image = decode_representative_frame(candidates[0])
-            if image is not None and not image.isNull():
-                pixmap = _cropped(QPixmap.fromImage(image))
+        icon = load_application_icon()
+        if not icon.isNull():
+            candidate = icon.pixmap(max(side * 2, 64))
+            if candidate is not None and not candidate.isNull():
+                pixmap = candidate
     except Exception:  # noqa: BLE001 - 取不到就退回占位圆，不许变成故障点
-        log.debug("助手取桌宠 idle 首帧失败（用占位圆）", exc_info=True)
-    _THUMB_CACHE[key] = pixmap
+        log.debug("助手取软件图标失败（用占位圆）", exc_info=True)
+    _ICON_CACHE[side] = pixmap
     return pixmap
 
 
@@ -156,30 +119,12 @@ def pet_thumbnail(
     character_id: str = "",
     allow_idle_fallback: bool | None = None,
 ) -> QPixmap:
-    """当前桌宠缩略图。取不到返回**空** QPixmap（调用方画占位圆）。
+    """兼容旧调用点：现在一律返回**软件图标**。
 
-    顺序：
-    1. 宿主给的图标（`pet_window.icon_pixmap`，托盘/菜单用的同一张，已裁透明留白）；
-    2. 当前角色 idle 首帧（解码一次，128px 级，命中缓存）；
-    3. 空 → 占位圆。
-
-    第 2 步默认只在**确实有桌宠宿主**时尝试（`allow_idle_fallback` 缺省 = 有宿主且有
-    配置）：没有桌宠的上下文（单元测试、设置进程）不该为了一个头像去解 webm。
+    保留这些关键字是为了不破坏既有构造点的签名；`pet_window`/`config`/`character_id`
+    不再参与取图（用户明确要求直接复用桌宠软件图标）。
     """
-    getter = getattr(pet_window, "icon_pixmap", None)
-    if callable(getter):
-        try:
-            pixmap = getter(max(int(size) * 2, 64))
-        except Exception:  # noqa: BLE001 - 宿主取图失败继续走回退
-            log.debug("助手取桌宠图标失败（走 idle 首帧）", exc_info=True)
-            pixmap = None
-        if pixmap is not None and not pixmap.isNull():
-            return pixmap
-    if allow_idle_fallback is None:
-        allow_idle_fallback = pet_window is not None and config is not None
-    if allow_idle_fallback:
-        return _idle_frame_pixmap(character_id or character_of(config), int(size))
-    return QPixmap()
+    return app_icon_pixmap(size)
 
 
 def tinted_icon(
@@ -213,10 +158,11 @@ def _recolor(source: QPixmap, color: str) -> QPixmap:
 
 
 class PetAvatar(QWidget):
-    """桌宠缩略图头像（圆/超椭圆裁切，可选淡蓝光环）。
+    """桌宠软件图标头像（圆裁切，可选淡蓝光环）。
 
-    三处复用同一个类：侧栏品牌（36）、消息里（28）、空态大图（88）。**取不到缩略图时
-    画一枚简洁占位圆**（浅主蓝底 + 一圈淡主色描边），不是字、不是图、不是故障点。
+    三处复用同一个类：侧栏品牌（36）、消息里（28）、空态大图（88）。取的是
+    `load_application_icon()`——与托盘/任务栏/安装包同一个文件；**取不到时画一枚简洁
+    占位圆**（浅主蓝底 + 一圈淡主色描边），不是字、不是图、不是故障点。
     """
 
     def __init__(
