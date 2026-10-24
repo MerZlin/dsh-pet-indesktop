@@ -31,6 +31,10 @@ from ..todo.reminder import TodoReminderService
 class TodoAssembly:
     """待办提醒的装配面（``AppShell`` 的基类之一；调用顺序由 app.py 决定）。"""
 
+    #: 进程级音频通道的登记（求值次序 50，与拆分前 ``_chime_wanted`` 的 ``or`` 链
+    #: 逐位一致）：待办语音播报要不要念，由本族的判据自己申报。
+    CHIME_SPEAK_PREDICATES = ((50, "_todo_speak_wanted"),)
+
     def assemble_todo(self) -> None:
         """在 ``AppShell.__init__`` 的字段区装配本族：先声明两个槽，再按判据懒建。
 
