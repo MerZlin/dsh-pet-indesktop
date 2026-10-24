@@ -141,12 +141,12 @@ class _TaskRow(QFrame):
         self.setProperty("ok", not failed)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 9, 0, 9)
-        layout.setSpacing(12)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(10)
 
         when = QLabel(task.started.astimezone().strftime("%H:%M"), self)
         when.setObjectName("assistantTaskLogTime")
-        when.setFixedWidth(38)
+        when.setFixedWidth(36)
         when.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(when, 0)
 
@@ -229,7 +229,7 @@ class TaskLogDrawer(QFrame):
         body.setObjectName("assistantTaskLogBody")
         self._body_layout = QVBoxLayout(body)
         self._body_layout.setContentsMargins(0, 0, 0, 0)
-        self._body_layout.setSpacing(0)
+        self._body_layout.setSpacing(8)
         self._body_layout.addStretch(1)
         self.scroll.setWidget(body)
         root.addWidget(self.scroll, 1)
@@ -295,8 +295,8 @@ class TaskLogDrawer(QFrame):
                 current_day = day
                 header = QLabel(_day_label(day, today), self)
                 header.setObjectName("assistantTaskLogDate")
-                header.setFont(theme.letter_spaced_font(
-                    theme.KICKER_PX, 1.4, QFont.Weight.Medium))
+                header.setFont(
+                    theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
                 self._body_layout.insertWidget(self._body_layout.count() - 1, header)
             card = _TaskRow(task, self)
             self._body_layout.insertWidget(self._body_layout.count() - 1, card)

@@ -1,26 +1,26 @@
-/* 肥鱼助手面板 —— Deep-Sea Workbench / 深蓝工作台（第二版收拢）。
+/* 肥鱼助手面板 —— 蓝白工作台（第三版）。
  *
- * 构图：**深色侧轨（220 / 窄窗 200）+ 暖纸主区**。抽屉是覆盖层（浮在主区右侧，
- * 侧轨不动），窗口按钮是面板层的浮层，永远在右上角。
- *
- * 三种语义彩色：深海军蓝（__PRIMARY__，用户气泡/发送键/开关/焦点环）、暖纸
- * （__PAPER__/__SURFACE__）、砖红（__FAIL__）。不再跟随聊天主题的强调色。
+ * 用户第三轮的原话：「配色走桌宠形象那样」「太文艺」「左上角字印算了，用桌宠缩略图」
+ * 「设置页太丑太违和」。所以这一版是**清爽蓝白**：冰蓝画布 + 白侧栏/白卡 + 一支明快的
+ * 蓝；深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和红。
+ * **只有两种蓝 + 一种红**：没有深色侧轨、没有暖纸底、没有中文衬线标题、没有编号导语与弧线。
  *
  * 本文件里**没有色号**：全部是 `__TOKEN__` 占位符，由 `pet/assistant/theme.py` 的
  * `stylesheet()` 在打开面板时替换。要改颜色改 `theme.py` 的 TOKENS。
  *
- * 字号：31 中文衬线 H1（字体在代码里给）/ 17 页面标题 / 13 正文 / 12 次级与说明 /
- *   11 kicker（配 1.6px 字距，QFont 设置）。**中文正文最小 12px**。
+ * 字号：28 H1 / 20 页面标题 / 15 细头标题 / 13 正文 / 12 辅助（QSS 里没有 <12px 的字）。
+ * 圆角：卡片 16、消息与意图卡 14、输入外壳 22、按钮 10、图标块 10。
  */
 
 QDialog#assistant-window {
-    background: __PAPER__;
+    background: __CANVAS__;
 }
 
-/* ---------------------------------------------------------------- 侧轨 */
+/* ---------------------------------------------------------------- 侧栏（浅色） */
 QFrame#assistant-rail {
-    background: __RAIL_BG__;
+    background: __SIDEBAR__;
     border: none;
+    border-right: 1px solid __LINE__;
 }
 
 QWidget#assistant-brand {
@@ -28,36 +28,42 @@ QWidget#assistant-brand {
 }
 
 QLabel#assistant-wordmark {
-    color: __RAIL_TEXT__;
-    font-size: 15px;
+    color: __INK__;
+    font-size: 16px;
     font-weight: 600;
 }
 
+QLabel#assistant-brand-subtitle {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
 QPushButton#assistant-new-session {
-    background: rgba(243, 241, 232, 0.07);
-    border: 1px solid rgba(243, 241, 232, 0.22);
-    border-radius: 9px;
-    color: __RAIL_TEXT__;
+    background: __PRIMARY__;
+    border: none;
+    border-radius: 10px;
+    color: #FFFFFF;
     font-size: 13px;
-    padding: 8px 12px;
+    font-weight: 500;
+    padding: 9px 12px;
     text-align: left;
 }
 
 QPushButton#assistant-new-session:hover {
-    background: rgba(243, 241, 232, 0.13);
-    border-color: rgba(243, 241, 232, 0.34);
+    background: __PRIMARY_DEEP__;
 }
 
 QPushButton#assistant-new-session:focus {
-    border-color: __RAIL_TEXT__;
+    border: 1px solid __PRIMARY_DEEP__;
 }
 
 QLabel#assistant-rail-label {
-    color: __RAIL_MUTED__;
+    color: __INK_MUTED__;
+    font-size: 12px;
 }
 
 QLabel#assistant-rail-empty {
-    color: __RAIL_MUTED__;
+    color: __INK_MUTED__;
     font-size: 12px;
 }
 
@@ -66,7 +72,7 @@ QListWidget#assistant-session-list {
     border: none;
     outline: none;
     font-size: 12px;
-    color: __RAIL_MUTED__;
+    color: __INK_MUTED__;
 }
 
 QListWidget#assistant-session-list:focus {
@@ -80,7 +86,7 @@ QListWidget#assistant-session-list QScrollBar:vertical {
 }
 
 QListWidget#assistant-session-list QScrollBar::handle:vertical {
-    background: __RAIL_LINE__;
+    background: __LINE__;
     border-radius: 3px;
     min-height: 24px;
 }
@@ -94,7 +100,7 @@ QListWidget#assistant-session-list QScrollBar::sub-page:vertical {
 }
 
 QFrame#assistant-rail-rule {
-    background: __RAIL_LINE__;
+    background: __LINE__;
     border: none;
 }
 
@@ -103,7 +109,7 @@ QPushButton#assistant-open-tasklog {
     background: transparent;
     border: 1px solid transparent;
     border-radius: 8px;
-    color: __RAIL_MUTED__;
+    color: __INK_MUTED__;
     font-size: 12px;
     padding: 7px 10px;
     text-align: left;
@@ -111,33 +117,33 @@ QPushButton#assistant-open-tasklog {
 
 QPushButton#assistant-open-settings:hover,
 QPushButton#assistant-open-tasklog:hover {
-    background: __RAIL_HOVER__;
-    color: __RAIL_TEXT__;
+    background: __HOVER__;
+    color: __PRIMARY__;
 }
 
 QPushButton#assistant-open-settings:checked,
 QPushButton#assistant-open-tasklog:checked,
 QPushButton#assistant-open-settings:focus,
 QPushButton#assistant-open-tasklog:focus {
-    border-color: rgba(243, 241, 232, 0.28);
-    color: __RAIL_TEXT__;
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
 }
 
-/* ---------------------------------------------------------------- 主区细头 */
+/* ---------------------------------------------------------------- 细头 */
 QFrame#assistant-main {
-    background: __PAPER__;
+    background: __CANVAS__;
     border: none;
 }
 
 QFrame#assistant-header {
-    background: __PAPER__;
+    background: __CANVAS__;
     border: none;
-    border-bottom: 1px solid __HAIRLINE__;
+    border-bottom: 1px solid __LINE__;
 }
 
 QLabel#assistant-title {
     color: __INK__;
-    font-size: 17px;
+    font-size: 15px;
     font-weight: 600;
 }
 
@@ -158,11 +164,11 @@ QPushButton#assistant-window-close {
 }
 
 QPushButton#assistant-window-minimize:hover {
-    background: __HAIRLINE_SOFT__;
+    background: __HOVER__;
 }
 
 QPushButton#assistant-window-close:hover {
-    background: __FAIL_SOFT__;
+    background: __FAIL_BG__;
 }
 
 QPushButton#assistant-window-minimize:focus,
@@ -172,6 +178,15 @@ QPushButton#assistant-window-close:focus {
 
 /* ---------------------------------------------------------------- 消息区 */
 QStackedWidget#assistant-conversation-stack {
+    background: transparent;
+}
+
+QScrollArea#assistant-empty-scroll {
+    border: none;
+    background: transparent;
+}
+
+QScrollArea#assistant-empty-scroll > QWidget > QWidget {
     background: transparent;
 }
 
@@ -189,10 +204,6 @@ QWidget#assistant-empty {
     background: transparent;
 }
 
-QLabel#assistant-empty-kicker {
-    color: __INK_MUTED__;
-}
-
 QLabel#assistant-empty-title {
     color: __INK__;
 }
@@ -202,33 +213,37 @@ QLabel#assistant-empty-hint {
     font-size: 13px;
 }
 
-QPushButton#assistant-intent {
-    background: transparent;
-    border: none;
-    border-bottom: 1px solid __HAIRLINE__;
-    border-left: 2px solid transparent;
+QPushButton#assistant-intent-card {
+    background: __SURFACE__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 14px;
     text-align: left;
 }
 
-QPushButton#assistant-intent:hover,
-QPushButton#assistant-intent[hovered="true"] {
-    background: rgba(255, 255, 255, 0.72);
-    border-left: 2px solid __PRIMARY__;
+QPushButton#assistant-intent-card:hover,
+QPushButton#assistant-intent-card[hovered="true"] {
+    border: 1px solid __PRIMARY__;
+    background: #F7FAFF;
 }
 
-QPushButton#assistant-intent:focus {
-    border-left: 2px solid __PRIMARY__;
-    background: rgba(255, 255, 255, 0.92);
+QPushButton#assistant-intent-card:focus {
+    border: 1px solid __PRIMARY__;
+    background: #F7FAFF;
 }
 
-QPushButton#assistant-intent:pressed {
-    background: __HAIRLINE_SOFT__;
+QPushButton#assistant-intent-card:pressed {
+    background: __PRIMARY_SOFT__;
+}
+
+QLabel#assistant-intent-icon {
+    background: __PRIMARY_SOFT__;
+    border-radius: 10px;
 }
 
 QLabel#assistant-intent-title {
     color: __INK__;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
 }
 
 QLabel#assistant-intent-detail {
@@ -236,15 +251,11 @@ QLabel#assistant-intent-detail {
     font-size: 12px;
 }
 
-QLabel#assistant-intent-index {
-    color: __INK_MUTED__;
-}
-
 /* ---------------------------------------------------------------- 消息 */
 QFrame#assistant-bubble[role="user"] {
-    background: __PRIMARY__;
+    background: __PRIMARY_DEEP__;
     border: none;
-    border-radius: 12px;
+    border-radius: 14px;
 }
 
 QLabel#assistant-bubble-body {
@@ -255,34 +266,27 @@ QLabel#assistant-bubble-body {
 }
 
 QFrame#assistant-bubble[role="user"] QLabel#assistant-bubble-body {
-    color: __RAIL_TEXT__;
+    color: #FFFFFF;
 }
 
-/* 助手这格没有整块白卡：左侧 2px 发丝线 + 小方印 + 正文（编辑式排版） */
 QFrame#assistant-bubble[role="assistant"] {
-    background: transparent;
-    border: none;
-    border-left: 2px solid __HAIRLINE__;
-    border-radius: 0;
+    background: __SURFACE__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 14px;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="streaming"] {
-    border-left: 2px solid __PRIMARY__;
+    border: 1px solid __PRIMARY__;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="failed"] {
-    border-left: 2px solid __FAIL__;
+    background: __FAIL_BG__;
+    border: 1px solid #F2C7C3;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="stopped"] {
-    border-left: 2px solid __INK_MUTED__;
-}
-
-QLabel#assistant-stamp {
-    background: __RAIL_TEXT__;
-    color: __PRIMARY__;
-    border: 1px solid __PRIMARY__;
-    border-radius: 3px;
+    background: __SURFACE__;
+    border: 1px solid __LINE__;
 }
 
 QLabel#assistant-role {
@@ -311,7 +315,7 @@ QLabel#assistant-bubble-state[state="streaming"] {
 QLabel#assistant-conclusion {
     color: __INK__;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
 }
 
 QLabel#assistant-detail {
@@ -324,16 +328,15 @@ QLabel#assistant-detail[tier="detail"] {
 }
 
 QPushButton#assistant-copy-detail {
-    background: transparent;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 7px;
-    padding: 3px 10px;
+    background: __SURFACE__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 8px;
+    padding: 4px 12px;
     font-size: 12px;
     color: __INK_MUTED__;
 }
 
 QPushButton#assistant-copy-detail:hover {
-    background: __HAIRLINE_SOFT__;
     border-color: __PRIMARY__;
     color: __PRIMARY__;
 }
@@ -349,7 +352,7 @@ QFrame#assistant-exec-host {
 /* 思考折叠的配色在 `cards.py` 里就地覆盖：共享 `ThinkingPanel` 自带一条**内联**
  * 样式表（聊天窗的灰调），内联样式优先级高于祖先 QSS，从面板这一层改不动它。 */
 
-/* 步骤时间线：竖线由 StepBar 自绘，这里只管文字与折叠按钮 */
+/* 步骤时间线：浅蓝竖线 + 圆点/勾，行文本 12px */
 QWidget#assistant-steps,
 QWidget#assistant-steps-rows {
     background: transparent;
@@ -361,16 +364,16 @@ QLabel#assistant-step-text {
     padding: 3px 0;
 }
 
-QLabel#assistant-step-text[kind="failed"] {
-    color: __FAIL__;
-}
-
 QLabel#assistant-step-text[kind="ok"] {
     color: __INK__;
 }
 
 QLabel#assistant-step-text[kind="running"] {
     color: __PRIMARY__;
+}
+
+QLabel#assistant-step-text[kind="failed"] {
+    color: __FAIL__;
 }
 
 QPushButton#assistant-steps-toggle {
@@ -405,17 +408,14 @@ QLabel#assistant-state[state="stopped"] {
     color: __INK_MUTED__;
 }
 
-/* 工作台命令行：一条 56px 高的外壳，左侧主色竖线，右侧深蓝圆形发送键 */
 QFrame#assistant-composer {
     background: __SURFACE__;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 14px;
+    border: 1px solid __LINE__;
+    border-radius: 22px;
 }
 
-QFrame#assistant-composer-tick {
-    background: __PRIMARY__;
-    border: none;
-    border-radius: 1px;
+QFrame#assistant-composer:focus-within {
+    border-color: __PRIMARY__;
 }
 
 QPlainTextEdit#assistant-input {
@@ -423,7 +423,7 @@ QPlainTextEdit#assistant-input {
     background: transparent;
     font-size: 13px;
     color: __INK__;
-    selection-background-color: __HAIRLINE_SOFT__;
+    selection-background-color: __PRIMARY_SOFT__;
     selection-color: __INK__;
     padding: 0;
 }
@@ -443,36 +443,35 @@ QPushButton#assistant-send:focus {
     border: 2px solid __PRIMARY_DEEP__;
 }
 
-/* 空输入：明确"现在按不动"，但不是一块几乎看不见的米色 */
 QPushButton#assistant-send:disabled {
-    background: __HAIRLINE__;
+    background: __LINE__;
 }
 
 QPushButton#assistant-stop {
-    background: transparent;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 12px;
-    padding: 4px 10px;
+    background: __SURFACE__;
+    border: 1px solid __LINE__;
+    border-radius: 14px;
+    padding: 5px 12px;
     color: __INK_MUTED__;
     font-size: 12px;
 }
 
 QPushButton#assistant-stop:hover {
-    background: __HAIRLINE_SOFT__;
-    color: __INK__;
+    border-color: __FAIL__;
+    color: __FAIL__;
 }
 
 /* ---------------------------------------------------------------- 抽屉（覆盖层） */
 QFrame#assistant-drawer {
-    background: __SURFACE__;
+    background: __CANVAS__;
     border: none;
-    border-left: 1px solid __HAIRLINE__;
+    border-left: 1px solid __LINE__;
 }
 
 QFrame#assistant-drawer-header {
-    background: transparent;
+    background: __CANVAS__;
     border: none;
-    border-bottom: 1px solid __HAIRLINE__;
+    border-bottom: 1px solid __LINE__;
 }
 
 QLabel#assistant-drawer-title {
@@ -480,22 +479,31 @@ QLabel#assistant-drawer-title {
 }
 
 QPushButton#assistant-drawer-close {
-    background: transparent;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 7px;
-    padding: 3px 12px;
+    background: __SURFACE__;
+    border: 1px solid __LINE__;
+    border-radius: 9px;
+    padding: 4px 14px;
     font-size: 12px;
     color: __INK_MUTED__;
 }
 
 QPushButton#assistant-drawer-close:hover {
-    background: __HAIRLINE_SOFT__;
     border-color: __PRIMARY__;
     color: __PRIMARY__;
 }
 
 QPushButton#assistant-drawer-close:focus {
     border-color: __PRIMARY__;
+}
+
+QFrame#assistant-drawer-footer {
+    background: __SURFACE__;
+    border: none;
+    border-top: 1px solid __LINE__;
+}
+
+QWidget#assistant-settings-actions {
+    background: transparent;
 }
 
 QFrame#assistant-settings,
@@ -520,26 +528,20 @@ QLabel#assistant-drawer-summary {
     color: __INK_MUTED__;
 }
 
-/* 分组用细线分区，不是一张张卡片 */
-QLabel#assistant-group-title {
-    color: __INK_MUTED__;
+/* 设置：白卡 + 12px 主蓝组标题 + 行 */
+QFrame#assistant-settings-card {
+    background: __SURFACE__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 16px;
 }
 
-QFrame#assistant-group-rule {
-    background: __HAIRLINE__;
-    border: none;
-    max-height: 1px;
-    min-height: 1px;
-}
-
-QLabel#assistant-risk-note {
-    font-size: 12px;
-    color: __INK_MUTED__;
+QLabel#assistant-card-title {
+    color: __PRIMARY__;
 }
 
 QLabel#settingLabel {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
     color: __INK__;
 }
 
@@ -564,28 +566,28 @@ QLineEdit#assistantChatAgentFsRoots,
 QSpinBox#assistantChatAgentRounds,
 QPlainTextEdit#assistantPersona {
     background: __SURFACE__;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 7px;
-    padding: 5px 8px;
+    border: 1px solid __LINE__;
+    border-radius: 8px;
+    padding: 6px 9px;
     font-size: 12px;
     color: __INK__;
-    selection-background-color: __HAIRLINE_SOFT__;
+    selection-background-color: __PRIMARY_SOFT__;
     selection-color: __INK__;
 }
 
 QSpinBox#assistantChatAgentRounds::up-button {
     width: 18px;
     border: none;
-    border-left: 1px solid __HAIRLINE__;
-    border-bottom: 1px solid __HAIRLINE_SOFT__;
-    border-top-right-radius: 6px;
+    border-left: 1px solid __LINE__;
+    border-bottom: 1px solid __LINE__;
+    border-top-right-radius: 7px;
 }
 
 QSpinBox#assistantChatAgentRounds::down-button {
     width: 18px;
     border: none;
-    border-left: 1px solid __HAIRLINE__;
-    border-bottom-right-radius: 6px;
+    border-left: 1px solid __LINE__;
+    border-bottom-right-radius: 7px;
 }
 
 QLineEdit#assistantChatAgentWriteRoot:focus,
@@ -596,17 +598,17 @@ QPlainTextEdit#assistantPersona:focus {
 }
 
 QPlainTextEdit#assistantPersona {
-    padding: 6px 8px;
+    padding: 7px 9px;
 }
 
 QPushButton#assistantSettingsSave {
     background: __PRIMARY__;
     border: none;
-    border-radius: 7px;
-    padding: 7px 18px;
-    font-size: 12px;
+    border-radius: 10px;
+    padding: 8px 22px;
+    font-size: 13px;
     font-weight: 500;
-    color: __RAIL_TEXT__;
+    color: #FFFFFF;
 }
 
 QPushButton#assistantSettingsSave:hover {
@@ -620,18 +622,18 @@ QPushButton#assistantSettingsSave:focus {
 QPushButton[variant="ghost"],
 QPushButton#assistantSettingsRevert {
     background: transparent;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 7px;
-    padding: 6px 12px;
-    font-size: 12px;
+    border: 1px solid __LINE__;
+    border-radius: 10px;
+    padding: 7px 14px;
+    font-size: 13px;
     color: __INK__;
 }
 
 QPushButton[variant="ghost"]:hover,
 QPushButton#assistantSettingsRevert:hover {
-    background: __HAIRLINE_SOFT__;
-    border-color: __HAIRLINE__;
-    color: __INK__;
+    background: __HOVER__;
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
 }
 
 QPushButton[variant="ghost"]:focus,
@@ -639,19 +641,36 @@ QPushButton#assistantSettingsRevert:focus {
     border-color: __PRIMARY__;
 }
 
+QPushButton[variant="small"],
+QPushButton#assistantExecStatusBtn,
+QPushButton#assistantTaskLogBtn {
+    background: __SURFACE__;
+    border: 1px solid __LINE__;
+    border-radius: 8px;
+    padding: 4px 12px;
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QPushButton[variant="small"]:hover,
+QPushButton#assistantExecStatusBtn:hover,
+QPushButton#assistantTaskLogBtn:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY__;
+}
+
 QPushButton[variant="pill"],
 QPushButton#assistantTaskLogRefresh {
-    background: transparent;
-    border: 1px solid __HAIRLINE__;
+    background: __SURFACE__;
+    border: 1px solid __LINE__;
     border-radius: 12px;
-    padding: 3px 11px;
+    padding: 4px 12px;
     font-size: 12px;
     color: __INK_MUTED__;
 }
 
 QPushButton[variant="pill"]:hover,
 QPushButton#assistantTaskLogRefresh:hover {
-    background: __SURFACE__;
     border-color: __PRIMARY__;
     color: __PRIMARY__;
 }
@@ -666,9 +685,9 @@ QWidget#assistantTaskLogGap {
 }
 
 QFrame#assistantTaskLogRow {
-    background: transparent;
-    border: none;
-    border-bottom: 1px solid __HAIRLINE_SOFT__;
+    background: __SURFACE__;
+    border: 1px solid __CARD_BORDER__;
+    border-radius: 12px;
 }
 
 QLabel#assistantTaskLogTime {
@@ -678,7 +697,7 @@ QLabel#assistantTaskLogTime {
 
 QLabel#assistantTaskLogTitle {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: 600;
     color: __INK__;
 }
 
@@ -707,18 +726,18 @@ QLabel#assistantTaskLogError {
 /* ---------------------------------------------------------------- 滚动条 */
 QScrollBar:vertical {
     background: transparent;
-    width: 6px;
+    width: 8px;
     margin: 2px 0 2px 0;
 }
 
 QScrollBar::handle:vertical {
-    background: rgba(27, 35, 48, 0.22);
-    border-radius: 3px;
+    background: __LINE__;
+    border-radius: 4px;
     min-height: 28px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: rgba(27, 35, 48, 0.45);
+    background: #C3D2EE;
 }
 
 QScrollBar::add-line:vertical,
@@ -731,9 +750,9 @@ QScrollBar::sub-page:vertical {
 
 /* 执行卡片（exec_card 的既有 objectName，只换本面板的配色） */
 QFrame#execTaskCard {
-    background: __PAPER__;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 7px;
+    background: __SIDEBAR_SOFT__;
+    border: 1px solid __LINE__;
+    border-radius: 10px;
 }
 
 QLabel#execTaskSummary {
@@ -745,7 +764,7 @@ QPlainTextEdit#execTaskBody {
     font-family: 'Consolas', 'Courier New', monospace;
     font-size: 12px;
     background: __SURFACE__;
-    border: 1px solid __HAIRLINE__;
-    border-radius: 6px;
+    border: 1px solid __LINE__;
+    border-radius: 8px;
     color: __INK__;
 }

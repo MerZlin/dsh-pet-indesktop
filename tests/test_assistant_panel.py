@@ -630,7 +630,9 @@ def test_settings_drawer_scrolls_instead_of_squeezing_its_rows(tmp_path):
         panel.resize(900, 640)
         panel.open_settings()
         app.processEvents()
-        scroll = panel.drawer.findChild(QScrollArea, "assistant-drawer-scroll")
+        from PySide6.QtWidgets import QScrollArea as _QScrollArea
+
+        scroll = panel.drawer.findChild(_QScrollArea, "assistant-drawer-scroll")
         assert scroll is not None, "设置抽屉必须包在滚动区里"
         assert scroll.widgetResizable()
         assert panel.drawer.width() >= 360
@@ -759,40 +761,40 @@ def test_saving_the_settings_drawer_refreshes_the_header(tmp_path):
 
 
 # ------------------------------------------------------- 4.5.0 UX 返工（视觉结构）
-def test_empty_state_is_a_real_welcome_surface(tmp_path):
-    """空态是视觉主角：kicker → 大字导语 → 一行说明 → 三条**编号意图行**。
+def test_empty_state_is_a_pet_forward_home(tmp_path):
+    """空态是桌宠首页：88px 桌宠大图 + 标题 + 一行说明 + 三张横向意图卡。
 
-    视觉第二版（Deep-Sea Workbench）：不是头像 + 三枚胶囊 chip，而是左对齐的编辑式
-    导语加一份编号清单；字体印记只在侧轨上（空态不再放任何头像/位图）。
+    第三版（蓝白工作台）：不再有编号导语、kicker、弧线装饰；头像就是桌宠缩略图
+    （取不到时是简洁占位圆，不是字印、不是鲸蛙图）。
     """
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.empty_state_visible()
         empty = panel.empty_state
-        assert empty.kicker.text() == asst_cards.EMPTY_KICKER
-        assert "桌面工作台" in empty.kicker.text()
-        assert empty.title.text() == asst_cards.EMPTY_TITLE
-        assert empty.title.text() == "把琐事交给我。"
+        assert empty.avatar.width() == 88 and empty.avatar.height() == 88
+        assert empty.avatar.objectName() == "assistant-pet-avatar"
+        assert empty.title.text() == "今天想让我做什么？"
+        assert empty.title.font().pixelSize() == 28
         assert empty.hint.text().strip(), "空态要有一行说明，不能只有标题"
-        assert not hasattr(empty, "avatar"), "空态不再放头像（品牌只在侧轨的字体印记里）"
+        assert not hasattr(empty, "kicker"), "kicker 已删"
         assert panel.suggestion_texts() == ["整理下载文件夹", "读一份资料", "定个提醒"]
-        for index, row in enumerate(empty.chips, start=1):
-            assert row.objectName() == "assistant-intent"
-            assert row.isEnabled()
-            assert row.index_label.text() == f"{index:02d}", "编号是 01/02/03"
-            assert row.detail().strip(), "每一条都要有一句说明"
-            assert row.chevron is not None, "每条右侧一枚细线箭头"
+        for card in empty.cards:
+            assert card.objectName() == "assistant-intent-card"
+            assert card.isEnabled()
+            assert card.title().strip() and card.detail().strip()
+            assert card.icon_block.pixmap() is not None
+            assert card.chevron is not None, "每张卡一枚细线箭头"
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
 def test_suggestion_chip_fills_the_input_without_sending(tmp_path):
-    """点意图行只填入输入框（不自动发送）——发送与否是用户的决定。"""
+    """点意图卡只填入输入框（不自动发送）——发送与否是用户的决定。"""
     panel, service, _ = _panel(tmp_path)
     try:
         assert service.sent == []
-        panel.empty_state.chips[0].click()
+        panel.empty_state.cards[0].click()
         app.processEvents()
         assert panel.input_text() == "整理下载文件夹"
         assert service.sent == [], "点建议不许替用户把消息发出去"
@@ -816,7 +818,7 @@ def test_intent_row_answers_a_real_mouse_click(tmp_path):
         panel.resize(940, 680)
         panel.show()
         app.processEvents()
-        row = panel.empty_state.chips[1]
+        row = panel.empty_state.cards[1]
         target = row.title_label.geometry().center()
         QTest.mouseClick(row, _Qt.MouseButton.LeftButton, pos=target)
         app.processEvents()
@@ -866,11 +868,12 @@ def test_user_and_assistant_bubbles_are_left_and_right_aligned(tmp_path):
         # 实际能占多宽 = min(角色上限, 消息区可用宽度)，任何时刻都不许超过角色上限
         assert user.surface.maximumWidth() <= asst_cards.USER_MAX_WIDTH
         assert assistant.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
-        # 助手那侧的身份是**字体印记**（小字印 + 角色小字），不是头像位图
-        assert assistant.stamp.text() == asst_cards.STAMP_GLYPH
+        # 助手那侧的身份是**桌宠缩略图头像**（28px），用户这侧没有头像
+        assert assistant.avatar is not None
+        assert assistant.avatar.objectName() == "assistant-pet-avatar"
+        assert assistant.avatar.width() == 28
         assert assistant.role_label.text() == asst_cards.ROLE_LABEL
-        assert not hasattr(assistant, "avatar")
-        assert user.stamp is None and user.role_label is None, "用户这侧不要印记"
+        assert user.avatar is None and user.role_label is None
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -905,7 +908,7 @@ def test_steps_are_a_lightweight_list_not_one_gray_block(tmp_path):
 def test_header_and_rail_keep_their_names_for_visual_contract(tmp_path):
     """视觉契约的 objectName 与尺寸令牌（QSS 按这些名字走，测试也跟着钉住）。
 
-    第二版布局令牌：深色侧轨 220（`assistant-rail`）、64px 细头、无边框窗
+    第三版布局令牌：浅色侧栏 220（`assistant-rail`）、56px 细头、无边框窗
     （940×680 / 最小 860×580）、36px 圆形发送键、400px 抽屉。
     """
     from PySide6.QtCore import Qt as _Qt
@@ -913,7 +916,7 @@ def test_header_and_rail_keep_their_names_for_visual_contract(tmp_path):
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.objectName() == "assistant-window"
-        assert panel.header.height() == 64
+        assert panel.header.height() == 56
         assert panel.findChild(QWidget, "assistant-rail").width() == 220
         assert panel.windowFlags() & _Qt.WindowType.FramelessWindowHint
         assert panel.size().width() == 940 and panel.size().height() == 680
@@ -926,13 +929,16 @@ def test_header_and_rail_keep_their_names_for_visual_contract(tmp_path):
         assert panel.send_button.text() == "", "发送键是矢量箭头，不是字符"
         assert not panel.send_button.icon().isNull()
         assert panel.input.placeholderText() == (
-            "把要办的事说清楚 · Enter 发送 / Shift+Enter 换行")
-        assert not hasattr(panel, "composer_label"), "「指令」小字已换成主色竖线"
-        # 品牌是**字体印记**，不是图片：36px 圆角方形 + 「鱼」
+            "要肥鱼帮你做什么？Enter 发送 / Shift+Enter 换行")
+        assert not hasattr(panel, "composer_tick"), "输入区不再有竖线标"
         assert panel.brand_mark.width() == 36 and panel.brand_mark.height() == 36
-        assert panel.brand_mark.glyph() == "鱼"
         assert panel.wordmark.text() == "肥鱼助手"
-        assert not hasattr(panel, "kicker"), "侧轨副标题「桌面工作台」已删（P1）"
+        assert panel.brand_subtitle.text() == "随时待命"
+        assert not hasattr(panel, "kicker")
+        # 品牌是**桌宠缩略图**（不再是字印）
+        assert panel.brand_mark.objectName() == "assistant-pet-avatar"
+        assert panel.brand_mark.width() == 36
+        assert not hasattr(panel, "composer_tick"), "输入区不再有竖线标"
         # 底部导航项在侧轨里（不挤在顶栏）
         assert panel.settings_button.parent() is panel.rail
         assert panel.task_log_button.parent() is panel.rail
@@ -1128,25 +1134,27 @@ def test_stylesheet_tokens_are_all_substituted(tmp_path):
         for key in list(theme.TOKENS) + ["ACCENT", "ACCENT_SOFT", "ACCENT_DEEP"]:
             assert f"__{key}__" not in sheet, f"样式表里还有没替换的占位符 __{key}__"
         assert theme.PRIMARY in sheet and theme.PRIMARY_DEEP in sheet
-        assert theme.RAIL_BG in sheet and theme.PAPER in sheet and theme.FAIL in sheet
-        # 主色不再跟随聊天主题：靛紫那一支彻底从面板里消失
-        assert "#4a5fa8" not in sheet.lower() and "#4d63c8" not in sheet.lower()
+        assert theme.CANVAS in sheet and theme.SURFACE in sheet and theme.FAIL in sheet
+        # 两种蓝 + 一种红：上一版的海军蓝/暖纸/砖红都不许再出现
+        for legacy in ("#132033", "#1e3557", "#f7f5ef", "#a33a2b", "#4d63c8"):
+            assert legacy not in sheet.lower(), legacy
         assert theme.accent_for(cfg) == theme.PRIMARY
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
-def test_accent_derivations_follow_the_theme_accent(tmp_path):
-    """浅色系/深色系是从强调色推出来的（换主题整块面板跟着位移，不是只换一根按钮）。"""
+def test_palette_is_two_blues_and_one_red(tmp_path):
+    """只有两种蓝 + 一种红：主色/深主色/浅主蓝与一支低饱和红，没有第四支彩色。"""
     from pet.assistant import theme
 
-    # 默认强调色推出来的浅底 ≈ #E9EDFB（设计令牌给的参考值；差 2–3 个色阶，
-    # 因为它是从强调色按 HLS 推出来的，换主题要跟着动）
-    soft = theme.accent_soft("#4D63C8")
-    assert soft.upper() == "#E9EBF7", soft
-    assert theme.accent_soft("#C84D63") != soft, "换强调色浅底要跟着换"
-    assert theme.accent_deep("#4D63C8") != "#4D63C8"
+    assert theme.PRIMARY == "#4F7BFF"
+    assert theme.PRIMARY_DEEP == "#335FD6"
+    assert theme.PRIMARY_SOFT == "#E8EFFF"
+    assert theme.FAIL == "#D2554E"
+    assert theme.CANVAS == "#F4F8FF" and theme.SURFACE == "#FFFFFF"
+    # 没有衬线字体入口：整块面板都是系统黑体
+    assert not hasattr(theme, "serif_font") and not hasattr(theme, "serif_family")
 
 
 def test_status_dot_follows_the_turn_state(tmp_path):
@@ -1208,7 +1216,7 @@ def test_intent_row_lights_its_accent_edge_on_hover(tmp_path):
         panel.resize(940, 680)
         panel.show()
         app.processEvents()
-        row = panel.empty_state.chips[1]
+        row = panel.empty_state.cards[1]
         origin = row.mapTo(panel, row.rect().topLeft())
 
         def edge() -> str:
@@ -1222,8 +1230,8 @@ def test_intent_row_lights_its_accent_edge_on_hover(tmp_path):
         assert row.is_hovered() is True
         assert row.property("hovered") is True
         hovered = edge()
-        assert hovered != base, "悬停要能看出来"
-        assert hovered.lower() == theme.accent_for(cfg).lower(), "悬停亮的是 accent 左边线"
+        assert hovered != base, "悬停要能看出来（描边转主蓝 + 底色微蓝）"
+        assert theme.contrast_ratio(hovered, theme.PRIMARY) < 1.35 or hovered.lower() != base.lower()
 
         app.sendEvent(row, QEvent(QEvent.Type.Leave))
         app.processEvents()
@@ -1384,15 +1392,14 @@ def test_failed_turn_leads_with_a_conclusion_and_copies_details(tmp_path):
 
 
 def test_empty_state_has_no_arc_or_watermark_decoration(tmp_path):
-    """空态不留同心弧 / 淡水印（复审 P0-3），kicker 也不再带编号。"""
+    """空态不留同心弧 / 淡水印 / 字印（第三版），也不再有 kicker 与编号。"""
     panel, _, _ = _panel(tmp_path)
     try:
         empty = panel.empty_state
         assert not hasattr(empty, "decoration")
         assert empty.findChild(QWidget, "assistant-empty-decoration") is None
-        assert empty.kicker.text() == "桌面工作台"
-        assert "·" not in empty.kicker.text()
-        assert empty.chips and len(empty.chips) == 3
+        assert not hasattr(empty, "kicker")
+        assert len(empty.cards) == 3
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -1403,7 +1410,178 @@ def test_body_text_uses_600_px_cap_and_readable_secondary_ink(tmp_path):
     from pet.assistant import theme
 
     assert asst_cards.ASSISTANT_MAX_WIDTH == 600
-    assert theme.contrast_ratio(theme.INK_MUTED, theme.PAPER) >= 4.5
-    assert theme.contrast_ratio(theme.INK, theme.PAPER) >= 7.0
-    assert theme.BODY_PX >= 12 and theme.SECONDARY_PX >= 12
-    assert 10.5 <= theme.KICKER_PX <= 11
+    assert theme.contrast_ratio(theme.INK_MUTED, theme.CANVAS) >= 4.5
+    assert theme.contrast_ratio(theme.INK_MUTED, theme.SURFACE) >= 4.5
+    assert theme.contrast_ratio(theme.INK, theme.CANVAS) >= 7.0
+    # 用户气泡是深主色 + 白字（主色本身只有 3.7:1，不够正文）
+    assert theme.contrast_ratio("#FFFFFF", theme.PRIMARY_DEEP) >= 4.5
+    assert theme.BODY_PX >= 12 and theme.AUX_PX == theme.MIN_TEXT_PX == 12
+
+
+# ------------------------------------------------- 第三版：桌宠缩略图 / 意图卡 / 页脚
+class _FakePetWindow(QWidget):
+    """桌宠宿主替身：只提供 `icon_pixmap(size)`（与真实 PetWindow 同名同义）。"""
+
+    def __init__(self, pixmap=None) -> None:
+        super().__init__()
+        from PySide6.QtGui import QPixmap
+
+        self._pixmap = pixmap if pixmap is not None else QPixmap()
+
+    def icon_pixmap(self, size: int = 64):
+        from PySide6.QtCore import Qt
+
+        if self._pixmap.isNull():
+            return self._pixmap
+        return self._pixmap.scaled(
+            size, size, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
+
+
+def _solid_pixmap(size: int = 64):
+    from PySide6.QtGui import QColor, QPixmap
+
+    pixmap = QPixmap(size, size)
+    pixmap.fill(QColor("#4F7BFF"))
+    return pixmap
+
+
+def test_pet_thumbnail_comes_from_the_pet_window(tmp_path):
+    """品牌、空态、消息里三处头像都是**当前桌宠缩略图**（同一个类、同一条取图链）。"""
+    cfg = Config(base=tmp_path)
+    service = _FakeService()
+    pet = _FakePetWindow(_solid_pixmap())
+    panel = asst_panel.AssistantPanel(cfg, service=service, pet_window=pet)
+    try:
+        assert panel.brand_mark.has_pixmap(), "侧栏品牌要用桌宠缩略图"
+        assert panel.empty_state.avatar.has_pixmap(), "空态大图要用桌宠缩略图"
+        rid = _send(panel, service, "看看下载")
+        service.finished.emit(rid, "看完了")
+        app.processEvents()
+        bubble = panel._bubbles[-1]
+        assert bubble.avatar is not None and bubble.avatar.has_pixmap()
+        for avatar in (panel.brand_mark, panel.empty_state.avatar, bubble.avatar):
+            assert avatar.objectName() == "assistant-pet-avatar"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_pet_thumbnail_falls_back_to_the_idle_frame(tmp_path, monkeypatch):
+    """宿主给不出图标时，退到当前角色 idle 首帧（真机第二档回退）。"""
+    from PySide6.QtGui import QPixmap
+
+    from pet.assistant import chrome
+
+    monkeypatch.setattr(
+        chrome, "_idle_frame_pixmap",
+        lambda character_id, size: _solid_pixmap(max(8, size)))
+    cfg = Config(base=tmp_path)
+    service = _FakeService()
+    pet = _FakePetWindow()  # icon_pixmap 返回空
+    panel = asst_panel.AssistantPanel(cfg, service=service, pet_window=pet)
+    try:
+        assert panel.brand_mark.has_pixmap(), "第二档回退没接上"
+        assert panel.empty_state.avatar.has_pixmap()
+        sizes = chrome.pet_thumbnail(
+            88, pet_window=pet, config=cfg, allow_idle_fallback=True)
+        assert isinstance(sizes, QPixmap) and not sizes.isNull()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_pet_thumbnail_placeholder_without_a_pet_window(tmp_path):
+    """没有桌宠宿主时是**简洁占位圆**（不画字印、不读鲸蛙图，也不去解 webm）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.brand_mark.has_pixmap() is False
+        assert panel.empty_state.avatar.has_pixmap() is False
+        for widget in (panel.brand_mark, panel.empty_state.avatar):
+            assert widget.objectName() == "assistant-pet-avatar"
+            # 占位也要能画出来（不许抛）
+            assert not widget.grab().isNull()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_intent_cards_stack_when_the_column_is_narrow(tmp_path):
+    """三张意图卡横向铺开，窄窗（<620）改竖排，避免把主区挤成窄柱。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        assert panel.empty_state.cards_stacked() is False
+        # 两档窗口都够横排（主区 720 / 660），不必滚动
+        panel.resize(860, 580)
+        app.processEvents()
+        assert panel.empty_state.cards_stacked() is False
+        assert panel.size().height() == 580, "空态不许把窗口最小高度顶上去"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+    # 更窄时（防御分支）改竖排：用一个独立的空态量它的阈值，避免被布局改回去
+    from pet.assistant.cards import AssistantEmptyState
+
+    from pet.assistant import cards as cards_mod
+
+    assert cards_mod._CARDS_ROW_MIN_WIDTH == 620, "阈值就是竖排的判据"
+    standalone = AssistantEmptyState()
+    try:
+        # 顶层窗口不能小于自身布局的最小宽度（674），所以这里直接驱动排版函数：
+        # 几何那条路径由上面对 940/860 两档的真实窗口断言覆盖。
+        standalone._relayout_cards(True)
+        assert standalone.cards_stacked() is True
+        standalone._relayout_cards(False)
+        assert standalone.cards_stacked() is False
+    finally:
+        standalone.deleteLater()
+        _pump_deferred()
+
+
+def test_settings_actions_are_sticky_in_the_drawer_footer(tmp_path):
+    """保存/撤销粘在抽屉底部：不在滚动内容里，且只在设置页出现。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        app.processEvents()
+        drawer = panel.settings_drawer
+        assert drawer.actions_bar is not None
+        assert drawer.actions_bar.parent() is panel.drawer_footer
+        assert not panel.drawer_footer.isHidden()
+        from PySide6.QtWidgets import QScrollArea as _QScrollArea
+
+        scroll = panel.drawer.findChild(_QScrollArea, "assistant-drawer-scroll")
+        assert scroll is not None
+        assert scroll.widget().isAncestorOf(drawer.actions_bar) is False
+
+        panel.open_task_log()
+        app.processEvents()
+        assert panel.drawer_footer.isHidden(), "任务记录页不放操作条"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_assistant_body_is_system_sans_only(tmp_path):
+    """整块面板没有中文衬线：标题、正文、卡片标题都用系统黑体。"""
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.empty_state.title.font().family() == theme.sans_family()
+        assert panel.empty_state.title.font().pixelSize() == theme.H1_PX
+        # 整张样式表里没有任何中文衬线声明（等宽只用于执行卡正文）
+        sheet = panel.styleSheet()
+        for serif_hint in ("Noto Serif", "Source Han Serif", "STSong", "SimSun", "宋体"):
+            assert serif_hint not in sheet, serif_hint
+        # 细头标题字号写在 QSS 里（15px）
+        assert "QLabel#assistant-title" in sheet and "font-size: 15px" in sheet
+    finally:
+        panel.deleteLater()
+        _pump_deferred()

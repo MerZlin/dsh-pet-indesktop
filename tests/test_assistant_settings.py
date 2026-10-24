@@ -206,7 +206,7 @@ def test_drawer_does_not_duplicate_the_model_summary(tmp_path):
         drawer.deleteLater()
 
 
-def test_drawer_groups_its_rows_into_fine_rule_groups(tmp_path):
+def test_drawer_groups_its_rows_into_four_white_cards(tmp_path):
     """抽屉按阅读顺序分组、**细线分区**，不是三张一样的卡片。
 
     视觉第二版改的是分区方式：行贴着同一条左基线，组头是一枚小字 + 一条发丝线；
@@ -217,14 +217,13 @@ def test_drawer_groups_its_rows_into_fine_rule_groups(tmp_path):
     drawer = AssistantSettingsDrawer(_cfg(tmp_path))
     try:
         assert drawer.section_titles() == list(GROUP_TITLES)
-        # 复审 P1 的阅读顺序：总开关 → 文件 → 命令 → 助手身份 → 记忆
-        assert drawer.section_titles() == ["总开关", "文件", "命令", "助手身份", "记忆"]
-        assert len(drawer.sections) == 5
-        for group in drawer.sections:
-            # 每组一条发丝线（不是一张卡片盒子）
-            rule = group.findChild(object, "assistant-group-rule")
-            assert rule is not None and rule.height() <= 2
-            assert group.findChild(object, "settingsCard") is None
+        # 第三版的阅读顺序：能力 → 位置 → 人设 → 记忆（四张白卡）
+        assert drawer.section_titles() == ["能力", "位置", "人设", "记忆"]
+        assert len(drawer.sections) == 4
+        for card in drawer.sections:
+            # 每张卡是白底圆角卡（objectName 见 QSS），组标题是 12px 主蓝小字
+            assert card.objectName() == "assistant-settings-card"
+            assert card.title_label.objectName() == "assistant-card-title"
         # 六项权限键 + 两个只读入口都还在这三组里（一个都没丢）
         for key in AGENT_ROWS:
             assert key in drawer.rows, key

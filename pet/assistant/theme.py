@@ -1,27 +1,23 @@
 # -*- coding: utf-8 -*-
-"""助手面板的视觉令牌（Deep-Sea Workbench / 深蓝工作台，第二版收拢）。
+"""助手面板的视觉令牌（蓝白工作台 / 带桌宠本人，第三版）。
 
-**三种语义彩色**：深海军蓝（主色）、暖纸（底）、砖红（失败）。第一版用主题强调色
-（默认靛蓝 `#4D63C8`）驱动用户气泡/发送键/开关/焦点环，同屏出现两种蓝，复审 P0-2
-要求收拢：现在这四处都是同一个深海军蓝，颜色不再跟随聊天主题。
+方向：**清爽蓝白**。画布是极浅的冰蓝，侧栏与表面是白，主色是一支明快的蓝，深一档
+只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和的红。**只有两种
+蓝 + 一种红**，不再有海军蓝侧轨、暖纸底、宋体标题、编号导语与弧线装饰。
 
-一份真值落在两处，但**只有一处是源**：
+一份真值落在两处，但只有一处是源：控件颜色写在 `assistant_styles.qss` 的 `__TOKEN__`
+占位符里，由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；自绘零件
+（桌宠缩略图、意图卡图标、步骤时间线、状态点）直接读本模块常量。
 
-- **控件**的颜色与几何写在 `assistant_styles.qss`，那里全是占位符（`__RAIL_BG__`
-  这种），由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；
-- **自绘零件**（品牌印记、箭头、步骤时间线、状态点、resize 提示）直接读本模块常量。
+字体：**全部系统黑体**，禁止中文衬线（上一版的衬线大字导语被用户否掉了）。
+字号下限 12px（正文 13、辅助 12、标题 15、页面标题 20、H1 28）。
 
-字体：中文衬线只当**印记与标题**用（H1、品牌「鱼」、抽屉页标题、意图编号），正文
-一律系统黑体。衬线族按可用性回退，不下载任何外部字体。
-
-字号下限（复审 P0-6）：中文正文/次文最小 12px，纯装饰 kicker 10.5–11px。次级墨色
-按**对比度**选，不是凭手感：:func:`contrast_ratio` 把暖纸底上的比值算出来，
-`INK_MUTED` 实测 5.2:1（≥4.5），`INK` 约 13:1。
+对比度：`INK_MUTED` 在画布上 4.7:1、在白上 5.0:1，`INK` 13.4:1；用户气泡用深一档的
+`PRIMARY_DEEP`（白字 5.6:1）而不是主色（3.7:1，只够图形不够正文）。
 """
 
 from __future__ import annotations
 
-import colorsys
 import logging
 from pathlib import Path
 
@@ -29,69 +25,63 @@ from PySide6.QtGui import QFont, QFontDatabase
 
 log = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------- 语义彩色
-#: 主色：深海军蓝。用户气泡、发送键、开关、焦点环**同一支**。
-PRIMARY = "#1E3557"
-#: 主色按下/悬停（比静息更深一档）。
-PRIMARY_DEEP = "#16273F"
-
-# 侧轨（深色一整列）
-RAIL_BG = "#132033"
-RAIL_TEXT = "#F3F1E8"
-RAIL_MUTED = "#93A0B4"
-RAIL_LINE = "#28374D"
-RAIL_HOVER = "rgba(243, 241, 232, 0.07)"
-RAIL_SELECTED = "rgba(243, 241, 232, 0.11)"
-
-# 主区（暖纸）
-PAPER = "#F7F5EF"
+# ---------------------------------------------------------------- 色板
+#: 画布（主区的冰蓝底）
+CANVAS = "#F4F8FF"
+#: 侧栏 / 表面
+SIDEBAR = "#FFFFFF"
+SIDEBAR_SOFT = "#F8FBFF"
 SURFACE = "#FFFFFF"
-INK = "#1B2330"
-#: 次级文字：暖纸上 5.2:1（复审要求的 ≥4.5 才有资格承载中文说明/步骤）
-INK_MUTED = "#5F6775"
-#: 只给**非文字**用（禁用图标、发丝线、装饰），不承载中文。
-INK_FAINT = "#8A909C"
-HAIRLINE = "#DDD9CE"
-HAIRLINE_SOFT = "#EBE7DE"
-
-#: 失败：砖红（暖纸上 6.0:1）。停止不另起一种彩色——用次级墨色 + 文字标记。
-FAIL = "#A33A2B"
-FAIL_SOFT = "#F4E5E1"
+#: 主色（发送键、新对话、开关、焦点环）与深一档（用户气泡、按下）
+PRIMARY = "#4F7BFF"
+PRIMARY_DEEP = "#335FD6"
+#: 浅主蓝（选中底、图标色块、光环、时间线）
+PRIMARY_SOFT = "#E8EFFF"
+#: 正文 / 次级
+INK = "#202A44"
+INK_MUTED = "#64708A"
+#: 线（分隔线）与卡片描边
+LINE = "#DCE5F5"
+CARD_BORDER = "#E4EBF7"
+#: 失败（唯一的红）：淡底 + 主色
+FAIL = "#D2554E"
+FAIL_BG = "#FDECEA"
+#: 时间线竖线与圆点
+TIMELINE = "#C9D8FA"
 
 # ---------------------------------------------------------------- 字号（px）
-H1_PX = 31
-TITLE_PX = 17
+H1_PX = 28
+PAGE_TITLE_PX = 20
+HEADER_TITLE_PX = 15
+BRAND_PX = 16
 BODY_PX = 13
-SECONDARY_PX = 12
-KICKER_PX = 11
+AUX_PX = 12
+#: 下限：任何中文正文不得小于这个值
+MIN_TEXT_PX = 12
 
 # ---------------------------------------------------------------- 几何
 WINDOW_SIZE = (940, 680)
 WINDOW_MINIMUM = (860, 580)
 RAIL_WIDTH = 220
 RAIL_WIDTH_COMPACT = 200
-HEADER_HEIGHT = 64
+HEADER_HEIGHT = 56
 DRAWER_WIDTH = 400
 DRAWER_WIDTH_COMPACT = 380
+COMPOSER_HEIGHT = 52
 MAIN_MIN_WIDTH = 360
-COMPOSER_HEIGHT = 56
 USER_MAX_WIDTH = 500
 ASSISTANT_MAX_WIDTH = 600
+#: 桌宠缩略图尺寸：侧栏品牌 36、消息里 28、空态 88
+AVATAR_BRAND = 36
+AVATAR_MESSAGE = 28
+AVATAR_HERO = 88
 
 # ---------------------------------------------------------------- 字体
-_SERIF_CANDIDATES = (
-    "Noto Serif SC",
-    "Source Han Serif SC",
-    "Songti SC",
-    "STSong",
-    "SimSun",
-    "Microsoft YaHei UI",
-)
 _SANS_CANDIDATES = (
     "Microsoft YaHei UI",
     "Microsoft YaHei",
-    "Noto Sans SC",
     "PingFang SC",
+    "Noto Sans SC",
     "Segoe UI",
 )
 _families: set[str] | None = None
@@ -109,39 +99,19 @@ def available_families() -> set[str]:
     return _families
 
 
-def _first_available(candidates: tuple[str, ...], fallback: str) -> str:
+def sans_family() -> str:
     families = available_families()
-    for name in candidates:
+    for name in _SANS_CANDIDATES:
         if name in families:
             return name
-    return fallback
+    return QFont().family() or "Microsoft YaHei UI"
 
 
-def serif_family() -> str:
-    """中文衬线族（印记与标题用）：取不到就回退系统 UI 字体，绝不留豆腐。"""
-    return _first_available(_SERIF_CANDIDATES, QFont().family() or "Microsoft YaHei UI")
-
-
-def sans_family() -> str:
-    return _first_available(_SANS_CANDIDATES, QFont().family() or "Microsoft YaHei UI")
-
-
-def serif_font(size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
-    """衬线字号字体（像素号，与 QSS 的 px 同一把尺）。"""
-    font = QFont(serif_family())
-    font.setPixelSize(int(size))
-    font.setWeight(weight)
-    return font
-
-
-def letter_spaced_font(
-    size: int, spacing: float, weight: QFont.Weight = QFont.Weight.Normal
-) -> QFont:
-    """大字距小字（kicker）。QSS 没有 letter-spacing，只能在 QFont 上设。"""
+def sans_font(size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    """系统黑体（像素号，与 QSS 的 px 同一把尺）。"""
     font = QFont(sans_family())
     font.setPixelSize(int(size))
     font.setWeight(weight)
-    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, float(spacing))
     return font
 
 
@@ -170,84 +140,48 @@ def contrast_ratio(foreground: str, background: str) -> float:
     return (high + 0.05) / (low + 0.05)
 
 
-# ---------------------------------------------------------------- 色阶推导
-def _hex_of(red: float, green: float, blue: float) -> str:
-    return "#{:02X}{:02X}{:02X}".format(
-        max(0, min(255, round(red * 255))),
-        max(0, min(255, round(green * 255))),
-        max(0, min(255, round(blue * 255))),
-    )
-
-
-def tint(value: str, *, lightness: float, saturation: float = 1.0) -> str:
-    """把颜色推到指定 HLS 明度（保留色相）。"""
-    try:
-        red, green, blue = _parse(value)
-    except ValueError:
-        return value
-    hue, _light, sat = colorsys.rgb_to_hls(red, green, blue)
-    return _hex_of(*colorsys.hls_to_rgb(
-        hue, max(0.0, min(1.0, lightness)), max(0.0, min(1.0, sat * saturation))))
-
-
+# ---------------------------------------------------------------- 主色取用
 def accent_for(config) -> str:
-    """面板主色。
+    """面板主色（固定为蓝白工作台的主蓝）。
 
-    **不再跟随聊天主题**（复审 P0-2）：第一版取 `modern_chat_background` 那套主题
-    强调色，同屏会出现两种蓝（气泡靛紫 + 侧轨深蓝）。现在主色固定是深海军蓝，
-    `config` 参数只为保持公开接缝（`panel.accent_for`）不破。
+    第二版把主题强调色从面板里摘掉了（同屏两种蓝），第三版进一步固定成这一支：
+    面板的蓝不再跟随聊天主题，`config` 参数只为保持公开接缝不破。
     """
     return PRIMARY
 
 
-def accent_soft(value: str) -> str:
-    """主色的极浅底（选中/悬停底色）。"""
-    return tint(value, lightness=0.94, saturation=0.86)
-
-
-def accent_deep(value: str) -> str:
-    """主色的按压态。"""
-    return tint(value, lightness=0.42, saturation=1.0)
-
-
 # ---------------------------------------------------------------- 样式模板
 TOKENS = {
+    "CANVAS": CANVAS,
+    "SIDEBAR": SIDEBAR,
+    "SIDEBAR_SOFT": SIDEBAR_SOFT,
+    "SURFACE": SURFACE,
     "PRIMARY": PRIMARY,
     "PRIMARY_DEEP": PRIMARY_DEEP,
-    "RAIL_BG": RAIL_BG,
-    "RAIL_TEXT": RAIL_TEXT,
-    "RAIL_MUTED": RAIL_MUTED,
-    "RAIL_LINE": RAIL_LINE,
-    "RAIL_HOVER": RAIL_HOVER,
-    "RAIL_SELECTED": RAIL_SELECTED,
-    "PAPER": PAPER,
-    "SURFACE": SURFACE,
+    "PRIMARY_SOFT": PRIMARY_SOFT,
     "INK": INK,
     "INK_MUTED": INK_MUTED,
-    "INK_FAINT": INK_FAINT,
-    "HAIRLINE": HAIRLINE,
-    "HAIRLINE_SOFT": HAIRLINE_SOFT,
+    "LINE": LINE,
+    "CARD_BORDER": CARD_BORDER,
     "FAIL": FAIL,
-    "FAIL_SOFT": FAIL_SOFT,
+    "FAIL_BG": FAIL_BG,
+    "TIMELINE": TIMELINE,
+    "HOVER": "rgba(79, 123, 255, 0.08)",
+    "PRESSED": "rgba(79, 123, 255, 0.14)",
+    "HALO": "rgba(79, 123, 255, 0.16)",
 }
 
 QSS_NAME = "assistant_styles.qss"
 
 
 def stylesheet_values(config) -> dict[str, str]:
-    """模板替换表：固定令牌 + 由主色推出来的三档（ACCENT* 名字保留给旧调用点）。"""
-    primary = accent_for(config)
     values = dict(TOKENS)
-    values.update(
-        ACCENT=primary,
-        ACCENT_SOFT=accent_soft(primary),
-        ACCENT_DEEP=accent_deep(primary),
-    )
+    values.update(ACCENT=PRIMARY, ACCENT_SOFT=PRIMARY_SOFT, ACCENT_DEEP=PRIMARY_DEEP)
     return values
 
 
 def apply_tokens(template: str, values: dict[str, str]) -> str:
-    """把 ``__NAME__`` 换成色值（长名先换，避免 ``ACCENT`` 吃掉 ``ACCENT_SOFT``）。"""
+    """把 ``__NAME__`` 换成色值（长名先换，避免 ``PRIMARY`` 吃掉 ``PRIMARY_SOFT``）。"""
     text = str(template)
     for key in sorted(values, key=len, reverse=True):
         text = text.replace(f"__{key}__", str(values[key]))

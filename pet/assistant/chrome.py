@@ -1,28 +1,32 @@
 # -*- coding: utf-8 -*-
-"""助手面板的自绘零件（Deep-Sea Workbench，第二版）。
+"""助手面板的自绘零件（蓝白工作台，第三版）。
 
-这里只放**QSS 说不清**的那几件东西——品牌方印、意图行箭头、状态点、侧轨条目委托、
-右下角的 resize 提示。共同的两条纪律：
+这里只放 **QSS 说不清** 的东西：桌宠缩略图、意图卡箭头、状态点、侧栏条目委托、
+右下角的 resize 提示。两条纪律：
 
-1. **不引入位图品牌素材**：品牌是**字体方印**（米色面 + 深蓝「鱼」字 + 内缩细框），
-   用的是系统可用的中文衬线族（与 H1 同族）；没有任何鲸蛙/鲸鱼图片。
+1. **品牌是桌宠本人**：左上角、消息里的助手头像、空态大图，三处都是同一张**当前桌宠
+   缩略图**（圆/超椭圆裁切）。取图顺序是 `pet_window.icon_pixmap()` →
+   当前角色 idle 首帧（`animation_thumbnail.decode_representative_frame`）→ 一枚简洁
+   占位圆。**不画字印、不放鲸蛙图片**。
 2. **图标走共享矢量 provider**：`pet/context_menus/icons.py` 的语义单色线稿是既有图标
-   语言（`add/send/stop/settings/todo/minimize/exit`），本模块只把它们按面板墨色
-   重新覆色（`tinted_icon`），不新画一套图标。
+   语言（`add/send/stop/settings/todo/minimize/exit/search/file/todo`），本模块只把它们
+   按面板的蓝灰重新覆色（`tinted_icon`），不新画一套图标。
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import (
     QColor,
-    QFont,
     QFontMetrics,
     QIcon,
     QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
 )
@@ -31,11 +35,16 @@ from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QWidget
 from ..context_menus.icons import vector_widget_icon
 from . import theme
 
-#: 侧轨会话条目的行高（深色列里一行的高度，比白底列表略松）。
+log = logging.getLogger(__name__)
+
+#: 侧栏会话条目的行高。
 RAIL_ROW_HEIGHT = 34
 
 #: 会话条目右侧相对时间的数据角色（`QListWidgetItem.setData`）。
 TIME_ROLE = Qt.ItemDataRole.UserRole + 1
+
+#: 缩略图缓存：键是 (角色 id, 目标边长)。解码一次就够，面板里三处头像共用。
+_THUMB_CACHE: dict[tuple[str, int], QPixmap] = {}
 
 
 def _rgba(value: str, alpha: int) -> QColor:
@@ -78,6 +87,101 @@ def format_relative_time(value, *, now: datetime | None = None) -> str:
     return local.strftime("%m-%d")
 
 
+def character_of(config) -> str:
+    """当前角色 id（取不到就用目录默认角色）。"""
+    try:
+        from .. import catalog
+
+        default = catalog.DEFAULT_CHARACTER
+    except Exception:  # noqa: BLE001 - 裁剪包里没有 catalog 时退回空串
+        default = ""
+    try:
+        value = str(config.get("character", "") or "").strip() if config is not None else ""
+    except Exception:  # noqa: BLE001 - 配置读取失败只影响头像
+        value = ""
+    return value or default
+
+
+def _cropped(pixmap: QPixmap) -> QPixmap:
+    """裁掉帧四周的透明留白（角色在原画布里往往只占中间一小块）。
+
+    与 `PetWindow._crop_icon_pixmap` 同一个思路：按 alpha 掩码取包围盒。不裁的话
+    88px 的头像里只有一只很小的桌宠，看起来像"加载失败"。
+    """
+    if pixmap is None or pixmap.isNull():
+        return QPixmap()
+    try:
+        from PySide6.QtGui import QBitmap, QRegion
+
+        image = pixmap.toImage()
+        bounds = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
+        if bounds.isValid() and not bounds.isEmpty():
+            return QPixmap.fromImage(image.copy(bounds))
+    except Exception:  # noqa: BLE001 - 裁切失败就用原图，不许因此没有头像
+        log.debug("桌宠缩略图裁切失败（用原图）", exc_info=True)
+    return pixmap
+
+
+def _idle_frame_pixmap(character_id: str, size: int) -> QPixmap:
+    """当前角色 idle 首帧（磁盘/内存都有缓存，128px 缩略图级）。"""
+    key = (f"idle:{character_id}", int(size))
+    cached = _THUMB_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pixmap = QPixmap()
+    try:
+        from .. import catalog
+        from ..animation_thumbnail import decode_representative_frame
+
+        root = Path(catalog.resolve_character_video_dir(character_id))
+        idle_dir = root / "idle"
+        candidates = sorted(idle_dir.glob("*.webm")) if idle_dir.is_dir() else []
+        if not candidates:
+            candidates = sorted(root.glob("**/*.webm"))
+        if candidates:
+            image = decode_representative_frame(candidates[0])
+            if image is not None and not image.isNull():
+                pixmap = _cropped(QPixmap.fromImage(image))
+    except Exception:  # noqa: BLE001 - 取不到就退回占位圆，不许变成故障点
+        log.debug("助手取桌宠 idle 首帧失败（用占位圆）", exc_info=True)
+    _THUMB_CACHE[key] = pixmap
+    return pixmap
+
+
+def pet_thumbnail(
+    size: int,
+    *,
+    pet_window=None,
+    config=None,
+    character_id: str = "",
+    allow_idle_fallback: bool | None = None,
+) -> QPixmap:
+    """当前桌宠缩略图。取不到返回**空** QPixmap（调用方画占位圆）。
+
+    顺序：
+    1. 宿主给的图标（`pet_window.icon_pixmap`，托盘/菜单用的同一张，已裁透明留白）；
+    2. 当前角色 idle 首帧（解码一次，128px 级，命中缓存）；
+    3. 空 → 占位圆。
+
+    第 2 步默认只在**确实有桌宠宿主**时尝试（`allow_idle_fallback` 缺省 = 有宿主且有
+    配置）：没有桌宠的上下文（单元测试、设置进程）不该为了一个头像去解 webm。
+    """
+    getter = getattr(pet_window, "icon_pixmap", None)
+    if callable(getter):
+        try:
+            pixmap = getter(max(int(size) * 2, 64))
+        except Exception:  # noqa: BLE001 - 宿主取图失败继续走回退
+            log.debug("助手取桌宠图标失败（走 idle 首帧）", exc_info=True)
+            pixmap = None
+        if pixmap is not None and not pixmap.isNull():
+            return pixmap
+    if allow_idle_fallback is None:
+        allow_idle_fallback = pet_window is not None and config is not None
+    if allow_idle_fallback:
+        return _idle_frame_pixmap(character_id or character_of(config), int(size))
+    return QPixmap()
+
+
 def tinted_icon(
     host: QWidget,
     name: str,
@@ -86,7 +190,7 @@ def tinted_icon(
     *,
     disabled_color: str | None = None,
 ) -> QIcon:
-    """取共享矢量线稿，按本面板的墨色覆色成 QIcon（形状与抗锯齿边缘原样保留）。"""
+    """取共享矢量线稿，按面板的墨色覆色成 QIcon（形状与抗锯齿边缘原样保留）。"""
     base = vector_widget_icon(host, name, size)
     icon = QIcon()
     for scale in (1.0, 1.25, 1.5, 2.0):
@@ -108,11 +212,11 @@ def _recolor(source: QPixmap, color: str) -> QPixmap:
     return QPixmap.fromImage(image)
 
 
-class BrandMark(QWidget):
-    """36px **方印**：米色面 + 内缩 1px 细框 + 深蓝「鱼」（与 H1 同一支衬线）。
+class PetAvatar(QWidget):
+    """桌宠缩略图头像（圆/超椭圆裁切，可选淡蓝光环）。
 
-    刻意不是图片：位图品牌素材要跟打包、主题、DPR 三件事一起维护，而方印只要系统里
-    有一个中文字体就成立。圆角 4px、内框内缩 3px——印章的"刻"感，不是 App 图标。
+    三处复用同一个类：侧栏品牌（36）、消息里（28）、空态大图（88）。**取不到缩略图时
+    画一枚简洁占位圆**（浅主蓝底 + 一圈淡主色描边），不是字、不是图、不是故障点。
     """
 
     def __init__(
@@ -120,59 +224,95 @@ class BrandMark(QWidget):
         size: int = 36,
         parent: QWidget | None = None,
         *,
-        face: str = theme.RAIL_TEXT,
-        ink: str = theme.PRIMARY,
-        glyph: str = "鱼",
+        pet_window=None,
+        config=None,
+        character_id: str = "",
+        halo: bool = False,
+        source: QPixmap | None = None,
+        allow_idle_fallback: bool | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("assistant-brand-mark")
-        self.setFixedSize(int(size), int(size))
+        self.setObjectName("assistant-pet-avatar")
+        self._size = int(size)
+        self.setFixedSize(self._size, self._size)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self._glyph = str(glyph)
-        self._face = QColor(face)
-        self._ink = QColor(ink)
-        self._radius = min(4.0, max(2.5, size * 0.11))
-        self._inset = max(2.0, size * 0.083)
-        self._font = theme.serif_font(max(11, round(size * 0.55)), QFont.Weight.Medium)
+        self._halo = bool(halo)
+        self._circle = QPainterPath()
+        self._circle.addEllipse(QRectF(0.0, 0.0, float(self._size), float(self._size)))
+        if source is None:
+            pixmap = pet_thumbnail(
+                self._size, pet_window=pet_window, config=config,
+                character_id=character_id, allow_idle_fallback=allow_idle_fallback)
+        else:
+            pixmap = source
+        self._pixmap = self._scaled(pixmap)
 
-    def glyph(self) -> str:
-        return self._glyph
+    def _scaled(self, source: QPixmap) -> QPixmap:
+        if source is None or source.isNull():
+            return QPixmap()
+        side = self._size * 2
+        scaled = source.scaled(
+            side, side,
+            Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+            Qt.TransformationMode.SmoothTransformation)
+        canvas = QPixmap(side, side)
+        canvas.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        circle = QPainterPath()
+        circle.addEllipse(QRectF(0.0, 0.0, float(side), float(side)))
+        painter.setClipPath(circle)
+        painter.drawPixmap(
+            int((side - scaled.width()) / 2), int((side - scaled.height()) / 2), scaled)
+        painter.end()
+        canvas.setDevicePixelRatio(2.0)
+        return canvas
+
+    # ---- 自审/测试读的口子 ----------------------------------------------
+    def has_pixmap(self) -> bool:
+        return not self._pixmap.isNull()
+
+    def pixmap(self) -> QPixmap:
+        return QPixmap(self._pixmap)
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        return QSize(self.width(), self.height())
+        return QSize(self._size, self._size)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        outer = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._face)
-        painter.drawRoundedRect(outer, self._radius, self._radius)
-
-        inner = outer.adjusted(self._inset, self._inset, -self._inset, -self._inset)
-        frame = QColor(self._ink)
-        frame.setAlpha(170)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(frame, 1.0))
-        painter.drawRoundedRect(inner, 1.5, 1.5)
-
-        painter.setPen(self._ink)
-        painter.setFont(self._font)
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._glyph)
+        rect = QRectF(0.0, 0.0, float(self._size), float(self._size))
+        if self._halo:
+            ring = QColor(theme.PRIMARY)
+            ring.setAlpha(40)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ring)
+            painter.drawEllipse(rect.adjusted(-5.0, -5.0, 5.0, 5.0))
+        if self._pixmap.isNull():
+            painter.setPen(QPen(_rgba(theme.PRIMARY, 70), 1.0))
+            painter.setBrush(QColor(theme.PRIMARY_SOFT))
+            painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
+        else:
+            painter.setClipPath(self._circle)
+            painter.drawPixmap(0, 0, self._pixmap)
+            painter.setClipping(False)
+            painter.setPen(QPen(QColor(theme.CARD_BORDER), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(rect.adjusted(0.5, 0.5, -0.5, -0.5))
         painter.end()
 
 
 class Chevron(QWidget):
-    """细线右箭头（意图行的「进这一条」暗示，不是 emoji）。"""
+    """细线右箭头（意图卡右上角的"进这一条"暗示，不是 emoji）。"""
 
     def __init__(
         self,
         size: int = 16,
         parent: QWidget | None = None,
         *,
-        color: str = theme.INK_FAINT,
-        weight: float = 1.2,
+        color: str = theme.INK_MUTED,
+        weight: float = 1.4,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-chevron")
@@ -205,13 +345,13 @@ class Chevron(QWidget):
 
 
 class StatusDot(QWidget):
-    """状态小圆点（8px）：就绪 / 处理中 / 失败 / 停下。
+    """状态小圆点（7px）：就绪 / 处理中 / 失败 / 停下。
 
-    颜色只用三种语义色的其中两支（深蓝 = 进行中、砖红 = 失败）；停下与就绪走墨色，
-    两者的区别由文字说清（`未完成 / 已停下` 小字），**不单靠颜色**。
+    颜色只借"两种蓝 + 一种红"：进行中 = 主蓝、失败 = 红、就绪/停下 = 灰；停下的区别
+    由文字（`已停下`）说清，不单靠颜色。
     """
 
-    SIZE = 8
+    SIZE = 7
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -220,27 +360,21 @@ class StatusDot(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setProperty("kind", "idle")
         self._kind = "idle"
-        self._color = QColor(theme.INK_FAINT)
+        self._color = QColor(theme.INK_MUTED)
 
     def kind(self) -> str:
         return self._kind
 
     def set_kind(self, kind: str, *, accent: str = theme.PRIMARY) -> None:
-        """``idle`` / ``busy`` / ``failed`` / ``stopped``。"""
         value = str(kind or "idle")
         self._kind = value
-        palette = {
-            "idle": QColor(theme.INK_FAINT),
+        self._color = {
+            "idle": QColor(theme.INK_MUTED),
             "busy": QColor(accent),
             "failed": QColor(theme.FAIL),
             "stopped": QColor(theme.INK_MUTED),
-        }
-        self._color = palette.get(value, QColor(theme.INK_FAINT))
+        }.get(value, QColor(theme.INK_MUTED))
         self.setProperty("kind", value)
-        self.update()
-
-    def set_color(self, color: str) -> None:
-        self._color = QColor(color)
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -253,21 +387,19 @@ class StatusDot(QWidget):
 
 
 class RailItemDelegate(QStyledItemDelegate):
-    """深色侧轨里的会话条目：选中 = 浅色高亮条 + 左侧 2px 竖条，右侧一枚相对时间。
+    """侧栏会话条目：选中 = 浅主蓝底 + 主蓝字，右侧一枚相对时间。
 
-    QSS 的 `::item` 画不出「左轨高亮条 + 右侧小字时间」，所以这一格交给委托自绘——
-    列表本身仍是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged` 照旧）。
+    浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 右侧小字时间"，所以这一格交给委托自绘；
+    列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged` 照旧）。
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._text = QColor(theme.RAIL_MUTED)
-        self._text_on = QColor(theme.RAIL_TEXT)
-        self._time = QColor(theme.RAIL_MUTED)
-        self._time.setAlpha(190)
-        self._selected_bg = _rgba(theme.RAIL_TEXT, 28)
-        self._hover_bg = _rgba(theme.RAIL_TEXT, 16)
-        self._bar = QColor(theme.RAIL_TEXT)
+        self._text = QColor(theme.INK_MUTED)
+        self._text_on = QColor(theme.PRIMARY_DEEP)
+        self._time = QColor(theme.INK_MUTED)
+        self._selected_bg = QColor(theme.PRIMARY_SOFT)
+        self._hover_bg = _rgba(theme.PRIMARY, 18)
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt API
         return QSize(option.rect.width(), RAIL_ROW_HEIGHT)
@@ -281,33 +413,29 @@ class RailItemDelegate(QStyledItemDelegate):
         if selected or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self._selected_bg if selected else self._hover_bg)
-            painter.drawRoundedRect(rect, 8.0, 8.0)
-        if selected:
-            bar = QRectF(rect.left() + 3.0, rect.center().y() - 7.0, 2.0, 14.0)
-            painter.setBrush(self._bar)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(bar, 1.0, 1.0)
+            painter.drawRoundedRect(rect, 9.0, 9.0)
 
         stamp = str(index.data(TIME_ROLE) or "")
         time_width = 0.0
         if stamp:
             time_font = option.font
-            time_font.setPixelSize(11)
-            time_metrics = QFontMetrics(time_font)
-            time_width = float(time_metrics.horizontalAdvance(stamp)) + 2.0
+            time_font.setPixelSize(theme.AUX_PX)
+            metrics = QFontMetrics(time_font)
+            time_width = float(metrics.horizontalAdvance(stamp)) + 2.0
             painter.setPen(self._time)
             painter.setFont(time_font)
             painter.drawText(
-                QRectF(rect.right() - time_width - 8.0, rect.top(), time_width, rect.height()),
+                QRectF(rect.right() - time_width - 10.0, rect.top(),
+                       time_width, rect.height()),
                 int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), stamp)
 
-        painter.setPen(self._text_on if (selected or hovered) else self._text)
+        painter.setPen(self._text_on if selected else self._text)
         font = option.font
-        font.setPixelSize(12)
+        font.setPixelSize(theme.AUX_PX)
         painter.setFont(font)
         metrics = QFontMetrics(font)
-        inset = 18.0 if selected else 16.0
-        width = max(0, int(rect.width() - inset - 8.0 - time_width - 6.0))
+        inset = 12.0
+        width = max(0, int(rect.width() - inset - 10.0 - time_width - 6.0))
         text = metrics.elidedText(str(index.data(Qt.ItemDataRole.DisplayRole) or ""),
                                   Qt.TextElideMode.ElideRight, width)
         painter.drawText(
@@ -317,10 +445,10 @@ class RailItemDelegate(QStyledItemDelegate):
 
 
 class ResizeGrip(QWidget):
-    """右下角的**自绘** resize 提示：三道浅斜线，按住可以把窗口拖大拖小。
+    """右下角的**自绘** resize 提示：三道浅蓝斜线，按住可以把窗口拖大拖小。
 
-    换掉原生 `QSizeGrip` 的 `.:`（复审 P0-8）：无边框窗里那个原生角既显眼又不属于
-    这套线条语言。行为与原生的等价（按住拖动改变窗口大小，遵守最小尺寸）。
+    换掉原生 `QSizeGrip` 的 `.:`（无边框窗里那个原生角既显眼又不属于这套线条语言）。
+    行为与原生的等价（按住拖动改变窗口大小，遵守最小尺寸）。
     """
 
     SIZE = 16
@@ -337,7 +465,7 @@ class ResizeGrip(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(_rgba(theme.INK_FAINT, 190), 1.0)
+        pen = QPen(_rgba(theme.INK_MUTED, 150), 1.0)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
         span = float(self.SIZE)

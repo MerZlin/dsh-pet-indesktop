@@ -74,7 +74,7 @@ from .cards import (
 )
 from .chrome import (
     TIME_ROLE,
-    BrandMark,
+    PetAvatar,
     RailItemDelegate,
     ResizeGrip,
     StatusDot,
@@ -268,11 +268,20 @@ class AssistantPanel(QDialog):
         self.conversation_layout.addStretch(1)
         self.conversation.setWidget(self.conversation_body)
 
-        self.empty_state = AssistantEmptyState(self, accent=self._accent)
+        self.empty_state = AssistantEmptyState(
+            self, pet_window=self.pet_window, config=self.config)
         self.empty_state.suggestion_picked.connect(self._on_suggestion)
+        # 空态放在一个透明滚动区里：860×580 时三张竖排意图卡会比视口高，宁可让它滚，
+        # 也不要把窗口的最小高度顶上去（真机首轮就是被顶到 597）。
+        self.empty_page = QScrollArea(self)
+        self.empty_page.setObjectName("assistant-empty-scroll")
+        self.empty_page.setWidgetResizable(True)
+        self.empty_page.setFrameShape(QFrame.Shape.NoFrame)
+        self.empty_page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.empty_page.setWidget(self.empty_state)
         self.conversation_stack = QStackedWidget(self)
         self.conversation_stack.setObjectName("assistant-conversation-stack")
-        self.conversation_stack.addWidget(self.empty_state)
+        self.conversation_stack.addWidget(self.empty_page)
         self.conversation_stack.addWidget(self.conversation)
         main.addWidget(self.conversation_stack, 1)
 
@@ -305,6 +314,7 @@ class AssistantPanel(QDialog):
         self.drawer = None
         self.drawer_stack = None
         self.drawer_title = None
+        self.drawer_footer = None
         self.settings_drawer = None
         self.task_log_drawer = None
         self.scrim = _Scrim(self.main_frame)
@@ -337,13 +347,17 @@ class AssistantPanel(QDialog):
         brand_layout = QHBoxLayout(brand)
         brand_layout.setContentsMargins(0, 0, 0, 0)
         brand_layout.setSpacing(11)
-        self.brand_mark = BrandMark(36, brand)
+        self.brand_mark = PetAvatar(
+            theme.AVATAR_BRAND, brand, pet_window=self.pet_window, config=self.config)
         titles = QVBoxLayout()
         titles.setContentsMargins(0, 0, 0, 0)
-        titles.setSpacing(3)
+        titles.setSpacing(2)
         self.wordmark = QLabel("肥鱼助手", brand)
         self.wordmark.setObjectName("assistant-wordmark")
+        self.brand_subtitle = QLabel("随时待命", brand)
+        self.brand_subtitle.setObjectName("assistant-brand-subtitle")
         titles.addWidget(self.wordmark)
+        titles.addWidget(self.brand_subtitle)
         brand_layout.addWidget(self.brand_mark, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_layout.addLayout(titles, 1)
         brand_layout.addStretch(1)
@@ -353,7 +367,7 @@ class AssistantPanel(QDialog):
         self.new_session_button = QPushButton("新对话", rail)
         self.new_session_button.setObjectName("assistant-new-session")
         self.new_session_button.setIcon(
-            tinted_icon(self.new_session_button, "add", theme.RAIL_TEXT, 14))
+            tinted_icon(self.new_session_button, "add", theme.SURFACE, 14))
         self.new_session_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_session_button.setAutoDefault(False)
         self.new_session_button.setAccessibleName("新对话")
@@ -361,7 +375,7 @@ class AssistantPanel(QDialog):
 
         self.recent_label = QLabel("最近", rail)
         self.recent_label.setObjectName("assistant-rail-label")
-        self.recent_label.setFont(theme.letter_spaced_font(9, 1.6, QFont.Weight.Medium))
+        self.recent_label.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
         layout.addWidget(self.recent_label)
 
         self.session_list = QListWidget(rail)
@@ -395,11 +409,11 @@ class AssistantPanel(QDialog):
         self.settings_button = QPushButton("设置", rail)
         self.settings_button.setObjectName("assistant-open-settings")
         self.settings_button.setIcon(
-            tinted_icon(self.settings_button, "settings", theme.RAIL_MUTED, 16))
+            tinted_icon(self.settings_button, "settings", theme.INK_MUTED, 16))
         self.task_log_button = QPushButton("任务记录", rail)
         self.task_log_button.setObjectName("assistant-open-tasklog")
         self.task_log_button.setIcon(
-            tinted_icon(self.task_log_button, "todo", theme.RAIL_MUTED, 16))
+            tinted_icon(self.task_log_button, "todo", theme.INK_MUTED, 16))
         for button in (self.settings_button, self.task_log_button):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setAutoDefault(False)
@@ -466,22 +480,17 @@ class AssistantPanel(QDialog):
         composer.setObjectName("assistant-composer")
         composer.setFixedHeight(theme.COMPOSER_HEIGHT)
         layout = QHBoxLayout(composer)
-        layout.setContentsMargins(13, 8, 8, 8)
-        layout.setSpacing(11)
-        # 「指令」小字曾是这里的标；它和输入框首行基线对不齐（复审 P0-8），换成一枚
-        # 主色竖线：同样标出"从这里开始输入"，但不会有基线问题。
-        self.composer_tick = QFrame(composer)
-        self.composer_tick.setObjectName("assistant-composer-tick")
-        self.composer_tick.setFixedWidth(2)
+        layout.setContentsMargins(16, 6, 8, 6)
+        layout.setSpacing(10)
         self.input = QPlainTextEdit(composer)
         self.input.setObjectName("assistant-input")
-        self.input.setPlaceholderText("把要办的事说清楚 · Enter 发送 / Shift+Enter 换行")
+        self.input.setPlaceholderText("要肥鱼帮你做什么？Enter 发送 / Shift+Enter 换行")
         self.input.setFrameShape(QFrame.Shape.NoFrame)
         self.send_button = QPushButton(composer)
         self.send_button.setObjectName("assistant-send")
         self.send_button.setFixedSize(36, 36)
         self.send_button.setIcon(
-            tinted_icon(self.send_button, "send", theme.RAIL_TEXT, 16,
+            tinted_icon(self.send_button, "send", theme.SURFACE, 16,
                         disabled_color=theme.INK_MUTED))
         self.send_button.setIconSize(QSize(16, 16))
         self.send_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -493,7 +502,6 @@ class AssistantPanel(QDialog):
         self.stop_button.setObjectName("assistant-stop")
         self.stop_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_button.hide()
-        layout.addWidget(self.composer_tick, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.input, 1)
         layout.addWidget(self.stop_button, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.send_button, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -644,9 +652,9 @@ class AssistantPanel(QDialog):
             header_layout = QHBoxLayout(header)
             header_layout.setContentsMargins(20, 14, 96, 12)
             header_layout.setSpacing(8)
-            self.drawer_title = QLabel("设置", header)
+            self.drawer_title = QLabel("助手设置", header)
             self.drawer_title.setObjectName("assistant-drawer-title")
-            self.drawer_title.setFont(theme.serif_font(17, QFont.Weight.Medium))
+            self.drawer_title.setFont(theme.sans_font(17, QFont.Weight.DemiBold))
             self.drawer_close = QPushButton("收起", header)
             self.drawer_close.setObjectName("assistant-drawer-close")
             self.drawer_close.setProperty("variant", "ghost")
@@ -678,8 +686,19 @@ class AssistantPanel(QDialog):
             self.drawer_stack.addWidget(_scroll_page(self.settings_drawer))
             self.drawer_stack.addWidget(_scroll_page(self.task_log_drawer))
             drawer_layout.addWidget(self.drawer_stack, 1)
+
+            # 保存 / 撤销**粘在抽屉底部**：滚动到哪都够得着（第三版要求，别淹没在滚动里）
+            self.drawer_footer = QFrame(self.drawer)
+            self.drawer_footer.setObjectName("assistant-drawer-footer")
+            footer_layout = QVBoxLayout(self.drawer_footer)
+            footer_layout.setContentsMargins(0, 0, 0, 0)
+            footer_layout.setSpacing(0)
+            if self.settings_drawer.actions_bar is not None:
+                footer_layout.addWidget(self.settings_drawer.actions_bar)
+            drawer_layout.addWidget(self.drawer_footer)
             self.drawer.hide()
             self.drawer.raise_()
+            self.drawer_footer.setVisible(False)
             # 抽屉内的入口按钮：设置页 ↔ 任务记录页
             self.settings_drawer.settings_saved.connect(self._on_settings_saved)
             self.settings_drawer.exec_status_requested.connect(self.open_exec_status)
@@ -689,6 +708,9 @@ class AssistantPanel(QDialog):
     def _show_drawer(self, page: int, title: str) -> None:
         self.drawer_title.setText(title)
         self.drawer_stack.setCurrentIndex(page)
+        # 页脚只属于设置页（任务记录是只读列表，底部不放操作）
+        if self.drawer_footer is not None:
+            self.drawer_footer.setVisible(page == 0)
         # 覆盖层：侧轨不动、主区不重排；遮罩盖住主区提示"点这里收起"。
         self._layout_overlay()
         self.scrim.show()
@@ -750,7 +772,7 @@ class AssistantPanel(QDialog):
             self.close_drawer()
             return
         self.settings_drawer.refresh()
-        self._show_drawer(0, "设置")
+        self._show_drawer(0, "助手设置")
 
     def open_task_log(self) -> None:
         """打开右侧「任务记录」抽屉并刷新一次（只读、不轮询）。"""
@@ -831,12 +853,12 @@ class AssistantPanel(QDialog):
     # ------------------------------------------------------------ 空态
     def empty_state_visible(self) -> bool:
         """消息区现在显示的是空态（欢迎面）吗。"""
-        return self.conversation_stack.currentWidget() is self.empty_state
+        return self.conversation_stack.currentWidget() is self.empty_page
 
     def _sync_empty_state(self) -> None:
         """有消息就看消息区，没消息就看欢迎面。"""
         self.conversation_stack.setCurrentWidget(
-            self.conversation if self._bubbles else self.empty_state)
+            self.conversation if self._bubbles else self.empty_page)
         self._sync_header_title()
 
     def suggestion_texts(self) -> list[str]:
@@ -940,7 +962,9 @@ class AssistantPanel(QDialog):
         self._sync_empty_state()
 
     def _add_bubble(self, role: str, text: str = "") -> AssistantBubble:
-        bubble = AssistantBubble(role, text, self.conversation_body)
+        bubble = AssistantBubble(
+            role, text, self.conversation_body,
+            pet_window=self.pet_window, config=self.config)
         self.conversation_layout.insertWidget(self.conversation_layout.count() - 1, bubble)
         self._bubbles.append(bubble)
         self._sync_empty_state()
