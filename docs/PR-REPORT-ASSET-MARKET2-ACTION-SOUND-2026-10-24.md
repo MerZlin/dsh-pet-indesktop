@@ -321,18 +321,29 @@
 `active.json` 只表示"下次启动用哪套"；主进程仍持有旧版本逐帧读取时，用户在设置进程
 点停用后立刻删除该包，会删掉正在播放的素材。帧不是独占打开，Windows 文件占用挡不住。
 
-修复：
+修复（第二轮终审后改成更保守、可验证的模型）：
 
-- 新增 `pet/pack_runtime.py`：主进程 `MovieLibrary` 加载角色包时写
-  `pack-in-use.json`（pid + create_time + 实际加载的版本目录），退出/换包时清；
-  设置进程读标记并用 psutil 校验 PID 存活（含创建时刻防 PID 复用）。
-- 标记不可用时退回既有 `overlay-instance.lock` 做保守判据：主进程活着就拒绝删除，
-  提示先退出主程序；宁可拒删，不误删正在播放的素材。
-- `character_packs_page.delete_refusal` 把形状 → 活动指针 → 运行进程三道理由分开；
-  卡片上直接显示"这套暂时不能删除"及原因，明知会拒就不弹无意义确认框。
-- 验证：新回归 13 例（真实子进程持有/硬杀 PID/实例锁粗判/停用不删素材/活动指针优先/
-  加载即写退出即清/缺 psutil 兜底/UI 文案）；相关族 186 passed。`mark_in_use` 中位
-  2.59 ms（每进程每库一次），`in_use_reason` 0.21 ms，页面 1 套 0.82 ms。
+- **删除判据 = 主进程实况**：`pet/pack_runtime.main_process_verdict` 只问
+  "桌宠主进程是否仍持有配置目录的 `overlay-instance.lock`"（psutil 校验 PID 与进程
+  创建时刻，防 PID 复用）。第一轮的 `pack-in-use.json` + `MovieLibrary` 标记已被
+  **整体移除**：多库共享同一路径集合会被任一库退出提前释放，共享 JSON 无跨进程锁，
+  路径别名与 `PET_PACK_DIR` 跨根也让兜底不可靠——它不能当删除凭据。
+- **主程序活着**：合法且非活动包不立即删，而是在**包目录之外**写入
+  `characters_root/<id>/.delete-requested/<版本目录名>.json`，返回
+  "已安排删除：退出并下次启动后生效"。标记必须放在被删目录外：`rmtree` 部分失败时
+  包内文件（包括包内标记）可能已经被删掉，下一次就无法重试。标记写失败如实报失败，
+  不谎报；待删包拒绝"使用这套"与 `install_part`，卡片只保留"取消删除"入口。
+- **主程序不在**：立即删除；`active.json` 仍先保护当前启用包。锁文件在但读不出
+  持有者时保守拒删，不做猜测。
+- **启动清理**：`pet/app.py::main` 在 `_setup_logging` 之后、`AppShell` 之前调用
+  `_cleanup_requested_pack_deletions()`，早于本进程第一次读取角色包；只允许主进程
+  执行。清理失败保留标记供下次重试；标记后又被设为活动包的会跳过。
+- 验证：`tests/test_pack_in_use_guard.py` **28 passed**（主程序活/死/pid 复用/
+  锁损坏/标记写失败/取消删除/启动清理/清理失败保留标记/待删包 use 与 install 拒绝/
+  跨进程两库/锁在配置目录不跟 `PET_PACK_DIR`/UI 文案）；相关族 168 passed。
+  `is_delete_requested` 0.043 ms、`request_delete` 1.16 ms、`cleanup_requested`
+  空跑 0.578 ms（每次启动一次），零新增线程/网络。真进程实测：主程序在跑时目录保留、
+  重启日志删除指定目录、只起 `--settings` 不清理。
 - **仍未修（已登记 BACKLOG）**：`pack_download.install_part` 更新同一版本目录时仍会
   替换旧目录；正在播放该版本时存在同类风险。处理它要动安装事务/回滚，单独评估。
 
