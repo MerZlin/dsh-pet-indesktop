@@ -244,13 +244,13 @@ no-inst root= C:\cfg\sessions
 ├── config.json                          # 不动：chat 全局配置（provider / 历史预算 / 联网）
 ├── config-slot-1.json                   # 不动：每宠档案（含 roleplay_* 、character）
 ├── sessions-slot-1/                     # 既有根：AI 对话（每角色一目录）
-│   └── shenshen/                        #   角色 shenshen（唯一内置角色）
-│       ├── <session_id>.json
-│       ├── <session_id>.meta
-│       ├── memory.json                  #   角色记忆
-│       └── .dream/                      #   dream 旁路（pre-dream.json / 审计）
+│   ├── shenshen/                        #   角色 shenshen（唯一内置角色）
+│   │   ├── <session_id>.json
+│   │   ├── <session_id>.meta
+│   │   ├── memory.json                  #   角色记忆
+│   │   └── .dream/                      #   dream 旁路（pre-dream.json / 审计）
 │   └── assistant/                       # ★助手命名空间（新增，初始为空）
-│       ├── <session_id>.json            #   进度会话（形状 = ChatSession）
+│       ├── <session_id>.json            #   会话（形状 = ChatSession）
 │       ├── <session_id>.meta            #   sidecar 由 SessionStore 自动维护
 │       ├── memory.json                  #   助手记忆（四层，同 ChatMemory）
 │       └── .dream/                      #   助手 dream 旁路
