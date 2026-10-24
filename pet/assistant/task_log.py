@@ -2,7 +2,9 @@
 """助手任务记录（S6-6）：只读展示 `character="assistant"` 的条目。
 
 数据源是既有审计文件 + 助手会话目录，走 `agent_timeline.load_day(character_id=...)`——
-S1 已经把"按 character 过滤行"做进那个读取层，所以这里**没有第二套过滤逻辑**。
+S1 已经把"按 character 过滤行"做进那个读取层，所以这里**没有第二套过滤逻辑**；
+逐行归属口径用 `strict_ownership=True`（终审 A）：没有 `character` 的老行属于角色
+历史，助手不许继承（默认口径"匿名行属于所有人"会让这里显示别人的工具记录）。
 
 三条纪律（设计稿 §7.5）：
 
@@ -110,6 +112,9 @@ class TaskLogDrawer(QFrame):
                 getattr(self.config, "instance_id", "") or "",
                 ASSISTANT_NAMESPACE,
                 now=now or _local_now(),
+                # 严格归属：没有 `character` 的老审计行属于**角色**的历史，不属于助手。
+                # 默认口径（匿名行属于所有人）会让这里显示别人的工具记录。
+                strict_ownership=True,
             )
         except Exception as exc:  # noqa: BLE001 - 读不到要说出来，不装空
             self._tasks = ()

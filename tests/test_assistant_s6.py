@@ -152,6 +152,29 @@ def test_task_log_empty_state_is_quiet(tmp_path):
         drawer.deleteLater()
 
 
+def test_task_log_does_not_inherit_anonymous_rows(tmp_path):
+    """助手时间线用**严格归属**：没有 character 的老行属于角色历史，不属于助手。
+
+    `load_day` 的默认口径是"匿名行属于所有人"（升级不许丢历史，对角色是对的）。
+    助手照抄这一口径就会把角色早期那些匿名行全部继承下来，任务记录里出现别人的
+    工具记录。所以助手这一侧必须走严格策略。
+    """
+    from pet.assistant.task_log import TaskLogDrawer
+
+    cfg = _cfg(tmp_path)
+    anonymous = _row("assistant", "", "", _now_iso())
+    anonymous.pop("character")
+    _write_audit(Path(cfg.dir), [anonymous])
+
+    drawer = TaskLogDrawer(cfg)
+    try:
+        drawer.refresh()
+        assert drawer.task_count() == 0, drawer.labels()
+        assert drawer.empty_hint_visible()
+    finally:
+        drawer.deleteLater()
+
+
 def test_task_log_shows_the_failure_reason_verbatim(tmp_path):
     from pet.assistant.task_log import TaskLogDrawer
 

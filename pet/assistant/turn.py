@@ -69,14 +69,19 @@ def permission_summary(config) -> str:
     """顶部权限摘要的人话（**只报事实**，不承诺能力）。
 
     与 `build_agent_runtime` 读同一批键（`chat_agent_*`，历史命名债，见设计稿 §7.4），
-    所以摘要和真实闸门不会各说一套。
+    所以摘要和真实闸门不会各说一套。写与执行是**两个独立开关**：只开执行时必须报
+    "可执行"——把"能跑命令"说成"只读"是反方向的错报，用户会以为自己点错了开关。
     """
     if not _tools_enabled(config):
         return "工具已关闭"
-    if _write_enabled(config) and _exec_enabled(config):
+    write = _write_enabled(config)
+    exec_ = _exec_enabled(config)
+    if write and exec_:
         return "可写 · 可执行"
-    if _write_enabled(config):
+    if write:
         return "可写"
+    if exec_:
+        return "可执行"
     return "只读"
 
 

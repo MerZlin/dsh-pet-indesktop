@@ -17,6 +17,12 @@
    （原因码 + 操作名，正文零），否则"用户说了却没发生"在磁盘上只有沉默。落点是
    `SchedulerService.note_reject`，走 v3 自己的 `scheduler-audit.jsonl` 的
    `scheduler_anomaly`，不新建文件、不改信封。
+6. **归属是身份判据，不是普通参数**（4.5.0 终审 A）：任务 `character` 决定到点把记忆
+   写进哪个角色的 `memory.json`，所以它只能来自这一轮的**受信身份**
+   （`scheduler_tools(character_id=...)`）。schema 不再向模型提供 `character`；模型
+   显式给别的角色 → `character_mismatch` 拒；`pause`/`resume`/`cancel` 同样先核归属，
+   跨归属（含没有归属的老任务）一律拒，且**不弹卡、不回报任务正文**。缺陷原形是
+   助手那一轮显式给一个角色 id，创建被放过、到点把「记一句话」写进了角色记忆。
 """
 
 from __future__ import annotations
@@ -50,6 +56,10 @@ TOOL_NAMES = (CREATE_TOOL, LIST_TOOL, CANCEL_TOOL, PAUSE_TOOL, RESUME_TOOL)
 _HINTS = {
     model.REJECT_DENIED_DISABLED: "定时任务未开启，请在任务面板开启后再试。",
     model.REJECT_SCHEMA_INVALID: "任务格式不合法：请按 schema 重新提交。",
+    model.REJECT_CHARACTER_MISMATCH: (
+        "这条任务只能归属当前对话的身份（助手就是助手自己），不能指定别的角色；"
+        "请去掉 character 重新提交。"
+    ),
     model.REJECT_LIMIT_EXCEEDED: (
         f"任务数已达上限 {model.MAX_TASKS}（周期任务上限 {model.MAX_PERIODIC}）。请先取消不用的任务。"
     ),
@@ -111,13 +121,46 @@ def scheduler_tools(
     （不存在 → `denied_scheduler_disabled`）；`confirm_provider()` 返回创建/取消的
     确认面（有 `.confirm(card)`，返回 `allow`/`deny`/`expired`/`no_surface`）。
 
-    `character_id` 是**发起这一轮的角色 id**（聊天侧 `AgentRuntime.character_id`）。
-    模型没填 `character` 时用它注入——提醒/记忆归属哪个角色不该由模型猜，也不该由
-    装配层猜默认值；拿不到就 fail-closed（`schema_invalid`），绝不落一个 `"0"`。
+    `character_id` 是**发起这一轮的受信身份**（聊天侧 `AgentRuntime.character_id`，助手
+    是保留命名空间）。它不只用来填缺省值，而是任务的**唯一**归属来源：schema 里没有
+    `character` 字段，模型给别的角色直接拒（`character_mismatch`），写操作也按它核归属。
+    提醒/记忆归属哪个角色不该由模型猜，也不该由装配层猜默认值；拿不到就 fail-closed
+    （创建按 `schema_invalid` 拒，写操作按 `character_mismatch` 拒），绝不落一个 `"0"`。
     """
 
     def _service():
         return service_provider() if callable(service_provider) else service_provider
+
+    def _identity() -> str:
+        """这一轮的**受信身份**（聊天窗口 = 角色 id，助手 = 保留命名空间）。
+
+        任务归属决定"到点把记忆写进哪个角色的 `memory.json`"，所以它是身份判据：
+        只能来自运行环境，模型的声明一律不能覆盖它。
+        """
+        return str(character_id or "").strip()
+
+    def _claimed_other_identity(operation: str, claim) -> ToolOutcome | None:
+        """模型自己声明了一个**别的**归属 → 拒（稳定原因码，零落盘零弹卡）。
+
+        模型照着本轮身份再写一遍不算越权（旧提示词还会这么填）；形状非法的 id 仍然
+        交给 `build_task` 按 `schema_invalid` 拒——判据只留一处，这里只判"归属对不对"。
+        """
+        claimed = str(claim or "").strip()
+        if not claimed or claimed == _identity():
+            return None
+        if not model.valid_character_id(claimed):
+            return None
+        return _failed(operation, model.REJECT_CHARACTER_MISMATCH)
+
+    def _not_mine(task) -> bool:
+        """这条任务不属于本轮的受信身份（含"没有归属的老任务"与"自己也没身份"）。
+
+        写操作（暂停/恢复/取消）改的是**别人的**持久意图，跨归属一律拒；空归属同样
+        拒——宁可让模型请用户去面板处理，也不能靠一个空归属猜过去。
+        """
+        owner = str((task or {}).get("character") or "").strip()
+        me = _identity()
+        return not me or not owner or owner != me
 
     def _origin() -> str:
         if callable(origin_of):
@@ -162,13 +205,17 @@ def scheduler_tools(
         if service is None:
             return _failed(CREATE_TOOL, model.REJECT_DENIED_DISABLED)
         draft = _draft_from_args(args)
-        # 模型没填 `character` → 用**这一轮正在跑的角色**。拿不到就留空，让
-        # `build_task` 按 `schema_invalid` 拒（fail-closed：不猜一个角色，
-        # 更不落旧的 `"0"`——那会把记忆写到别的角色的文件里）。
+        # 归属只能来自这一轮的受信身份（schema 里已经没有 `character` 字段）。
+        # 模型显式给**别的角色** = 想让到点把记忆写进别人的文件：拒，并给稳定原因码。
+        rejected = _claimed_other_identity(CREATE_TOOL, draft.get("character"))
+        if rejected is not None:
+            return rejected
+        # 模型没填 → 一律用受信身份（拿不到身份就留空，让 `build_task` 按
+        # `schema_invalid` 拒：fail-closed，不猜一个角色，更不落旧的 `"0"`——那会把记忆
+        # 写到别的角色的文件里）。形状非法的声明原样留着，由 `build_task` 判
+        # `schema_invalid`：「形状不对」与「归属不对」是两个原因码。
         if not str(draft.get("character") or "").strip():
-            current = str(character_id or "").strip()
-            if current:
-                draft["character"] = current
+            draft["character"] = _identity()
         task, code = service.create_task(draft, turn=turn_uid)
         if code:
             # `create_task` 自己已经落过失败审计（它知道卡上的决定是拒绝还是超时），
@@ -213,6 +260,10 @@ def scheduler_tools(
             return _failed(CANCEL_TOOL, code)
         task = matches[0]
         task_id = str(task.get("task_id") or "")
+        # 归属先于确认卡：别人的任务连卡都不弹（弹卡就得把标题写到用户眼前，
+        # 而这条任务不属于这个身份），也不把正文回给模型。
+        if _not_mine(task):
+            return _failed(CANCEL_TOOL, model.REJECT_CHARACTER_MISMATCH)
         card = {
             "kind": "cancel",
             "title": str(task.get("title") or ""),
@@ -247,6 +298,8 @@ def scheduler_tools(
         if code:
             return _failed(PAUSE_TOOL, code)
         task = matches[0]
+        if _not_mine(task):
+            return _failed(PAUSE_TOOL, model.REJECT_CHARACTER_MISMATCH)
         if not service.pause_task(str(task.get("task_id"))):
             return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
                                code=model.REJECT_STORE_BLOCKED)
@@ -263,6 +316,8 @@ def scheduler_tools(
         if code:
             return _failed(RESUME_TOOL, code)
         task = matches[0]
+        if _not_mine(task):
+            return _failed(RESUME_TOOL, model.REJECT_CHARACTER_MISMATCH)
         if not service.resume_task(str(task.get("task_id"))):
             return ToolOutcome(hint_for(model.REJECT_STORE_BLOCKED), False,
                                code=model.REJECT_STORE_BLOCKED)
@@ -292,6 +347,7 @@ def scheduler_tools(
             description=(
                 "创建一个定时任务。时间是**结构化**的（不认自然语言）：一次性给 ISO8601 时刻，"
                 "或给延迟秒数，或给周期。创建前用户会看到一张确认卡，用户点创建才生效。"
+                "任务归属**固定是当前对话的身份**（助手就是助手自己），不需要也不能指定别的角色。"
                 f"限制：最多 {model.MAX_TASKS} 条（周期任务最多 {model.MAX_PERIODIC} 条）。"
             ),
             parameters={
@@ -304,13 +360,6 @@ def scheduler_tools(
                     "condition": {"type": "object", "description": "可选：always / status_in / output_contains / value_threshold"},
                     "delivery": {"type": "object", "description": "可选：{channel, coalesce}"},
                     "allow_absent_egress": {"type": "boolean", "description": "无人时是否允许联网（默认否）"},
-                    "character": {
-                        "type": "string",
-                        "description": (
-                            "这条任务归属的角色 id（= 当前对话角色的 character_id；"
-                            "定时记忆会写进该角色的记忆文件）。不填就用当前对话的角色。"
-                        ),
-                    },
                 },
                 "required": ["title", "kind", "schedule", "action"],
             },

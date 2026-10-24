@@ -190,6 +190,9 @@ def test_prepare_creates_an_assistant_session_of_the_namespace(tmp_path):
         (False, False, "只读"),
         (True, False, "可写"),
         (True, True, "可写 · 可执行"),
+        # 只开执行 = **可执行**：摘要按事实报，不许把"能跑命令"说成"只读"
+        # （终审发现的显示错：write=False 时直接落到"只读"）。
+        (False, True, "可执行"),
     ],
 )
 def test_permission_summary_reflects_the_config(tmp_path, write, exec_, expected):

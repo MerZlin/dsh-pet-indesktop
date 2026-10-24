@@ -199,3 +199,71 @@ def test_drawer_shows_the_model_and_permission_summary(tmp_path):
         assert "权限" in summary
     finally:
         drawer.deleteLater()
+
+
+# ------------------------------------------------------------------ 保存失败
+# 终审 A 的第三个缺口：`Config.save()` 返回 False（或抛异常）时抽屉仍然 refresh +
+# 发 `settings_saved`，面板据此刷新摘要——用户看到"像保存成功了"，磁盘上却什么都没写。
+# 失败必须**不发成功信号**、并且**在 UI 上说出未保存的原因**。
+
+def test_a_refused_save_does_not_report_success(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    emitted: list[int] = []
+    drawer.settings_saved.connect(lambda: emitted.append(1))
+    try:
+        cfg.save = lambda: False  # 落盘失败的确定注入面
+
+        assert drawer.save() is False
+        assert emitted == [], "保存失败不许发 settings_saved"
+        assert not drawer.save_status.isHidden(), "UI 必须显示未保存"
+        assert "未保存" in drawer.save_status.text()
+        assert "磁盘" in drawer.save_status.text() or "权限" in drawer.save_status.text()
+    finally:
+        drawer.deleteLater()
+
+
+def test_a_save_that_raises_is_reported_without_a_success_signal(tmp_path):
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    emitted: list[int] = []
+    drawer.settings_saved.connect(lambda: emitted.append(1))
+
+    def _boom():
+        raise OSError("磁盘已满")
+
+    try:
+        cfg.save = _boom  # 抛异常的确定注入面
+
+        assert drawer.save() is False
+        assert emitted == []
+        assert not drawer.save_status.isHidden()
+        assert "未保存" in drawer.save_status.text()
+        assert "OSError" in drawer.save_status.text(), "原因要具体到异常类型，别只说失败"
+    finally:
+        drawer.deleteLater()
+
+
+def test_a_successful_save_clears_the_unsaved_note(tmp_path):
+    """消融方向：失败提示不能被钉住——下一次保存成功就要消失并重新发成功信号。"""
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    cfg = _cfg(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    emitted: list[int] = []
+    drawer.settings_saved.connect(lambda: emitted.append(1))
+    try:
+        cfg.save = lambda: False
+        assert drawer.save() is False
+        assert not drawer.save_status.isHidden()
+
+        cfg.save = lambda: True
+        assert drawer.save() is True
+        assert emitted == [1]
+        assert drawer.save_status.isHidden()
+    finally:
+        drawer.deleteLater()

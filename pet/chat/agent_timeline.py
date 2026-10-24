@@ -146,13 +146,19 @@ def _basename(path: str) -> str:
     return text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
 
 
-def _row_owned_by(record: dict, character_id: str) -> bool:
+def _row_owned_by(record: dict, character_id: str, *, strict: bool = False) -> bool:
     """这条审计行属于 `character_id` 吗。
 
-    **无归属的老行算"属于每个人"**：`character` 是 v1-beta 之后才写的字段，更早的行
-    没有它。把空值判成"不属于我"等于让升级用户丢掉全部历史任务。
+    默认口径：**无归属的老行算"属于每个人"**——`character` 是 v1-beta 之后才写的字段，
+    更早的行没有它。把空值判成"不属于我"等于让升级用户丢掉全部历史任务。
+
+    `strict=True`（4.5.0 终审 A，助手时间线用）：**空归属不算我的**。助手照抄"属于
+    所有人"会继承角色早期那些匿名行，用户看到别人的工具记录；那些行是角色的历史，
+    不是助手的。两种口径并存而不是改默认值——角色侧的历史兼容是既定行为。
     """
     owner = str(record.get("character") or "")
+    if strict:
+        return bool(owner) and owner == character_id
     return not owner or owner == character_id
 
 
@@ -477,6 +483,7 @@ def load_day(
     *,
     now: datetime | None = None,
     audit_filename: str = EMPTY_AUDIT,
+    strict_ownership: bool = False,
 ) -> TimelineDay:
     """聚合某个本地日的记录；默认今天，最多回看 7 天。
 
@@ -484,10 +491,12 @@ def load_day(
     与助手（`character="assistant"`）的行，而标题反查只去**一个**角色目录。不过滤的话
     两边都会把对方的行显示成「无标题任务（会话记录不可用）」。
 
-    过滤口径（三条，缺一条就会误伤）：
+    过滤口径（四条，缺一条就会误伤）：
     - `character_id` 非空 → 只留 `record["character"] == character_id` 的行；
     - **没有 character 的老行照留**（写这个字段之前的版本，弃掉等于丢历史）；
-    - `character_id` 为空 → 全量（旧行为，给不知道归属的调用方沿用）。
+    - `character_id` 为空 → 全量（旧行为，给不知道归属的调用方沿用）；
+    - `strict_ownership=True` → 没有 character 的老行**不算**，只认自己名下的行
+      （助手用：那些匿名行是角色的历史，助手继承就是显示别人的记录）。
 
     `audit_filename` 默认是既有的 `chat-agent-audit.jsonl`；助手若要独立审计文件，
     两边传不同文件名即可，读侧不写死。
@@ -521,7 +530,7 @@ def load_day(
                    if _local_date(record["_ts"]) == target]
     if character_id:
         day_records = [record for record in day_records
-                       if _row_owned_by(record, character_id)]
+                       if _row_owned_by(record, character_id, strict=strict_ownership)]
     sessions = _Sessions(config_dir, instance_id, character_id)
 
     grouped: dict[tuple[str, str], list[dict]] = {}
