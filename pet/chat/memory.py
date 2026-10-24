@@ -63,7 +63,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import tempfile
 import threading
@@ -84,6 +83,7 @@ from ..proactive.memory import (
     _resolved,
     lock_path_for,
 )
+from .credential_shapes import credential_kind
 from .memory_recall import (
     DEFAULT_LAYER,
     LAYERS,
@@ -142,78 +142,13 @@ MAX_ENTRY_CHARS = 500
 INJECT_CHAR_LIMIT = 1200
 
 # ---------------------------------------------------------------- 凭据闸（v2d B7）
-#: 「左边不能紧贴 ASCII 字母数字」——代替 ``\b`` 的前导断言。
-#:
-#: 用 ``\b`` 会漏掉**紧贴中文**的完整密钥：Python 的 ``re`` 按 Unicode 判 ``\w``，
-#: 汉字也是 ``\w``，所以「牌」与「s」之间根本不存在词边界，``\bsk-`` 匹配不上。
-#: 中文用户最自然的写法就是「我的备用令牌sk-…」（不加空格），两道闸会同时失效。
-#: 用 ASCII 排除式断言可以拿到 ``\b`` 本来想要的性质（"这不是某个更长标识符的一部分"），
-#: 同时让汉字/标点/行首都成为合格的前导。
-_NO_ASCII_ALNUM = r"(?<![A-Za-z0-9])"
-#: 对应的尾随断言（``\b`` 的替换）：右边不能紧跟 ASCII 字母数字，汉字/标点/行尾都行。
-_NO_ASCII_ALNUM_AFTER = r"(?![A-Za-z0-9])"
-
-#: 高置信凭据形态表：``(模式名, 正则)``。只认**能确定是凭据**的形状（前缀 + 足够
-#: 长的随机串），不做"像密钥就拒"的泛化判断。取值口径是 fail-closed：误拒一次只是
-#: 让用户/模型换个说法（可恢复），漏拒一次是永久落盘 + 每轮注入（不可恢复）。
-#: 模式名会进日志与审计，**值永远不进**（见 ``credential_kind`` 的调用点）。
-_CREDENTIAL_PATTERNS: tuple[tuple[str, "re.Pattern[str]"], ...] = (
-    # OpenAI / Anthropic 风格：sk-…、sk-ant-…、sk-proj-…
-    ("openai_key", re.compile(
-        r"(?i)" + _NO_ASCII_ALNUM + r"sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,}")),
-    # AWS 访问密钥 ID（AKIA/ASIA + 16 位大写字母数字）
-    ("aws_access_key_id", re.compile(
-        _NO_ASCII_ALNUM + r"(?:AKIA|ASIA)[0-9A-Z]{16}" + _NO_ASCII_ALNUM_AFTER)),
-    # GitHub：ghp_/gho_/ghu_/ghs_/ghr_ 与细粒度 token
-    ("github_token", re.compile(_NO_ASCII_ALNUM + r"gh[pousr]_[A-Za-z0-9]{20,}")),
-    ("github_fine_pat", re.compile(
-        _NO_ASCII_ALNUM + r"github_pat_[A-Za-z0-9_]{20,}")),
-    # Slack：xoxb-/xoxp-/xoxa-/xoxr-/xoxs-
-    ("slack_token", re.compile(
-        _NO_ASCII_ALNUM + r"xox[baprs]-[A-Za-z0-9\-]{10,}")),
-    # Google API key（AIza + 35 位；尾部**故意不要求**词边界：- 会打断 \b，
-    # 而 {35,40} 已是足够强的形状约束）
-    ("google_api_key", re.compile(_NO_ASCII_ALNUM + r"AIza[0-9A-Za-z_\-]{35,40}")),
-    # Stripe 私钥（pk_ 是公开的发布密钥，不拦）
-    ("stripe_secret_key", re.compile(
-        _NO_ASCII_ALNUM + r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}")),
-    # 私钥块（PEM）
-    ("private_key_block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
-    # JWT（header.payload.signature 三段）
-    ("jwt", re.compile(
-        _NO_ASCII_ALNUM
-        + r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    # Authorization: Bearer <token>
-    ("bearer_token", re.compile(
-        r"(?i)" + _NO_ASCII_ALNUM + r"bearer\s+[A-Za-z0-9._\-]{16,}")),
-    # 赋值形态的密钥（必须带 ``=`` / ``:``，所以「用 token 鉴权」这类正常记忆不误拒）
-    ("password_assignment", re.compile(
-        r"(?i)(?:password|passwd|pwd|passphrase)\s*[:=]\s*[^\s,;，。]{6,}")),
-    ("api_key_assignment", re.compile(
-        r"(?i)(?:api[_\- ]?key|secret[_\- ]?key|access[_\- ]?key|"
-        r"client[_\- ]?secret|access[_\- ]?token|auth[_\- ]?token)"
-        r"\s*[:=]\s*[^\s,;，。]{8,}")),
-    # 中文口述的密码/密钥（「我的密码是 …」，值要 ≥6 个非空白字符才算高置信）
-    ("password_cn", re.compile(r"(?:密码|口令|密钥)\s*(?:是|为|[:：=])\s*[^\s,;，。]{6,}")),
-)
+#: 高置信凭据形态表已下沉到 :mod:`pet.chat.credential_shapes`（2026-10-24，扮演状态
+#: v1+v2）：同一份判定现在有三个消费者（记忆落库闸 / 播报闸 / 扮演状态块），而
+#: ``roleplay_state`` 是零 Qt 的纯函数层，不能经由本模块间接拉进 PySide6。
+#: 顶部 re-export 的是**同一个函数对象**，公开 API 与口径都没变（不是第二套口径）。
 #: 凭据闸拒绝时写进 ``ChatMemory.last_reject`` 的代码（UI/工具据此说人话）。
 REJECT_CREDENTIAL = "credential"
 
-
-def credential_kind(text: Any) -> str | None:
-    """文本里的高置信凭据形态名；没有 → None。**只回模式名，绝不回值**。
-
-    B7 落库前闸的判定核心（纯函数）：``add`` 与 ``apply_ops`` 是记忆**全部**新增
-    文本的入口，两处都调它。返回的名字进日志/审计时不含任何原文片段——真出事故
-    时日志只说"命中了 openai_key"，不会把密钥再抄一遍。
-    """
-    body = str(text or "")
-    if not body:
-        return None
-    for name, pattern in _CREDENTIAL_PATTERNS:
-        if pattern.search(body):
-            return name
-    return None
 
 
 #: 凭据闸拒写时给**用户**看的一句话（不含原文，也不含任何片段）。锁冲突等其它

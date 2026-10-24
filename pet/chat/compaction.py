@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable
 from .. import feature_activation as _fa
 from .models import ChatMessage, utc_now
 from .providers import thinking_payload
+from .roleplay_state import clean_state, merge_extraction, split_summary_response
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,22 @@ SUMMARY_PROMPT = (
     "4. 当前场景状态与关系进展。\n"
     "不要编造对话中没有的内容，不要复述客套话，不要加入评论或分析。\n"
     "只输出摘要正文，不要标题，不要 Markdown 代码围栏。"
+)
+
+#: 扮演状态 v2（4.5.0 P2-1）：**追加**在摘要指令之后，只在本次会话已有扮演状态时
+#: 才发出去（没有状态时请求逐字节等于旧行为，非扮演用户零 token 成本）。
+#: 结构化抽取复用这一次既有压缩请求——不新增任何 LLM 调用，也不新增写盘通道；
+#: 产出由 `roleplay_state.split_summary_response` 解析，与摘要同锁一次 save。
+STATE_PROMPT = (
+    "\n\n另外，如果这段对话是场景扮演，请在摘要正文之后另起一段，输出本场的结构化状态。"
+    "格式严格如下（`【状态】` 单独一行，后面只跟这两行）：\n"
+    "【状态】\n"
+    "在场人物：<名字：一个特征；名字：一个特征>\n"
+    "未收束线索：<线索；线索>\n"
+    "约束：在场人物最多 5 个，每个名字不超过 12 字、特征不超过 20 字；"
+    "未收束线索最多 3 条，每条不超过 40 字；两项之间一律用中文分号「；」分隔，"
+    "没有内容就把那个冒号后留空。"
+    "不是场景扮演、或确实没有内容时，不要输出【状态】这一段。状态段里不要写评论。"
 )
 
 _ROLE_LABELS = {"user": "用户", "assistant": "助手", "system": "系统"}
@@ -171,8 +188,13 @@ def _cap_summary(text) -> str:
     return body
 
 
-def build_summary_request(prev_summary, to_summarize) -> list[dict[str, Any]]:
-    """旧摘要 + 新一批消息 → 一条非流式 summarization 请求（system + user）。"""
+def build_summary_request(prev_summary, to_summarize, *, roleplay=False) -> list[dict[str, Any]]:
+    """旧摘要 + 新一批消息 → 一条非流式 summarization 请求（system + user）。
+
+    ``roleplay=True``（v2，本会话已有扮演状态）时在摘要指令之后**追加**一段结构化
+    状态抽取的说明：同一次请求、同一份输出里既拿摘要也拿状态，不新增 LLM 调用。
+    默认 False 时请求逐字节等于旧行为——非扮演用户的成本与覆盖面一个字都没变。
+    """
     lines: list[str] = []
     previous = str(prev_summary or "").strip()
     if previous:
@@ -188,7 +210,7 @@ def build_summary_request(prev_summary, to_summarize) -> list[dict[str, Any]]:
             content = content[:PER_MESSAGE_CHAR_CAP]
         lines.append(f"{label}: {content}")
     return [
-        {"role": "system", "content": SUMMARY_PROMPT},
+        {"role": "system", "content": SUMMARY_PROMPT + (STATE_PROMPT if roleplay else "")},
         {"role": "user", "content": "\n".join(lines)},
     ]
 
@@ -310,13 +332,22 @@ def _run(
     store,
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
 ) -> None:
-    request = build_summary_request(prev_summary, to_summarize)
-    raw = _complete(provider, request, provider_config)
-    text = _cap_summary(raw)
+    # v2（扮演状态）：本会话**已经有**扮演状态时，才让这次压缩顺手产出结构化状态段。
+    # 决策完全由数据决定（没有状态 = 请求逐字节等于旧行为），不新增配置键、不新增
+    # 参数、不新增 LLM 调用。读快照在后台线程，与写回的那一次 load 是两次独立读。
+    base_state = _session_roleplay(store, character_id, session_id)
+    request = build_summary_request(prev_summary, to_summarize, roleplay=bool(base_state))
+    raw = _complete(provider, request, provider_config, max_tokens=800 if base_state else 600)
+    # 无论有没有扮演状态都切掉状态段：摘要正文会被注入 system，混进一个【状态】块
+    # 就是第二类垃圾。字段只在**已有状态**时才用（v2 不替 v1 起头）。
+    text, fields = split_summary_response(raw)
+    text = _cap_summary(text)
     if not text:
         return
+    roleplay = merge_extraction(base_state, fields) if base_state else {}
     summary = {"text": text, "covered": list(covered_ids), "updated_at": utc_now()}
-    session_updated_at = _commit_summary(store, character_id, session_id, summary)
+    session_updated_at = _commit_summary(
+        store, character_id, session_id, summary, roleplay=roleplay or None)
     if not session_updated_at:
         return
     if callable(on_summary):
@@ -327,8 +358,33 @@ def _run(
             log.exception("对话压缩回调失败（已静默）: %s", session_id)
 
 
-def _commit_summary(store, character_id: str, session_id: str, summary: dict[str, Any]) -> str:
-    """在会话读写锁内 load → 写 summary → save，避免覆盖并发追加的新消息。
+def _session_roleplay(store, character_id: str, session_id: str) -> dict[str, Any]:
+    """读当前会话的扮演状态（后台线程里读；读不到/读失败一律空）。
+
+    空 = 这个会话没有扮演状态 = 这次压缩按旧行为跑（请求不带状态段）。
+    状态本身由 `ChatSession.from_dict` 走 `roleplay_state.clean_state` 清洗过，
+    这里再 `clean_state` 一次是为了挡住"调用方自己塞进去的 dict"（真源仍是同一个）。
+    """
+    try:
+        session = store.load(session_id, character_id)
+    except Exception:  # noqa: BLE001 - 读会话失败不该让这次压缩整批失败
+        log.exception("压缩前读取扮演状态失败（已静默）: %s", session_id)
+        return {}
+    if session is None:
+        return {}
+    return clean_state(getattr(session, "roleplay", None))
+
+
+def _commit_summary(
+    store, character_id: str, session_id: str, summary: dict[str, Any],
+    *, roleplay: dict[str, Any] | None = None,
+) -> str:
+    """在会话读写锁内 load → 写 summary（+ 可选的扮演状态）→ **一次** save。
+
+    ``roleplay`` 为 None = 这次压缩没有可信的状态产出（解析失败/越界/没有扮演状态），
+    此时一个字节都不动它——保留旧状态是设计稿写明的要求（宁可旧，不要错）。
+    有产出时与 summary 在**同一个会话对象、同一次 save** 里落盘：不会出现
+    「摘要换了、状态还是旧的」这种半截组合，也不新增第二条写盘通道。
 
     返回落盘后的 ``session.updated_at``；失败/会话已删返回空串。前端据此同步
     ``updated_at``，避免下次 append 把这次纯摘要写入误判成「外部新增消息」。
@@ -339,6 +395,8 @@ def _commit_summary(store, character_id: str, session_id: str, summary: dict[str
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
+        if roleplay is not None:
+            fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
         return str(getattr(fresh, "updated_at", "") or "")
@@ -349,12 +407,14 @@ def _commit_summary(store, character_id: str, session_id: str, summary: dict[str
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
+        if roleplay is not None:
+            fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
         return str(getattr(fresh, "updated_at", "") or "")
 
 
-def _complete(provider, messages: list[dict[str, Any]], config) -> str:
+def _complete(provider, messages: list[dict[str, Any]], config, *, max_tokens: int = 600) -> str:
     """轻量非流式调用，复用既有网络层（与记忆提炼同款，不新建网络通道）。"""
     complete_json = getattr(provider, "_complete_json", None)
     if callable(complete_json):
@@ -362,7 +422,7 @@ def _complete(provider, messages: list[dict[str, Any]], config) -> str:
             "model": config.model,
             "messages": messages,
             "stream": False,
-            "max_tokens": 600,
+            "max_tokens": max_tokens,
             "temperature": 0.2,
         }
         payload.update(thinking_payload(config, force_disable=True))
