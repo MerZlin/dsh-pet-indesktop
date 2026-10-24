@@ -147,6 +147,8 @@
 
 ## PR 报告存档
 
+- [定时任务确认卡的父窗归一（2026-10-24）](PR-REPORT-SCHEDULER-CONFIRM-PARENT-2026-10-24.md)：overlay 拓扑下 `app.win` 是 `OverlayShell`（QObject，不是 QWidget），`QtScheduleConfirm._present` 把它原样交给 `QDialog` → 构造期 `TypeError` 被 queued 槽吞掉 → `confirm()` 5s 后返回 `no_surface`，用户看到「上次：没有窗口，跳过了」，默认拓扑下「让肥鱼建/取消定时任务」100% 失效；新增 `exec_confirm.widget_parent()` 把两个确认面的父窗统一归一成 QWidget（非 widget → 无父窗，QWidget 父窗行为逐位不变），并在建窗/取父窗的失败分支各补一条 `log.exception`（原来只有 stderr 一份 traceback）。实测 5010 ms → 5.3 ms（端到端 5.01s `no_surface` → 0.01s `denied_by_user`），归一次 0.283 µs；新回归 4 例，消融 2 红 2 绿，受影响族 230 passed，ruff / py_compile 通过；全量 pytest 未跑。**改 `pet/scheduler/create_confirm.py` / `pet/chat/exec_confirm.py` 的 `_present`、给任何确认面接 `parent_provider`，或排查「确认卡弹不出来 / 建任务回 `no_surface`」时必读。**
+
 - [chat widgets 职责拆分（2026-10-24）](PR-REPORT-CHAT-WIDGETS-SPLIT-2026-10-24.md)：activity 展示、附件预算/校验、抓屏 GUI 适配器三块叶子职责搬出 `widgets.py`，3231→2767（−464）；控件树快照逐字节相同，扮演状态 seam 零改动、受影响族 739 passed。
 
 - [overlay 宿主管理拆分（2026-10-24）](PR-REPORT-OVERLAY-HOST-SPLIT-2026-10-24.md)：`pet/screen_host.py` 升级为包（`host/hosts/geometry`），宿主生命周期与几何收进宿主层，`overlay_shell.py` 7927→6774（−1153）；公开名兼容、74 函数逐字节对账、overlay/跨屏族 751 passed。

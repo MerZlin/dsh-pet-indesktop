@@ -40,6 +40,7 @@
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import time
@@ -79,6 +80,7 @@ __all__ = [
     "QtConfirmBroker",
     "sanitize_display",
     "title_for",
+    "widget_parent",
 ]
 
 #: 双向控制符（含九种显式嵌入/覆盖与三个孤立标记）：显示前一律剥掉。
@@ -116,6 +118,18 @@ def sanitize_display(text: object) -> str:
 def title_for(tier: int) -> str:
     """标题由程序生成（L3 的红色警示体现在标题与首行风险文案上）。"""
     return "确认执行（高风险：L3）" if int(tier) >= 3 else "确认执行（L2：效果可枚举）"
+
+
+def widget_parent(parent: object) -> QWidget | None:
+    """把候选父窗归一成 `QWidget`（两个确认框的 `_present` 共用这一处判定）。
+
+    `QDialog(parent=...)` 只接受 `QWidget`。overlay 拓扑下 `app.win` 是 `OverlayShell`
+    （QObject，不是 QWidget）：原样当 parent 会在对话框**构造期**抛 `TypeError`，而建窗发生
+    在 queued 槽里——异常被 Qt 吞掉，调用线程只能等到 `_SHOW_TIMEOUT_S` 后按 `no_surface`
+    收场（用户感受到的是"让它建个定时任务"永远失败）。非 QWidget 一律按"无父窗"处理：
+    对话框照常独立弹出，只是不跟随某个窗口。
+    """
+    return parent if isinstance(parent, QWidget) else None
 
 
 class _GuardedButton(QPushButton):
@@ -527,7 +541,9 @@ class QtConfirmBroker(ConfirmBroker):
         try:
             parent = self._parent_provider() if self._parent_provider is not None else None
         except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("执行确认框的父窗取用失败（按无父窗展示）")
             parent = None
+        parent = widget_parent(parent)
         presentation = next(
             (item for item in reversed(self.presented) if item.request_id == pending.request_id), None
         )
@@ -536,7 +552,11 @@ class QtConfirmBroker(ConfirmBroker):
             pending.decision = DECISION_NO_SURFACE
             pending.decided.set()
             return
-        dialog = ExecConfirmDialog(presentation, digest_hint=pending.digest, parent=parent)
+        try:
+            dialog = ExecConfirmDialog(presentation, digest_hint=pending.digest, parent=parent)
+        except Exception:  # noqa: BLE001 - 建窗在 queued 槽里：抛出去会被 Qt 吞掉，只留得下这条日志
+            logging.getLogger(__name__).exception("执行确认框建不出来（本次按不可展示处理）")
+            return
         pending.dialog = dialog
         pending.nonce = dialog.nonce
         dialog.bind(lambda request_id, decision, nonce: self._on_dialog_decision(request_id, decision, nonce))
