@@ -28,6 +28,7 @@ test_architecture.py``）没有余量，而本功能的主体是一段页内跳�
 
 from __future__ import annotations
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QLabel,
@@ -395,6 +396,13 @@ class _SettingsAnchorBar(QWidget):
 
     # ---------------------------------------------------------------- 装配
     def rebuild(self) -> None:
+        # 换标签/换域时旧块可能已经被 Qt 销毁：先尽力摘掉过滤器，摘不到就跳过。
+        # 不摘的话，旧块销毁期间的 Show/Hide 还会回调到这里，而 _blocks 已经换新。
+        for _title, block in self._blocks:
+            try:
+                block.removeEventFilter(self)
+            except RuntimeError:
+                pass
         while self._layout.count():
             item = self._layout.takeAt(0)
             widget = item.widget()
@@ -419,9 +427,26 @@ class _SettingsAnchorBar(QWidget):
         self.rebuild()
 
     def _sync_visibility(self) -> None:
-        """整组被依赖隐藏时 chip 同步隐藏（``isHidden`` 才是「显式藏了」）。"""
-        for chip, (_title, block) in zip(self._chips, self._blocks):
+        """整组被依赖隐藏时 chip 同步隐藏（``isHidden`` 才是「显式藏了」）。
+
+        **旧块可能已经被 Qt 销毁**：换域/换标签会重建页面内容，销毁期间的
+        Show/Hide 仍可能把本方法叫起来。对已销毁的 C++ 对象调 ``isHidden()``
+        会抛 ``RuntimeError``（实测一次事件链里能连抛二十层），所以先把死块连同
+        它的 chip 一起摘掉，再同步活块。
+        """
+        chips: list[QPushButton] = []
+        blocks: list[tuple[str, QWidget]] = []
+        for chip, entry in zip(self._chips, self._blocks):
+            block = entry[1]
+            if not shiboken6.isValid(block):
+                chip.setParent(None)
+                chip.deleteLater()
+                continue
             chip.setVisible(not block.isHidden())
+            chips.append(chip)
+            blocks.append(entry)
+        self._chips = chips
+        self._blocks = blocks
 
     # ------------------------------------------------------------ 显隐（短页不摆）
     def _schedule_visibility(self) -> None:

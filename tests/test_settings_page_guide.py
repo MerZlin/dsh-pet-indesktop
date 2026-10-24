@@ -22,7 +22,7 @@ import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 import pytest
@@ -740,6 +740,36 @@ def test_anchor_bar_converges_from_both_initial_states_inside_the_gap(tmp_path, 
             assert _visibility_history(bar) == [True] * 10, f"{start}：稳定态不许来回翻"
         finally:
             dialog.close()
+
+
+def test_anchor_bar_prunes_a_section_deleted_by_page_rebuild(tmp_path, monkeypatch):
+    """换域/换标签销毁旧块后，同步显隐不许再碰已销毁的 C++ 对象。
+
+    实际事故形态：旧块的 Show/Hide 还在事件队列里，``_sync_visibility`` 被叫醒时
+    目标 ``SettingsSection`` 已被 Qt 删除，``block.isHidden()`` 抛 RuntimeError，
+    一次事件链里连抛二十层。修法是同步前先摘掉死块与它对应的 chip。
+    """
+    import shiboken6
+
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        _page_widget, bar = _select(dialog, "AI 与对话")
+        assert isinstance(bar, settings_page_guide._SettingsAnchorBar)
+        before = len(bar._blocks)
+        assert before >= 2
+        dead = next(block for _title, block in bar._blocks if isinstance(block, SettingsSection))
+        dead.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        app.processEvents()
+        assert not shiboken6.isValid(dead)
+
+        bar._sync_visibility()
+
+        assert len(bar._blocks) == before - 1
+        assert len(bar._chips) == before - 1
+        assert all(shiboken6.isValid(block) for _title, block in bar._blocks)
+    finally:
+        dialog.close()
 
 
 def test_anchor_bar_holds_across_jump_resize_and_domain_navigation(tmp_path, monkeypatch):
