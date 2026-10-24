@@ -619,3 +619,97 @@ def test_p2a_next_fire_looks_past_todays_occurrence(qt_app, tmp_path):
     TodoStore(todo_items_path(tmp_path)).save([once])
     reminder.apply_config()
     assert source.next_fire(datetime(2026, 9, 4, 12, 0)) is None
+
+
+# ------------------------------------------------ P2-B：关掉「待办提醒」之后旧源必须退役
+#
+# 缺陷现场：`_sync_todo_service()` 关掉待办提醒时只 `todo_service.stop()` + 置空，**不告诉
+# 调度器**。已接管的 `TodoSource` 仍攥着那个对象，而它的 `_prefs` 是关之前的快照
+# （`enabled=True`）⇒ 调度器每一拍照旧按旧快照催条目、发提醒：用户关掉了待办提醒，
+# 提醒却还在响。面板开着时更隐蔽——对象被保留下来（`todo_service` 仍是它），
+# 「登记的还是同一个对象」也判不出它已经不该跑了。
+#
+# 所以退役必须由**待办族自己声明**（与 `attach_todo_tick_source` 对称）：它知道
+# 「我这一族被关了」；调度器只把登记清掉、让状态机重新落地（`absent`：摘源、不起任何表）。
+
+def test_p2b_turning_todo_reminders_off_retires_the_scheduler_source(qt_app, tmp_path):
+    """关掉待办提醒 → 调度器摘源、归零，旧快照不许再发一条（真设置保存链）。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    stale = host.todo_service
+    assert host.todo_tick_owner == "scheduler"
+    assert service._todo_source is not None  # noqa: SLF001
+    assert 900 <= service.armed_delay_ms() <= 1100
+
+    host.config.set("todo_reminder_enabled", False)  # 设置页先落盘
+    host._sync_todo_service()  # noqa: SLF001 - 真保存链里紧跟落盘的那一行
+
+    assert host.todo_tick_owner == "absent", "没有待办服务在跑，归属只能是 absent"
+    assert service._todo_source is None, "调度器不许再攥着已退役的源"  # noqa: SLF001
+    assert service.timer.isActive() is False, "没有任务、没有源 → 零唤醒"
+    assert host.todo_service is None, "待办提醒关掉后服务对象要释放"
+    assert stale._timer.isActive() is False  # noqa: SLF001
+
+    clock.moment = due + timedelta(seconds=2)  # 那一档到点了
+    service.replan_now()  # 若旧源还在，这两拍就会把它发出来
+    service.replan_now()
+    assert host.win.bubbles == [], "关掉待办提醒后仍然收到提醒（旧快照还在发）"
+    assert host.notifies == []
+    assert stale.items()[0]["fired_due_slot"] is None, "关掉期间不许推进条目（戳没落）"
+
+    # 调度器自己的同步路径也不许把旧源捡回来（配置里调度器仍开着）
+    host._sync_scheduler_service()  # noqa: SLF001
+    assert service._todo_source is None  # noqa: SLF001
+    assert host.todo_tick_owner == "absent"
+
+
+def test_p2b_turning_them_back_on_rebuilds_the_source_and_resumes(qt_app, tmp_path):
+    """重新打开待办提醒 → 新服务对象、重新接管、窗内那一档补上且只发一次。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    stale = host.todo_service
+
+    host.config.set("todo_reminder_enabled", False)
+    host._sync_todo_service()  # noqa: SLF001
+    clock.moment = due + timedelta(seconds=2)
+    service.replan_now()
+    assert host.win.bubbles == []
+
+    host.config.set("todo_reminder_enabled", True)  # 设置页先落盘
+    host._sync_todo_service()  # noqa: SLF001
+    host._sync_scheduler_service()  # noqa: SLF001 - 真保存链就是这两行
+
+    fresh = host.todo_service
+    assert fresh is not None and fresh is not stale, "重新开启要重建服务对象"
+    assert host.todo_tick_owner == "scheduler", "重新开启后必须回到单一内核"
+    assert service._todo_source is not None  # noqa: SLF001
+    assert fresh._timer.isActive() is False  # noqa: SLF001 - 接管后待办不再自己跑表
+    assert service.timer.isActive() is True
+
+    # 关掉期间到点的那一档在重新开启时补上（与旧 30s 表 `start()` 的补发同口径），
+    # 且同一条 occurrence 只发一次。
+    assert len(host.win.bubbles) == 1
+    service.replan_now()
+    service.replan_now()
+    assert len(host.win.bubbles) == 1, "同一条 occurrence 不许再发一次"
+
+
+def test_p2b_the_panel_open_door_also_retires_the_source(qt_app, tmp_path):
+    """面板开着时对象被保留（`todo_service` 仍是它）：也得摘源，否则旧快照继续发。"""
+    host, clock, due = _boot(tmp_path, scheduler_enabled=True)
+    service = host.scheduler_service
+    host.todo_panel = object()  # 待办面板开着（对象因此不会被释放）
+
+    host.config.set("todo_reminder_enabled", False)
+    host._sync_todo_service()  # noqa: SLF001
+
+    retained = host.todo_service
+    assert retained is not None, "面板还攥着它：对象要保留"
+    assert host.todo_tick_owner == "absent"
+    assert service._todo_source is None, "对象留着也得摘源"  # noqa: SLF001
+    assert retained._timer.isActive() is False  # noqa: SLF001
+
+    clock.moment = due + timedelta(seconds=2)
+    service.replan_now()
+    assert host.win.bubbles == []
+    assert retained.items()[0]["fired_due_slot"] is None

@@ -445,6 +445,9 @@ class SchedulerService(QObject):
         双表路径：用户重新打开开关时调度器 timer 恢复、`_todo_source` 还在，待办
         自己的 30s 表也已经被叫起来了 —— 两套 tick 同时推进同一批条目。
         `reason` 落进 `TodoSource.fallback_reason`（面板/日志据此说明回退原因）。
+
+        摘源同样**改了排表候选集**（与挂源对称）：表可能只是为待办的下一次到点排的，
+        不重排就会留下一个"没人要的唤醒"（调度器自己没有任务时更明显——本该停表）。
         """
         source = self._todo_source
         self._todo_source = None
@@ -456,6 +459,8 @@ class SchedulerService(QObject):
                 fall_back(str(reason or "scheduler_disabled"))
             except Exception:  # noqa: BLE001 - 回退标记失败不许挡住交还
                 log.exception("待办数据源回退标记失败")
+        if self._started:
+            self.rearm()
 
     def on_enabled_changed(self, enabled: bool) -> None:
         """总开关变化（面板/配置变更）：开 → 起表补一次；关 → 撤在途确认并停表。

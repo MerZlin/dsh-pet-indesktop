@@ -262,12 +262,11 @@ traceback 见 §五-3。
 
 ## 七、已知限制与后续
 
-1. **「待办提醒关了、调度器还挂着旧源」是既有缺陷，本批没动**：`_sync_todo_service()`
-   关闭时只 `todo_service.stop()` 并把 `self.todo_service` 置空，**没有通知调度器摘源**，
-   于是已接管的 `TodoSource` 仍攥着那个对象、`_prefs` 仍是关之前的快照——用户关掉
-   「待办提醒」后，到点仍可能收到待办提醒（改动前后行为一致，本批未修）。
-   要修需要一条"源已退役"的回调（或在 `_todo_tick_desired` 里判"登记的源还是不是宿主
-   上那个 `todo_service`"），会碰到 `pet/services/todo.py` 的释放链，**留给下一批**。
+1. ~~**「待办提醒关了、调度器还挂着旧源」是既有缺陷，本批没动**~~ → **已在第二轮修掉，
+   见 §九**：`_sync_todo_service()` 关闭时只 `todo_service.stop()` 并把
+   `self.todo_service` 置空、**没有通知调度器摘源**，于是已接管的 `TodoSource` 仍攥着
+   那个对象、`_prefs` 仍是关之前的快照——用户关掉「待办提醒」后，到点仍会收到提醒
+   （探针实测 `bubbles=1`，连条目戳都被旧源写到盘上）。
 2. **≤60s 一拍的轮询**：接管后只要存在候选（含下一档待办），表就按 `MAX_REARM_MS`
    上限睡（与既有"有定时任务"同档）。`MAX_REARM_MS` 是 §2.3.3 防自旋/时钟回拨的既有
    常量，本批不改；要更长睡眠得先解决时钟回拨的重新对齐问题。
@@ -286,3 +285,113 @@ traceback 见 §五-3。
 - **回滚**：`git revert` 后无残留状态——`todo_items.json` 的 `fired_*_slot` 一直没被删
   （回退路径依赖它），`scheduler-state` 的 `__todo__` 盖戳是既有形态；唯一的行为回退是
   "重新接管后表停"的老缺陷回来（`tests/test_scheduler_todo.py` 的 P2-A 段会立刻变红）。
+
+## 九、第二轮：待办提醒关掉后，已接管的源必须退役
+
+> 本批（§一～§八）收尾时登记为"已知未修"的第 1 条，本轮单独修掉。
+> **基线** `c313b845`（本批次第一轮）。
+
+### 9.1 缺陷与现场复现
+
+`_sync_todo_service()` 关掉「待办提醒」时只 `todo_service.stop()` + 置空，
+**不通知调度器**。已接管的 `TodoSource` 仍攥着那个对象，它的 `_prefs` 是关之前的快照
+（`enabled=True`）⇒ 调度器每一拍照旧按旧快照催条目、发提醒；更糟的是 `TodoSource.tick`
+还会 `set_items()` 把条目戳写回**同一个** `todo_items.json`。面板开着时更隐蔽：对象被
+保留（`todo_service` 仍是它），连"登记的源还是不是宿主上那个对象"都判不出它不该跑了。
+
+探针（`%TEMP%\probe_c.py`，真装配族 + 真服务 + 真 QTimer，改动**前**）：
+
+```
+--- 服务释放（无面板） ---
+关之前: owner=scheduler  scheduler_source=True  armed_ms=1000
+关之后: owner=scheduler  scheduler_source=True  todo_service=False  timer_active=False
+到点后（两拍 replan）: bubbles=1 notifies=0 条目戳='2026-10-24T09:57#due'
+--- 面板开着（对象保留） ---
+关之前: owner=scheduler  scheduler_source=True  armed_ms=1000
+关之后: owner=scheduler  scheduler_source=True  todo_service=True  timer_active=False
+到点后（两拍 replan）: bubbles=1 notifies=0 条目戳='2026-10-24T09:57#due'
+```
+
+两扇门都漏：气泡照发、条目戳照写（`owner` 还停在 `scheduler`，归属与事实不符）。
+
+### 9.2 修法（仍然只有一条真值）
+
+退役由**待办族自己声明**，与它启动时的 `attach_todo_tick_source()` 对称——只有待办族
+知道"我这一族被关了"；调度器去读它的配置判据（`_todo_wanted`）就是造第二个真值。
+
+| 文件 | 增删 | 改动 |
+|---|---|---|
+| `pet/services/todo.py` | +13 / −1 | `_sync_todo_service()` 关闭分支：`stop()` 之后、置空之前，调 `self.retire_todo_tick_source(released)`（鸭子类型 + 异常隔离，同 `attach_todo_tick_source` 的既有形态）。面板开着（对象保留）与对象被释放**两条子路径都经过这里** |
+| `pet/services/scheduler.py` | +37 / −7 | ① 新增 `retire_todo_tick_source(todo_service=None)`：清掉登记的源 → 走状态机；带对象参数防错配（退役的不是当前登记的那个就忽略，重新开启时可能已换新对象）；② `_apply_todo_tick_state()` 的 `absent` 分支补上**摘源**（只摘、不起待办的表——源已退役，起表等于让关掉的提醒继续跑）；③ 抽出 `_detach_todo_source(reason)`，`_release_todo_source()` 复用它 |
+| `pet/scheduler/service.py` | +5 / −0 | `detach_todo_source()` 与 `attach_todo_source()` 对称：摘源同样**改了排表候选集**，`_started` 时 `rearm()`。不重排会留下一个"没人要的唤醒"（表本来只为那一档待办排的，本来就该停） |
+| `tests/test_scheduler_todo.py` | +94 / −0 | 三条 P2-B 用例（见 9.3） |
+
+没有新增布尔：`_pending_todo_source = None` **就是**既有的"没有源"表示，退役只是
+把它清掉再让状态机重新落地；没有"事后 refresh"，也没有一条绕过状态机的旁路。
+
+### 9.3 红→绿与消融
+
+先红（缺陷现场，`pytest -k p2b`）：
+
+```
+AssertionError: 没有待办服务在跑，归属只能是 absent
+assert 'scheduler' == 'absent'          ← 3 failed（三条 P2-B）
+```
+
+三条用例覆盖的真路径（全部用 `_boot` 的真装配链 `_sync_todo_service` +
+`_sync_scheduler_service`，不含 sleep）：
+
+1. `test_p2b_turning_todo_reminders_off_retires_the_scheduler_source`：接管 → 关掉待办
+   提醒 → `owner=absent`、`_todo_source is None`、调度器零唤醒、服务对象释放、
+   **时钟推过到点后两拍 `replan_now()` 零交付**、条目戳仍是 `None`；再戳一次
+   `_sync_scheduler_service()` 也不许把旧源捡回来；
+2. `test_p2b_turning_them_back_on_rebuilds_the_source_and_resumes`：重新开启 → 重建服务
+   对象（不是旧的）、重新接管、待办不再自己跑表、调度器表在跑，且关掉期间到点的那一档
+   在重新开启时补上（与旧 30s 表 `start()` 的补发同口径）**只发一次**；
+3. `test_p2b_the_panel_open_door_also_retires_the_source`：面板开着（对象保留）这一扇门
+   同样摘源、同样不交付。
+
+消融（逐条回退，全部还原并复跑绿）：
+
+| 回退的东西 | 结果 |
+|---|---|
+| `_sync_todo_service()` 不再调 `retire_todo_tick_source()` | **3 failed**（三条 P2-B，回到缺陷现场） |
+| `absent` 分支只清登记、不摘源 | **3 failed**（`_todo_source is None` 直接红） |
+| `detach_todo_source()` 不重排 | **1 failed**（摘源后留下一个没人要的唤醒：`timer.isActive()` 仍为 True） |
+
+### 9.4 实测与验证
+
+探针（改动**后**，同一条命令）：
+
+```
+--- 服务释放（无面板） ---
+关之前: owner=scheduler  scheduler_source=True  armed_ms=1000
+关之后: owner=absent     scheduler_source=False todo_service=False  timer_active=False
+到点后（两拍 replan）: bubbles=0 notifies=0 条目戳=None
+--- 面板开着（对象保留） ---
+关之前: owner=scheduler  scheduler_source=True  armed_ms=1000
+关之后: owner=absent     scheduler_source=False todo_service=True   timer_active=False
+到点后（两拍 replan）: bubbles=0 notifies=0 条目戳=None
+```
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet/ tests/` | **All checks passed** |
+| 编译 | `python -m py_compile`（3 个实现文件 + 1 个测试文件） | 通过 |
+| 调度器族 + 待办族 | `pytest -q tests/test_scheduler_{engine,model,panel,runtime,service,timeline,todo,tools}.py tests/test_scheduler_no_chat_confirm.py tests/test_todo_reminder.py` | **293 passed**（19.9 s） |
+| 模块守卫 | `pytest -q tests/test_feature_modules_gating.py tests/test_feature_gate_guards.py` | **213 passed**（43.6 s） |
+| 架构 / 报告纪律 / 确认面 | `pytest -q tests/test_architecture.py tests/test_pr_report_discipline.py tests/test_confirm_surface_parent.py` | **310 passed**（6.4 s） |
+
+**开销**：退役路径 = 一次 `detach_todo_source()`（`fall_back` 标记 + 一次 `rearm()`）+
+状态机一次落地，量级与 §四 的"状态机落到 `todo`（1.34 µs）"同档，**一次开关点击一次**；
+摘源后的 `rearm()` 通常是"零候选 → 停表"，不新增唤醒。零新增线程 / 系统调用 / 磁盘写。
+
+### 9.5 本轮未验 / 遗留
+
+- 真可见窗口与真机点击仍未验（同 §五-5）；证据全部是 offscreen 下的真 `QApplication`
+  + 真服务 + 真 `QTimer`。
+- 全量 pytest 未跑（按指令）。
+- 一条**日志文案**的既有偏差本轮没动：`TodoSource.fall_back()` 的 warning 是
+  `待办提醒回退为独立 30s tick（原因：…）`，退役路径（原因 `todo_source_absent`）其实
+  没有任何表被起回来——这行字复用了 v3 起的模板，本轮未改（改它要动
+  `tests/test_scheduler_todo.py` 里断言"回退"的旧用例）。诊断时以 reason token 为准。
