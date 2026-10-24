@@ -7,7 +7,7 @@
 抽屉底部**，不随内容滚走。
 
 顺序（按"先开总闸、再管位置、人设、记忆"）：
-    能力（允许助手干活 / 允许写文件 / 允许执行命令 / 工具轮数 / 配方与状态）
+    能力（允许助手干活 / 允许写文件 / 允许执行命令 / 免确认执行 / 工具轮数 / 配方与状态）
     → 位置（写入目录 / 额外可读目录）
     → 人设（助手人设 / 任务记录）
     → 记忆（只读说明）
@@ -16,6 +16,10 @@
 说明里（`docs/SETTINGS-CHANGE-GATES.md` 的准入要求，`tests/test_agent_write.py` 钉住）。
 保存语义不变：改动先落在控件上，点「保存」才写 `Config` 并落盘；保存失败的原因留在抽屉
 里可见。
+
+**一个例外（2026-10-25）**：「免确认执行（完全授权）」那一行是**即时写盘**——它不是
+普通偏好，而是"接下来那些执行不再问你"。跟着批量保存走会出现"抽屉显示开、磁盘是关、
+徽标不亮"的自相矛盾界面；开启方向还多一次二次确认（默认按钮与焦点都是「暂时不用」）。
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import logging
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -42,7 +47,7 @@ from ..settings_widgets import (
 from . import theme
 from .persona import PERSONA_MAX_CHARS, resolve_persona
 
-#: 抽屉里承认的六项权限键（+ 两个只读入口）。键名是 chat_ 前缀：历史命名债。
+#: 抽屉里承认的七项权限键（+ 两个只读入口）。键名是 chat_ 前缀：历史命名债。
 PERMISSION_KEYS = (
     "chat_agent_tools",
     "chat_agent_tool_rounds",
@@ -50,10 +55,71 @@ PERMISSION_KEYS = (
     "chat_agent_write_enabled",
     "chat_agent_write_root",
     "chat_agent_exec",
+    # 授权档位（`confirm` / `always`）。它与上面那行**不是**同一件事：上面管"能不能
+    # 执行"，这一行管"执行前问不问"。**即时写盘**（见 `_apply_exec_trust`）。
+    "chat_agent_exec_trust_mode",
 )
 
 #: 四张卡的标题（视觉与内容的同一份分组真值）。
 GROUP_TITLES = ("能力", "位置", "人设", "记忆")
+
+#: 授权档位键与它的两档取值（与 `pet/config.py::EXEC_TRUST_MODES` /
+#: `pet/chat/exec_trust.py::TRUST_MODES` 同值；`tests/test_exec_trust.py` 三处对账）。
+TRUST_ROW_KEY = "chat_agent_exec_trust_mode"
+
+
+def trust_confirm_dialog(parent=None) -> QDialog:
+    """开启「免确认执行」前的二次确认框（默认按钮与焦点都是「暂时不用」，Esc 同）。
+
+    这是把「每条都问」改成「不问」的那一下，所以默认方向必须是**不放开**：默认按钮、
+    初始焦点、Esc 三者都落在「暂时不用」上；「开启免确认执行」要点得到，但不是默认
+    （键盘误触 Enter 不会打开它）。正文逐条写清真实边界——能跑的仍然只有内置配方、
+    不是沙箱、免打扰期间也会执行、每次都有记录、随时可关回逐条确认。
+    """
+    dialog = QDialog(parent)
+    dialog.setObjectName("assistantTrustConfirm")
+    dialog.setWindowTitle("开启免确认执行？")
+    dialog.setModal(True)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(20, 18, 20, 14)
+    layout.setSpacing(12)
+
+    body = QLabel(
+        "开启之后，助手跑内置配方不再弹出确认框，直接执行。\n\n"
+        "① 能跑的仍然只有内置的那几条配方，没有自由命令，也不能拼别的命令。\n"
+        "② 仍然只在你设定的目录里、用你当前的用户权限运行；不是沙箱，也不会提权。\n"
+        "③ 免打扰或全屏期间也会执行。\n"
+        "④ 每次执行都会留下一条记录，可以在「配方与执行状态」里查看。\n"
+        "⑤ 随时可以关掉，关掉之后立刻恢复逐条确认。",
+        dialog,
+    )
+    body.setObjectName("assistantTrustConfirmBody")
+    body.setTextFormat(Qt.TextFormat.PlainText)
+    body.setWordWrap(True)
+    layout.addWidget(body)
+
+    buttons = QHBoxLayout()
+    buttons.setContentsMargins(0, 0, 0, 0)
+    buttons.setSpacing(8)
+    buttons.addStretch(1)
+    dialog.default_button = QPushButton("暂时不用", dialog)
+    dialog.default_button.setObjectName("assistantTrustConfirmKeep")
+    dialog.default_button.setAutoDefault(True)
+    dialog.default_button.setDefault(True)
+    dialog.default_button.clicked.connect(dialog.reject)
+    buttons.addWidget(dialog.default_button)
+    dialog.enable_button = QPushButton("开启免确认执行", dialog)
+    dialog.enable_button.setObjectName("assistantTrustConfirmEnable")
+    dialog.enable_button.setAutoDefault(False)
+    dialog.enable_button.setDefault(False)
+    dialog.enable_button.clicked.connect(dialog.accept)
+    buttons.addWidget(dialog.enable_button)
+    layout.addLayout(buttons)
+
+    dialog.adjustSize()
+    # 打开即把焦点放在「暂时不用」：键盘一路回车也只是维持逐条确认。
+    dialog.default_button.setFocus(Qt.FocusReason.OtherFocusReason)
+    return dialog
 
 
 class _AccentToggle(ToggleSwitch):
@@ -230,6 +296,12 @@ class AssistantSettingsDrawer(QFrame):
         self._exec_enabled = _AccentToggle(self, color=self._accent)
         self._exec_enabled.setObjectName("assistantChatAgentExec")
 
+        # 授权档位（上一行的"问不问"，不是"能不能"）：只挂 clicked —— 用户真点击才
+        # 弹二次确认，`refresh()` 里的 `setChecked()` 不许触发（否则每次开抽屉都弹）。
+        self._exec_trust = _AccentToggle(self, color=self._accent)
+        self._exec_trust.setObjectName("assistantChatAgentExecTrust")
+        self._exec_trust.clicked.connect(self._on_exec_trust_clicked)
+
         # 工具轮数：3/5/8/12 分段选择（落盘仍是数字键，见 RoundsPicker）
         self._rounds = RoundsPicker(self)
         self._rounds.setObjectName("assistantChatAgentRounds")
@@ -262,9 +334,17 @@ class AssistantSettingsDrawer(QFrame):
                 self._write_enabled),
             self._row(
                 "chat_agent_exec", "允许执行命令",
-                "用你当前的用户权限跑内置配方，不是沙箱；每次执行都会弹一次确认框，"
-                "确认只覆盖那一次。默认开启。",
+                "用你当前的用户权限跑内置配方，不是沙箱；每次执行都会弹一次确认框"
+                "（完全授权模式（下一行）下不再弹框）。每回合执行预算 120 秒。默认开启。",
                 self._exec_enabled),
+            self._row(
+                TRUST_ROW_KEY, "免确认执行（完全授权）",
+                # 「免打扰期间也会执行」是必须如实说出来的那一条：quiet 只管"要不要
+                # 弹卡"，完全授权下它不再等于"不能干活"。
+                "开了之后助手跑内置配方不再问你，直接执行。能跑的仍然只有那几条内置配方，"
+                "仍然只在你设的目录里、用你当前的用户权限跑，不是沙箱；免打扰期间也会执行。"
+                "每次执行都有记录可查。默认关，关了就是每条都问你。",
+                self._exec_trust),
             self._row(
                 "chat_agent_tool_rounds", "工具轮数上限",
                 "一次提问最多连续用几轮工具。默认 5。",
@@ -408,6 +488,8 @@ class AssistantSettingsDrawer(QFrame):
         self._write_enabled.setChecked(bool(cfg.get("chat_agent_write_enabled", True)))
         self._write_root.setText(str(cfg.get("chat_agent_write_root", "") or ""))
         self._exec_enabled.setChecked(bool(cfg.get("chat_agent_exec", True)))
+        # 档位与磁盘一致（`setChecked` 不发 `clicked`，所以这里不会弹二次确认）
+        self._exec_trust.setChecked(self._trust_mode() == "always")
         self.persona_edit.setPlainText(
             str(cfg.get("assistant_persona", "") or "")[:PERSONA_MAX_CHARS])
 
@@ -441,6 +523,69 @@ class AssistantSettingsDrawer(QFrame):
         self.refresh()
         self.settings_saved.emit()
         return True
+
+    # ------------------------------------------------------------ 授权档位（即时写盘）
+    def _trust_mode(self) -> str:
+        """当前档位（盘/内存的同一份真值；读不出来按 `confirm`）。"""
+        from ..chat.exec_trust import trust_mode_for
+
+        return trust_mode_for(self.config)
+
+    def _ask_trust_confirm(self) -> bool:
+        """开启方向的二次确认（取消/Esc/关窗 → False，config 一个字不写）。"""
+        dialog = trust_confirm_dialog(self)
+        try:
+            return dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            dialog.deleteLater()
+
+    def _on_exec_trust_clicked(self, checked: bool) -> None:
+        """用户**真点击**才进来（`setChecked()` 不触发 `clicked`）。"""
+        want = bool(checked)
+        if want and not self._ask_trust_confirm():
+            self._exec_trust.setChecked(False)  # 取消：开关回关，磁盘不动
+            return
+        self._apply_exec_trust(want)
+
+    def _apply_exec_trust(self, always: bool) -> None:
+        """当场 `set` + `save`（这一行不等抽屉底部的「保存」）。
+
+        为什么必须即时：档位是「抽屉显示 / 磁盘 / 面板徽标」三处都要一致的东西，
+        跟着批量保存走就会出现"抽屉显示开、磁盘是关、徽标不亮"的自相矛盾界面。
+        写不进去就回退开关**并回退内存值**（否则下次启动仍是逐条确认，而界面说了开），
+        未保存的原因复用 `_report_unsaved`。
+        """
+        from ..chat.exec_trust import TRUST_ALWAYS
+
+        previous = self._trust_mode()
+        try:
+            self.config.set(TRUST_ROW_KEY, TRUST_ALWAYS if always else "confirm")
+            ok = bool(self.config.save())
+        except Exception as exc:  # noqa: BLE001 - 保存失败要如实上报，不吞
+            logging.getLogger(__name__).exception("免确认执行档位保存失败")
+            self._rollback_exec_trust(previous)
+            self._report_unsaved(
+                f"未保存：写配置时出错（{type(exc).__name__}），开关已回退到逐条确认。")
+            return
+        if not ok:
+            self._rollback_exec_trust(previous)
+            self._report_unsaved(
+                "未保存：配置没能写到磁盘（磁盘空间或权限），开关已回退到逐条确认。")
+            return
+        self._unsaved_reason = ""
+        self.save_status.hide()
+        self._exec_trust.setChecked(bool(always))
+        self.settings_saved.emit()
+
+    def _rollback_exec_trust(self, previous: str) -> None:
+        """开关与内存值一起回退（内存里留着 always 会让下次启动的界面说反）。"""
+        from ..chat.exec_trust import TRUST_ALWAYS
+
+        try:
+            self.config.set(TRUST_ROW_KEY, previous)
+        except Exception:  # noqa: BLE001 - 回退失败也要让开关显示真实方向
+            logging.getLogger(__name__).exception("回退免确认执行档位失败（按逐条确认显示）")
+        self._exec_trust.setChecked(previous == TRUST_ALWAYS)
 
     def revert(self) -> None:
         """「撤销改动」：放弃内存草稿、回读磁盘/配置快照，并清掉未保存提示。"""

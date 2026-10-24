@@ -377,6 +377,9 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   context-menu structure, styling, interaction, or platform behavior.
 - Read `docs/SETTINGS-CHANGE-GATES.md` before adding, moving, removing, or
   changing a persistent setting or its settings-page interaction.
+- 执行授权档位 `chat_agent_exec_trust_mode`（`confirm` 默认 / `always` 免确认）：完全
+  授权只跳过那张确认卡片，预算/单槽/指纹账本/工作区围栏/身份重算/latch/审计链一律不变，
+  免确认记录 `exec-trust.jsonl` 写失败必须回落弹卡（fail-closed）。
 - Read `docs/PERSONA-PHRASES-PRESET-STORAGE-2026-09-08.md` before changing
   dialogue preset files (`pet/persona_presets/*.json`), phrase loading
   (`persona_phrases.py`), or expression-style semantics

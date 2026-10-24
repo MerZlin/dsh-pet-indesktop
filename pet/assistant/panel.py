@@ -123,6 +123,36 @@ def load_stylesheet(config) -> str:
     return theme.stylesheet(config)
 
 
+class _TrustBadge(QLabel):
+    """细头里的「免确认执行」红色小徽标（只在完全授权 + 执行开着时出现）。
+
+    它不是警句墙（`chip_visible()` 那条既有裁决不变）：只在**用户自己打开了完全授权**
+    时出现，说的是一个事实——接下来那些执行不会再问——并给一个回到设置页的入口。
+    默认态整个控件隐藏，细头的排版与第二版逐位一致。
+    """
+
+    clicked = Signal()
+
+    def __init__(self, parent=None) -> None:
+        super().__init__("免确认执行", parent)
+        self.setObjectName("assistantExecTrustBadge")
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(
+            "助手跑内置配方不再弹确认框（完全授权）。每次执行都有记录，"
+            "可在「配方与执行状态」查看；点这里打开助手设置。")
+        self.setAccessibleName("免确认执行（完全授权）")
+        self.setAccessibleDescription(self.toolTip())
+        self.hide()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
 class _Scrim(QWidget):
     """抽屉的遮罩：盖住主区，8% 深蓝，点一下就收起抽屉。
 
@@ -443,6 +473,11 @@ class AssistantPanel(QDialog):
         self.status_label = QLabel("", header)
         self.status_label.setObjectName("assistant-status")
         row.addWidget(self.status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        # 免确认执行的红色小徽标：默认隐藏，由 `refresh_status()` 按档位显隐
+        self.exec_trust_badge = _TrustBadge(header)
+        self.exec_trust_badge.clicked.connect(self.open_settings)
+        row.insertWidget(row.indexOf(self.status_label), self.exec_trust_badge, 0,
+                         Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         self.header = header
         return header
@@ -626,10 +661,22 @@ class AssistantPanel(QDialog):
         self.status_label.setText(self.status_text())
         # 「执行每次都要确认」这件事留在**设置说明 + 真实确认卡**里；细头只在悬停时
         # 说一句，不常驻一枚警句 chip（用户反馈：一屏安全提示太丑）。
-        if turn_mod.needs_confirmation(self.config):
+        # 完全授权下悬停说明也要跟着改口，否则顶部在说一件已经不成立的事。
+        if turn_mod.auto_exec_confirmed(self.config):
+            self.status_label.setToolTip(
+                "执行已开启：助手跑内置配方不再弹确认框（完全授权），每次执行都有记录。")
+        elif turn_mod.needs_confirmation(self.config):
             self.status_label.setToolTip("执行已开启：每条命令都会先弹一次确认框。")
         else:
             self.status_label.setToolTip("")
+        self._sync_exec_trust_badge()
+
+    def _sync_exec_trust_badge(self) -> None:
+        """徽标只在「完全授权 + 执行能力开着」时出现（缺一个就是在说一件做不到的事）。"""
+        badge = getattr(self, "exec_trust_badge", None)
+        if badge is None:
+            return
+        badge.setVisible(turn_mod.auto_exec_confirmed(self.config))
 
     def chip_visible(self) -> bool:
         """细头还有没有「命令需确认」chip：视觉第二版把它去掉了，恒为 ``False``。

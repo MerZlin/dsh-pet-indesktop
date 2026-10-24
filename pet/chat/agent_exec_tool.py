@@ -163,8 +163,14 @@ def exec_tool(
     session_id: str = "",
     character: str = "",
     progress: Callable[[CardSnapshot], None] | None = None,
+    auto_approve: bool = False,
 ) -> ToolSpec:
-    """构造 `exec_shell`（协调器存在时才会被装配层调用，§1.15）。"""
+    """构造 `exec_shell`（协调器存在时才会被装配层调用，§1.15）。
+
+    `auto_approve`（2026-10-25 授权档位）只改**模型可见的两处文案**与状态行首行：
+    装配层每回合按 `trust_active(config)` 现算传进来。它是"如实告知"，不是授权通道——
+    真正放不放行由确认面（`pet.chat.exec_trust`）决定，工具层碰不到那件事。
+    """
     from ..agent_exec.coordinator import Submission
 
     def handler(args: dict) -> ToolOutcome:
@@ -219,19 +225,33 @@ def exec_tool(
             except Exception:  # noqa: BLE001
                 pass
         status_lines = (
-            f"🖥️ 准备执行：{recipe_id or '<未知配方>'}",
+            (
+                f"🖥️ 免确认执行：{recipe_id or '<未知配方>'}"
+                if auto_approve
+                else f"🖥️ 准备执行：{recipe_id or '<未知配方>'}"
+            ),
             f"　{result.status}/{result.code}" + ("（已截断）" if result.truncated else ""),
         )
         return ToolOutcome(text, bool(result.ok), status_lines, code=str(result.code),
                            detail=_exec_detail(result))
 
+    # 两版描述（`always` 档必须明说不会弹确认框，否则模型会告诉用户"会弹框问你"，
+    # 而实际上没问——那是模型在撒谎，不是风格问题）。
+    confirm_note = (
+        "\n每次执行都会弹一次确认框；用户拒绝后本回合不再接受执行请求。"
+        "只能执行上面列出的配方，别的命令不存在。"
+    )
+    auto_note = (
+        "\n用户已开启**免确认执行**：提交后会直接运行，**不会弹确认框**，也不会再问一次。"
+        "用户拒绝后本回合不再接受执行请求；预算、单槽、指纹账本与审计记录照旧。"
+        "只能执行上面列出的配方，别的命令不存在。"
+    )
     return ToolSpec(
         name=EXEC_TOOL_NAME,
         description=(
             "在受控执行器里运行一条**内置配方**（不能自由拼命令）。可用配方与参数：\n"
             + _recipe_catalog_text()
-            + "\n每次执行都会弹一次确认框；用户拒绝后本回合不再接受执行请求。"
-            "只能执行上面列出的配方，别的命令不存在。"
+            + (auto_note if auto_approve else confirm_note)
         ),
         parameters={
             "type": "object",

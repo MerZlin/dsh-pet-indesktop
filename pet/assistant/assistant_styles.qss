@@ -164,6 +164,17 @@ QLabel#assistant-status {
     font-size: 12px;
 }
 
+/* 免确认执行徽标（完全授权）：红色小圆角块，只在用户自己打开档位时出现。
+   它不是安全警句墙，所以只用一种红 + 小字，不抢标题与模型名的位置。 */
+QLabel#assistantExecTrustBadge {
+    color: __FAIL__;
+    background: __FAIL_BG__;
+    border: 1px solid __FAIL__;
+    border-radius: 8px;
+    padding: 1px 7px;
+    font-size: 11px;
+}
+
 QWidget#assistant-window-controls {
     background: transparent;
 }

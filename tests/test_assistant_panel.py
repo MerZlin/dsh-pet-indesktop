@@ -234,6 +234,57 @@ def test_default_header_carries_no_safety_wall(tmp_path):
         _pump_deferred()
 
 
+# ------------------------------------------------------------------ 免确认执行徽标
+# 红色小徽标只在「完全授权 + 执行能力开着」时出现：它是**用户自己的选择**的可见回声，
+# 不是安全警句墙（默认态一个控件都不加回）。`chip_visible()` 保持恒 False 不变。
+
+def _badge(panel):
+    return panel.header.findChild(QWidget, "assistantExecTrustBadge")
+
+
+def test_the_trust_badge_shows_only_under_always_plus_exec(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.refresh_status()
+        badge = _badge(panel)
+        assert badge is not None, "徽标控件要在细头里（默认隐藏）"
+        assert badge.isHidden(), "默认（逐条确认）什么都不加"
+        assert badge.text() == "免确认执行"
+        assert not panel.chip_visible(), "既有裁决：细头不常驻「命令需确认」chip"
+
+        cfg.set("chat_agent_exec_trust_mode", "always")
+        panel.refresh_status()
+        assert not badge.isHidden(), "完全授权 + 执行开着 → 徽标出现"
+        assert badge.toolTip()
+        assert "记录" in badge.toolTip() or "免确认" in badge.toolTip()
+
+        cfg.set("chat_agent_exec", False)
+        panel.refresh_status()
+        assert badge.isHidden(), "执行能力关掉 → 徽标必须消失（否则它在说一件做不到的事）"
+
+        cfg.set("chat_agent_exec", True)
+        cfg.set("chat_agent_exec_trust_mode", "confirm")
+        panel.refresh_status()
+        assert badge.isHidden()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_the_trust_badge_opens_the_settings_drawer(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        cfg.set("chat_agent_exec_trust_mode", "always")
+        panel.refresh_status()
+        badge = _badge(panel)
+        badge.clicked.emit()
+        app.processEvents()
+        assert panel.drawer_page() == "settings"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
 # ------------------------------------------------------------------ 一个回合
 def test_send_message_persists_the_user_turn_in_the_assistant_namespace(tmp_path):
     panel, service, cfg = _panel(tmp_path)

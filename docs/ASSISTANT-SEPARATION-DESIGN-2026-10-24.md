@@ -710,6 +710,7 @@ messages = [system] + 历史（用户消息带时间戳）+ [本轮用户消息]
 | `chat_agent_write_enabled` | `False` | 受控写开关 | `resolve_workspace_root` 分支 |
 | `chat_agent_write_root` | `桌面/肥鱼工作区` | 唯一写工作区（`pet/config.py:25-33`） | 同上 |
 | `chat_agent_exec` | `False` | 受控执行总开关（依赖工具开关，`exec_runtime.py:61-67`） | `exec_enabled` |
+| `chat_agent_exec_trust_mode` | `"confirm"` | 执行授权档位（`confirm` = 每次确认 / `always` = 免确认执行；2026-10-25 新增，只跳过确认卡，其余闸不变） | `pet.chat.exec_trust.trust_mode_for`（确认面每次 `ask()` 现读） |
 
 **命名债声明（必须写进代码注释与设置页说明）**：这六个键的 `chat_` 前缀是**历史命名**——
 它们曾经属于 AI 对话。裁决 1 之后 AI 对话不再是消费者，消费者变成助手，但**键名不改**：

@@ -31,6 +31,8 @@ AGENT_ROWS = (
     "chat_agent_write_enabled",
     "chat_agent_write_root",
     "chat_agent_exec",
+    # 授权档位（2026-10-25）：与上一行不是一回事（一个管"能不能"，一个管"问不问"）
+    "chat_agent_exec_trust_mode",
     "chat_agent_exec_status",
     "chat_agent_timeline",
 )

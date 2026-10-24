@@ -10,11 +10,17 @@
    时间戳（§2.5.6 的恢复条件必须写在界面上：**重启 + 在这里重新打开开关**）。
 3. **诚实边界**：执行 = 当前用户权限、不是沙箱；内存/CPU/磁盘不受控；极小概率残留
    挂起进程需手动结束（§2.4.4 窗口乙）。
+4. **授权档位与记录**（2026-10-25）：当前档位（每次确认 / 完全授权）与「最近的免确认
+   执行」最多 5 条（本机时间 / 配方 / 风险档）+ 记录文件路径。读取走
+   `pet.chat.exec_trust.read_recent`（只读文件尾、坏行跳过），读不到就明说读不到。
 
-开关本身在设置页那一行（`chat_agent_exec`），本对话框不提供任何写入入口。
+开关本身在设置页那一行（`chat_agent_exec`），档位开关在助手设置抽屉那一行
+（`chat_agent_exec_trust_mode`），本对话框不提供任何写入入口。
 """
 
 from __future__ import annotations
+
+import time
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -59,7 +65,7 @@ def recipes_text() -> str:
 
 
 def status_text(config) -> str:
-    """当前执行状态（总开关 / 依赖 / latch）。拿不到运行期实例时如实说明。"""
+    """当前执行状态（总开关 / 依赖 / 授权档位 / latch / 最近的免确认执行）。"""
     from .exec_runtime import exec_enabled, peek_exec_runtime
 
     switch = "开" if exec_enabled(config) else "关"
@@ -68,6 +74,8 @@ def status_text(config) -> str:
         f"受控执行总开关：{switch}",
         f"依赖「对话里可用工具」：{'开' if tools else '关'}"
         + ("" if tools else "（关着时执行功能整体不可用，§1.15）"),
+        # 授权档位（2026-10-25）：只读展示，写入入口在助手设置抽屉那一行。
+        f"执行授权档位：{_trust_label(config)}",
     ]
     # **只读**：不在这里装配执行器（那会跑启用自检并做恢复扫描，只能由主进程做一次）。
     runtime = peek_exec_runtime()
@@ -76,6 +84,7 @@ def status_text(config) -> str:
             "执行器实例：本进程里还没有装配（总开关关闭，或这次运行还没用到执行功能）。"
             "禁用原因只存在于真正运行执行功能的主进程里——在那份设置页打开本对话框即可看到。"
         )
+        lines.extend(_recent_lines(config))
         return "\n".join(lines)
     latch = runtime.coordinator.latch
     if latch is None:
@@ -95,7 +104,54 @@ def status_text(config) -> str:
     lines.append("已解析的可执行文件：" + ("、".join(available) if available else "无"))
     for exe_ref, code in runtime.registry.unavailable.items():
         lines.append(f"    {exe_ref} 不可用：{code}")
+    lines.extend(_recent_lines(config))
     return "\n".join(lines)
+
+
+def _trust_label(config) -> str:
+    """档位的人话（`always` 必须写明它**重启后仍然生效**，别让用户以为是一次性）。"""
+    from .exec_trust import trust_active
+
+    if trust_active(config):
+        return "完全授权（免确认，重启后仍生效）"
+    return "每次确认"
+
+
+def _recent_lines(config) -> list[str]:
+    """「最近的免确认执行」区块（只读；读不到就明说，不许假装没有记录）。"""
+    from .exec_trust import read_recent, trust_log_path
+
+    config_dir = str(getattr(config, "dir", "") or "")
+    lines = ["", "最近的免确认执行（最多 5 条）："]
+    path = trust_log_path(config_dir)
+    if not config_dir:
+        lines.append("    读不到：本进程没有可用的配置目录，无法定位免确认记录文件。")
+        lines.append("记录文件：—")
+        return lines
+    records = read_recent(config_dir, limit=5)
+    if not records:
+        if path.exists():
+            lines.append("    文件存在但读不出可用的记录（坏行会被跳过），明细见文件本身。")
+        else:
+            lines.append("    还没有记录（免确认记录文件还不存在）。")
+        lines.append(f"记录文件：{path}")
+        return lines
+    for record in records:
+        when = _format_ts(record.get("ts"))
+        recipe = str(record.get("recipe_id") or "—")
+        tier = record.get("effective_tier")
+        tier_text = f"L{tier}" if isinstance(tier, int) else "—"
+        lines.append(f"    {when} · {recipe} · 风险档 {tier_text}")
+    lines.append(f"记录文件：{path}")
+    return lines
+
+
+def _format_ts(value) -> str:
+    """本机时间（记录里存的是 epoch 秒；脏值不许把整个对话框搞崩）。"""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(value)))
+    except (TypeError, ValueError, OSError):
+        return "—"
 
 
 class ExecStatusDialog(QDialog):

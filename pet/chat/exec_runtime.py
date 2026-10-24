@@ -11,9 +11,12 @@
 3. **恢复**：启用后立刻跑一次 `coordinator.recover()`（§2.5.5，只在启动后跑一次）。
 4. **回合发布与应用退出**：`bind_turn()` 在新用户输入时发布回合失效（T9b 的发布点，
    输入线程）；`shutdown()` 对在途请求逐个 `request_cancel(..., "app_exit")`（T10c）。
-5. **确认面**：`_default_broker()` 把产品的确认框接上既有的免打扰/全屏信号
-   （`quiet_mode` 的唯一判据）；免打扰期间请求走 `no_surface`（T6），不弹卡、零执行。
-   这个信号只决定「要不要弹」，不参与任何授权判断。
+5. **确认面**：`_default_broker()` = `QtConfirmBroker`（接上既有的免打扰/全屏信号，
+   `quiet_mode` 的唯一判据；免打扰期间请求走 `no_surface`，T6，不弹卡、零执行）
+   外面套一层 `pet.chat.exec_trust.TrustConfirmBroker`（2026-10-25 授权档位）：
+   `confirm` 档原样转发（与今天逐位相同），`always` 档**先写免确认记录再批准**，
+   写不出去就回落弹卡（fail-closed）。两层的分工是「能不能弹」与「要不要弹」——
+   哪个都不参与预算/账本/围栏/审计链，那些全部留在协调器里，一个字没动。
 
 锁序提醒（§2.3.6）：`WorkspaceGate._lock` → `ExecCoordinator._lock`。本模块只按这个
 方向取锁，不反向。
@@ -280,16 +283,28 @@ def _app_dir() -> str:
 
 
 def _default_broker(config=None):
-    """产品确认框适配器：接上「有没有可展示的面」这一个**既有**信号（T6）。
+    """产品确认面：Qt 确认框 + **授权档位包装器**（2026-10-25）。
 
     `surface_provider` 只回答「要不要弹卡」：免打扰（手动或 `quiet_also_on_fullscreen`
     的全屏等效）期间为 ``False``，于是一次执行请求按 `no_surface` 收尾——v2 §2.3.2 T6：
     `denied/denied_no_surface`、不扣预算、不写账本、零执行。它**不是**授权通道：
     ``True`` 只意味着「可以弹」，之后仍然要一次真实点击，回执还要绑定展示的那份摘要。
+
+    外层 :class:`pet.chat.exec_trust.TrustConfirmBroker` 在用户显式打开「免确认执行」
+    （`chat_agent_exec_trust_mode == "always"`）时跳过那张卡：先写一条免确认记录再批准
+    （写不出去就回落弹卡）。`trust_provider` 是**闭包**，每次 `ask()` 现读——改档位不需要
+    重启。免打扰与完全授权同时成立时照常执行：`quiet` 只管「要不要弹卡」，不管「能不能
+    干活」，这也正是设置页开启文案里如实告知的那一条。
     """
     from .exec_confirm import QtConfirmBroker
+    from .exec_trust import TrustConfirmBroker, trust_active
 
-    return QtConfirmBroker(surface_provider=lambda: _surface_available(config))
+    inner = QtConfirmBroker(surface_provider=lambda: _surface_available(config))
+    return TrustConfirmBroker(
+        inner,
+        trust_provider=lambda: trust_active(config),
+        config_dir=str(getattr(config, "dir", "") or ""),
+    )
 
 
 def _surface_available(config) -> bool:
