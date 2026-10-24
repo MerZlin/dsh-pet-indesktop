@@ -1265,9 +1265,10 @@ def test_drawer_is_an_overlay_and_never_squeezes_the_main_area(tmp_path):
         assert panel.rail_visible(), "抽屉打开时侧轨必须还在"
         assert panel.main_frame.width() == main_before, "抽屉不许压窄主区"
         assert panel.drawer.width() == 400
-        # 抽屉贴着主区右缘，且是覆盖在主区之上的子控件（不在布局里）
+        # 抽屉是覆盖在主区之上的子控件（不在布局里），右侧留 DRAWER_INSET 的呼吸间隙
         assert panel.drawer.parent() is panel.main_frame
-        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width()
+        inset = theme.DRAWER_INSET
+        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width() - inset
         # 遮罩盖住主区（点它关闭）
         assert panel.scrim.isVisible()
         assert panel.scrim.geometry() == panel.main_frame.rect()
@@ -1277,7 +1278,7 @@ def test_drawer_is_an_overlay_and_never_squeezes_the_main_area(tmp_path):
         app.processEvents()
         assert panel.rail_visible()
         assert 360 <= panel.drawer.width() <= 380, panel.drawer.width()
-        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width()
+        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width() - inset
     finally:
         panel.close()
         if shiboken6.isValid(panel):
@@ -1814,4 +1815,67 @@ def test_running_turn_swaps_the_send_button_for_a_stop_button(tmp_path):
         assert not panel.send_button.isHidden()
     finally:
         panel.deleteLater()
+        _pump_deferred()
+
+
+# --------------------------------------------- 第五轮：圆角 / 描边 / 浮层规范
+def test_fillet_and_border_scale_is_one_source_of_truth(tmp_path):
+    """圆角与描边只有一份刻度（卡片 12 / 抽屉 16 / 对话框 14 / 字段 8；描边只用一族）。"""
+    from pet.assistant import theme
+
+    assert (theme.RADIUS_CARD, theme.RADIUS_DRAWER,
+            theme.RADIUS_DIALOG, theme.RADIUS_FIELD) == (12, 16, 14, 8)
+    assert theme.BORDER == "#DDE4F0"
+    assert theme.BORDER_SOFT == "#EBF0F8" and theme.BORDER_STRONG == "#C9D5E9"
+    # 旧名字统一到同一族（不允许再出现第二种蓝边）
+    assert theme.CARD_BORDER == theme.BORDER
+    assert theme.CODE_BORDER == theme.BORDER
+    assert theme.LINE == theme.BORDER_SOFT
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        sheet = panel.styleSheet()
+        # 抽屉是浮起来的白卡：四角圆角 + 一档描边（不再只有左边一条硬线）
+        assert "border-radius: %dpx" % theme.RADIUS_DRAWER in sheet
+        drawer_rule = sheet.split("QFrame#assistant-drawer {", 1)[1][:160]
+        assert "background: %s" % theme.SURFACE in drawer_rule
+        assert "border: 1px solid %s" % theme.BORDER in drawer_rule
+        assert "border-left:" not in drawer_rule
+        # 抽屉内部的分组瓦片不再套第二层描边
+        card_rule = sheet.split("QFrame#assistant-settings-card {", 1)[1][:120]
+        assert "border: none" in card_rule
+        row_rule = sheet.split("QFrame#assistantTaskLogRow {", 1)[1][:120]
+        assert "border: none" in row_rule
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_drawer_floats_with_breathing_room_on_all_four_sides(tmp_path):
+    """抽屉四边都留 10px（右侧也不贴窗口边），不是一堵贴边的白墙。"""
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        for width, height in ((940, 680), (860, 580)):
+            panel.resize(width, height)
+            panel.show()
+            panel.open_settings()
+            app.processEvents()
+            inset = theme.DRAWER_INSET
+            assert inset >= 8
+            drawer = panel.drawer
+            frame = panel.main_frame
+            assert drawer.x() >= inset, drawer.geometry()
+            assert drawer.geometry().right() <= frame.width() - inset
+            assert drawer.y() >= inset
+            assert drawer.geometry().bottom() <= frame.height() - inset
+            # 主区没有被抽屉挤窄（覆盖层语义不变）
+            assert frame.width() == panel.width() - panel.rail.width()
+            panel.close_drawer()
+            app.processEvents()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
         _pump_deferred()

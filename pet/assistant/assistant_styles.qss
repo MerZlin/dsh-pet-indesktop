@@ -9,7 +9,16 @@
  * `stylesheet()` 在打开面板时替换。要改颜色改 `theme.py` 的 TOKENS。
  *
  * 字号：28 H1 / 20 页面标题 / 15 细头标题 / 13 正文 / 12 辅助（QSS 里没有 <12px 的字）。
- * 圆角：卡片 16、消息与意图卡 14、输入外壳 22、按钮 10、图标块 10。
+ *
+ * **圆角与描边规范**（`theme.py` 同一份真值，改动只改那里）：
+ *   卡片（意图卡 / 设置分组 / 任务记录行 / 消息气泡）  __RADIUS_CARD__px
+ *   抽屉（浮层）                                    __RADIUS_DRAWER__px
+ *   对话框（执行确认）                               __RADIUS_DIALOG__px
+ *   字段级表面（输入框 / 代码块 / 小按钮）             __RADIUS_FIELD__px
+ *   输入外壳（胶囊状）22px、发送/停止键正圆、图标块 10px
+ * 描边只有一档色 + 两级变体：__BORDER__（外轮廓）/ __BORDER_SOFT__（内部分隔线）/
+ * __BORDER_STRONG__（时间线这类需要更硬的内部线）。**不许**再出现其它蓝色描边，
+ * 也不许再出现"大面积纯白 + 直角 + 贴窗口边"的面。
  */
 
 QDialog#assistant-window {
@@ -17,10 +26,13 @@ QDialog#assistant-window {
 }
 
 /* ---------------------------------------------------------------- 侧栏（浅色） */
+/* 侧轨是窗口外框（不是浮层）：保持直角贴边，但底色退一档到冰白，
+ * 让"纯白"只留给浮起来的卡片/抽屉——这样贴边的白面不再是画面里最亮的一块。 */
 QFrame#assistant-rail {
-    background: __SIDEBAR__;
+    background: __SIDEBAR_SOFT__;
     border: none;
-    border-right: 1px solid __LINE__;
+    /* 主区保持直角：交界只用一根同族最浅的发丝线，层次交给浮起来的抽屉 */
+    border-right: 1px solid __BORDER_SOFT__;
 }
 
 QWidget#assistant-brand {
@@ -108,7 +120,7 @@ QPushButton#assistant-open-settings,
 QPushButton#assistant-open-tasklog {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: __RADIUS_FIELD__px;
     color: __INK_MUTED__;
     font-size: 12px;
     padding: 7px 10px;
@@ -138,7 +150,7 @@ QFrame#assistant-main {
 QFrame#assistant-header {
     background: __CANVAS__;
     border: none;
-    border-bottom: 1px solid __LINE__;
+    border-bottom: 1px solid __BORDER_SOFT__;
 }
 
 QLabel#assistant-title {
@@ -160,7 +172,7 @@ QPushButton#assistant-window-minimize,
 QPushButton#assistant-window-close {
     background: transparent;
     border: none;
-    border-radius: 7px;
+    border-radius: __RADIUS_FIELD__px;
 }
 
 QPushButton#assistant-window-minimize:hover {
@@ -215,8 +227,8 @@ QLabel#assistant-empty-hint {
 
 QPushButton#assistant-intent-card {
     background: __SURFACE__;
-    border: 1px solid __CARD_BORDER__;
-    border-radius: 14px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
     text-align: left;
 }
 
@@ -255,7 +267,7 @@ QLabel#assistant-intent-detail {
 QFrame#assistant-bubble[role="user"] {
     background: __PRIMARY_DEEP__;
     border: none;
-    border-radius: 14px;
+    border-radius: __RADIUS_CARD__px;
 }
 
 QLabel#assistant-bubble-body {
@@ -271,8 +283,8 @@ QFrame#assistant-bubble[role="user"] QLabel#assistant-bubble-body {
 
 QFrame#assistant-bubble[role="assistant"] {
     background: __SURFACE__;
-    border: 1px solid __CARD_BORDER__;
-    border-radius: 14px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="streaming"] {
@@ -286,7 +298,7 @@ QFrame#assistant-bubble[role="assistant"][state="failed"] {
 
 QFrame#assistant-bubble[role="assistant"][state="stopped"] {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
+    border: 1px solid __BORDER__;
 }
 
 QLabel#assistant-role {
@@ -330,7 +342,7 @@ QLabel#assistant-detail[tier="detail"] {
 QPushButton#assistant-copy-detail {
     background: __SURFACE__;
     border: 1px solid __CARD_BORDER__;
-    border-radius: 8px;
+    border-radius: __RADIUS_FIELD__px;
     padding: 4px 12px;
     font-size: 12px;
     color: __INK_MUTED__;
@@ -348,8 +360,8 @@ QPushButton#assistant-copy-detail:focus {
 /* 代码块：整块底色 + 1px 边 + 圆角（行内横向滚动，见 cards.CodeBlock） */
 QFrame#assistant-code-block {
     background: __CODE_BG__;
-    border: 1px solid __CODE_BORDER__;
-    border-radius: 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
 }
 
 QPlainTextEdit#assistant-code-text {
@@ -388,7 +400,7 @@ QPushButton#assistant-detail-toggle:focus {
 QPushButton#assistant-retry {
     background: __PRIMARY__;
     border: none;
-    border-radius: 8px;
+    border-radius: __RADIUS_FIELD__px;
     padding: 6px 16px;
     font-size: 13px;
     font-weight: 500;
@@ -468,7 +480,7 @@ QLabel#assistant-state[state="stopped"] {
 
 QFrame#assistant-composer {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
+    border: 1px solid __BORDER__;
     border-radius: 22px;
 }
 
@@ -521,16 +533,18 @@ QPushButton#assistant-stop:focus {
 }
 
 /* ---------------------------------------------------------------- 抽屉（覆盖层） */
+/* 抽屉 = 浮起来的白卡：四边留 10px（几何在 panel._layout_overlay 里给），
+ * 16px 圆角 + 一档描边 + 中性扩散阴影（QGraphicsDropShadowEffect）。 */
 QFrame#assistant-drawer {
-    background: __CANVAS__;
-    border: none;
-    border-left: 1px solid __LINE__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_DRAWER__px;
 }
 
 QFrame#assistant-drawer-header {
-    background: __CANVAS__;
+    background: transparent;
     border: none;
-    border-bottom: 1px solid __LINE__;
+    border-bottom: 1px solid __BORDER_SOFT__;
 }
 
 QLabel#assistant-drawer-title {
@@ -539,8 +553,8 @@ QLabel#assistant-drawer-title {
 
 QPushButton#assistant-drawer-close {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
-    border-radius: 9px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
     padding: 4px 14px;
     font-size: 12px;
     color: __INK_MUTED__;
@@ -556,9 +570,9 @@ QPushButton#assistant-drawer-close:focus {
 }
 
 QFrame#assistant-drawer-footer {
-    background: __SURFACE__;
+    background: transparent;
     border: none;
-    border-top: 1px solid __LINE__;
+    border-top: 1px solid __BORDER_SOFT__;
 }
 
 QWidget#assistant-settings-actions {
@@ -587,11 +601,11 @@ QLabel#assistant-drawer-summary {
     color: __INK_MUTED__;
 }
 
-/* 设置：白卡 + 12px 主蓝组标题 + 行 */
+/* 设置分组：抽屉已经是白卡，内部瓦片只用**浅底 + 圆角**，不再套第二层描边 */
 QFrame#assistant-settings-card {
-    background: __SURFACE__;
-    border: 1px solid __CARD_BORDER__;
-    border-radius: 16px;
+    background: __SIDEBAR_SOFT__;
+    border: none;
+    border-radius: __RADIUS_CARD__px;
 }
 
 QLabel#assistant-card-title {
@@ -625,8 +639,8 @@ QLineEdit#assistantChatAgentFsRoots,
 QSpinBox#assistantChatAgentRounds,
 QPlainTextEdit#assistantPersona {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
-    border-radius: 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
     padding: 6px 9px;
     font-size: 12px;
     color: __INK__;
@@ -637,15 +651,15 @@ QPlainTextEdit#assistantPersona {
 QSpinBox#assistantChatAgentRounds::up-button {
     width: 18px;
     border: none;
-    border-left: 1px solid __LINE__;
-    border-bottom: 1px solid __LINE__;
+    border-left: 1px solid __BORDER_SOFT__;
+    border-bottom: 1px solid __BORDER_SOFT__;
     border-top-right-radius: 7px;
 }
 
 QSpinBox#assistantChatAgentRounds::down-button {
     width: 18px;
     border: none;
-    border-left: 1px solid __LINE__;
+    border-left: 1px solid __BORDER_SOFT__;
     border-bottom-right-radius: 7px;
 }
 
@@ -662,14 +676,14 @@ QPlainTextEdit#assistantPersona {
 
 QFrame#assistant-rounds {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
-    border-radius: 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
 }
 
 QPushButton#assistant-rounds-seg {
     background: transparent;
     border: none;
-    border-radius: 7px;
+    border-radius: __RADIUS_FIELD__px;
     padding: 5px 13px;
     font-size: 12px;
     color: __INK_MUTED__;
@@ -710,7 +724,7 @@ QPushButton#assistantSettingsSave:focus {
 QPushButton[variant="ghost"],
 QPushButton#assistantSettingsRevert {
     background: transparent;
-    border: 1px solid __LINE__;
+    border: 1px solid __BORDER__;
     border-radius: 10px;
     padding: 7px 14px;
     font-size: 13px;
@@ -733,8 +747,8 @@ QPushButton[variant="small"],
 QPushButton#assistantExecStatusBtn,
 QPushButton#assistantTaskLogBtn {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
-    border-radius: 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
     padding: 4px 12px;
     font-size: 12px;
     color: __INK_MUTED__;
@@ -750,7 +764,7 @@ QPushButton#assistantTaskLogBtn:hover {
 QPushButton[variant="pill"],
 QPushButton#assistantTaskLogRefresh {
     background: __SURFACE__;
-    border: 1px solid __LINE__;
+    border: 1px solid __BORDER__;
     border-radius: 12px;
     padding: 4px 12px;
     font-size: 12px;
@@ -773,9 +787,9 @@ QWidget#assistantTaskLogGap {
 }
 
 QFrame#assistantTaskLogRow {
-    background: __SURFACE__;
-    border: 1px solid __CARD_BORDER__;
-    border-radius: 12px;
+    background: __SIDEBAR_SOFT__;
+    border: none;
+    border-radius: __RADIUS_CARD__px;
 }
 
 QLabel#assistantTaskLogTime {
@@ -844,7 +858,7 @@ QScrollBar::sub-page:vertical {
 /* 执行卡片（exec_card 的既有 objectName，只换本面板的配色） */
 QFrame#execTaskCard {
     background: __SIDEBAR_SOFT__;
-    border: 1px solid __LINE__;
+    border: 1px solid __BORDER__;
     border-radius: 10px;
 }
 
@@ -857,7 +871,7 @@ QPlainTextEdit#execTaskBody {
     font-family: 'Consolas', 'Courier New', monospace;
     font-size: 12px;
     background: __SURFACE__;
-    border: 1px solid __LINE__;
-    border-radius: 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
     color: __INK__;
 }

@@ -40,17 +40,26 @@ PRIMARY_SOFT = "#E8EFFF"
 #: 正文 / 次级
 INK = "#202A44"
 INK_MUTED = "#64708A"
-#: 线（分隔线）与卡片描边
-LINE = "#DCE5F5"
-CARD_BORDER = "#E4EBF7"
+
+# ---------------------------------------------------------------- 描边（只有一族）
+#: 全屏描边只用 #DDE4F0 这一族，外加两级变体：
+#: - ``BORDER``：卡片/浮层/输入框的**外轮廓**（默认那一档）
+#: - ``BORDER_SOFT``：同族的更浅变体，只用在内部分隔线（不构成外轮廓）
+#: - ``BORDER_STRONG``：同族的更深变体，只用在需要更硬一点的内部线（时间线、聚焦前态）
+BORDER = "#DDE4F0"
+BORDER_SOFT = "#EBF0F8"
+BORDER_STRONG = "#C9D5E9"
+#: 内部分隔线与卡片描边沿用同一族（旧名字保留，值已统一）
+LINE = BORDER_SOFT
+CARD_BORDER = BORDER
 #: 失败（唯一的红）：淡底 + 主色
 FAIL = "#D2554E"
 FAIL_BG = "#FDECEA"
-#: 时间线竖线与圆点
-TIMELINE = "#C9D8FA"
+#: 时间线竖线与圆点（同族深一档，不再是另一种蓝）
+TIMELINE = BORDER_STRONG
 #: 代码块（整块底色 + 1px 边）
 CODE_BG = "#EEF2F8"
-CODE_BORDER = "#DDE4F0"
+CODE_BORDER = BORDER
 #: 琥珀（"中风险"标签；用户主动拒绝的执行也用它，不当故障色）
 WARN = "#9A6A28"
 WARN_BG = "#FCF2DF"
@@ -64,6 +73,20 @@ BODY_PX = 13
 AUX_PX = 12
 #: 下限：任何中文正文不得小于这个值
 MIN_TEXT_PX = 12
+
+# ---------------------------------------------------------------- 圆角规范
+#: 统一的圆角刻度（复审："大面积纯白直角贴边"是最刺眼的一处）：
+#: - 卡片（意图卡 / 设置分组 / 任务记录行 / 消息气泡）：12
+#: - 抽屉（浮层）：16
+#: - 对话框（执行确认）：14
+#: - 输入框 / 代码块这类"字段级"表面：8
+#: 任何新表面先归到这四个刻度之一，不要再出现 14/16/18 混用的散值。
+RADIUS_CARD = 12
+RADIUS_DRAWER = 16
+RADIUS_DIALOG = 14
+RADIUS_FIELD = 8
+#: 抽屉浮起来之后四边留的呼吸间隙（右侧也不贴窗口边）
+DRAWER_INSET = 10
 
 # ---------------------------------------------------------------- 几何
 WINDOW_SIZE = (940, 680)
@@ -195,6 +218,13 @@ TOKENS = {
     "FAIL": FAIL,
     "FAIL_BG": FAIL_BG,
     "TIMELINE": TIMELINE,
+    "BORDER": BORDER,
+    "BORDER_SOFT": BORDER_SOFT,
+    "BORDER_STRONG": BORDER_STRONG,
+    "RADIUS_CARD": str(RADIUS_CARD),
+    "RADIUS_DRAWER": str(RADIUS_DRAWER),
+    "RADIUS_DIALOG": str(RADIUS_DIALOG),
+    "RADIUS_FIELD": str(RADIUS_FIELD),
     "CODE_BG": CODE_BG,
     "CODE_BORDER": CODE_BORDER,
     "WARN": WARN,

@@ -48,11 +48,12 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -92,10 +93,11 @@ __all__ = [
 #: 所以只能"抄色值 + 注明来源"，不许 import。
 #: 行为/默认值/超时/返回值一概不在这份样式能碰的范围内——它只设置控件外观。
 _EXEC_CONFIRM_QSS = """
+/* 圆角/描边与助手面板同一套：卡片 12、对话框 14、描边只用 #DDE4F0 一族 */
 QDialog#execConfirmDialog { background: #F4F8FF; }
 QFrame#execConfirmCard {
     background: #FFFFFF;
-    border: 1px solid #E4EBF7;
+    border: 1px solid #DDE4F0;
     border-radius: 14px;
 }
 QLabel#execConfirmTitle { color: #202A44; font-size: 15px; font-weight: 600; }
@@ -123,7 +125,7 @@ QPlainTextEdit#execConfirmArgv {
 }
 QFrame#execConfirmFooter { background: transparent; border: none; }
 QPushButton#execConfirmDeny {
-    background: #FFFFFF; border: 1px solid #DCE5F5; border-radius: 10px;
+    background: #FFFFFF; border: 1px solid #DDE4F0; border-radius: 10px;
     padding: 7px 16px; font-size: 13px; color: #202A44;
 }
 QPushButton#execConfirmDeny:hover { border-color: #4F7BFF; color: #335FD6; }
@@ -215,6 +217,12 @@ class ExecConfirmDialog(QDialog):
         outer.setSpacing(0)
         card = QFrame(self)
         card.setObjectName("execConfirmCard")
+        # 与抽屉同一套中性扩散阴影：卡片浮在 12px 的浅蓝留白上，不是一堵白墙
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(24.0)
+        shadow.setOffset(0.0, 0.0)
+        shadow.setColor(QColor(20, 40, 90, 31))
+        card.setGraphicsEffect(shadow)
         outer.addWidget(card)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 16, 18, 14)

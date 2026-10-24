@@ -765,9 +765,14 @@ class AssistantPanel(QDialog):
         if self.scrim is not None:
             self.scrim.setGeometry(frame.rect())
         if self.drawer is not None:
+            # 抽屉是**浮起来的白卡**：四边留 DRAWER_INSET 的呼吸间隙（右侧也不贴窗口边），
+            # 圆角/描边/阴影由 QSS 与 QGraphicsDropShadowEffect 给。
+            inset = theme.DRAWER_INSET
             width = self._drawer_width()
             self.drawer.setFixedWidth(width)
-            self.drawer.setGeometry(frame.width() - width, 0, width, frame.height())
+            self.drawer.setGeometry(
+                frame.width() - width - inset, inset,
+                width, max(0, frame.height() - inset * 2))
         self._raise_floating()
 
     def _raise_floating(self) -> None:
