@@ -38,6 +38,11 @@ SUMMARY_CHAR_CAP = 1200
 PER_MESSAGE_CHAR_CAP = 600
 #: 摘要段的固定标题；空摘要不产生任何注入文本。
 SUMMARY_HEADER = "【前情提要】"
+#: 摘要块里的**场景身份**（第三轮复核缺陷 A）：写出这段摘要的是哪一场戏。
+#: `scene_rev` = 哪一版场景卡，`scene_anchor` = 这一场的入场消息（同卡演两场的区分）。
+#: 键缺失 = 未知（写这两个键之前的旧摘要），见 :func:`summary_for_scene`。
+SUMMARY_SCENE_REV_KEY = "scene_rev"
+SUMMARY_SCENE_ANCHOR_KEY = "scene_anchor"
 
 #: 配置默认值 / 合法区间（config.py 的清洗夹取与这里保持同一口径）。
 DEFAULT_TRIGGER_MESSAGES = 80
@@ -222,6 +227,46 @@ def _cap_summary(text) -> str:
     return body
 
 
+def summary_for_scene(summary, state) -> str:
+    """这段旧摘要能不能作为**这一场戏**的压缩输入；能给才返回正文，否则空串。
+
+    为什么需要（第三轮复核缺陷 A）：摘要请求里"已有摘要"那一段会原样作为模型输入，
+    而同一个请求还要求它抽取**本场**的在场人物与未收束线索。会话级摘要不认场景，
+    于是换卡之后上一场的剧情描述仍然躺在请求里，被当成这一场的材料抽成 `cast` /
+    `threads`——而 `(scene_rev, anchor)` 提交检查只挡"换卡之后迟到的写"，挡不住这个
+    （B 的指纹从头到尾没变）。
+
+    判据是**摘要自己记下的场景身份**（写入时由 :func:`_stamp_scene_identity` 盖上）：
+
+    - 当前状态没有 `scene_rev`（非扮演会话 / 没有状态）→ 原样返回正文：这些会话
+      没有"场"的概念，行为与旧版本逐字节相同，也不产生任何额外判断；
+    - 身份与当前这一场完全一致（`scene_rev` + `anchor` 都比）→ 复用正文，摘要接续；
+    - 身份不同（上一场、A→B→A 的第二场）或**没有身份**（旧摘要）→ 空串：这一轮
+      摘要从本场重新开始。宁可丢一次连续性，也不许把上一场的正文喂进本场的抽取。
+
+    这是**数据隔离**，不是提示词层面的"请忽略旧摘要"——那种约束没法验证，模型照做
+    与否取决于它自己。
+    """
+    if not isinstance(summary, dict):
+        return ""
+    text = str(summary.get("text") or "").strip()
+    current = scene_identity(state)
+    if not current[0]:
+        return text
+    recorded = (str(summary.get(SUMMARY_SCENE_REV_KEY) or ""),
+                str(summary.get(SUMMARY_SCENE_ANCHOR_KEY) or ""))
+    return text if recorded == current else ""
+
+
+def _stamp_scene_identity(summary: dict, identity) -> None:
+    """把这次的场景身份盖进摘要块（没有状态 → 一个键都不加，旧形状不变）。"""
+    revision = str((identity or ("", ""))[0] or "")
+    if not revision:
+        return
+    summary[SUMMARY_SCENE_REV_KEY] = revision
+    summary[SUMMARY_SCENE_ANCHOR_KEY] = str((identity or ("", ""))[1] or "")
+
+
 def build_summary_request(prev_summary, to_summarize, *, roleplay=False) -> list[dict[str, Any]]:
     """旧摘要 + 新一批消息 → 一条非流式 summarization 请求（system + user）。
 
@@ -379,7 +424,7 @@ def _run(
     # v2（扮演状态）：本会话**已经有**扮演状态时，才让这次压缩顺手产出结构化状态段。
     # 决策完全由数据决定（没有状态 = 请求逐字节等于旧行为），不新增配置键、不新增
     # 参数、不新增 LLM 调用。读快照在后台线程，与写回的那一次 load 是两次独立读。
-    base_state = _session_roleplay(store, character_id, session_id)
+    disk_summary, base_state = _session_snapshot(store, character_id, session_id)
     identity = scene_identity(base_state)
     bound = str(scene_anchor or "").strip()
     if bound and identity[1] != bound:
@@ -388,7 +433,13 @@ def _run(
         # 摘要是后台动作，下一轮会重新按新边界挑历史。
         log.info("对话压缩跳过（场景边界与盘上状态不一致）: %s", session_id)
         return
-    request = build_summary_request(prev_summary, to_summarize, roleplay=bool(base_state))
+    # 上一场的摘要不许当这一场的抽取输入（第三轮复核缺陷 A）：这条判据需要摘要自己
+    # 记下的场景身份，所以扮演会话用**盘上那一份**摘要（身份与正文是同一次写入，
+    # 只有它能被验证；调用方传下来的只是一个字符串）。非扮演会话继续用调用方那份，
+    # 行为逐字节不变。
+    previous = (summary_for_scene(disk_summary, base_state) if base_state
+                else str(prev_summary or ""))
+    request = build_summary_request(previous, to_summarize, roleplay=bool(base_state))
     raw = _complete(provider, request, provider_config, max_tokens=800 if base_state else 600)
     # 无论有没有扮演状态都切掉状态段：摘要正文会被注入 system，混进一个【状态】块
     # 就是第二类垃圾。字段只在**已有状态**时才用（v2 不替 v1 起头）。
@@ -398,6 +449,7 @@ def _run(
         return
     roleplay = merge_extraction(base_state, fields) if base_state else {}
     summary = {"text": text, "covered": list(covered_ids), "updated_at": utc_now()}
+    _stamp_scene_identity(summary, identity)
     session_updated_at = _commit_summary(
         store, character_id, session_id, summary, roleplay=roleplay or None,
         expect_identity=identity)
@@ -411,21 +463,27 @@ def _run(
             log.exception("对话压缩回调失败（已静默）: %s", session_id)
 
 
-def _session_roleplay(store, character_id: str, session_id: str) -> dict[str, Any]:
-    """读当前会话的扮演状态（后台线程里读；读不到/读失败一律空）。
+def _session_snapshot(store, character_id: str, session_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """读当前会话的 `summary` 与扮演状态（后台线程里**一次** load；读不到/读失败一律空）。
 
-    空 = 这个会话没有扮演状态 = 这次压缩按旧行为跑（请求不带状态段）。
+    摘要要连**场景身份**一起读（第三轮复核缺陷 A）：这个会话的摘要是不是这一场写的，
+    只能看摘要自己记下的那一份，所以它与状态必须在同一次读里拿到。
+    状态为空 = 这个会话没有扮演状态 = 这次压缩按旧行为跑（请求不带状态段）。
     状态本身由 `ChatSession.from_dict` 走 `roleplay_state.clean_state` 清洗过，
     这里再 `clean_state` 一次是为了挡住"调用方自己塞进去的 dict"（真源仍是同一个）。
     """
     try:
         session = store.load(session_id, character_id)
     except Exception:  # noqa: BLE001 - 读会话失败不该让这次压缩整批失败
-        log.exception("压缩前读取扮演状态失败（已静默）: %s", session_id)
-        return {}
+        log.exception("压缩前读取会话快照失败（已静默）: %s", session_id)
+        return {}, {}
     if session is None:
-        return {}
-    return clean_state(getattr(session, "roleplay", None))
+        return {}, {}
+    summary = getattr(session, "summary", None)
+    return (
+        dict(summary) if isinstance(summary, dict) else {},
+        clean_state(getattr(session, "roleplay", None)),
+    )
 
 
 def _commit_summary(

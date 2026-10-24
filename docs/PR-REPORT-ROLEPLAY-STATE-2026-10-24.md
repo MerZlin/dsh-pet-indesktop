@@ -424,13 +424,6 @@ planner / 工具 schema / 最近对话零状态内容」这一事实——正是
 4. **`save_absorbing` 的对账以「同一场戏盘上为准」**：盘上是写入序最新的整份快照，因此同一
    `scene_rev` 下内存里的手改会被盘上覆盖。这是缺陷 1 的方向性选择（盘上更新不许被陈旧内存
    冲掉），`test_save_absorbing_keeps_the_locally_switched_scene` 钉住反方向（换卡时内存胜出）。
-# -*- coding: utf-8 -*-
-"""把第二轮复核（R3：缺陷 A/B）一节追加到 PR 报告（保持 CRLF）。"""
-from pathlib import Path
-
-TARGET = Path("docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md")
-
-BLOCK = r'''
 
 ## 十、复核轮（2026-10-24 R3）：清空卡片后旧状态复活 / 跨场景压缩
 
@@ -618,3 +611,213 @@ BLOCK = r'''
    （典型是多窗口并发换卡）时，这一轮**不发请求**，只写一行 info 日志；下一轮重来。
 4. **`explicit_clear` 只看两张卡是否都空**：卡里写了凭据形态文本时 `clean_state` 会拒绝整块，
    但 `explicit_clear` 返回 False（那不是用户清空），盘上旧状态保留——沿用"宁可旧、不要错"。
+
+## 十一、复核轮（2026-10-24 R3-2）：旧场摘要污染新场抽取 / 清空聊天记录后压缩停摆
+
+> 第十节（R3）保持原样——本轮**顺带把它从误写入的追加脚本还原成正文**（见 11.8）。
+> 本节追加**第三轮**审查（astra 确认）的两条 P2 与修复证据。
+> 同一分支的第三段：`fix/45-roleplay-state-consistency-3`，基于 `main` @ `93459ced`。
+
+### 11.1 缺陷、修法与回归（逐条）
+
+| # | 缺陷（复现链） | 修法 | 回归用例 |
+|---|---|---|---|
+| A | **旧场景摘要污染新场景的 v2 抽取**：A 场已产生 `summary` → 换 B → 窗口把会话级 `summary.text` 原样当 `prev_summary` → `build_summary_request()` 放进「已有摘要」→ 同一个请求又追加 `STATE_PROMPT` 要求抽取「本场」人物/线索；而 `scene_anchor` 只过滤 `to_summarize`、没过滤已有摘要，于是 A 的正文仍是 B 的抽取输入。B 的 `(scene_rev, anchor)` 从头到尾没变，提交检查放行 | **摘自带场景身份 + 请求层数据隔离**：① `summary` 新增 `scene_rev` / `scene_anchor`（`compaction.SUMMARY_SCENE_REV_KEY` / `SUMMARY_SCENE_ANCHOR_KEY`），由 `_run` 用本次压缩的场景身份盖上（`_stamp_scene_identity`；**没有状态 → 一个键都不加**，摘要块形状逐字节不变）；② 新纯函数 `summary_for_scene(summary, state)` 是唯一判据——无状态 → 原样复用；身份完全一致（`scene_rev`+`anchor` 都比）→ 复用，摘要接续；身份不同**或没有身份**（旧数据）→ 空串，本场重新开始；③ `_run` 从**同一次盘上读取**（`_session_snapshot`，原来那次 `load` 多读一个已在内存里的 `session.summary`）拿摘要与状态：扮演会话用盘上那一份（身份与正文是同一次写入，只有它能被验证），调用方传下来的 `prev_summary` 只在**非扮演会话**继续使用 | `test_a_summary_only_feeds_the_request_of_its_own_scene`（真值表）、`test_a_previous_scene_summary_never_reaches_the_extraction_request`（A→B，请求里 A 的摘要正文 0 处）、`test_a_summary_without_scene_identity_restarts_in_a_roleplay_scene`（老摘要安全降级）、`test_a_summary_of_the_same_scene_still_carries_over`（同场接续 + 重新盖身份）、`test_a_non_roleplay_session_keeps_the_old_request_and_summary_shape`（非扮演逐字节不变，pin） |
+| B | **清空聊天记录后 anchor 失效，自动压缩永久停摆**：`store.clear()` 只清 `messages`、保留 `roleplay` → `next_state` 同卡继续返回旧 `anchor` → 那条消息已删 → `compaction._scene_boundary` 永远返回"边界不可知" → 每轮 `plan_compaction` 都是空计划，压缩再也不安排（不是"跳过一轮"，是**永久**） | **同卡也要重绑边界**：① `roleplay_state._anchor_still_there(state, session)` —— 只在判得清时回答 `False`（状态没有锚点 → 不算失效；会话一条消息都没有 → 判不清，不动）；② `sync_session` 在指纹相同但锚点已不在 `session.messages` 里时，走**与换卡同一条路径**重建（`next_state(None, ...)`：新锚点=本轮 `anchor`、`started_at` 重置、旧 `cast`/`threads` 一并丢弃——那批人物线索属于已被删掉的正文）；③ `merge_with_disk` 的判据从"只比 `scene_rev`"升级为**完整场景身份** `(scene_rev, anchor)`：否则清空后本窗刚重绑的边界会被盘上旧锚点**当场冲掉**（`save_absorbing` 每条消息都跑），停摆照旧 | `test_clearing_the_chat_record_rebinds_the_scene_boundary`（单元 + 幂等）、`test_merge_with_disk_keeps_the_rebound_anchor_of_a_second_scene`、`test_compaction_resumes_after_the_chat_record_was_cleared`（真 `ChatWindow.clear_session` + 真 store + 22 轮真实发送 + 真压缩：请求真的再发一次）、`test_clearing_one_session_leaves_the_other_sessions_state_alone`（不误删无关会话，pin） |
+
+**为什么不用 `store.clear()` 里退役 roleplay**（另一种允许的修法）：那会把"第四种状态形状"塞进存储层（`clear` 目前只碰 `messages`），而且挡不住另外两条同族路径——手删会话 JSON 里的消息、别的窗口清空后本窗手里的死锚点。判据放在 `sync_session` 这一个 seam 上，三个聊天面**自动一致**（现代窗 / 经典窗 / 快捷气泡都只经它），并且是自愈的：清空后第一条消息就重绑。
+
+**契约（写进各函数 docstring，契约就是判据）**：
+
+| 情形 | 判定 | 结果 | 谁负责 |
+|---|---|---|---|
+| 摘要身份 == 当前场景身份 | `(scene_rev, anchor)` 相等 | 摘要接续（`【已有摘要】` + 正文进请求） | `summary_for_scene` |
+| 摘要身份 != 当前（上一场 / A→B→A 的第二场） | 不等 | 摘要不进请求，本场重新开始 | `summary_for_scene` |
+| 摘要没有场景身份（本字段之前写下） | 未知 → 按"不是本场" | 同上（安全降级，代价见 11.7.1） | `summary_for_scene` |
+| 非扮演 / 无状态会话 | 不判 | 逐字节旧行为：摘要照进请求、摘要块不长新键 | `summary_for_scene` + `_stamp_scene_identity` |
+| 同卡、锚点还在会话消息里 | `_anchor_still_there` 真 | 状态原样（轮数不归零、不刷新起点） | `sync_session` |
+| 同卡、锚点已不在会话消息里 | 假 | 按新的一场重建（新锚点、起点重置、丢弃 cast/threads） | `sync_session` |
+| 会话里一条消息都没有 | 判不清 | 状态不动，下一次有消息再判 | `_anchor_still_there` |
+
+**不新增**：LLM 调用、配置键、写盘通道、线程。摘要在**既有的那次 save** 里多两个短键；压缩读取仍是既有的那一次 `load`。
+
+### 11.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/compaction.py` | +67 / −9 | 缺陷 A：新增 `SUMMARY_SCENE_REV_KEY` / `SUMMARY_SCENE_ANCHOR_KEY`（摘要自记的场景身份）、`summary_for_scene(summary, state)`（唯一判据）、`_stamp_scene_identity(summary, identity)`（提交前盖章，无状态不加键）；`_session_roleplay` → `_session_snapshot`（一次 load 同时给出 `summary` 与状态，零新增 I/O）；`_run` 扮演会话改用盘上摘要并盖章，非扮演会话仍用调用方传入的那份 |
+| `pet/chat/roleplay_state.py` | +47 / −8 | 缺陷 B：新增 `_anchor_still_there(state, session)`；`sync_session` 同卡但锚点失效 → 按新的一场重建；`merge_with_disk` 判据升级为完整场景身份（否则重绑被盘上旧锚点当场冲掉）；新增 `_identity()`（已清洗状态的比较不重复跑 `clean_state`，`scene_identity` 改为它的包装，公开语义不变） |
+| `tests/test_chat_roleplay_state.py` | +311 / −5 | 9 条新用例（缺陷 A 5 条、缺陷 B 4 条，其中 2 条是 pin）；`_run_compaction` 测试替身支持 `prev_summary`；`test_modern_window_puts_state_names_into_the_strict_guard` 去掉手塞的假锚点（它现在会被判成"新的一场"，改为经真实发送产生状态再合并 v2——断言含义不变） |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | +210 / −7 | 追加本节；把 R3 误写入正文的追加脚本还原成真实 §十（内容一字未改，见 11.8） |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +4 / −0 | §四 补一句"摘要自带场景身份，身份不符不进请求"；§五 生命周期表把"清空聊天记录"一行写清（锚点重绑，不是跳过压缩） |
+| `docs/INDEX.md` | +1 / −1 | 同一条报告条目追加一句 R3-2 内容（仍是一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/widgets.py`、`pet/chat/legacy_widgets.py`、`pet/quick_chat.py`
+（三个装配口**一行未改**——两条修复都落在它们共同经过的 seam 上，见 11.4）、
+`pet/chat/session_store.py`、`pet/chat/models.py`、`pet/chat/agent_tools.py`、`pet/chat/providers.py`
+（`AgentRuntime` 产品代码）、scheduler / overlay / settings / app services、构建脚本、
+`CHAT_WIDGETS_PY_LINE_BUDGET`。
+
+### 11.3 性能分析（本轮新增路径，实测）
+
+**方法**：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/bench_rpstate_r4.py`
+（每项 2000 次 × 3 轮取最好值）。环境：Windows 11 / CPython **3.13.7** / 本机桌面会话。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `summary_for_scene`（同一场） | **42.1 µs** | 仅压缩时（后台线程） |
+| `summary_for_scene`（上一场） | **39.7 µs** | 同上 |
+| `summary_for_scene`（无场景身份） | **40.6 µs** | 同上 |
+| `summary_for_scene`（非扮演，早返回） | **0.7 µs** | 同上 |
+| `_stamp_scene_identity` | **39.9 µs** | 仅压缩时（每次压缩一次） |
+| `_session_snapshot`（一次 `store.load`） | **521.6 µs** | 仅压缩时；**这就是原来那次 load**，本轮只多读一个已在内存里的 `session.summary` |
+| `sync_session`（同卡，40 条历史） | **39.2 µs**（原路径≈37 µs） | 每条消息一次 |
+| `sync_session`（同卡，400 条历史，锚点在尾部 = 最坏扫描） | **67.3 µs** | 同上（多 ≈27 µs，≈0.07 µs/条） |
+| `sync_session`（清空后重绑，400 条） | **39.4 µs** | 一次（清空后的第一条消息） |
+| `merge_with_disk`（同一场，既有） | **74.0 µs** | 每条消息一次（两条 `clean_state` 占绝大部分） |
+| ├ 其中身份比较本身：新判据 / 旧 `.get` 判据 | **3.14 µs / 0.12 µs** | 同上（净增 ≈3 µs） |
+| `merge_with_disk`（换了锚点 → 内存胜出） | **62.8 µs** | 仅清空/换卡那一次 |
+| `merge_with_disk`（本窗无状态快照） | **37.0 µs** | 既有 |
+
+**逐条回答**：
+
+1. **稳态开销变化**：每条消息的发送路径新增 **≈0.03 ms**（`sync_session` 的锚点扫描，40 条历史
+   时 ≈0；400 条历史最坏 ≈27 µs，加上 `merge_with_disk` 身份比较 +≈3 µs）。对照同一路径既有的
+   `merge_with_disk` 74 µs 与整会话序列化 0.17 ms（40 条消息）、以秒计的模型请求，这档在噪声里
+   但**不是零**，如实记在这里。扮演关着时是 0（不进任何新分支，`sync_session` 根本不被调用）。
+2. **新增路径的绝对成本与触发频率**：压缩时多 `summary_for_scene` ≈40 µs + `_stamp_scene_identity`
+   ≈40 µs（后台线程、一次压缩各一次；压缩本身是一次 HTTP 请求）；`_session_snapshot` **不新增
+   I/O**（沿用原来那次 `load`）；重绑只在清空后的第一条消息上发生一次（39 µs）。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。摘要身份写在既有的那次 `save` 里
+   （`summary` 里多两个短键，不多一次写盘），`_run` 的读取仍是既有的那一次 `load`，
+   没有新增配置键、没有新增 LLM 调用、没有新增线程。
+4. **内存与磁盘增长**：摘要块多 `scene_rev`（12 字符）+ `scene_anchor`（≤32 字符），
+   约 60 字节/会话，**只落在扮演会话**，无进程级缓存。
+
+### 11.4 行数预算
+
+`pet/chat/widgets.py` **2768 → 2768**（一行未改），预算 `CHAT_WIDGETS_PY_LINE_BUDGET = 2771`
+未动，余量仍是 3 行。两条修复都落在三个装配口共同经过的 seam 上（`compaction._run`、
+`roleplay_state.sync_session`），所以"三个聊天面一致"是**结构保证**而不是三处重复接线。
+`test_c_line_structural_line_budgets` 仍绿。
+
+### 11.5 测试与消融（逐缺陷先红后绿）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 基线（改动前） | `pytest tests/test_chat_roleplay_state.py -q` | **62 passed** |
+| 红（新用例 + 旧实现，`git stash push -- pet/chat/compaction.py pet/chat/roleplay_state.py`） | 同上 | **7 failed / 64 passed**：A 4 条（真值表 ImportError + 跨场摘要仍在请求里 ×2 + 摘要没盖身份）、B 3 条（同卡不重绑、合并只比 `scene_rev`、清空后压缩排不上）；两条 pin（非扮演逐字节不变、无关会话不受影响）本来就绿 |
+| 红（行为原文） | 同上 | `AssertionError: assert 'A场摘要：格雷在便利店擦杯子…' not in '【已有摘要】\nA场摘…'` / `assert '同卡但旧锚点已删，必须重绑到本场'` |
+| 绿 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **99 passed**（62+9+28） |
+| 绿（连跑） | 同上 ×3 | 71 passed / 4.67 s、5.78 s、4.68 s |
+
+**逐缺陷消融**（`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/ablate_rpstate_r4.py`：
+临时回退一条修复 → 跑它的用例 → 按字节恢复）：
+
+| 消融 | 回退后 | 恢复后 |
+|---|---|---|
+| A：请求直接吃调用方传来的旧摘要（去掉数据隔离） | **2 failed / 1 passed** | 3 passed |
+| A：摘要不盖场景身份 | **1 failed / 1 passed**（同场接续那条红） | 2 passed |
+| B：`sync_session` 不检查锚点是否还在 | **2 failed**（单元 + 真窗口那条） | 2 passed |
+| B：合并只比 `scene_rev` | **2 failed**（重绑被盘上旧锚点冲掉） | 2 passed |
+| 全部恢复 | — | **71 passed** |
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet tests scripts` | All checks passed |
+| 编译 | `python -m py_compile pet/chat/{compaction,roleplay_state}.py tests/test_chat_roleplay_state.py` | 通过 |
+| 新用例 + 压缩 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **99 passed** |
+| 扮演/提示词/记忆/播报 族 | `pytest tests/test_chat_roleplay.py tests/test_chat_time_awareness.py tests/test_chat_memory.py tests/test_chat_agent_progress.py -q` | **203 passed**（含上一条的压缩族） |
+| 全部 chat 族 + 快捷 + 会话存储 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py -q` | **726 passed / 1 skipped**（82.34 s） |
+| 架构红线 + 报告纪律 | `pytest tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **306 passed** |
+| 全量 | 未跑（按指令只跑聚焦族） | — |
+
+**断言有效性**：消融表是答案——每条回退都只让**它自己的**用例变红，且红在断言原文上
+（请求里出现上一场的摘要正文 / 锚点没重绑），恢复即绿。
+
+### 11.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r4.py`
+（真 `Config` → 真 `ChatWindow` → 真 `SessionStore` 落盘 → 真 `schedule_compaction` 后台线程；
+`service.send` 与压缩 `_complete_json` 只拦在网络边界上）：
+
+```text
+== A. 换卡为 B 之后：上一场的摘要正文进不进 B 的抽取请求 ==
+  压缩已安排: True / 请求条数: 1
+  请求里出现 A 的摘要正文: False（要求 False）
+  请求里出现【已有摘要】: False
+  请求里出现 A 的正文/人物: False / False
+  新摘要: {"text": "B家摘要正文", "covered": ["m23", "m24", "m25"], "scene_rev": "17f9ba613938", "scene_anchor": "m23"}
+  盘上 summary keys: ['covered', 'scene_anchor', 'scene_rev', 'text', 'updated_at']
+  盘上 roleplay: {"v": 2, "scene_rev": "17f9ba613938", "scene": "天台，风很大。", "anchor": "m23",
+                  "source": "compact", "cast": [{"name": "天台上的阿岚", ...}], "threads": ["座钟停在三点十七分"]}
+  第二轮压缩已安排: True / 带上 B 自己的摘要: True
+  第二轮请求里出现 A 的正文: False
+  老摘要（无场景身份）进请求: False（要求 False）
+  非扮演：system 等于 SUMMARY_PROMPT: True / 旧摘要仍进请求: True
+  非扮演：summary keys（不许新增）: ['covered', 'text', 'updated_at']
+== B. 清空聊天记录之后：锚点重绑与压缩恢复 ==
+  清空前锚点: e62289285e66… / cast: [{'name': '格雷', 'note': '总在擦杯子'}]
+  清空后 messages 条数: 0 / 内存 roleplay 还在: True
+  重绑后锚点: c566835d0bff…（换了: True）
+  锚点是当前会话里的消息: True
+  内存 roleplay keys: ['anchor', 'scene', 'scene_rev', 'source', 'started_at', 'v']
+  盘上 roleplay: {"v": 1, "scene_rev": "5bbf306dfdec", "anchor": "c566835d0bff…", "source": "scene_switch"}
+  旧人物/线索复活: False
+  装配口传给压缩的 scene_anchor 是新锚点: True
+  清空之后还能再压缩: True / covered 条数: 17
+  请求里是本场消息: True / 旧锚点消息还在请求里: False
+```
+
+这一段同时证明了本轮的六件事：① 换卡为 B 之后，B 的抽取请求里 A 的摘要正文、A 的正文与人物
+**0 处**，且没有「已有摘要」段；② 新摘要带着 B 的场景身份落盘（`scene_rev` + `scene_anchor`），
+B 自己的第二次压缩**正常接续**；③ 没有场景身份的老摘要在扮演会话里安全降级（不进请求、摘要
+重启），非扮演会话则**逐字节**保持旧行为（`SUMMARY_PROMPT` + 旧摘要照进、摘要块不长新键）；
+④ 清空聊天记录后第一条消息就把锚点重绑到本场消息上，旧 `cast`/`threads` 不复活、盘上同步为
+`v1`（无人物/线索）；⑤ 装配口交给压缩的 `scene_anchor` 就是重绑后的新锚点；⑥ 清空之后
+**压缩能真的再发一次请求**，`covered` 17 条全是本场消息，旧锚点那条消息不在请求里。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen），所以"清空后列表/气泡外观"这类要人眼
+看的部分本轮**没有人眼验收记录**；能自动断言的部分（请求内容、盘上内容、锚点、`covered`）
+全部由用例与上面这段探针覆盖。
+
+**无法自动验证的能力（如实登记）**：真实模型在"没有上一场摘要"的请求里是否给出更干净的
+`cast`/`threads`——本机**没有发过真实压缩请求**（探针与用例的 provider 都是替身，只回放
+固定字符串）。缺陷 A 修的是"不该把上一场的正文给它"，不是"它抽取的质量"。
+
+### 11.7 本轮确认的已知边界
+
+1. **老摘要（没有场景身份）在扮演会话里会被丢一次**：升级前的角色扮演会话，第一次压缩
+   会从本场重新开始，而 `covered` 仍然保留那些旧消息 id（它们不会被重新摘要）——那段剧情的
+   摘要信息因此丢失。这是"数据隔离 > 连续性"的方向性取舍（非扮演会话完全不受影响）。
+   要同时满足两端，得把"上一场摘要"作为**不可用于抽取**的独立输入，也就是第二次请求，
+   **不在本轮范围**。
+2. **发送侧的 `【前情提要】` 仍按会话级摘要注入**：换卡后 B 的 system 里仍可能看到 A 的摘要
+   正文。缺陷 A 修的是"抽取输入"（会写回状态的那一端），不是"注入"。改发送侧要动
+   `build_messages` 的摘要注入口径，与 `clear_session` 不清 `summary` 的既有 quirk 同族，
+   属设计变更，本轮**未改**（`test_a_non_roleplay_session_keeps_the_old_request_and_summary_shape`
+   只钉住非扮演一侧）。
+3. **锚点消失即重建**：手删会话 JSON 里的某条消息也会触发重建（起点重置、丢弃
+   `cast`/`threads`）。方法与换卡同一条自愈路径，方向是"宁可重来一场，也不拿旧人物/旧线索
+   继续演"；`SessionStore.clear` 是唯一会批量删消息的产品代码路径（已 grep 确认）。
+4. **没有锚点的状态不会被补绑**：清空聊天记录后若在"会话里一条消息都没有"时换卡，
+   `next_state` 建出的状态没有 `anchor`（装配口此时只能传空串）；这种状态不显示轮数、
+   压缩也不绑边界，直到下一次换卡。本轮只修"锚点**失效**"，没新增"从没有锚点 → 补绑"
+   的路径（那需要区分"从未有过锚点"与"锚点失效"，是另一条判据）。
+5. **两个窗口各持快照时会以内存为准来回一次**：`merge_with_disk` 现在把"同卡换锚点"判成
+   换了场，因此两个窗口的锚点不一致时各自以内存为准（与 R3 已接受的"换卡时内存胜出"同方向）；
+   两侧都会在下一次发送时按自己的消息表重绑，最终一致。
+6. **提交判据仍是 `(scene_rev, anchor)`**（R3 的 `_scene_still_matches`），本轮未改；
+   摘要身份用的是**同一把钥匙**，没有第二套真相。
+
+### 11.8 顺手修掉的文档缺陷（R3 的 §十 从来没生效过）
+
+`docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` 在 R3 那一轮是被一个"追加脚本"写入的：
+脚本源码（`BLOCK = r'''` 起、连收尾的 `'''` 都没写）整段落在正文末尾，正文的 §十 只是脚本里的
+一个字符串字面量——**Markdown 里根本没有这一节**（`grep '^## ' ` 只到 §九）。本轮把它还原成
+真实章节（内容一字未改，含 10.1–10.7），再追加本节 §十一。
+
+为什么没被机器拦住：`tests/test_pr_report_discipline.py` 只校验四个必备章节**标题**与
+`docs/INDEX.md` 登记，不校验正文里混进了代码（它本来就是"规范还在不在"的检查）。
+教训记在这里：往文档里追加长篇内容不要用"脚本自己改自己"的方式，写完必须 `grep` 目录标题确认。

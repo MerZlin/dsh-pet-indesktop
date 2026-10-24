@@ -518,6 +518,11 @@ def thread_fragments(state) -> tuple[str, ...]:
     return tuple(threads)
 
 
+def _identity(cleaned: dict) -> tuple[str, str]:
+    """**已清洗**状态的场景身份；调用方手上就是 `clean_state` 的产物时不重复清洗。"""
+    return (str(cleaned.get("scene_rev") or ""), str(cleaned.get("anchor") or ""))
+
+
 def scene_identity(state) -> tuple[str, str]:
     """场景身份 = `(scene_rev, anchor)`：同一张卡进两次是不同的两场戏。
 
@@ -525,8 +530,7 @@ def scene_identity(state) -> tuple[str, str]:
     "这一场从哪条消息开始"。两者合起来才够判"这次摘要/这次迟到的写回还属于当前
     这一场吗"（第二轮复核缺陷 B）。空状态 → `("", "")`。
     """
-    current = clean_state(state)
-    return (str(current.get("scene_rev") or ""), str(current.get("anchor") or ""))
+    return _identity(clean_state(state))
 
 
 def merge_with_disk(memory_state, disk_state, *, cleared=False) -> dict:
@@ -534,11 +538,15 @@ def merge_with_disk(memory_state, disk_state, *, cleared=False) -> dict:
 
     为什么需要（2026-10-24 复核缺陷 1）：后台压缩把 v2 与 summary 一起落盘时，
     本窗手里的内存快照还是压缩前的 v1；随后一次整会话 ``save_absorbing`` 会把盘上
-    更新冲掉。判据只用场景身份：
+    更新冲掉。判据是**完整的场景身份** ``(scene_rev, anchor)``（与压缩提交判据同一
+    把钥匙）：
 
-    - 盘上 `scene_rev` 与内存一致 → 这是同一场戏，盘上是**写入序最新**的那份
-      （压缩产出的 cast/threads 只会更全），取盘上；
-    - 盘上不同（或为空而内存有）→ 内存里的换卡决定还没落盘，取内存，下一保存即写回。
+    - 身份一致 → 这是同一场戏，盘上是**写入序最新**的那份（压缩产出的 cast/threads
+      只会更全），取盘上；
+    - 身份不同（`scene_rev` 变了，或同一张卡换了锚点）→ 内存里的决定还没落盘，取
+      内存，下一保存即写回。**同卡换锚点也算换了场**（第三轮复核缺陷 B）：清空聊天
+      记录之后本窗会把边界重绑到本场第一条消息，那时盘上那份的锚点指向已被删掉的
+      消息——只比 `scene_rev` 的话盘上会赢，重绑当场被冲掉，自动压缩继续停摆。
 
     ``cleared=True`` 表示调用方观察到**用户显式清空**（扮演开着、两张卡都空，
     见 :func:`explicit_clear`），此时一律返回 `{}`：清空是决定而不是缺失，盘上那份
@@ -556,7 +564,29 @@ def merge_with_disk(memory_state, disk_state, *, cleared=False) -> dict:
         return current
     if not current:
         return fresh
-    return fresh if fresh.get("scene_rev") == current.get("scene_rev") else current
+    return fresh if _identity(fresh) == _identity(current) else current
+
+
+def _anchor_still_there(state, session) -> bool:
+    """状态里的锚点还在这个会话的消息里吗（`False` = 那场戏的正文已经没了）。
+
+    只在**判得清**的时候回答 `False`：
+
+    - 状态没有锚点 → `True`（没有边界可失效；这不是本判据要处理的情形）；
+    - 会话里一条消息都没有 → `True`（可能是"刚建、还没落第一条消息"，不能凭这个
+      把状态清掉；下一次有消息时再判）；
+    - 有消息但其中没有锚点那条 → `False`（第三轮复核缺陷 B 的确诊形态：
+      `SessionStore.clear` 只清 `messages`、保留 `roleplay`，于是同一张卡继续返回
+      上一场的锚点，而那条消息已经被删——`compaction._scene_boundary` 从此永远
+      判不清边界，自动压缩每一轮都是空计划）。
+    """
+    anchor = str(state.get("anchor") or "")
+    if not anchor:
+        return True
+    messages = getattr(session, "messages", None) or ()
+    if not messages:
+        return True
+    return any(str(getattr(message, "message_id", "") or "") == anchor for message in messages)
 
 
 def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bool]:
@@ -564,7 +594,8 @@ def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bo
 
     返回 `(要看/注入的状态, 有没有变)`。落盘由调用方已经有的那条保存完成——
     v1 不新开写盘通道（设计稿 §4）：现代窗/经典窗随 `_begin_generation` 开头那次
-    `save_absorbing` 走，快捷气泡走 `SessionStore.save_roleplay`。
+    `save_absorbing` 走，快捷气泡走 `SessionStore.save_roleplay`。三个聊天面都调
+    本函数，所以"边界失效"的修复在三个面上是同一份行为。
 
     **返回值 `{}` 有两种含义，调用方必须分开处理**（第二轮复核缺陷 A）：
 
@@ -573,12 +604,20 @@ def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bo
       roleplay_cleared=True)`），否则盘上旧状态会在下一次整会话保存时被当"缺失"补回来；
     - 扮演关闭 → 调用方**不要调本函数**：状态按设计保留（原样不动，关掉再开接着演）。
 
+    **同卡也要重绑边界**（第三轮复核缺陷 B）：指纹相同但状态里的锚点已不在
+    `session.messages` 里时，这一场的故事正文已经不在了（清空聊天记录 / 删掉那条
+    消息），旧状态里的 `cast`/`threads` 说的也是那批已删的正文。此时按"新的一场"
+    重建：锚点指向本轮的 `anchor`、`started_at` 重置、旧人物与线索一并丢弃——
+    与换卡同一条路径（`next_state(None, ...)`），不新造第三种状态形状。
+
     这里**不预清洗**内存里的旧值：`next_state` 内部已经清洗过一遍，再清洗一次只是
     在每一条消息的发送路径上多付一次凭据闸（实测 41 µs）。内存里若不是合法状态
     （只可能来自调用方手塞），比较结果自然是"变了"，于是被覆盖成清洗后的值。
     """
     previous = getattr(session, "roleplay", None)
     state = next_state(previous, scene=scene, cast=cast, anchor=anchor, now=now)
+    if state and not _anchor_still_there(state, session):
+        state = next_state(None, scene=scene, cast=cast, anchor=anchor, now=now)
     changed = state != previous
     if changed:
         session.roleplay = state
