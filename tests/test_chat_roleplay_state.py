@@ -502,7 +502,7 @@ def _compaction_config(tmp_path):
 
 def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
                     scene_anchor="", messages=None, prev_summary="", covered_ids=(),
-                    prev_summary_dropped=False, roleplay_active=True):
+                    prev_summary_dropped=False, roleplay_active=True, expect_identity=("", "")):
     import threading
 
     from pet.chat.compaction import schedule_compaction
@@ -532,6 +532,7 @@ def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
         scene_anchor=scene_anchor,
         prev_summary_dropped=prev_summary_dropped,
         roleplay_active=roleplay_active,
+        expect_identity=expect_identity,
     )
     assert scheduled is True
     assert done.wait(20), "后台压缩未在时限内完成"
@@ -2549,7 +2550,8 @@ def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, mon
                 prev_summary=last["prev_summary"],
                 prev_summary_dropped=last["prev_summary_dropped"],
                 covered_ids=tuple(last["covered_ids"]),
-                roleplay_active=last["roleplay_active"])
+                roleplay_active=last["roleplay_active"],
+                expect_identity=last["expect_identity"])
         finally:
             window.store.flush(timeout=20)
 
@@ -2562,6 +2564,7 @@ def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, mon
         assert fresh.summary["text"] == "关着扮演清空之后的摘要"
         assert fresh.summary["covered"], "本场的消息要被这次摘要覆盖"
         assert dead_anchor not in fresh.summary["covered"], "死锚点的 id 不该再进 covered"
+        assert fresh.summary["scene_anchor"] == dead_anchor, "摘要盖的仍是真实状态的场景身份"
         assert fresh.roleplay["anchor"] == dead_anchor, "关着扮演时压缩不许动状态"
     finally:
         window.close()
@@ -2601,6 +2604,216 @@ def test_clearing_the_chat_record_with_roleplay_on_still_rebinds_the_anchor(tmp_
         assert any(m.message_id == rebound for m in window.session.messages)
         assert calls[-1]["scene_anchor"] == rebound, "重绑后的边界照旧交给压缩"
         assert calls[-1]["roleplay_active"] is True
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+# ---------------------------------------------------------------- 18. 第七轮复核缺陷 A
+# 派发时的场景身份必须与"可用裁切边界"分开传：边界可以是空串，身份不能丢。
+def _rebound_messages(count: int, prefix: str = "清空之后") -> list[ChatMessage]:
+    """清空聊天记录之后重新聊出来的消息（id 用 n 前缀，与旧场不撞车）。"""
+    return [
+        ChatMessage("user" if index % 2 else "assistant",
+                    f"{prefix}第{index}条", message_id=f"n{index}")
+        for index in range(1, count + 1)
+    ]
+
+
+class _RecordingProvider:
+    """只记请求、回放固定正文的压缩 provider（网络边界替身）。"""
+
+    def __init__(self, reply: str = "摘要"):
+        self.reply = reply
+        self.requests: list[dict] = []
+
+    def _complete_json(self, payload, provider_config, response_holder):
+        self.requests.append(payload)
+        return {"content": self.reply}
+
+
+def test_dispatch_scene_separates_the_boundary_from_the_identity():
+    """真值表：边界可能因为锚点失效而变空，**身份不许跟着丢**；没有状态则两者都空。"""
+    from pet.chat.roleplay_state import dispatch_scene
+
+    session = ChatSession("s1", "shenshen", "p", "sys",
+                          messages=[ChatMessage("user", "第一句", message_id="m1")])
+    state = _state(anchor="m1")
+    session.roleplay = state
+    assert dispatch_scene(session) == ("m1", (state["scene_rev"], "m1"))
+
+    # 清空聊天记录（扮演关着、状态留着）：边界没了，身份还在 —— 后台要靠它判断"还是不是这一场"
+    session.messages.clear()
+    assert dispatch_scene(session) == ("", (state["scene_rev"], "m1"))
+
+    # 没有状态（非扮演会话）：两者都空 ⇒ 后台不新增任何检查，逐字节旧行为
+    assert dispatch_scene(ChatSession("s1", "shenshen", "p", "sys")) == ("", ("", ""))
+
+
+class _StoreRebindingAtRead:
+    """在后台**第一次读会话**时，先模拟"用户重开扮演并发了一条消息"（`sync_session` 重绑）。
+
+    确定性钩子：不靠 sleep、不靠线程时序——`_run` 读到状态的那一刻正好在这份替身完成
+    重绑之后。
+    """
+
+    def __init__(self, store, message_id: str = "n23"):
+        self._store = store
+        self._armed = True
+        self._message_id = message_id
+        self.rebound: dict = {}
+
+    def load(self, session_id, character_id=None):
+        if self._armed:
+            self._armed = False
+            fresh = self._store.load(session_id, character_id)
+            fresh.messages.append(
+                ChatMessage("user", "重新打开扮演", message_id=self._message_id))
+            fresh.roleplay = sync_session(
+                fresh, scene=SCENE_A, cast=CAST_A, anchor=self._message_id)[0]
+            self.rebound = dict(fresh.roleplay)
+            self._store.save(fresh)
+            self._store.flush(timeout=20)
+        return self._store.load(session_id, character_id)
+
+    def save(self, session):
+        return self._store.save(session)
+
+    @property
+    def root(self):
+        return self._store.root
+
+
+def test_a_dispatched_compaction_dies_when_the_scene_is_rebound_before_the_read(tmp_path):
+    """关闭态清空（空边界）→ 派发 → 后台读状态前用户重开扮演：这一批作废。
+
+    修前：派发只传了"可用裁切边界"= 空串，后台的身份闸（`bound and ...`）被跳过，
+    于是把旧批消息的摘要盖成**新场**的身份；开启态的下一次压缩就会把旧内容抽进新场的
+    `cast`/`threads`。修后：派发身份一起传下去，不一致就放弃（不写摘要、不写状态）。
+    """
+    from pet.chat.compaction import _run
+    from pet.chat.roleplay_state import dispatch_scene, scene_identity
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 扮演关着 + 清空聊天记录：状态留着（锚点 m1 已失效），消息换成清空之后那一批
+    live = store.load(session.session_id, "shenshen")
+    live.messages = _rebound_messages(22)
+    assert store.save(live) and store.flush(timeout=20)
+
+    dispatched = store.load(session.session_id, "shenshen")
+    scene_anchor, expect_identity = dispatch_scene(dispatched)
+    assert scene_anchor == "", "锚点已失效 → 没有裁切边界"
+    assert expect_identity == (_state(anchor="m1")["scene_rev"], "m1"), "身份必须还在"
+
+    hooked = _StoreRebindingAtRead(store)
+    provider = _RecordingProvider("不该出现的摘要")
+    _run(
+        dispatched.session_id, "shenshen", dispatched.messages[:-4], (),
+        "", provider, cfg.chat_settings().active_config, hooked, None,
+        scene_anchor, roleplay_active=False, expect_identity=expect_identity,
+    )
+
+    assert provider.requests == [], "场景已经换了，一个请求都不该发"
+    fresh = store.load(dispatched.session_id, "shenshen")
+    assert fresh.summary == {}, "不许写摘要（否则旧批内容会被盖成新场身份）"
+    assert scene_identity(fresh.roleplay) == scene_identity(hooked.rebound), \
+        "状态必须是重绑后的那一场（本轮一个字节都不许动它）"
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay
+
+    # 下一次（身份一致）照常压缩：摘要盖上重绑后的身份
+    live = store.load(dispatched.session_id, "shenshen")
+    live.messages.extend(_rebound_messages(31)[23:])  # n24..n31
+    assert store.save(live) and store.flush(timeout=20)
+    live = store.load(dispatched.session_id, "shenshen")
+    current = scene_identity(live.roleplay)
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, live, f"重建之后的摘要\n【状态】\n在场人物：{NAME_B}：管着天台的门",
+            captured, scene_anchor=current[1], messages=live.messages[:-1],
+            covered_ids=(), roleplay_active=True, expect_identity=current)
+    finally:
+        store.flush(timeout=20)
+    after = store.load(dispatched.session_id, "shenshen")
+    assert after.summary["text"] == "重建之后的摘要"
+    assert after.summary["scene_anchor"] == current[1]
+    assert after.summary["scene_rev"] == current[0]
+
+
+def test_an_empty_boundary_with_a_matching_identity_still_compacts(tmp_path):
+    """空边界 + 身份一致（关闭态清空后正常继续）→ 照常压缩，不算"场景变了"。"""
+    from pet.chat.roleplay_state import dispatch_scene
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    assert store.save(session) and store.flush(timeout=20)
+    live = store.load(session.session_id, "shenshen")
+    live.messages = _rebound_messages(22)
+    assert store.save(live) and store.flush(timeout=20)
+
+    dispatched = store.load(session.session_id, "shenshen")
+    scene_anchor, expect_identity = dispatch_scene(dispatched)
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, dispatched, "关着扮演清空之后的摘要", captured,
+            scene_anchor=scene_anchor, messages=dispatched.messages[:-1],
+            covered_ids=(), roleplay_active=False, expect_identity=expect_identity)
+    finally:
+        store.flush(timeout=20)
+
+    assert scene_anchor == ""
+    assert "清空之后第1条" in captured["requests"][0]["messages"][1]["content"]
+    fresh = store.load(dispatched.session_id, "shenshen")
+    assert fresh.summary["text"] == "关着扮演清空之后的摘要"
+    assert fresh.summary["scene_anchor"] == expect_identity[1], "摘要盖的是真实状态的场景身份"
+
+
+def test_the_window_dispatches_the_dispatch_time_identity(tmp_path, monkeypatch):
+    """真装配：装配口把（裁切边界，派发身份）一起交出去——关闭态清空后边界为空、身份还在。"""
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    config.set("chat_compact_trigger_messages", 20)
+    config.set("chat_compact_keep_recent", 4)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction",
+                        lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    try:
+        window.input.setPlainText("清空前唯一一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        dead_anchor = window.session.roleplay["anchor"]
+        dead_rev = window.session.roleplay["scene_rev"]
+
+        config.set("roleplay_enabled", False)
+        window.clear_session()
+        window.input.setPlainText("清空之后第一句")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+
+        last = calls[-1]
+        assert last["scene_anchor"] == "", "锚点已失效 → 边界降级成空串"
+        assert last["expect_identity"] == (dead_rev, dead_anchor), \
+            "身份必须照旧传下去（否则后台无法判断场景有没有变）"
     finally:
         window.close()
         window.deleteLater()

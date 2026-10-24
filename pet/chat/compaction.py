@@ -375,6 +375,7 @@ def schedule_compaction(
     scene_anchor: str = "",
     prev_summary_dropped: bool = False,
     roleplay_active: bool = True,
+    expect_identity: tuple[str, str] = ("", ""),
 ) -> bool:
     """护栏全过后在**后台线程**安排一次滚动摘要；返回这次有没有真的安排上。
 
@@ -398,6 +399,13 @@ def schedule_compaction(
     会话里的状态还在（按设计保留，关掉再开接着演），若把"没有局部状态"当成"没有状态"，
     上一场的摘要就会被当成可复用正文塞进这一场的抽取请求，还被盖成这一场的身份——
     重新打开扮演时，上一场的人物与线索已经挂在这一次的场景上了。默认 True = 旧行为。
+
+    ``expect_identity`` 是**派发时**那一场戏的身份 `(scene_rev, anchor)`
+    （`roleplay_state.dispatch_scene` 的第二个返回值），与"可用的裁切边界"
+    ``scene_anchor`` 是两件事（第七轮复核缺陷 A）：边界可以是空串（锚点已失效 → 从头
+    挑历史），但身份必须一起传下去——后台拿它与读到的真实状态比对，不一致就**放弃
+    本次压缩**（不写摘要、不写状态），下一轮重来。默认空元组 = 不新增检查（非扮演/
+    无状态会话逐字节旧行为）。
     """
     try:
         if not _fa.is_active("chat"):
@@ -443,6 +451,7 @@ def schedule_compaction(
                     on_summary,
                     str(scene_anchor or ""),
                     bool(roleplay_active),
+                    tuple(expect_identity or ("", "")),
                 ),
                 daemon=True,
                 name=f"chat-compact-{sid[:8]}",
@@ -470,12 +479,13 @@ def _run_safely(
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
     scene_anchor: str = "",
     roleplay_active: bool = True,
+    expect_identity: tuple[str, str] = ("", ""),
 ) -> None:
     """后台线程入口：失败只写日志，异常绝不穿出线程；出口必清在途标记。"""
     try:
         _run(session_id, character_id, to_summarize, covered_ids,
              prev_summary, provider, provider_config, store, on_summary, scene_anchor,
-             roleplay_active)
+             roleplay_active, expect_identity)
     except Exception:
         log.exception("对话压缩失败（已静默）: %s", session_id)
     finally:
@@ -495,6 +505,7 @@ def _run(
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
     scene_anchor: str = "",
     roleplay_active: bool = True,
+    expect_identity: tuple[str, str] = ("", ""),
 ) -> None:
     # 场景身份/边界一律按**会话真实状态**算（`_session_roleplay` 读盘上那份）：扮演关着
     # 时它依然在（关掉再开接着演），不许被当成"没有状态"（第五轮复核缺陷 A）。
@@ -503,6 +514,14 @@ def _run(
     identity = scene_identity(base_state)
     extract = bool(base_state) and bool(roleplay_active)
     bound = str(scene_anchor or "").strip()
+    expected = (str((expect_identity or ("", ""))[0] or ""),
+                str((expect_identity or ("", ""))[1] or ""))
+    if expected[0] and identity != expected:
+        # 派发时是哪一场，就得是那一场（第七轮复核缺陷 A）：边界可以是空串（锚点失效
+        # 时从头挑历史），但**身份不能空着放过**——用户在这中间重开扮演、`sync_session`
+        # 重绑出新身份，这一批旧消息就会被盖成新场的身份。放弃本次：不写摘要、不写状态。
+        log.info("对话压缩放弃（派发时的场景已不是当前这一场）: %s", session_id)
+        return
     if bound and identity[1] != bound:
         # 发起时按"锚点之后的历史"挑好了一批消息，可盘上那一场戏已经不是它了
         # （别的窗口换了卡）。这一批的剧情不一定属于现在这一场，宁可这一轮不压：

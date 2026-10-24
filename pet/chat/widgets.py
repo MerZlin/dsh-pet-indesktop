@@ -59,7 +59,7 @@ from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
-from .roleplay_state import explicit_clear, guard_fragments, live_anchor, sync_session, thread_fragments
+from .roleplay_state import dispatch_scene, explicit_clear, guard_fragments, sync_session, thread_fragments
 from .screen_access import QtScreenAccess
 from . import themes as chat_themes
 from .service import ChatService
@@ -2320,10 +2320,9 @@ class ChatWindow(QDialog):
         self._active_request_id = request_id
         self.service.send(messages, config, request_id=request_id)
         if auto_compact:
-            # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
-            # 边界与旧摘要都取**会话真实状态**（关掉扮演也不清）：按真实场景隔离；
-            # 抽不抽取只由 roleplay_on 决定（第五轮缺陷 A，判据见 roleplay_active）。
+            # 护栏/后台线程都在 compaction 内；边界可空，派发身份必须传（见 dispatch_scene）。
             prev_summary, prev_dropped = previous_summary(summary_data, self.session.roleplay)
+            scene_anchor, scene_expect = dispatch_scene(self.session)
             schedule_compaction(
                 config=self.config,
                 store=self.store,
@@ -2337,7 +2336,8 @@ class ChatWindow(QDialog):
                 provider=self.service.provider,
                 provider_config=config,
                 on_summary=self.compaction_applied.emit,
-                scene_anchor=live_anchor(self.session),
+                scene_anchor=scene_anchor,
+                expect_identity=scene_expect,
             )
         self._bottom()
 
