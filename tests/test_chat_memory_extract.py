@@ -594,3 +594,23 @@ def test_transcript_total_budget_keeps_newest(tmp_path):
     text = me._dialogue_transcript(turns)
     assert len(text) <= me._DIALOGUE_TOTAL_CHARS
     assert "用户4" in text and "回复4" in text  # 最新的一定在
+
+
+# ---------------------------------------------------------------- feature_id（4.5.0）
+# 助手把同一套提炼接到自己的命名空间：调度层按 `feature_id` 选模块闸，
+# 默认仍是 `"chat"`（现调用点逐字节不变）。
+def test_feature_id_default_is_chat_and_gates_on_chat():
+    import inspect
+
+    sig = inspect.signature(schedule_extraction)
+    assert sig.parameters["feature_id"].default == "chat"
+
+
+def test_feature_id_reads_the_module_gate():
+    from pet import feature_activation as fa
+    import pet.chat.memory_extract as extract_mod
+    import inspect
+
+    source = inspect.getsource(extract_mod.schedule_extraction)
+    assert '_fa.is_active(feature_id)' in source, "模块闸必须读参数，不能写死 chat"
+    assert '_fa.is_active("chat")' not in source, "写死 chat 会让助手永远提炼不了"

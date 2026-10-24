@@ -16,7 +16,7 @@ N = ``chat_memory_extract_interval``，默认 5）+ 现有记忆（≤1200 字�
   ① 用户文本太短（有效字符 <4，标点/emoji 不算有效字符）跳过；
   ② 30 秒限频（按记忆文件路径，上次提炼不足 30s 跳过）；
   ③ ``chat_memory_enabled`` / ``chat_memory_auto_extract`` 任一关 = 不发；
-  ④ chat 模块未激活（功能模块化 ``is_active`` 既有口径）= 不发。
+  ④ 模块未激活（``feature_id`` 指定的那个：chat 的对话框 / 助手面板）= 不发。
 合并侧护栏在 ``ChatMemory.apply_ops``：按文本归一去重（与档 A 同源）、
 FORGET 未命中忽略、UPDATE 未命中按 ADD。
 
@@ -190,14 +190,21 @@ def schedule_extraction(
     reply_text: str,
     provider,
     provider_config,
+    feature_id: str = "chat",
 ) -> bool:
     """护栏全过后在**后台线程**安排一次记忆提炼；返回这次有没有真的安排上。
 
     本函数只做微秒级的同步护栏检查，真正的读盘 / 网络 / 合并全在后台线程——
     对话路径不被提炼阻塞。任何异常只写日志，绝不抛给对话路径（静默硬要求）。
+
+    ``feature_id``（4.5.0 助手分离）：模块闸读哪个功能模块。默认 ``"chat"`` ⇒
+    AI 对话的三个前端（现代窗/经典窗/快捷气泡）行为逐字节不变；肥鱼助手传
+    ``"assistant"``，于是"关掉助手=不再提炼它自己的记忆"，而 chat 模块的开关
+    与它无关。其余护栏（记忆总开关 / 自动提炼开关 / 轮次 / 30s 限频 / 有效字符 /
+    凭据闸 / 静默失败）全部与模块无关，两边共用一套。
     """
     try:
-        if not _fa.is_active("chat"):
+        if not _fa.is_active(feature_id):
             return False
         if not bool(config.get("chat_memory_enabled", True)):
             return False

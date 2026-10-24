@@ -214,6 +214,17 @@ class AssistantSettingsDrawer(QFrame):
         reset_hint.setObjectName("settingHint")
         reset_hint.setWordWrap(True)
         root.addWidget(reset_hint)
+
+        # 记忆：**只读说明**（4.5.0 助手记忆提炼）。刻意不加控件、不加配置键——
+        # 开关语义与 AI 对话完全相同（`chat_memory_enabled` / `chat_memory_auto_extract`），
+        # 再放一个同名开关只会制造"两处开关各说一套"的老问题。
+        self.memory_note = QLabel(
+            "记忆：助手会沿用对话的记忆开关（桌面设置 → AI 与对话 → 记忆），"
+            "在后台静默整理自己的记忆，只记关于你的事实；它不读也不写角色记忆。"
+            "关掉「允许工具」不影响这条。", self)
+        self.memory_note.setObjectName("assistantMemoryNote")
+        self.memory_note.setWordWrap(True)
+        root.addWidget(self.memory_note)
         root.addStretch(1)
 
     # ------------------------------------------------------------ 读写
