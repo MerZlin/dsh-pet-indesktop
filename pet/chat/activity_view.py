@@ -20,6 +20,7 @@ from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QLabel, QToolButton
 
 from . import agent_progress
+from .thought_style import thought_label
 
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
 EXEC_CARD_INTERVAL_MS = 100
@@ -37,11 +38,14 @@ class ThinkingPanel(QObject):
     面板自身只负责三件事：攒行、算摘要文案、按点击展开/收起。
     """
 
-    def __init__(self, surface, layout, parent=None):
+    def __init__(self, surface, layout, parent=None, *, thought_mode=None):
         super().__init__(parent)
         self._reasoning_text = ""
         self._activity_lines: list[str] = []
         self._thinking_done = False
+        # 人设化思维链（`pet/chat/thought_style.thought_label`）：只影响标题文案。
+        # None = 未传模式（历史回显/老调用方），标题仍是旧的「深度思考」。
+        self._thought_mode = thought_mode
         self.toggle = QToolButton(surface)
         self.toggle.setObjectName("thinking-toggle")
         self.toggle.setCheckable(True)
@@ -130,9 +134,13 @@ class ThinkingPanel(QObject):
         # agent 模式（挂着 fs/memory 工具）本轮没调工具时，activity 行不以任何
         # 前缀命中——不能回落成「联网」文案（k3 审查建议 2）
         agent_hint = any("工具" in line for line in self._activity_lines)
+        # 人设化思维链：有模式时标题跟着模式走（内容仍是模型自己的思考，一个字都不改）；
+        # 未传模式 → None，保留旧文案。
+        thinking_title = thought_label(self._thought_mode)
+        done_title = thought_label(self._thought_mode, done=True)
         if not self._thinking_done:
             if self._reasoning_text:
-                label = "💭 深度思考中…"
+                label = thinking_title or "💭 深度思考中…"
             elif used_tools:
                 label = "🛠 工具调用中…"
             elif agent_hint:
@@ -140,9 +148,10 @@ class ThinkingPanel(QObject):
             else:
                 label = "🌐 联网检索中…"
         elif self._reasoning_text and searched:
-            label = "💭 已联网搜索并深度思考"
+            label = (f"{done_title}（已联网搜索）" if done_title
+                     else "💭 已联网搜索并深度思考")
         elif self._reasoning_text:
-            label = "💭 已深度思考"
+            label = done_title or "💭 已深度思考"
         elif searched:
             label = "🔍 已联网搜索"
         elif used_tools:
