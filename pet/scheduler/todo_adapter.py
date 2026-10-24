@@ -140,6 +140,33 @@ class TodoSource:
         self._items_path = Path(items_path) if items_path is not None else None
         if not self._owns:
             self._fallback_reason = "disabled_by_switch"
+        # 用户改了条目/启用状态 → 让当前 tick 宿主重算下一次唤醒（见 `_on_items_changed`）。
+        # 接线在这里而不是待办族里：方向是「待办对外只报'我变了'」，谁在跑表是调度侧的事。
+        # 不接管（回退开关关着）就不接线：那时表归待办自己，替它排表就是两套 tick。
+        if self._owns:
+            install = getattr(self._reminder, "set_change_notify", None)
+            if callable(install):
+                install(self._on_items_changed)
+
+    # ---- 条目变更 → 重新唤醒 --------------------------------------------
+
+    def _on_items_changed(self) -> None:
+        """待办条目被用户改了：本服务的下一步唤醒可能已经变了，叫它重算。
+
+        **为什么这条通知是必需的**：接管之后待办自己的 30s 表已经停了，本服务是待办
+        唯一的 tick，而 `rearm()` 只按候选排表。空态接管（一条条目都没有 / 没有未来
+        候选）成功时候选集为空 ⇒ `timer.stop()`；用户随后新增一条未来待办，没人通知
+        就没人重排——保存成功、界面显示"下一条"，到点什么都不响（本批次修的缺陷）。
+
+        自己盖戳写回条目时不会走到这里：`tick()` 的 `set_items(notify=False)`。
+        回退/退役之后（`_owns` 为假）也不叫：那时表归待办自己，替它排表就是两套 tick。
+        """
+        if not self._owns:
+            return
+        notify = getattr(self._scheduler, "on_todo_source_changed", None)
+        if not callable(notify):
+            return
+        notify()
 
     # ---- 观测 ------------------------------------------------------------
 
@@ -160,12 +187,22 @@ class TodoSource:
     # ---- 回退 ------------------------------------------------------------
 
     def fall_back(self, reason: str) -> None:
-        """停掉接管：调度器不再驱动待办 tick，旧 30s 表重新接手。"""
+        """停掉接管：调度器不再驱动待办 tick（**本方法不起任何表**）。
+
+        表由装配层按归属决定：交还（`scheduler_disabled`）会 `start_own_tick()`；退役
+        （`todo_source_absent`，用户关掉了待办提醒）则谁都不起——起表等于让一个关掉的
+        提醒继续跑。所以这里只说"谁不再接管"，不说"回到 30s 表"（文案漂移，2026-10-24
+        第三轮修正：旧文案在退役路径上描述了根本没发生的事）。
+        """
         if not self._owns:
             return
         self._owns = False
         self._fallback_reason = str(reason)
-        log.warning("待办提醒回退为独立 30s tick（原因：%s）", reason)
+        drop = getattr(self._reminder, "set_change_notify", None)
+        if callable(drop):
+            # 摘掉通知口：回退之后本适配器不再替待办排表，再来叫它就是替别人的表排表。
+            drop(None)
+        log.warning("待办提醒不再由调度器接管（回退原因：%s）；30s 表要不要起由装配层决定", reason)
 
     def precheck(self) -> bool:
         """启动期体检：解析失败 / 迁移冲突 → 回退。返回是否继续接管。"""
@@ -225,7 +262,9 @@ class TodoSource:
         slots = self._pending_slots(items, lead, moment)
         fires, new_items = todo_reminder.advance_todo_state(items, prefs, moment)
         if new_items != items:
-            if not self._reminder.set_items(new_items):
+            # 盖戳写回**不是**用户可见变化：`notify=False` 才是对的。带通知写回会变成
+            # 「通知 → 重排 → tick → 盖戳 → 通知」的自我递归。
+            if not self._reminder.set_items(new_items, notify=False):
                 log.warning("待办条目落盘失败（提醒已发，盖戳下次重来）")
         delivered: list[dict] = []
         for fire in fires:

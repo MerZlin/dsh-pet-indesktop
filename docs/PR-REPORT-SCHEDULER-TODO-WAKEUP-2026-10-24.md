@@ -395,3 +395,199 @@ assert 'scheduler' == 'absent'          ← 3 failed（三条 P2-B）
   `待办提醒回退为独立 30s tick（原因：…）`，退役路径（原因 `todo_source_absent`）其实
   没有任何表被起回来——这行字复用了 v3 起的模板，本轮未改（改它要动
   `tests/test_scheduler_todo.py` 里断言"回退"的旧用例）。诊断时以 reason token 为准。
+  → **已在第三轮修掉，见 §10.6**。
+
+## 十、第三轮：空态接管之后新增的待办必须立即可唤醒
+
+> 本轮修第三轮审查（astra）确认的 P2：**调度器空态接管后，用户新增一条未来待办，
+> 没有唤醒通知，仍然零 tick**——保存成功、面板显示"下一条"，到点什么都不响。
+> **基线** `93459ced`。同时把上一轮 ds 指出的 P3 日志文案漂移一并登记并修掉（§10.6）。
+
+### 10.1 缺陷与现场复现
+
+复现链（三处各自的"看起来对"叠成一次静默漏提醒）：
+
+1. 定时任务开着、**没有任何 schedule 任务**、没有在途确认、待办为空（或没有未来候选）
+   → 接管**成功**（`todo_tick_owner == "scheduler"`），但 `TodoSource.next_fire()` 返回
+   `None` ⇒ `rearm()` 零候选 ⇒ `timer.stop()`（零唤醒，这是空态该有的行为）；
+2. 装配层认定接管成功，于是 `todo_service.stop()`——待办自己的 30s 表也停了；
+3. 用户在待办面板里新增一条未来待办：`TodoReminderService.set_items()` 只落盘并更新
+   `_items`，**没有通知任何人**；面板只 `reload_items()` 刷新列表。于是**没有任何人在跑表**。
+
+探针（`%TEMP%\probe_p2c.py`：真装配族 + 真 `TodoReminderService`/`SchedulerService`/
+`TodoStore` + 真 `QTimer`，只注入墙钟；改动**前**原样输出）：
+
+```
+=== 空态接管 → 新增一条未来待办 ===
+1 空态接管后            : owner=scheduler todo_timer=False sched_timer=False armed_ms=     0 bubbles=0
+2 set_items(...)        : True | rearm 次数=0
+2 新增待办之后          : owner=scheduler todo_timer=False sched_timer=False armed_ms=     0 bubbles=0
+3 到点(10:15)后泵事件    : 有提醒=False bubbles=0
+4 再复算两拍            : bubbles=1（不许双发）        ← 手动 replan 才发出来：数据在、唤醒不在
+
+=== 宽限窗内新增（正点档刚过 2 分钟） ===
+2 窗内新增之后          : owner=scheduler todo_timer=False sched_timer=False armed_ms=     0
+3 下一次唤醒            : armed_ms=0 (MAX_REARM_MS=60000 ⇒ 明天的正点档)
+```
+
+`rearm 次数=0` 就是缺陷本体：条目变了，排表没变。第 3 步泵了 3 秒事件循环也没有提醒
+（表根本没起来）；第 4 步手动 `replan_now()` 才发出那一条——**数据一直在，缺的只是唤醒**。
+
+### 10.2 修法：待办只报"我变了"，谁在跑表由装配方接
+
+依赖方向不动：待办族**不 import 调度器**，它只多一个通知口；接线在调度侧的适配器
+（`TodoSource`，由装配层构造）里完成，落地到调度器的**唯一**唤醒重算方法。
+
+| 层 | 动作 |
+|---|---|
+| `TodoReminderService`（待办） | 新增 `set_change_notify(hook)`：装配方注入"条目被用户改了"的回调（`callable` 或 `None`）。`set_items()` 落盘并提交内存态之后叫一声——**只有 `notify=True` 时叫** |
+| `TodoSource`（适配器） | 构造时把 `self._on_items_changed` 装到待办服务上；回退/退役时摘掉（`fall_back`）。`_on_items_changed` 转成 `scheduler.on_todo_source_changed()`，`_owns` 为假时不叫（那时表归待办自己） |
+| `SchedulerService`（调度器） | 新增 `on_todo_source_changed()`：与 `attach_todo_source()` 成功路径**同一套动作**——先补一拍 `_tick_todo_source(now)`（窗内已到点的那一档当场交付），再 `rearm()`（下一次到点必须重新成为唤醒点）。`_started` 为假或没有源时直接返回 |
+
+`set_items(notify=...)` 这个形参是必需的，不是方便开关：`TodoSource.tick()` **自己也会
+写条目**（盖戳回写）。带通知写回就是「通知 → 重排 → tick → 盖戳 → 通知」的自我递归，
+所以 `tick()` 里写的是 `set_items(new_items, notify=False)`——盖戳不是用户可见变化。
+
+修后同一探针：
+
+```
+=== 空态接管 → 新增一条未来待办 ===
+1 空态接管后            : owner=scheduler todo_timer=False sched_timer=False armed_ms=     0 bubbles=0
+2 set_items(...)        : True | rearm 次数=1
+2 新增待办之后          : owner=scheduler todo_timer=False sched_timer=True  armed_ms=  1000 bubbles=0
+3 到点(10:15)后泵事件    : 有提醒=True bubbles=1
+4 再复算两拍            : bubbles=1（不许双发）
+
+=== 宽限窗内新增（正点档刚过 2 分钟） ===
+2 窗内新增之后          : owner=scheduler todo_timer=False sched_timer=True  armed_ms= 60000 bubbles=1
+3 下一次唤醒            : armed_ms=60000 (MAX_REARM_MS=60000 ⇒ 明天的正点档)
+
+=== 交还之后改条目（消融方向） ===
+1 关掉调度器之后         : owner=todo      todo_timer=True  sched_timer=False armed_ms=     0
+2 改条目后 rearm 次数    : 0 （调度器不该被叫醒）
+```
+
+### 10.3 修改文件说明
+
+`git diff --numstat`（相对基线 `93459ced`）：
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/todo/reminder.py` | +34 / −1 | `TodoReminderService` 多一个通知口字段与 `set_change_notify()` / `_notify_items_changed()`；`set_items()` 新增 `notify` 形参并在提交内存态后叫一声。docstring 写清"为什么必须有通知口"与"盖戳不是用户可见变化"。**不 import 调度器** |
+| `pet/scheduler/todo_adapter.py` | +40 / −3 | `TodoSource.__init__` 装通知口、新增 `_on_items_changed()`（`_owns` 为假不叫、没有 `on_todo_source_changed` 不叫）；`tick()` 的盖戳写回改成 `set_items(..., notify=False)`；`fall_back()` 摘掉通知口，并把那句**文案漂移**改准（§10.6） |
+| `pet/scheduler/service.py` | +16 / −0 | 新增 `on_todo_source_changed()`：补一拍 + 重排（与接管成功路径同一套动作，含"为什么两件事都要"的注释） |
+| `tests/test_scheduler_todo.py` | +178 / −1 | P2-C 段 5 条用例（见 §10.4），`_boot()` 增加 `items=` 形参以支持空态接管 |
+| `docs/PR-REPORT-SCHEDULER-TODO-WAKEUP-2026-10-24.md` | 本节 + §9.5 标注 | 第三轮记录；§9.5 的 P3 文案条目标注"已在第三轮修掉" |
+
+**刻意未动**：`pet/services/todo.py`（退役/交还链路一行未改——它已经在调
+`retire_todo_tick_source`）、`pet/services/scheduler.py`（状态机没变，接管成功与失败
+的判据没变）、`pet/todo/panel.py`（面板不需要知道调度器：通知落在 `set_items` 这一层，
+所以**新增/编辑/停用/删除/清空与"将来任何新的保存入口"**都自动覆盖，将来加一个
+"批量导入"也不会漏）、`pet/app.py`、`roleplay_state.py` / `compaction.py` / `prompt.py`
+/ `chat/widgets.py`、overlay、settings、构建脚本、行数预算常量、`pet/scheduler/runtime.py`。
+
+零新增配置键、零新增线程、零新增 timer（仍是同一个 `QTimer`）、零新增网络/系统调用。
+
+### 10.4 红→绿
+
+先红（改动前，`pytest -q tests/test_scheduler_todo.py -k p2c`）：
+
+```
+>       assert service.timer.isActive() is True, "新增待办之后必须有人真的会醒来"
+E       AssertionError: 新增待办之后必须有人真的会醒来
+E       assert False is True
+...
+>       assert len(rearms) == 1
+E       assert 0 == 1
+2 failed, 1 passed
+```
+
+（第三条 `test_p2c_the_internal_stamp_write_does_not_trigger_another_rearm` 在改动前是
+**空过**的——没有接线自然没有递归；它的作用是给修法上锁，见消融 B。）
+
+五条用例（全部真装配链，只注入墙钟，无 sleep 猜时序）：
+
+1. `test_p2c_adding_a_future_todo_after_an_empty_takeover_wakes_the_scheduler`：空态接管
+   （断言 `sched_timer` 停着 = 现场）→ `set_items` 一条未来待办 → 表在 1 秒后到点上排好、
+   待办自己的表仍停着 → 真事件循环里**准时响一次**、复算两拍不双发；
+2. `test_p2c_add_edit_disable_delete_and_clear_each_rearm_once`：新增 / 再加一条（更晚的，
+   不许把唤醒推后）/ 停用最近那条（按上限睡、不是停表）/ 重新启用 / 编辑时间 / 删除 /
+   清空——**每一步恰好一次重排**，排到的时刻逐条断言，全程零气泡、待办自己的表全程停着；
+3. `test_p2c_a_todo_added_inside_the_grace_window_is_delivered_at_once`：宽限窗内新增
+   当场交付并盖戳，下一次唤醒是明天的正点档，复算不双发；
+4. `test_p2c_the_internal_stamp_write_does_not_trigger_another_rearm`：tick 盖戳的写回
+   **不触发**重排（`rearms == []`），盖戳照常落盘；
+5. `test_p2c_after_handing_the_tick_back_item_changes_do_not_wake_the_scheduler`：消融
+   方向——交还之后改条目不许把调度器叫醒（否则就是两套表的前奏）。
+
+### 10.5 消融（逐条回退实现，全部还原并复跑绿）
+
+| 回退的东西 | 结果 |
+|---|---|
+| `TodoSource.__init__` 不装通知口（= 缺陷现场） | **3 failed**（第 1/2/3 条） |
+| `tick()` 的盖戳写回去掉 `notify=False` | **1 failed**（第 4 条：`assert [True] == []`，多出一次重排） |
+| `on_todo_source_changed()` 只重排、不补那一拍 | **1 failed**（第 3 条：窗内那一档交不出去） |
+| `on_todo_source_changed()` 只补拍、不重排 | **3 failed**（第 1/2/3 条：表没排上） |
+
+### 10.6 顺手修掉的 P3：`fall_back()` 的日志文案漂移
+
+上一轮 §9.5 登记的那条：warning 写的是
+`待办提醒回退为独立 30s tick（原因：…）`，但**退役**路径（`todo_source_absent`，用户
+关掉待办提醒）其实没有任何表被起回来——`fall_back()` 本身不起表，起不起由装配层按
+归属决定（交还 → `start_own_tick()`；退役 → 谁都不起）。
+
+改成（探针里的真实一行）：
+
+```
+待办提醒不再由调度器接管（回退原因：scheduler_disabled）；30s 表要不要起由装配层决定
+```
+
+只改这一句 + 它的 docstring；`tests/test_scheduler_todo.py` 里断言"回退"字样的旧用例
+仍然绿（`回退原因` 保留了原 token）。
+
+### 10.7 性能分析（实测）
+
+**方法（可复现）**：`%TEMP%\bench_p2c.py`（不进仓库）；Windows 11 / Python 3.13.8 /
+真 PySide6，`QT_QPA_PLATFORM=offscreen`；`timeit.repeat(number=300, repeat=5)` 取**最优**值。
+
+| 指标 | 0 条 | 5 条 | 100 条（条目上限） |
+|---|---:|---:|---:|
+| `on_todo_source_changed()`（补一拍 + 重排，新增路径） | **10.04 µs** | **91.05 µs** | **1354.37 µs** |
+| `set_items()`（`notify=True`，含原子落盘） | **1445.08 µs** | **1842.74 µs** | **4054.96 µs** |
+| `set_items()`（`notify=False`，含原子落盘） | 1392.59 µs | 1595.21 µs | 2714.54 µs |
+| 纯内存态对照（`save=False, notify=False`） | 0.29 µs | 20.71 µs | 403.14 µs |
+
+**结论（逐条）**：
+
+1. **稳态开销**：**零**。这条通知只在用户改条目时发生，不参与任何周期路径；`rearm()`
+   的候选集、`MAX_REARM_MS`、每拍成本（139 µs 量级，见 §四）一字未变。
+2. **新增路径成本与频率**：一次用户保存 = 一次 `on_todo_source_changed()`，
+   10.04 µs（0 条）～1354.37 µs（100 条上限），叠在**既有**的一次原子落盘（1.4–4.1 ms，
+   本批没有改动落盘路径）之上，即不到一次保存耗时的 1/3（100 条最坏）。频率 =
+   用户点一次保存一次；面板一次点击的 js 级差别不构成体感差异。
+3. **系统调用 / 磁盘写 / 线程**：零新增。实测一次"新增待办"仍只有 **1 次**
+   `TodoStore.save`（`set_items` 自己那一次；补拍的 `tick` 因为盖戳未变不写盘），
+   到点那一拍仍是 1 次（盖戳写回，与改动前同）。没有新线程、没有新 timer、没有新网络。
+4. **内存**：零增长（待办服务多一个字段、`TodoSource` 多一个方法，无缓存）。
+
+### 10.8 测试与验证
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet/ tests/` | **All checks passed** |
+| 编译 | `python -m py_compile`（3 个实现文件 + 1 个测试文件） | 通过 |
+| 待办 / 调度器单一内核 | `pytest -q tests/test_scheduler_todo.py` | **26 passed**（6.6 s） |
+| 待办提醒族 | `pytest -q tests/test_todo_reminder.py` | **55 passed**（5.0 s） |
+| 调度器族 | `pytest -q tests/test_scheduler_{engine,model,panel,runtime,service,timeline,tools}.py tests/test_scheduler_no_chat_confirm.py` | **217 passed**（13.2 s） |
+| 架构 / 报告纪律 | `pytest -q tests/test_architecture.py tests/test_pr_report_discipline.py` | **306 passed**（7.4 s） |
+
+### 10.9 本轮未验 / 已知未修
+
+- **真可见窗口仍未验**（同 §五-5）：证据全部是 offscreen 下的真 `QApplication` + 真服务
+  + 真 `QTimer` + fake win 的 `show_bubble` 计数，不是肉眼看气泡。
+- 全量 pytest 未跑（按指令只跑聚焦族）。
+- **同类但未修（登记为 P3）**：设置页改「提前量」（`todo_reminder_lead_minutes`）经
+  `_sync_todo_service()` → `apply_config()` 落在**正在运行**的服务上时，同样不重排——
+  下一档唤醒点会比新的提前档晚。它属于**偏好**变更而不是条目变更，本轮按要求不扩散；
+  修法同构（在 `apply_config` 之后走一次 `on_todo_source_changed()`），需要先确认
+  启动期 `apply_config`（此时还没有源、没有钩子）不会被顺带触发。
