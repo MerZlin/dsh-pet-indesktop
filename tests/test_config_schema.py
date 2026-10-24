@@ -37,6 +37,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "allow_cross_screen",
         "anim_menu_stay_open",
         "animation_gap_seconds",
+        "assistant_persona",
         "auto_hide_fullscreen",
         "autostart_wanted",
         "balance_refresh_minutes",
@@ -283,6 +284,10 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # chat_agent_tools；非 NULL 接受键），白名单 183（182 + 1，合并后实测）。
 # 2026-10-24 加定时任务 1 键（scheduler_enabled 调度器总开关，默认 False，D15；
 # 非 NULL 接受键），白名单 184（183 + 1）。
+# 2026-10-24 加肥鱼助手人设 1 键（assistant_persona 默认空 = 回退内置简版大肥鱼
+# 助手；strip + 4000 字上限，在 _normalize_pet_settings 归一），白名单 185。
+# 助手复用的六个 chat_agent_* 权限键**不新增**（决策：不给用户再加一堆设置），
+# 那批键的历史命名债见 docs/ASSISTANT-SEPARATION-DESIGN-2026-10-24.md §7.4。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 

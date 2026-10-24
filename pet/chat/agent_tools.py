@@ -1263,7 +1263,7 @@ def build_registry(config) -> ToolRegistry | None:
 
 def build_agent_runtime(config, character_id, *, screen_access=None,
                         turn: str = '', session: str = '',
-                        status_guard=()) -> AgentRuntime | None:
+                        status_guard=(), audit_path=None) -> AgentRuntime | None:
     """按 `chat_agent_*` 配置键装配运行环境；总开关关 → None（对话路径零成本）。
 
     ``screen_access`` 由 UI 装配层注入（GUI marshal 抓屏适配器）；不注入时屏幕
@@ -1275,6 +1275,11 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
     ``status_guard``（v4 播报）：播报里**不许出现**的片段（本轮 roleplay_scene/cast），
     由可信端给。播报角色是固定的社区共识大肥鱼（``agent_progress.FEIDA_YU_STYLE``），
     所以这里**不接收**完整私人 system prompt——扮演设定与私人人设都不进 agent。
+
+    ``audit_path``（4.5.0 助手分离）：审计落点。``None`` = 旧行为
+    （``<config.dir>/chat-agent-audit.jsonl``）；助手传自己的文件名时用它，
+    这样两边的时间线各读各的（读侧见 ``agent_timeline.load_day`` 的 character 过滤）。
+    默认值不变 ⇒ 现调用点逐字节不变。
     """
     if not bool(config.get('chat_agent_tools', True)):
         return None
@@ -1338,7 +1343,7 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
         memory_path=memory,
         character_id=character,
         audit=AgentAuditLog(
-            Path(config.dir) / AUDIT_FILE_NAME,
+            Path(audit_path) if audit_path is not None else Path(config.dir) / AUDIT_FILE_NAME,
             character=character, turn=turn, session=session,
         ),
         write_root=write_root,

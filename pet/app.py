@@ -733,6 +733,12 @@ class PetInstance:
 
     # ------------------------------------------------------------ 角色切换
     def switch_character(self, character_id: str) -> None:
+        # 保留命名空间（助手）不是角色：切过去会把助手自己的会话/记忆当成角色数据读，
+        # 而且下一次保存会写进 `character` 键。四道防线的切换期这一道（设计稿 §4.6）。
+        if not catalog.is_selectable_character_id(character_id):
+            logging.getLogger(__name__).warning(
+                '拒绝切换到非角色 id（保留命名空间或空值）: %r', character_id)
+            return
         if self.win is None:
             return
         current = str(self.config.get('character', catalog.DEFAULT_CHARACTER))

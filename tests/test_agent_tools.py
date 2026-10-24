@@ -913,3 +913,30 @@ def test_the_contract_check_runs_before_the_start_broadcast(tmp_path):
     assert ap.PHASE_START not in phases, phases
     assert phases == [ap.PHASE_FAIL], phases
     assert isinstance(items[-1], at.ToolOutcome) and items[-1].ok is False
+
+
+# ---------------------------------------------------------------- 审计落点参数化（S1）
+# 设计稿 §3.3 接缝 2：`audit_path` 默认 None → 旧文件名，任何现调用点行为不变。
+
+def test_build_agent_runtime_defaults_to_the_legacy_audit_path(tmp_path):
+    from pet.config import Config
+
+    cfg = Config(tmp_path)
+    runtime = at.build_agent_runtime(cfg, 'char-1')
+    assert runtime.audit.path == Path(cfg.dir) / at.AUDIT_FILE_NAME
+
+
+def test_build_agent_runtime_honours_an_explicit_audit_path(tmp_path):
+    from pet.config import Config
+
+    cfg = Config(tmp_path)
+    explicit = Path(cfg.dir) / 'assistant-agent-audit.jsonl'
+    runtime = at.build_agent_runtime(cfg, 'assistant', audit_path=explicit)
+    assert runtime.audit.path == explicit
+
+    runtime.audit.record('fs_list', {'path': 'x'}, True, 3, 1.0)
+    runtime.audit.record('fs_list', {'path': 'y'}, True, 4, 2.0)
+    written = explicit.read_text(encoding='utf-8').strip().splitlines()
+    assert len(written) == 2
+    # 默认那份文件一个字节都不写
+    assert not (Path(cfg.dir) / at.AUDIT_FILE_NAME).exists()
