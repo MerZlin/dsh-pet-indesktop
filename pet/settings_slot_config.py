@@ -67,7 +67,7 @@ import logging
 from dataclasses import dataclass, replace
 
 from . import overlay_settings_command, pet_profiles
-from .config import Config, chat_secret_carryover, normalize_pet_profile_snapshot
+from .config import Config, WriteIntent, chat_secret_carryover, normalize_pet_profile_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +262,41 @@ class SlotRoutedConfig:
             return
         self._pending_main[key] = value
         self._main.set(key, value)
+
+    def capture_write_intent(self, key) -> WriteIntent:
+        """快照某键此刻的待写状态：主配置那份显式提交标记 + 本视图的 pending 登记。"""
+        intent = self._main.capture_write_intent(key)
+        pending = self._book_for(key)
+        if key in pending:
+            return WriteIntent(explicit=intent.explicit, pending=True,
+                               pending_value=pending[key])
+        return WriteIntent(explicit=intent.explicit)
+
+    def restore_without_intent(self, key, value, intent: WriteIntent | None = None) -> None:
+        """把一键退回操作前的样子：内存复原 + pending 登记按快照还原，不留新意图。
+
+        只清主配置那份 `_explicit_keys` 是**不够的**（astra 四审）：本视图的
+        ``_pending_main`` / ``_pending_slot`` 也是"这次要写出去"的登记，留着它
+        `reload()` 就会一直走窄刷新（不当成"没有草稿"），而它记的值又和退回后的内存
+        打架。两条都要按快照还原——操作前就有的登记原样保留，这次新加的撤掉。
+
+        ``value`` 只对主配置那一路有意义：分流/本地键在这份视图里没有独立的内存副本，
+        它们的"当前值"就是 pending 登记本身——按快照还原登记（没有就撤掉）之后，`get()`
+        读回的就是操作前那一份档案值，不另造第三份内存。
+        """
+        book = self._book_for(key)
+        if intent is not None and intent.pending:
+            book[key] = intent.pending_value
+        else:
+            book.pop(key, None)
+        if book is self._pending_main:
+            self._main.restore_without_intent(key, value, intent)
+
+    def _book_for(self, key) -> dict:
+        """某键的待写登记表：分流/本地键进 slot 那本，其余进主配置那本。"""
+        if key in SLOT_ROUTED_KEYS or key in SLOT_LOCAL_KEYS:
+            return self._pending_slot
+        return self._pending_main
 
     def set_chat_settings(self, settings) -> None:
         """chat 直写主配置并记 pending，确保路由 save 不跳过这份草稿。"""

@@ -136,6 +136,25 @@ def clear_draft(config) -> None:
     _UNSETTLED_DRAFTS.pop(draft_key(config), None)
 
 
+def _capture_write_intent(config, key):
+    """快照某键的待写意图（配置层 `_explicit_keys` + 路由层 pending），回滚时原样还原。"""
+    capture = getattr(config, "capture_write_intent", None)
+    return capture(key) if callable(capture) else None
+
+
+def _restore_without_intent(config, key, value, intent) -> None:
+    """把一键退回操作前的值且**不产生写意图**；没有待写登记概念的配置面回落 `set()`。
+
+    回落的那一类（每宠快照视图/测试替身）根本没有 `_explicit_keys`，也就不存在"回滚被
+    登记成一次提交"这条缺陷——它们的 `set` 就是它们唯一的那份真值。
+    """
+    restore = getattr(config, "restore_without_intent", None)
+    if callable(restore):
+        restore(key, value, intent)
+        return
+    config.set(key, value)
+
+
 def trust_confirm_dialog(parent=None) -> QDialog:
     """开启「免确认执行」前的二次确认框（默认按钮与焦点都是「暂时不用」，Esc 同）。
 
@@ -904,18 +923,21 @@ class AssistantSettingsDrawer(QFrame):
         from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM
 
         previous = self._trust_mode()
+        # 回滚要退回**操作前**的样子，所以操作前的待写意图必须先快照下来：哪些写意图是
+        # 这次操作新加的（撤掉），哪些本来就在（原样留着）。
+        intent = _capture_write_intent(self.config, TRUST_ROW_KEY)
         target = TRUST_ALWAYS if always else TRUST_CONFIRM
         try:
             self.config.set(TRUST_ROW_KEY, target)
             ok = bool(self.config.save())
         except Exception as exc:  # noqa: BLE001 - 保存失败要如实上报，不吞
             logging.getLogger(__name__).exception("免确认执行档位保存失败")
-            restored = self._rollback_exec_trust(previous)
+            restored = self._rollback_exec_trust(previous, intent)
             self._report_trust_failure(self._trust_failure_copy(
                 restored, f"未保存：写配置时出错（{type(exc).__name__}）"))
             return
         if not ok:
-            restored = self._rollback_exec_trust(previous)
+            restored = self._rollback_exec_trust(previous, intent)
             self._report_trust_failure(self._trust_failure_copy(
                 restored, "未保存：配置没能写到磁盘（磁盘空间或权限）"))
             return
@@ -944,16 +966,21 @@ class AssistantSettingsDrawer(QFrame):
             return f"{reason}；关闭未成功，现在仍在免确认执行（下次执行不会弹确认框）。"
         return f"{reason}；开关已回退到逐条确认。"
 
-    def _rollback_exec_trust(self, previous: str) -> str:
+    def _rollback_exec_trust(self, previous: str, intent=None) -> str:
         """开关与内存值一起回退，返回**真实生效**的档位。
 
         真值口径是运行态（`trust_active`：已经落盘的那一份），不是"我以为回退到了什么"：
         回退本身也可能失败，那时磁盘上仍是原来的授权，界面必须显示"仍在免确认执行"。
+
+        **回滚不是一次提交**（astra 四审阻断项）：这里走"只改内存、不登记写意图"的入口，
+        并且把 `_explicit_keys` / 路由层 pending 按操作前的快照还原。以前它用 `set()`，
+        失败回滚于是留下一条"要点名写授权键"的意图，下一次**无关**保存（哪怕只存人设）
+        就会把磁盘强覆盖回旧档位，而且没有确认框。
         """
         from ..chat.exec_trust import TRUST_ALWAYS, TRUST_CONFIRM, trust_active
 
         try:
-            self.config.set(TRUST_ROW_KEY, previous)
+            _restore_without_intent(self.config, TRUST_ROW_KEY, previous, intent)
         except Exception:  # noqa: BLE001 - 回退失败也要让开关显示真实方向
             logging.getLogger(__name__).exception("回退免确认执行档位失败（按真实档位显示）")
         restored = TRUST_ALWAYS if trust_active(self.config) else TRUST_CONFIRM

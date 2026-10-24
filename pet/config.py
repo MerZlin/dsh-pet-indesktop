@@ -14,6 +14,7 @@ import re
 import shutil
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -1097,6 +1098,25 @@ _NULL_ACCEPTING_KEYS = frozenset({"context_menu_layout", "rx", "ry", "screen_nam
 
 
 _MISSING = object()
+
+
+@dataclass(frozen=True)
+class WriteIntent:
+    """某键在**这次操作之前**的待写意图快照（见 :meth:`Config.capture_write_intent`）。
+
+    ``explicit`` = 该键此前已被调用方点名要写（``Config._explicit_keys``）；
+    ``pending`` / ``pending_value`` = 路由层（``SlotRoutedConfig._pending_main`` /
+    ``_pending_slot``）此前是否登记过这一键、登记的是什么值。普通 ``Config`` 没有这一
+    层，那两项恒为 ``(False, None)``。
+
+    为什么要快照而不是"回滚时一律清空"：回滚只该撤掉**这次操作**产生的写意图。操作前
+    就存在的合法意图（另一个入口已经点名要写这一键、表单里还有别的草稿）不是这次失败
+    的一部分，删掉它等于替用户放弃一次他没放弃的提交。
+    """
+
+    explicit: bool
+    pending: bool = False
+    pending_value: object = None
 
 
 #: **授权键**：运行态输入（确认面每次 ``ask()`` 现读），所以"已经落盘的是哪一档"必须
@@ -2654,10 +2674,34 @@ class Config:
         self.save()
 
     def set(self, key, value):
-        self.data[key] = value
+        self._store(key, value)
         # 调用方**点名要写**这一键（与"内存碰巧等于基线"是两回事）：合并时以本地提交值
         # 为准，见 `_merge_config_changes` 的 ``explicit``。
         self._explicit_keys.add(key)
+
+    def capture_write_intent(self, key) -> "WriteIntent":
+        """快照某键此刻的**待写意图**（`_explicit_keys` 这一层），供失败回滚原样还原。"""
+        return WriteIntent(explicit=key in self._explicit_keys)
+
+    def restore_without_intent(self, key, value, intent: "WriteIntent | None" = None) -> None:
+        """把一键退回**操作前**的值，且不产生新的写意图（保存失败回滚专用）。
+
+        为什么不能拿 `set()` 回滚（astra 四审阻断项）：`set()` 的语义是"调用方点名要写
+        这一键"，它顺手登记的显式提交会在**下一次**保存时以本地值强覆盖磁盘——哪怕那次
+        保存与这一键毫无关系，也没有任何确认框。一次失败的关闭于是变成"以后每次保存都
+        把授权重新打开"。回滚要的是"这次操作没发生过"，不是"再提交一次旧值"。
+
+        ``intent`` 是操作前的快照（:meth:`capture_write_intent`）：操作前就存在显式提交
+        意图时按原样保留，没有就撤掉；不传按"操作前没有意图"处理。
+        """
+        self._store(key, value)
+        if intent is not None and intent.explicit:
+            self._explicit_keys.add(key)
+            return
+        self._explicit_keys.discard(key)
+
+    def _store(self, key, value):
+        self.data[key] = value
         before_normalize = copy.deepcopy(self.data)
         if key in {
             "playback_speed",

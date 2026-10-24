@@ -395,7 +395,11 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   在**主配置原子替换成功后立刻**更新，代次侧车失败也照样撤权（reset 仍如实报未完全完成）。
   `Config.set()` 会记下**显式提交键**（`_explicit_keys`）：合并时这些键即使等于编辑基线也要
   以本地提交值为准（成功落盘即清空），否则"用户点了开关、保存报成功、磁盘没变"；抽屉的授权
-  行回显只读 `persisted_get`，不把入参当结果。执行器是
+  行回显只读 `persisted_get`，不把入参当结果。**回滚不是提交**：保存失败后的回退走
+  `Config.restore_without_intent()`（`SlotRoutedConfig` 同名方法连带还原路由层
+  `_pending_main`/`_pending_slot`），按 `capture_write_intent()` 的快照只撤掉这次操作新加的
+  写意图——用 `set()` 回滚会留下一条"要点名写授权键"的意图，下一次无关保存（哪怕只存人设）
+  就把磁盘强覆盖回旧档位且没有确认框。执行器是
   **进程级**的，且**执行工作区在本次进程内固定**：装配过之后改工作区既不换实例、也不新建
   协调器（要换必须重启应用，设置页如实写"重启后生效"），latch 与恢复扫描都是进程级状态；
   助手「停止」只走协调器的**原子**入口 `cancel_turn(turn_uid, origin)`——同一把锁内先永久

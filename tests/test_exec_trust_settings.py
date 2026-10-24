@@ -601,3 +601,99 @@ def test_p1_1_a_persona_only_save_does_not_rewrite_the_stale_authorization(tmp_p
     assert _disk_values(tmp_path).get(ROW_KEY) == "confirm", (
         "没动授权行，旧 always 却被当成显式提交写回磁盘")
     assert trust_module.trust_active(cfg) is False
+
+
+# ---------------------------------------------------------------- P0-1：回滚不是提交
+# astra 四审的阻断项：`_rollback_exec_trust` 用 `config.set()` 把内存退回操作前的档位，
+# 而 `set()` 会把这个键登记成「调用方点名要写」（`Config._explicit_keys`），路由层还留下
+# `_pending_main`。窄刷新（草稿挡住整份重读时走的那条）只更新已提交快照，两个待写区
+# 一个都不动，于是下一次**无关**保存按显式提交把磁盘强覆盖回旧档位——而且那次没有任何
+# 确认框。回滚的语义必须是「恢复操作前的样子」，不是「再提一次旧值」。
+
+
+def _router(tmp_path):
+    from pet.settings_slot_config import route_settings_config
+
+    return route_settings_config(Config(base=tmp_path, instance_id="slot-0"))
+
+
+def test_p0_1_a_failed_rollback_never_rewrites_the_disk_on_a_later_unrelated_save(
+        tmp_path, monkeypatch):
+    """always → 关闭失败（回滚）→ 另一实例关到 confirm → 窄刷新 → 只保存人设 → 仍是 confirm。"""
+    from pet.chat.exec_trust import trust_active
+
+    _other_writer(tmp_path, "always")               # ① 盘上已经是免确认
+    cfg = _router(tmp_path)
+    drawer = AssistantSettingsDrawer(cfg)
+    real_save = cfg.save
+    try:
+        cfg.set("chat_agent_tool_rounds", 3)        # 一条合法的未保存草稿（挡住整份重读）
+        assert drawer.rows[ROW_KEY].isChecked() is True
+
+        monkeypatch.setattr(cfg, "save", lambda: False)   # ② 关闭方向写盘失败
+        drawer.rows[ROW_KEY].click()
+
+        assert drawer.rows[ROW_KEY].isChecked() is True, "关闭失败：磁盘上仍是 always"
+        assert ROW_KEY not in cfg._pending_main, "回滚在路由层留下了待写登记"
+        assert ROW_KEY not in cfg._main._explicit_keys, "回滚被登记成一次新的显式提交"
+        assert "chat_agent_tool_rounds" in cfg._pending_main, "回滚误删了别的行的合法草稿"
+
+        _other_writer(tmp_path, "confirm")          # ③ 另一入口成功撤权
+        cfg.reload()                                # ④ 有草稿 → 只做窄刷新
+        assert trust_active(cfg) is False, "窄刷新没读到磁盘上的 confirm"
+        assert cfg.get(ROW_KEY) == "always", "用例前提：内存与编辑基线还停在旧档位"
+
+        monkeypatch.setattr(cfg, "save", real_save)          # ⑤ 用户只保存人设
+        drawer.persona_edit.setPlainText("只改人设，不碰授权行")
+        assert drawer.save() is True
+    finally:
+        drawer.deleteLater()
+
+    assert _disk_values(tmp_path).get(ROW_KEY) == "confirm", (
+        "回滚留下的写意图被一次人设保存重放，磁盘又被改回 always（这次没有确认框）")
+    assert trust_active(cfg) is False, "磁盘是 confirm，运行态却仍是免确认"
+    assert ROW_KEY not in cfg._main._explicit_keys, "授权键的写意图残留到了下一次保存"
+    assert _disk_values(tmp_path).get("assistant_persona") == "只改人设，不碰授权行", (
+        "用例前提：人设那次保存真的落盘了")
+
+
+def test_p0_1_a_rollback_keeps_the_deliberate_path_writable(tmp_path, monkeypatch):
+    """回滚只是「不产生写意图」，不许把用户主动再点一次的普通路径也堵死。"""
+    from pet.chat.exec_trust import trust_active
+
+    cfg = _cfg(tmp_path)
+    assert cfg.save() is True
+    drawer = AssistantSettingsDrawer(cfg)
+    real_save = cfg.save
+    try:
+        monkeypatch.setattr(drawer, "_ask_trust_confirm", lambda: True)
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()                # 开：写盘失败 → 回滚
+        assert cfg.get(ROW_KEY) == "confirm", "回滚没把内存退回操作前的档位"
+        assert drawer.rows[ROW_KEY].isChecked() is False
+
+        monkeypatch.setattr(cfg, "save", real_save)
+        drawer.rows[ROW_KEY].click()                # 再点一次：正常路径
+        assert _disk_values(tmp_path).get(ROW_KEY) == "always", (
+            "回滚把正常提交路径一起堵死了：用户再点了一次，磁盘没变")
+        assert trust_active(cfg) is True
+        assert ROW_KEY not in cfg._explicit_keys, "落盘成功后显式写集合必须清空"
+    finally:
+        drawer.deleteLater()
+
+
+def test_p0_1_a_rollback_keeps_a_pre_existing_write_intent(tmp_path, monkeypatch):
+    """操作前就有授权写意图时，回滚只把它退回原样——不许一律清空。"""
+    cfg = _cfg(tmp_path)
+    cfg.set(ROW_KEY, "always")
+    assert cfg.save() is True
+    cfg.set(ROW_KEY, "always")   # 操作前：另一条路径已经点名要写这一键（还没落盘）
+    assert ROW_KEY in cfg._explicit_keys
+    drawer = AssistantSettingsDrawer(cfg)
+    try:
+        monkeypatch.setattr(cfg, "save", lambda: False)
+        drawer.rows[ROW_KEY].click()                # 关：写盘失败 → 回滚
+        assert cfg.get(ROW_KEY) == "always", "回滚没恢复到操作前的值"
+        assert ROW_KEY in cfg._explicit_keys, "回滚把操作前就存在的写意图误删了"
+    finally:
+        drawer.deleteLater()
