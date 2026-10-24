@@ -51,6 +51,10 @@ def build_click_rows(dialog) -> list[SettingRow]:
         SettingRow("click_sound_pack", "音效音源", "选择预设音效包、自定义音频文件或文件夹随机播放。", dialog.click_sound_picker, stacked=True),
         SettingRow("click_sound_volume", "音效音量", "调整点击音效播放音量。", dialog.click_sound_volume_spin),
         SettingRow("click_sound_preview", "试听音效", "测试当前选择的点击音效。", dialog.click_sound_preview_btn),
+        # 动作专属音效（issue #344）：默认关。素材随角色包下发（sounds/<动画名>.wav）
+        # 或用户自定义覆盖；没有素材时打开也不会有声音（不伪造）。
+        SettingRow("action_sound_enabled", "动作音效", "动画播放时播放该动作的专属音效（随角色包下发，或用自定义 wav 覆盖）。默认关闭；语音报时 / 歌词播放 / 点击音效正在发声时自动让路，不会打断它们。", dialog.action_sound_check),
+        SettingRow("action_sound_volume", "动作音效音量", "调整动作音效的音量（全局生效，与其它音效各自独立）。", dialog.action_sound_volume_spin),
     ]
     # 「点击显示余额」是灵动岛模块的子能力（余额查询链）：岛未激活时不出现
     # （控件保留、配置不丢；运行时入口已被 show_balance 挡住）。

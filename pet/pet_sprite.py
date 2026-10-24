@@ -20,6 +20,7 @@ Phase 4.1a 硬化（PHASE4_DESIGN.md D2/D3）：
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 
@@ -121,6 +122,10 @@ class PetSprite(QObject):
         # clip 的 finished 直接转给它做多圈/长拖拽的原地续播
         self._clip_finished_cb = None
         self._clip_finished_owner = None
+        # clip **起播**回调（动作专属音效，#344）：行为控制器挂接，`bind_clip`
+        # 成功之后转发一次（同名循环续圈不重新 bind，所以不会演成音效轰炸）。
+        self._clip_started_cb = None
+        self._clip_started_owner = None
         self._frame_sig: tuple | None = None
         self._frame_dirty = False
         self._pixmap: QPixmap | None = None
@@ -844,6 +849,8 @@ class PetSprite(QObject):
         self._kinetic_cb = None
         self._clip_finished_cb = None
         self._clip_finished_owner = None
+        self._clip_started_cb = None
+        self._clip_started_owner = None
         self._last_reported_rect = None
 
     def _disconnect_clip_signals(self, clip) -> None:
@@ -890,6 +897,7 @@ class PetSprite(QObject):
             self._clip_name = ""
             return False
         self._clip_name = name
+        self._notify_clip_started(name)
         clip = self._clip
         clip.frameChanged.connect(self._on_frame_changed)
         # F2：圈末结束标记（WebMClip 圈末停表、帧序列播到尾）转发给行为
@@ -996,6 +1004,21 @@ class PetSprite(QObject):
             if callable(resume):
                 resume()
         return accepted
+
+    def _notify_clip_started(self, name: str) -> None:
+        """转发「某段动画真的起播了」给挂接方（动作音效，issue #344）。
+
+        只在 ``bind_clip`` **成功拿到 clip 之后**调用——没有素材/被拒的换绑不该
+        出声。回调异常绝不许掀掉动画绑定（音效是附属能力，不是主链路）。
+        """
+        callback = self._clip_started_cb
+        if callback is None:
+            return
+        try:
+            callback(self, name)
+        except Exception:                   # noqa: BLE001 - 见 docstring
+            logging.getLogger("pet.pet_sprite").debug(
+                "clip 起播回调失败（忽略）: %s", name, exc_info=True)
 
     def _on_clip_finished(self) -> None:
         """clip 圈末结束（F2）：转发给行为控制器决定是否续圈。

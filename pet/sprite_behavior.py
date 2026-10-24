@@ -339,6 +339,9 @@ class BehaviorController:
         # 空中被抓住、落地、飞行中被移除都算边沿）。行为层只报边沿，气泡语义
         # 归消费方（overlay 壳据此禁飞的那只的气泡）；未接线 = 现状。
         self.on_flight_changed = None
+        # 动画起播回调（动作专属音效，#344）：``callable(sprite, name)``，只在
+        # clip 真的绑上并起播后由 sprite 转发一次。未接线 = 现状（无声）。
+        self.on_clip_started = None
         self._states: dict = {}
         # V-9：按库对象弱引用缓存——旧实现以 id(lib) 为键，库销毁后地址
         # 被新库复用会命中陈旧分类池（换角色/多宠生灭时拿到错素材名），
@@ -613,6 +616,9 @@ class BehaviorController:
         if getattr(sprite, "_clip_finished_owner", None) is self:
             sprite._clip_finished_cb = None
             sprite._clip_finished_owner = None
+        if getattr(sprite, "_clip_started_owner", None) is self:
+            sprite._clip_started_cb = None
+            sprite._clip_started_owner = None
         if st is None:
             return
         self._unpin_landing_idles(st)
@@ -630,8 +636,20 @@ class BehaviorController:
             return
         sprite._clip_finished_cb = self.on_clip_finished
         sprite._clip_finished_owner = self
+        sprite._clip_started_cb = self._notify_clip_started
+        sprite._clip_started_owner = self
 
     # ---------------------------------------------------------------- 飞行边沿（B1）
+    def _notify_clip_started(self, sprite, name: str) -> None:
+        """转发「这段动画起播了」给注入方（动作音效）。未接线 = no-op。"""
+        callback = self.on_clip_started
+        if callback is None:
+            return
+        try:
+            callback(sprite, name)
+        except Exception:                   # noqa: BLE001 - 音效不许掀掉动画链路
+            logger.exception("动画起播回调失败 sprite=%r name=%s", sprite, name)
+
     def _sync_flight_edge(self, sprite, st: _SpriteState, flying: bool) -> None:
         """飞行边沿检测：istate 进/出 THROWN 各回调一次注入方。
 

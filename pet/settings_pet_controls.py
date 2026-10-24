@@ -410,6 +410,16 @@ def build_pet_controls(host) -> None:
     host.click_sound_preview_btn.setFixedWidth(72)
     host.click_sound_preview_btn.clicked.connect(host._preview_click_sound)
 
+    # 动作专属音效（issue #344）：**全局**两键（素材随角色包走，不按宠存音量）。
+    # 没有素材时打开它也没有声音——空态在「角色与素材」页如实写着。
+    host.action_sound_check = ToggleSwitch(host)
+    host.action_sound_check.setChecked(bool(host.config.get("action_sound_enabled", False)))
+    host.action_sound_volume_spin = BrowserSpinBox(host)
+    host.action_sound_volume_spin.setRange(0, 100)
+    host.action_sound_volume_spin.setSuffix(" %")
+    host.action_sound_volume_spin.setValue(
+        int(round(float(host.config.get("action_sound_volume", 0.70)) * 100)))
+
     host.click_sound_check.toggled.connect(host._update_click_sound_controls)
     # 音效开关即时生效：对话框的批量写回发生在关闭时，但声音开关是即时
     # 听觉反馈——用户关掉后期望立刻静音，而不是等关对话框。

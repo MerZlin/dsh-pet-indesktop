@@ -100,6 +100,15 @@ class SpriteSoundPlayer:
         self._source: object = None  # 兼容旧字段：最近一次解析的 source
 
     # ---------------------------------------------------------------- 内部
+    @property
+    def last_play_at(self) -> float | None:
+        """最近一次真正提交播放的时刻（monotonic）；没播过 = None。
+
+        动作音效（``pet.action_sound``）用它做"点击音保护窗"：交互反馈刚响过时
+        环境音效让路，不叠音。
+        """
+        return self._last_play
+
     def _cfg_for(self, sprite):
         """解析某只 sprite 的配置面（None = 用构造期 config）。"""
         if sprite is None or self._config_for is None:

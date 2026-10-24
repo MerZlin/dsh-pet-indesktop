@@ -95,6 +95,9 @@ _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "self_talk": "self_talk_enabled",
     "click_sound": "click_sound_enabled",
     "click_sound_volume": ("click_sound_volume", 100),
+    # 动作专属音效（issue #344）：音量控件按百分比显示（配置 0~1）
+    "action_sound_enabled": "action_sound_enabled",
+    "action_sound_volume": ("action_sound_volume", 100),
     "click_balance": "click_show_balance",
     "click_self_talk": "click_show_self_talk",
     "click_self_talk_speak": "self_talk_speak_enabled",

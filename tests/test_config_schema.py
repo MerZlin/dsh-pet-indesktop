@@ -37,6 +37,8 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "allow_cross_screen",
         "anim_menu_stay_open",
         "animation_gap_seconds",
+        "action_sound_enabled",
+        "action_sound_volume",
         "assistant_persona",
         "auto_hide_fullscreen",
         "autostart_wanted",

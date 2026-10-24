@@ -122,9 +122,52 @@ def collect_clips(char_dir: Path) -> list[dict]:
     return out
 
 
+#: 动作音效源目录（相对角色目录）：``<角色>/sounds/<动画名>.wav``
+SOUNDS_SOURCE_DIR = "sounds"
+#: 单个音效文件上限（与 ``pet/pack_download.py::MAX_SOUND_BYTES`` 同一口径）
+SOUND_MAX_BYTES = 32 * 1024 * 1024
+
+
+def collect_sounds(char_dir: Path) -> list[dict]:
+    """收集角色目录下的动作音效（issue #344），返回 ``part.json`` 的 sounds 清单。
+
+    契约：``<角色目录>/sounds/<动画名>.wav``（与动画同名），随 **core** 分件下发——
+    与 ``manifest.json`` / ``text_clips.json`` 同侧：extra-only 安装不该凭空造出
+    "半个角色"。没有目录/没有文件就是空清单（**不伪造**）：仓库当前没有官方
+    shenshen 音效素材，这条路径在本机只被 fixture 走过。
+    """
+    root = Path(char_dir) / SOUNDS_SOURCE_DIR
+    if not root.is_dir():
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for wav in sorted(root.glob("*.wav")):
+        if not wav.is_file():
+            continue
+        name = wav.stem.strip()
+        if not name:
+            raise SystemExit(f"音效文件名是空名字: {wav}")
+        if name in seen:
+            raise SystemExit(f"音效名字重复: {name}（{wav}）")
+        size = wav.stat().st_size
+        if size <= 0:
+            raise SystemExit(f"音效文件是空的: {wav}")
+        if size > SOUND_MAX_BYTES:
+            raise SystemExit(f"音效文件超过上限 {SOUND_MAX_BYTES} 字节: {wav}")
+        seen.add(name)
+        out.append({"name": name, "file": f"{SOUNDS_SOURCE_DIR}/{wav.name}",
+                    "sha256": _sha256_file(wav), "bytes": size})
+    return out
+
+
 def write_part(char_dir: Path, clips: list[dict], part: str, target: Path,
-               *, ident: dict) -> dict:
-    """把一个分件写成 zip，返回注册表用的 part 描述。"""
+               *, ident: dict, sounds: list[dict] | None = None) -> dict:
+    """把一个分件写成 zip，返回注册表用的 part 描述。
+
+    ``sounds`` 只在 **core** 分件里带（见 :func:`collect_sounds`）：它们是
+    ``part.json`` 的可选片段，安装端按与帧序列同一套 sha256 契约校验并合并进
+    ``character.json`` —— 一套 manifest、一套安装器、一套更新状态。
+    """
     manifest = json.loads((char_dir / "videos" / "manifest.json").read_text(encoding="utf-8"))
     part_doc = {
         "schema": cp.SCHEMA,
@@ -139,6 +182,8 @@ def write_part(char_dir: Path, clips: list[dict], part: str, target: Path,
                                      "key_every", "part", "content_sha", "bytes")}
                   for c in clips],
     }
+    if part == "core" and sounds:
+        part_doc["sounds"] = list(sounds)
     # 行为 sidecar（终审第四轮 B10）：打包原来只带 manifest 与帧目录，于是新包里
     # 读不到 text_clips（朝右时文字反显）与 move_strides（移动动画丢标定步幅/逐帧
     # 曲线）。它们随 **core** 走：extra-only 安装不该凭空造出"半个角色"。
@@ -156,6 +201,10 @@ def write_part(char_dir: Path, clips: list[dict], part: str, target: Path,
         for c in clips:
             for p in sorted(Path(c["src_dir"]).iterdir()):
                 zf.write(p, f"{c['dir']}/{p.name}")
+        if part == "core" and sounds:
+            for sound in sounds:
+                zf.write(char_dir / SOUNDS_SOURCE_DIR / Path(sound["file"]).name,
+                         sound["file"])
     zip_size = target.stat().st_size
     return {"name": part, "bytes": zip_size,
             # ZIP_STORED：解包体积 ≈ 包体积（磁盘预检的口径，见下载页预检）
@@ -232,10 +281,12 @@ def main() -> int:
         named_subsets.append((f"extra{i}", chunk))
     named_subsets = [(p, s) for p, s in named_subsets if s]
 
+    sounds = collect_sounds(char_dir)
     parts = []
     for part, subset in named_subsets:
         target = out_dir / f"{stem}.{part}.zip"
-        info = write_part(char_dir, subset, part, target, ident=ident)
+        info = write_part(char_dir, subset, part, target, ident=ident,
+                          sounds=sounds if part == "core" else None)
         if args.url_base:
             direct = f"{args.url_base.rstrip('/')}/{target.name}"
             # 多镜像回退（国内直连 GitHub 经常断流，实机踩过）：镜像只当 CDN，
@@ -263,6 +314,8 @@ def main() -> int:
     reg_path = out_dir / f"{args.character}-{args.version}.registry.json"
     reg_path.write_text(json.dumps(registry, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"\n注册表: {reg_path}")
+    if sounds:
+        print(f"动作音效：{len(sounds)} 段（随 core 分件下发）")
     print(f"总段数 {len(clips)}，core {sum(1 for c in clips if c['part'] == 'core')} 段 / "
           f"extra {sum(1 for c in clips if c['part'] != 'core')} 段"
           f"（{len(chunks)} 块）")
@@ -283,6 +336,14 @@ def main() -> int:
             gaps = cp.core_gaps(target, index)
             if gaps:
                 raise SystemExit(f"发布门失败：core 闭包不过（{gaps[:5]}），这批包不许发")
+            from pet import action_sound as _action_sound
+
+            if sounds:
+                installed_sounds = _action_sound.load_sound_index(target)
+                if len(installed_sounds) != len(sounds):
+                    raise SystemExit(
+                        f"发布门失败：音效落地不完整（声明 {len(sounds)} 段，"
+                        f"装完可用 {len(installed_sounds)} 段）")
             bad = []
             for entry in index.clips:
                 clip_dir = target / entry.dir

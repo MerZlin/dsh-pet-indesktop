@@ -143,6 +143,7 @@ from .sprite_behavior import (
     STATE_MOVE,
 )
 from .sprite_bubble import SpriteBubbleFollower, sprite_anchor_rect_global
+from . import action_sound_wiring
 from .sprite_sound import SpriteSoundPlayer
 from .tick_driver import TickDriver
 from .window_placement import corridor_bounds
@@ -1211,6 +1212,9 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
             self._config, host.collision,
             config_for=self._sprite_config,
             sprite_for_event=self._sound_sprite_for_event)
+        # 动作专属音效（#344）：解析/判据在 pet/action_sound.py，接线收在
+        # pet/action_sound_wiring.py（本文件的行数预算不留新增职责）。
+        self._action_sound = action_sound_wiring.install(self)
         # 灵动岛与它的宿主归属（AppShell 建岛后 attach_island 接线）
         self._island = None
         self._island_host = None
@@ -1711,6 +1715,9 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
             view = _SpriteConfig(self, sprite)
             self._sprite_cfg_cache[sprite] = view
         return view
+
+    def _action_sound_started(self, sprite, name: str) -> None:
+        action_sound_wiring.clip_started(self, sprite, name)
 
     def _invalidate_sprite_configs(self) -> None:
         """配置同步边界：丢弃 per-slot 快照（下一次取源重新读文件）。"""

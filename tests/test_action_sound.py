@@ -1,0 +1,445 @@
+# -*- coding: utf-8 -*-
+"""动作专属音效（issue #344）契约的回归测试。
+
+覆盖：素材扫描 / 同名映射 / manifest 显式映射 / 自定义覆盖优先级 / 空态 /
+坏清单降级 / 安装侧 ``character.json`` 的 ``sounds`` 清单 / 开关与音量 /
+与语音报时·歌词·点击音的优先级与相互打断 / 播放出口复用
+``click_sound.play_sound``（不新造播放器）。
+
+**素材口径**：仓库里没有官方 shenshen 音效素材，本文件的 ``_wav`` 只在临时
+目录里写最小合法 WAV 头（44 字节 RIFF + 0 帧），用于验证"契约把文件找到并交给
+播放出口"，不构成任何随包音效素材，也不做试听。
+"""
+from __future__ import annotations
+
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+
+def _wav(path: Path, frames: int = 0) -> Path:
+    """写一个最小合法 PCM16 WAV（默认 0 帧，只用于存在性/路径验证）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = b"\x00\x00" * frames
+    header = b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt "
+    header += struct.pack("<IHHIIHH", 16, 1, 1, 24000, 48000, 2, 16)
+    header += b"data" + struct.pack("<I", len(data))
+    path.write_bytes(header + data)
+    return path
+
+
+def _pack_dir(tmp_path: Path) -> Path:
+    d = tmp_path / "chars" / "shenshen" / "2.0.0-base-640x360"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# --------------------------------------------------------------------- 扫描/映射
+def test_scan_same_name_wav(tmp_path):
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    _wav(pack / "sounds" / "待机呼吸休闲.wav")
+    index = a.load_sound_index(pack)
+    assert index.path_for("涮火锅") == pack / "sounds" / "涮火锅.wav"
+    assert index.path_for("待机呼吸休闲") == pack / "sounds" / "待机呼吸休闲.wav"
+    assert index.path_for("不存在的动作") is None
+    assert all(e.source == "pack" for e in index.entries.values())
+
+
+def test_manifest_mapping_wins_over_same_name_in_pack(tmp_path):
+    """``sounds/manifest.json`` 的显式映射优先于同名文件（同名只是兜底）。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "随便起的名字.wav")
+    _wav(pack / "sounds" / "涮火锅.wav")
+    (pack / "sounds" / a.MANIFEST_NAME).write_text(json.dumps({
+        "schema": 1,
+        "mappings": {"涮火锅": "随便起的名字.wav"},
+    }, ensure_ascii=False), encoding="utf-8")
+    index = a.load_sound_index(pack)
+    assert index.path_for("涮火锅") == pack / "sounds" / "随便起的名字.wav"
+    # 未被 manifest 覆盖的同名文件仍然可用（两个来源合并，不互相吞掉）
+    assert index.path_for("随便起的名字") == pack / "sounds" / "随便起的名字.wav"
+
+
+def test_custom_override_wins(tmp_path):
+    """用户自定义覆盖优先：``<数据目录>/sounds/actions/`` 盖过包内同名。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    data_dir = tmp_path / "data"
+    _wav(data_dir / "sounds" / "actions" / "涮火锅.wav")
+
+    index = a.load_sound_index(pack, data_dir)
+    entry = index.entries["涮火锅"]
+    assert entry.source == "custom"
+    assert entry.path == data_dir / "sounds" / "actions" / "涮火锅.wav"
+    # 没有覆盖的动作仍然来自包
+    assert index.path_for("待机呼吸休闲") is None
+
+
+def test_custom_only_works_without_pack_material(tmp_path):
+    """包里不给素材也能用自定义音效（空态下用户自己补）。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    data_dir = tmp_path / "data"
+    _wav(data_dir / "sounds" / "actions" / "待机呼吸休闲.wav")
+
+    index = a.load_sound_index(pack, data_dir)
+    assert index.path_for("待机呼吸休闲") == data_dir / "sounds" / "actions" / "待机呼吸休闲.wav"
+
+
+def test_missing_material_is_empty_state_with_reason(tmp_path):
+    """没有素材 = 空索引 + 可显示原因（不报错、不伪造）。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    index = a.load_sound_index(pack)
+    assert len(index) == 0
+    assert not index
+    assert index.path_for("涮火锅") is None
+    assert index.problems, "空态必须给出可显示的原因"
+
+
+def test_broken_manifest_degrades_to_same_name(tmp_path):
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    (pack / "sounds" / a.MANIFEST_NAME).write_text("{ 坏 json", encoding="utf-8")
+    index = a.load_sound_index(pack)
+    assert index.path_for("涮火锅") == pack / "sounds" / "涮火锅.wav"
+    assert any("manifest" in p for p in index.problems)
+
+
+def test_manifest_rejects_path_escape(tmp_path):
+    """manifest 里的相对路径不许上跳/绝对路径（与包内索引同一把尺）。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    (pack / "sounds").mkdir(parents=True, exist_ok=True)
+    (pack / "outside.wav").write_bytes(b"RIFF")
+    (pack / "sounds" / a.MANIFEST_NAME).write_text(json.dumps({
+        "schema": 1, "mappings": {"坏的": "../outside.wav"},
+    }, ensure_ascii=False), encoding="utf-8")
+    index = a.load_sound_index(pack)
+    assert index.path_for("坏的") is None
+    assert any("路径" in p for p in index.problems)
+
+
+def test_installed_index_sounds_list_is_used_and_verified(tmp_path):
+    """安装侧把 ``sounds`` 并进 character.json：扫描按它取，摘要不符即拒。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    wav = _wav(pack / "sounds" / "涮火锅.wav")
+    sha = a.file_sha256(wav)
+    (pack / "character.json").write_text(json.dumps({
+        "schema": 1, "id": "shenshen", "sounds": [
+            {"name": "涮火锅", "file": "sounds/涮火锅.wav", "sha256": sha, "bytes": wav.stat().st_size},
+            {"name": "缺文件", "file": "sounds/缺文件.wav", "sha256": sha, "bytes": 1},
+        ]}, ensure_ascii=False), encoding="utf-8")
+    index = a.load_sound_index(pack)
+    assert index.path_for("涮火锅") == wav
+    assert index.path_for("缺文件") is None, "清单里有、盘上没有 → 不算可用"
+    assert any("缺文件" in p for p in index.problems)
+
+    wav.write_bytes(b"RIFFxxxx")      # 内容被改：摘要不符必须拒
+    index = a.load_sound_index(pack)
+    assert index.path_for("涮火锅") is None
+    assert any("涮火锅" in p for p in index.problems)
+
+
+# ------------------------------------------------------------------ 开关/优先级
+def _decide(**kwargs):
+    from pet import action_sound as a
+
+    base = dict(now=100.0, clip="涮火锅", enabled=True, volume=0.7)
+    base.update(kwargs)
+    return a.decide(**base)
+
+
+def test_decision_gate_off_plays_nothing():
+    d = _decide(enabled=False)
+    assert d.play is False
+    assert d.reason == "disabled"
+
+
+def test_decision_quiet_mode_blocks():
+    """免打扰期间不出声（与点击音共用的既有口径）。"""
+    d = _decide(quiet=True)
+    assert d.play is False and d.reason == "quiet"
+
+
+def test_decision_yields_to_speech_channel():
+    """语音报时/台词在念时动作音效让路（不排队、不打断）。"""
+    d = _decide(speech_busy=True)
+    assert d.play is False and d.reason == "speech"
+
+
+def test_decision_yields_to_lyrics():
+    d = _decide(music_busy=True)
+    assert d.play is False and d.reason == "lyrics"
+
+
+def test_decision_yields_to_click_sound():
+    """点击音的交互反馈不被环境音效打断。"""
+    d = _decide(click_busy=True)
+    assert d.play is False and d.reason == "click"
+
+
+def test_decision_min_gap_and_clip_cooldown():
+    from pet import action_sound as a
+
+    d = _decide(last_play_at=100.0 - (a.MIN_GAP_S / 2))
+    assert d.play is False and d.reason == "min-gap"
+    d = _decide(last_play_at=None, clip_played_at=100.0 - (a.CLIP_COOLDOWN_S / 2))
+    assert d.play is False and d.reason == "clip-cooldown"
+    # 都过了冷却 → 放行，音量来自配置
+    d = _decide(last_play_at=100.0 - a.MIN_GAP_S - 0.01,
+                clip_played_at=100.0 - a.CLIP_COOLDOWN_S - 0.01, volume=0.42)
+    assert d.play is True and d.reason == "play"
+    assert d.volume == pytest.approx(0.42)
+
+
+def test_volume_clamped():
+    assert _decide(volume=3.0).volume == pytest.approx(1.0)
+    assert _decide(volume=-1.0).volume == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------- 播放器
+@pytest.fixture(scope="module")
+def qapp():
+    """真实 ``QApplication``：播放器在**有事件循环时**把播放推迟到下一轮
+    （``QTimer.singleShot(0, ...)``，与 SpriteSoundPlayer 同纪律）。本文件因此
+    必须泵事件——否则"单跑绿、并跑红"（别的文件先建过 QApplication）。
+    """
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    return app
+
+
+def _flush(qapp) -> None:
+    qapp.processEvents()
+
+
+class _FakeClock:
+    def __init__(self, now: float = 100.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _player(tmp_path, *, enabled=True, volume=0.7, index=None):
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    played: list[tuple[Path, float]] = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": enabled, "action_sound_volume": volume},
+        index_for=lambda _sprite=None: index if index is not None else a.load_sound_index(pack),
+        play=lambda path, vol: (played.append((path, vol)) or True),
+        clock=_FakeClock(),
+    )
+    return player, played
+
+
+def test_player_plays_mapped_sound_once_per_cooldown(tmp_path, qapp):
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    wav = _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    assert player.on_clip_started(None, "涮火锅") is True
+    _flush(qapp)
+    assert played == [(wav, pytest.approx(0.7))]
+    # 同一个动作连续播（idle 循环）不许音效轰炸
+    assert player.on_clip_started(None, "涮火锅") is False
+    player._clock.now += a.CLIP_COOLDOWN_S + 0.01
+    assert player.on_clip_started(None, "涮火锅") is True
+    _flush(qapp)
+    assert len(played) == 2
+
+
+def test_player_empty_state_never_plays(tmp_path):
+    """没有素材 → 不发声（不伪造、不报错），空态原因可读。"""
+    player, played = _player(tmp_path)
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert played == []
+    assert player.last_reason == "no-material"
+
+
+def test_player_respects_switch_off(tmp_path):
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path, enabled=False)
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert played == [] and player.last_reason == "disabled"
+
+
+def test_player_does_not_cut_click_sound(tmp_path):
+    """点击音刚响 → 动作音效让路；点击音保护窗过了才允许响。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    player.click_busy = lambda: True
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert player.last_reason == "click"
+    player.click_busy = lambda: False
+    player._clock.now += a.MIN_GAP_S + 0.01
+    assert player.on_clip_started(None, "涮火锅") is True
+
+
+def test_player_yields_to_speech_then_plays_after(tmp_path, qapp):
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+    player.speech_busy = lambda: True
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert player.last_reason == "speech"
+    player.speech_busy = lambda: False
+    player._clock.now += 1.0
+    assert player.on_clip_started(None, "涮火锅") is True
+    _flush(qapp)
+    assert len(played) == 1, "语音结束后第一段动作音效必须能响（不是永久拉黑）"
+
+
+def test_player_survives_provider_exceptions(tmp_path):
+    """任一占用判据抛错都只当"没占用"，绝不掀掉动画链路。"""
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player, played = _player(tmp_path)
+
+    def boom():
+        raise RuntimeError("boom")
+
+    player.speech_busy = boom
+    player.music_busy = boom
+    player.click_busy = boom
+    player.quiet = boom
+    assert player.on_clip_started(None, "涮火锅") is True
+
+
+def test_player_uses_click_sound_play_sound_by_default(tmp_path, monkeypatch, qapp):
+    """默认播放出口就是既有唯一音效通道（不新造播放器）。"""
+    from pet import action_sound as a
+    from pet import click_sound
+
+    pack = _pack_dir(tmp_path)
+    wav = _wav(pack / "sounds" / "涮火锅.wav")
+    calls: list[tuple[Path, float]] = []
+    monkeypatch.setattr(click_sound, "play_sound",
+                        lambda path, volume=1.0: (calls.append((Path(path), volume)) or True))
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.5},
+        index_for=lambda _sprite=None: a.load_sound_index(pack),
+        clock=_FakeClock())
+    assert player.on_clip_started(None, "涮火锅") is True
+    _flush(qapp)
+    assert calls == [(wav, pytest.approx(0.5))]
+
+
+def test_queued_play_is_dropped_when_switched_off(tmp_path, qapp):
+    """已经排到下一轮事件循环的那一声，若期间总开关被关掉，必须不发声。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    _wav(pack / "sounds" / "涮火锅.wav")
+    played: list[Path] = []
+    cfg = {"action_sound_enabled": True, "action_sound_volume": 0.7}
+    player = a.ActionSoundPlayer(
+        config=cfg, index_for=lambda _sprite=None: a.load_sound_index(pack),
+        play=lambda path, vol: (played.append(path) or True), clock=_FakeClock())
+    assert player.on_clip_started(None, "涮火锅") is True
+    cfg["action_sound_enabled"] = False       # 排队期间被关
+    _flush(qapp)
+    assert played == [], "关掉之后不许补播排队中的那一声"
+
+
+def test_player_caches_index_until_refresh(tmp_path):
+    """索引缓存：同一目录不重复扫盘；显式 refresh 后能看到新素材。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    player, played = _player(tmp_path)
+    assert player.on_clip_started(None, "涮火锅") is False
+    _wav(pack / "sounds" / "涮火锅.wav")
+    assert player.on_clip_started(None, "涮火锅") is False, "缓存内不该突然看见新文件"
+    player.refresh()
+    player._clock.now += 1.0
+    assert player.on_clip_started(None, "涮火锅") is True
+
+
+# ------------------------------------------------------------------ 模块边界
+def test_action_sound_is_qt_and_chat_free():
+    """no-chat 变体 / 无 Qt 环境都能导入：**模块顶层**不导入 Qt、不依赖 chat。
+
+    函数内的惰性 import（``QTimer``/``click_sound``）是刻意的：解析层要被无 Qt
+    环境与 no-chat 变体共用，只有真正提交播放时才碰 Qt。
+    """
+    import ast
+
+    from pet import action_sound as a
+
+    source = Path(a.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    names: list[str] = []
+    for node in tree.body:                  # 只看模块顶层语句
+        if isinstance(node, ast.ImportFrom):
+            mod = "." * (node.level or 0) + (node.module or "")
+            names.append(mod)
+        elif isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+    joined = " ".join(names)
+    assert "PySide6" not in joined, "动作音效解析层不许在顶层依赖 Qt"
+    assert "chat" not in joined, "动作音效是核心能力，不许依赖 chat 模块"
+    assert a.AUDIO_SUFFIX == ".wav"
+
+
+# ------------------------------------------------------------------ 行为层接线
+def test_behavior_controller_registers_and_releases_clip_started_hook():
+    """`_ensure_hooks` 把起播出口挂到 sprite；detach 时归还（跨屏移交不串味）。"""
+    from PySide6.QtCore import QRect
+
+    from pet.sprite_behavior import BehaviorController
+
+    class _Sprite:
+        interaction_state = "normal"
+
+    controller = BehaviorController(QRect(0, 0, 800, 600))
+    sprite = _Sprite()
+    seen: list[tuple[object, str]] = []
+    controller.on_clip_started = lambda s, name: seen.append((s, name))
+
+    controller._ensure_hooks(sprite)
+    assert callable(sprite._clip_started_cb)
+    sprite._clip_started_cb(sprite, "涮火锅")
+    assert seen == [(sprite, "涮火锅")]
+
+    controller.forget(sprite)
+    assert sprite._clip_started_cb is None, "移交后旧控制器不许再收到起播"
+
+
+def test_behavior_controller_without_hook_is_noop():
+    from PySide6.QtCore import QRect
+
+    from pet.sprite_behavior import BehaviorController
+
+    class _Sprite:
+        interaction_state = "normal"
+
+    controller = BehaviorController(QRect(0, 0, 800, 600))
+    sprite = _Sprite()
+    controller._ensure_hooks(sprite)
+    sprite._clip_started_cb(sprite, "待机")      # 未接线 = 无声、不抛
