@@ -1,8 +1,13 @@
 # -*- coding: utf-8 -*-
-"""合成窗承载：**一张** overlay 覆盖整个虚拟桌面 + 一份仿真控制器组。
+"""一张合成窗的宿主：overlay + 一份仿真控制器组 + 这张窗的可站立域。
 
-契约（2026-10-17 用户口径）：全进程只有一张合成窗，窗口矩形 = 全部屏可用工作区
-的并集包围矩形；精灵在同一张窗里自由跨越显示器，没有任何"换宿主"。
+一张 ``ScreenHost`` 对应**一张** ``OverlayWindow``。形态有两种（目标形态的判定见
+``hosts.ScreenHosts._multi_window``）：单窗形态下这张窗铺满整个虚拟桌面（= 各屏
+可用工作区的并集包围矩形），跨屏就是同一张窗内的自由移动；每屏一窗形态（混合
+缩放 / 任一屏非 1 倍、macOS 多屏）下每块被占用的屏各有一张窗、各带一份控制器组
+——两块屏上局部坐标相同的两只宠在桌面几何上相距上千像素，混进同一个世界就会被
+判成接触。建窗/拆窗/换家由宿主层负责（``hosts.py``），本类只管这一张窗自己的
+边界、活动区与成员。
 
 sprite 坐标是 **窗口局部坐标**（= 全局 - 窗口原点，见
 ``OverlayShell._desktop_bounds``）。活动区（精灵可站立域）是**矩形集合**：各屏
@@ -24,13 +29,13 @@ from __future__ import annotations
 
 from PySide6.QtCore import QRect, QRectF
 
-from .sprite_behavior import BehaviorController
-from .sprite_collision import SpriteCollisionWorld
-from .sprite_physics import ThrowPhysicsController
+from ..sprite_behavior import BehaviorController
+from ..sprite_collision import SpriteCollisionWorld
+from ..sprite_physics import ThrowPhysicsController
 
 
 class ScreenHost:
-    """整桌面合成窗的宿主：overlay、单矩形边界、活动区矩形集合与控制器组。"""
+    """一张合成窗的宿主：overlay、单矩形边界、活动区矩形集合与控制器组。"""
 
     def __init__(self, screen, overlay, bounds: QRect) -> None:
         # ``screen`` = 家那块屏（关闭跨屏时唯一活动区、屏拔出时的兜底判据）。
@@ -123,3 +128,17 @@ class ScreenHost:
                 f",{self.bounds.width()}x{self.bounds.height()}"
                 f" activity={len(self.activity)}"
                 f" sprites={len(self.overlay.sprites)}>")
+
+
+def screen_name(screen) -> str:
+    """屏的档案名（``"?"`` = 拿不到名字的替身）。
+
+    这个字符串是**持久化身份**而不只是日志标签：档案与活跃宠清单里的
+    ``screen_name``、几何自存的落地键、以及"这块屏是不是记忆里那块"的判据都读它
+    （见 ``OverlayShell._assigned_screen`` / ``_save_child_geometry``）。故实现只有
+    这一份，宿主层的日志与簿记都从它取。
+    """
+    try:
+        return str(screen.name())
+    except Exception:
+        return "?"

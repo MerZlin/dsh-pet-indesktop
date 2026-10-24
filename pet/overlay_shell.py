@@ -70,6 +70,14 @@ None，扇出集合为空等于联动/自说自话静默缺失（D0 的另一半
   ``on_open_chat``），回车发送走既有 ChatService/SessionStore 链路；
   无聊天打包变体（``pet.chat`` 被排除）按 app.py 既有 ImportError 守卫
   静默降级为不可点。
+
+4.5.0 C 线（本刀）：**宿主管理已收进 ``pet/screen_host/``**——宿主表与
+``ScreenHost`` 生命周期、每屏窗口的创建/回收、屏热插拔与拓扑重排、屏集合/窗口
+矩形/活动区/跨窗坐标的归属都在那里（契约见该包 ``__init__``）。本模块只留精灵
+编排与跨宿主调度。开头那句「全进程一张合成窗」是 4.1a 的历史口径：4.5.0 起两种
+形态并存，目标形态的判定见 ``ScreenHosts._multi_window``——单窗 = 一张窗铺满整个
+虚拟桌面（全 1 倍缩放的多屏、或未开「允许桌宠跨屏」），每屏一窗 = 每块被占用的屏
+各一张窗、各一份控制器组（混合缩放 / 任一屏非 1 倍、macOS 多屏）。
 """
 
 from __future__ import annotations
@@ -85,6 +93,9 @@ import weakref
 from collections import deque
 from pathlib import Path
 
+# macOS 判定：宿主层按**模块属性**现读这里（``screen_host.geometry._is_macos``）
+# ——测试与运行期都用 ``monkeypatch.setattr(overlay_shell, "_IS_MACOS", ...)`` /
+# setattr 改它，所以取值口径只留这一处，宿主层不另存快照。
 _IS_MACOS = sys.platform == "darwin"
 
 import shiboken6
@@ -117,7 +128,8 @@ from .fun_image_popup import oijingjing_image_path, resolve_fun_asset
 from .overlay_peripherals import FullscreenCursorWatcher
 from .overlay_window import OverlayWindow
 from .pet_sprite import INTERACTION_DRAG, INTERACTION_THROWN, PetSprite
-from .screen_host import ScreenHost
+from .screen_host import ScreenGeometry, ScreenHosts
+from .screen_host import screen_name as _screen_name
 from .session_watcher import install_session_watcher
 from .speech_bubble import (
     SELF_TALK_IMAGE_BOX_H,
@@ -737,29 +749,6 @@ class _SettingsIdentity:
         self.config = _SettingsIdentityConfig(instance_id)
 
 
-def _screen_name(screen) -> str:
-    try:
-        return str(screen.name())
-    except Exception:
-        return "?"
-
-
-def mixed_dpr_notice(ratios, *, multi_window: bool) -> str:
-    """混合缩放的一句话说明（一次启动只打一次）。
-
-    「一张合成窗只能有一个 DPR」是 #307 的真因，但处理方式有两种，日志必须说实话：
-    走多窗时每块屏各一张、跨屏照常拖；只有没开「允许桌宠跨屏」时才退化成启动屏
-    那一张。v4.3.3 的旧文案两种情况都喊「跨屏本次不可用」——多窗已经生效时那是
-    假警报（实机：125% 副屏下进程确实开了两张窗，日志却说跨屏不可用）。
-    """
-    shown = sorted({round(float(ratio or 1.0), 3) for ratio in ratios})
-    if multi_window:
-        return ("多屏缩放不一致（DPR {}）：每块屏一张合成窗，"
-                "跨屏照常直接拖过去".format(shown))
-    return ("多屏缩放不一致（DPR {}）：没开「允许桌宠跨屏」，"
-            "只开一张窗并退化为启动屏".format(shown))
-
-
 def _sprite_current_pixmap(sprite):
     """sprite 已渲染帧 → 当前 clip 的 ``currentImage()`` → ``None``（帧未就绪）。
 
@@ -790,10 +779,6 @@ def _crop_icon_pixmap(pm: QPixmap, size: int) -> QPixmap:
     return pm.scaled(size, size,
                      Qt.AspectRatioMode.KeepAspectRatio,
                      Qt.TransformationMode.SmoothTransformation)
-
-
-#: 屏拓扑重排一次调用最多跑几轮（事务期间到达的信号会触发重做；有界防抖动）
-_TOPOLOGY_MAX_PASSES = 4
 
 
 class ShellOverlayWindow(OverlayWindow):
@@ -1054,12 +1039,20 @@ def _start_self_talk_loader() -> None:
                      name="self-talk-img-loader").start()
 
 
-class OverlayShell(QObject):
-    """overlay 拓扑产品壳：主屏 overlay + 主 sprite + 进程级三控制器。
+class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
+    """overlay 拓扑产品壳：精灵编排 + 跨宿主调度（宿主管理见 pet/screen_host/）。
 
     依赖最小化：QApplication + 主 PetInstance（config 与 per-pet MovieLibrary
     身份源）。屏事件/会话事件/退出收口全部在本类内自接，AppShell 只在
     拓扑分支处构造并 start()。
+
+    4.5.0 C 线：宿主管理（宿主表与 ``ScreenHost`` 生命周期、每屏窗口创建/回收、
+    屏热插拔与拓扑重排、屏集合/窗口矩形/活动区/跨窗坐标的归属）已收进
+    ``pet/screen_host/``，本类经 ``ScreenHosts`` + ``ScreenGeometry`` 两个 mixin
+    继承同一份实现——旧调用点与公开名（``shell.overlay`` / ``shell.hosts()`` /
+    ``shell._create_host`` …）一字未改，搬的是归属。本类此后只负责精灵编排
+    （生灭/动画/点击/自言自语/音乐/黄金回旋）与跨宿主调度（跨屏落位、拖拽移交、
+    气泡/菜单/托盘/聊天/岛桥这些呈现面）。
 
     4.3 后半：本类同时是进程级共享子系统（agent_link / proactive）的呈现
     扇出目标——``agent_link_manager`` / ``proactive_watcher`` 由 AppShell 在
@@ -1082,27 +1075,7 @@ class OverlayShell(QObject):
         self.app = app
         self._instance = instance
         self._config = getattr(instance.config, "_main", instance.config)
-        # 多屏宿主表（首位 = 主宿主 = slot0 的窗口；见 screen_host.ScreenHost）。
-        # ``_initial_screen`` 只是构造期入参，建出主宿主后一切屏信息都从宿主读。
-        self._hosts: list = []
-        self._initial_screen = screen if screen is not None else app.primaryScreen()
-        # 屏集合（屏热插拔的真相源）：建壳时按 Qt 枚举取一次，之后由
-        # screenAdded/screenRemoved 维护。家那块屏不在枚举里时（Qt 已摘除的旧
-        # wrapper、或建壳期直接传入的屏对象）以它为唯一屏：活动区塌成空集比
-        # "少认一块屏"更糟。
-        self._screen_list = self._seed_screens(self._initial_screen)
-        # 允许桌宠跨屏（主配置全局键、**重启级**）：进程内快照一次，运行期不重读
-        # ——设置页改的是磁盘，勾一下就让正在跑的进程多出/收掉一块活动区不是这个
-        # 开关的语义（与 stream_capture_mode 同口径）。关闭时：窗仍铺满整个虚拟
-        # 桌面，但活动区只剩启动时选定的那块屏（见 ``_activity_rects`` /
-        # ``_restore_screen`` / ``move_sprite_to_screen``）。
-        # 跨屏模块未激活（功能页）与配置关闭同义：活动区只剩家屏。
-        from . import feature_activation as _fa
-
-        self._cross_screen_allowed = (
-            bool(self._config.get("allow_cross_screen", False))
-            and _fa.is_active("cross_screen")
-        )
+        self._init_host_state(screen)
         self._sprite_factory = sprite_factory or (
             lambda lib, pos, scale: PetSprite(lib, pos=pos, scale=scale))
         self._started = False
@@ -1129,22 +1102,6 @@ class OverlayShell(QObject):
         # B7b per-slot 取源：逐 sprite 的配置视图（配置同步边界重建）与子 sprite
         # 的各自主气泡跟随器/自言自语宿主/ pet 形宿主。
         self._drag_relaxed_sprite = None  # 拖拽期间被放宽域的那只（收尾时恢复）
-        self._mixed_dpr_logged = False  # 混合缩放退化只提示一次
-        #: 每块屏**上一次真正应用**的矩形（宿主窗局部坐标）。缩放变化时
-        #: `screen.availableGeometry()` 已经变成**新**尺寸，而精灵坐标还是旧形态；
-        #: 比例定标必须用这份旧值，否则会把 0.5 量成 1.0（见 _capture_screen_ratios）。
-        self._applied_screen_rects: dict[str, tuple[object, QRect]] = {}
-        #: 拓扑重排事务的重入闸：`_sync_host_geometry` 与 `_reconcile_hosts_for_dpi`
-        #: 互相调用，靠它保证"一次事务只跑一层"，不会在一半状态上再开一层。
-        self._topology_txn = False
-        #: 事务打断的拖拽：收口后补存（见 `_flush_deferred_geometry_save`）
-        self._geometry_save_after_txn = None
-        #: **已应用**的宿主形态（True = 每屏一窗）。由建壳与拓扑事务维护，是几何 /
-        #: 坐标 / 屏归属 / 落盘的唯一口径；`_multi_window()` 只是按平台、屏幕与
-        #: 跨屏开关判定目标形态。两者不一致 = 需要重排（或重排失败后的降级态）。
-        self._multi_mode = False
-        #: 事务进行中被挡下的重排请求（收口时补做一次）
-        self._topology_recheck = False
         self._sprite_cfg_cache: dict = {}
         self._bubble_followers: dict = {}
         self._sprite_hosts: dict = {}
@@ -1221,94 +1178,10 @@ class OverlayShell(QObject):
         self._install_session_watcher()
         self.app.aboutToQuit.connect(self._on_about_to_quit)
 
-    # ---------------------------------------------------------------- 屏宿主（单窗）
-    @property
-    def _main_host(self):
-        """唯一宿主。``self.overlay`` / ``_bounds`` / 三控制器都是它的面。
-
-        全进程只有这一张合成窗（``_hosts`` 长度恒为 1，永不建第二块屏的窗口）：
-        它铺的是整个虚拟桌面，跨屏只是同一张窗内的自由移动。
-        """
-        return self._hosts[0] if self._hosts else None
-
-    @property
-    def _screen(self):
-        """家那块屏（关闭跨屏时唯一活动区、屏拔出时的兜底判据）。"""
-        host = self._main_host
-        return host.screen if host is not None else None
-
-    @property
-    def _bounds(self) -> QRect:
-        """窗口局部坐标里的并集包围矩形（= 整张合成窗）。"""
-        host = self._main_host
-        return QRect(host.bounds) if host is not None else QRect()
-
-    @property
-    def overlay(self):
-        host = self._main_host
-        return host.overlay if host is not None else None
-
-    @property
-    def behavior(self):
-        host = self._main_host
-        return host.behavior if host is not None else None
-
-    @property
-    def collision(self):
-        host = self._main_host
-        return host.collision if host is not None else None
-
-    @property
-    def physics(self):
-        host = self._main_host
-        return host.physics if host is not None else None
-
-    @property
-    def _probe(self):
-        host = self._main_host
-        return host.probe if host is not None else None
-
-    @property
-    def _throw_egg(self):
-        host = self._main_host
-        return host.throw_egg if host is not None else None
-
-    def hosts(self) -> list:
-        """当前全部宿主（只读副本；单窗下恒为一个元素）。"""
-        return list(self._hosts)
-
-    def host_for_sprite(self, sprite):
-        """持有该 sprite 的宿主（单窗下恒为唯一宿主）。
-
-        保留这一面是因为它同时是"这只宠画在哪"的公开回答：尚未落到窗上的
-        sprite（spawn 建库期/已退出的对象）同样回落到唯一宿主，不会拿到 None。
-        """
-        if sprite is not None:
-            for host in self._hosts:
-                if sprite in host.overlay.sprites:
-                    return host
-        return self._main_host
-
-    def host_for_screen(self, screen):
-        """该屏的宿主：合成窗铺满整个虚拟桌面，任何**已连接**屏都在同一张窗里；
-        不在本次枚举里的屏（已拔出/未知）返回 None。"""
-        if screen is None:
-            return None
-        if screen not in self._screens():
-            return None
-        if self._active_multi():
-            for host in self._hosts:
-                if host.screen is screen:
-                    return host
-            return None
-        return self._main_host
-
-    def _host_of(self, sprite):
-        """持有该 sprite 的宿主；不在窗上返回 None（不回落）。"""
-        for host in self._hosts:
-            if sprite in host.overlay.sprites:
-                return host
-        return None
+    # ---------------------------------------------------------------- 宿主层
+    # 宿主表与访问器（``_main_host`` / ``_screen`` / ``overlay`` / ``hosts()`` /
+    # ``host_for_sprite`` …）在 ``pet/screen_host/hosts.py``；本类经继承持有同一份
+    # 实现，故旧调用点与公开名（``shell.overlay`` / ``shell.hosts()``）一字未改。
 
     # ---------------------------------------------------------------- 构建
     def _build(self) -> None:
@@ -1460,67 +1333,10 @@ class OverlayShell(QObject):
             return "活跃宠物清单为空（overlay-active-pets.json 里没有有效身份）"
         return f"活跃清单 {active} 里的宠物都没能建起来（原因见日志）"
 
-    def _create_host(self, screen):
-        """建唯一宿主（合成窗 + 一份控制器组 + 活动区），并接线到壳。
-
-        窗口矩形取各屏**可用工作区**的并集包围矩形（见 ``_desktop_bounds``）；
-        ``screen`` 只是"家那块屏"的记录（关闭跨屏时它决定唯一活动区）。
-        """
-        if self._mixed_dpr() and not self._mixed_dpr_logged:
-            self._mixed_dpr_logged = True
-            multi_window = self._multi_window()
-            notice = mixed_dpr_notice(
-                [s.devicePixelRatio() for s in self._screens()],
-                multi_window=multi_window)
-            # 多窗是正解（正常路径），只作说明；退化才是需要用户注意的情况。
-            (logging.info if multi_window else logging.warning)(notice)
-        desktop = self._host_window_rect(screen)
-        bounds = QRect(0, 0, desktop.width(), desktop.height())
-        overlay = ShellOverlayWindow(screen, driver=self.driver)
-        # 窗口的几何来源必须是**它自己那块屏**：注入壳的并集时，任何屏信号
-        # （改分辨率/任务栏/刷新率）都会让这张窗 `_desktop_rect()` 重算出整张
-        # 桌面，把"每屏一窗"悄悄扩回横跨混合 DPI 的单窗（实机探针：
-        # (-1920,0,1536,816) → (-1920,0,4480,1392)，#307 的显示错误原样复活）。
-        overlay._desktop_bounds = (  # noqa: SLF001 - 同模块协作面
-            lambda screen=screen: self._host_window_rect(screen))
-        overlay._screen_of_sprite = self._screen_of_sprite  # noqa: SLF001
-        overlay.setGeometry(desktop)
-        host = ScreenHost(screen, overlay, bounds)
-        self._hosts.append(host)
-        # 活动区要在宿主进表之后算：家那块屏（关闭跨屏时唯一活动区）从宿主读
-        host.set_activity(self._host_activity(host))
-        self._remember_applied_screen_rect(screen, host)
-        self._wire_host(host)
-        return host
-
-    def _wire_host(self, host) -> None:
-        """宿主接线：控制器回调、屏信号、overlay 上的壳层钩子、投喂。
-
-        这里是"哪些壳层面挂在窗口上"的唯一清单——漏挂哪个，那一路就静默丢失。
-
-        三条碰撞监听是**壳自己的绑定方法**（与单世界时代同一对象、同一签名），
-        属唯一世界的一份。
-        """
-        host.behavior.on_flight_changed = self._on_sprite_flight_changed
-        # 唱歌续播判据（window.py:2595-2601）：行为层不查音频，只问这一面。缺它
-        # 则唱歌 clip 播完走掷骰链——约 60% 概率被切到随机动作，唱歌循环碎裂。
-        host.behavior.sing_continue_provider = lambda: self._music_sing_active
-        host.collision.add_collision_listener(self._on_collision_squash)
-        host.collision.add_collision_listener(self._on_collision_probe)
-        host.collision.add_collision_listener(self._on_collision_sound)
-        # 边缘探头（edge_probe 移植）：tick 尾段（姿态最终写入口）；config 键
-        # edge_probe_enabled（默认 False）世界内每次进入判定前热读，设置页即切即生效
-        from .sprite_edge_probe import create_edge_probe_world
-        host.probe = create_edge_probe_world(self._config, self._probe_bounds(host))
-        # throw_egg 彩蛋：探头被撞飞头部跟随速度（extras 尾段，读物理结算后的
-        # 速度——落地兜底依赖 physics 已切回 normal，顺序天然满足）
-        from .sprite_throw_egg import create_throw_egg_world
-        host.throw_egg = create_throw_egg_world(
-            QRect(host.bounds), probe=host.probe)
-        host.extras = [host.probe, host.throw_egg]
-        self._wire_host_overlay(host, host.overlay)
-        self._connect_host_screen(host)
-        self._bind_feeding(host)
+    # 宿主的创建/接线/回收（``_create_host`` / ``_wire_host`` / ``_dismantle_host`` /
+    # ``_adopt_new_host`` / ``_discard_partial_host``）在宿主层：
+    # ``pet/screen_host/hosts.py``。本类只补壳侧的窗口回调（``_wire_host_overlay``）
+    # 与投喂/气泡接线。
 
     def _wire_host_overlay(self, host, overlay) -> None:
         """把壳层的窗口回调挂到该宿主的 overlay 上（新建与换屏共用一份清单）。"""
@@ -1567,19 +1383,6 @@ class OverlayShell(QObject):
         """
         self._sound.on_click()
 
-    def _wire_sprite_removed_hooks(self, overlay, host=None) -> None:
-        """挂 sprite-removed 三条注销监听（``_build`` 与宿主换屏共用）。
-
-        ``overlay.remove_sprite`` 按这三条注销外部簿记：行为状态表
-        （``behavior.forget``）、边缘探头 armed/预进入状态（``probe.forget``）、
-        抛掷彩蛋角度（``throw_egg.forget``）。迁移重建 overlay 时漏挂，则
-        屏热插拔/主屏切换之后再退出任意一只宠都不再注销——每退一只泄漏一份
-        强引用（含 pixmap/命中图）与探头状态。
-        """
-        host = self._main_host if host is None else host
-        overlay.add_sprite_removed_listener(host.behavior.forget)
-        overlay.add_sprite_removed_listener(host.probe.forget)
-        overlay.add_sprite_removed_listener(host.throw_egg.forget)
 
     def _create_main_library(self):
         """per-pet MovieLibrary（T3）；角色素材缺失回退默认角色（口径同
@@ -1610,297 +1413,8 @@ class OverlayShell(QObject):
             self._library_fallback_used = True
             return self._instance._create_library(catalog.DEFAULT_CHARACTER)
 
-    # ---------------------------------------------------------------- 屏与几何
-    @staticmethod
-    def _seed_screens(home) -> list:
-        """建壳期的屏集合：Qt 枚举为准；枚举里没有家那块屏时就只认它。"""
-        screens = list(QGuiApplication.screens())
-        if home is None:
-            return screens
-        if not any(candidate is home for candidate in screens):
-            return [home]
-        return screens
-
-    def _screens(self) -> list:
-        """当前屏集合（窗口矩形、活动区与屏归属的取数源）。"""
-        return list(self._screen_list)
-
-    def _mixed_dpr(self) -> bool:
-        """各屏设备像素比是否不一致（混合缩放）。
-
-        一张合成窗只有一个 DPR：混合缩放下按并集铺窗，绘制会按**单一** DPR 缩放，
-        与实际屏位置错位——实机表现是桌宠完全不可见、点不到（issue #307：主屏
-        1920×1080@100% + 副屏 3200×2000@200%，把副屏调成 100% 就正常）。
-        """
-        ratios = {round(float(screen.devicePixelRatio() or 1.0), 3)
-                  for screen in self._screens()}
-        return len(ratios) > 1
-
-    def _scaled_multi_screen(self) -> bool:
-        """多屏且**任意一块**屏的 DPR ≠ 1（单窗坐标系在这种机器上不可靠）。
-
-        Qt 6.12 在 Windows 上对**负原点屏**报的是混合坐标系：原点是原生像素、宽高
-        是逻辑像素（本机实测，左侧副屏 1920×1080@125%：Win32 原生
-        ``(-1920,0,1920,1080)``，Qt 报 ``(-1920,0,1536,864)``——x 差 384）。把这些
-        矩形放进同一张窗的坐标空间时，屏与屏之间会凭空多出一段"无显示器空洞"、
-        屏自己的外侧边缘反而没有边界：宠被钳在半块屏里、或走到看不见的地方
-        （issue #310：双 4K@150%，A 在左）。
-        """
-        screens = self._screens()
-        if len(screens) < 2:
-            return False
-        for screen in screens:
-            if abs(round(float(screen.devicePixelRatio() or 1.0), 3) - 1.0) > 1e-6:
-                return True
-        return False
-
-    def _active_multi(self) -> bool:
-        """**此刻已经应用**的是每屏一窗形态吗（``_multi_mode`` 模型标志）。
-
-        与 :meth:`_multi_window` 的分工必须分清：那个是"**想要**什么形态"（按当前
-        平台、屏幕与跨屏开关算出的目标），这个是"现在实际有几张窗"。拓扑重排的**决定**用前者，
-        **坐标 / 几何 / 屏归属 / 落盘**一律用后者。
-
-        混用的后果不是理论问题：补窗失败时（想要多窗、实际一张）窗口自己按单窗铺整张
-        桌面，活动区却按多窗给 `(0,0,w,h)`——宠被算到别的屏，落盘还会把 1.5 这种
-        错误比例写进档案。
-        """
-        return bool(self._multi_mode)
-
-    def _multi_window(self) -> bool:
-        """判断目标拓扑是否采用每屏一窗（须开启允许跨屏）。
-
-        多屏时，混合 DPR 或任一屏 DPR 非 1 都使用每屏一窗，避免单窗的绘制倍率
-        或坐标映射错位；各屏缩放相同但非 1 也属于此条件（见两个缩放判据）。
-        macOS 多屏即使全部 DPR 为 1 也采用此拓扑，避免跨显示器的大窗口在副屏
-        缓冲区有内容、桌面上却不可见；其它平台的全 1 倍缩放多屏仍使用单窗。
-        """
-        return self._cross_screen_allowed and (
-            (_IS_MACOS and len(self._screens()) > 1)
-            or self._mixed_dpr() or self._scaled_multi_screen())
-
-    @staticmethod
-    def _window_physical_origin(overlay):
-        """窗口的**原生（物理）**左上角；拿不到（非 Windows / 无原生窗）返回 None。
-
-        混合 DPI 下逻辑原点不能当物理用：Qt 官方文档的 islands-of-screens ——
-        屏的位置不随缩放变，逻辑桌面不是连续平面。跨窗换算必须走物理坐标。
-
-        **返回 None 是语义的一部分**：调用方必须经 :meth:`_window_frame` 取基准，
-        不能把这个值直接当物理原点用（macOS 退回逻辑原点却仍乘 DPR，双 2x 屏上
-        原点被放大一倍——issue #354：副屏一半不可用、宠被判到主屏并瞬移）。
-        """
-        try:
-            import ctypes
-            from ctypes import wintypes
-
-            rect = wintypes.RECT()
-            ctypes.windll.user32.GetWindowRect(int(overlay.winId()), ctypes.byref(rect))
-        except Exception:  # noqa: BLE001 - 非 Windows / 无原生窗：没有物理基准
-            return None
-        if rect.right <= rect.left and rect.bottom <= rect.top:
-            return None
-        return QPoint(rect.left, rect.top)
-
-    @staticmethod
-    def _window_scale(overlay) -> float:
-        """窗口的局部→物理换算系数（Qt 的 devicePixelRatioF；读不到按 1.0）。"""
-        try:
-            ratio = float(overlay.devicePixelRatioF())
-        except Exception:  # noqa: BLE001 - 窗口已销毁/替身无该接口
-            return 1.0
-        return ratio if ratio > 0 else 1.0
-
-    def _window_frame(self, overlay) -> tuple[QPointF, float]:
-        """跨窗换算的**唯一基准**：``(origin, k)``，满足 ``global = origin + local*k``。
-
-        两种基准各自自洽，选哪种由"能不能拿到原生矩形"决定——混用就是坐标链
-        断开的那一环：
-
-        - **物理基准**（Windows 且拿得到原生矩形）：origin = GetWindowRect 原生
-          左上角（物理像素），k = 该窗 DPR。
-        - **逻辑基准**（非 Windows / 拿不到原生矩形）：origin = Qt 逻辑全局原点，
-          **k = 1**。macOS 的逻辑桌面是连续平面（每屏逻辑尺寸 = 物理 / DPR），
-          跨窗只是纯平移；再乘一次 DPR 会把原点放大一倍——双 2x 屏（主
-          (0,0)、副 (-1920,0) 逻辑）上副屏局部 1500 会被算成主屏局部 540
-          （应为 3420），落点吸附随即把宠判到主屏并瞬移（#354）。
-        """
-        origin = self._window_physical_origin(overlay)
-        if origin is not None:
-            return QPointF(origin), self._window_scale(overlay)
-        return QPointF(overlay.geometry().topLeft()), 1.0
-
-    def _sprite_pos_in(self, sprite, source_overlay, target_overlay) -> QPointF:
-        """这只的左上角换算到 ``target_overlay`` 的局部逻辑坐标（跨 DPI 正确）。
-
-        源窗局部 →（``_window_frame`` 的基准）→ 目标窗局部。基准的两端必须同源：
-        物理基准下两处 DPR 比例都要有（少了就位移几百像素——实机的"瞬移"）；
-        逻辑基准下两端都是逻辑点，任何 DPR 乘法都会把原点放大一倍（#354）。
-        """
-        p_src, k_src = self._window_frame(source_overlay)
-        p_dst, k_dst = self._window_frame(target_overlay)
-        shared = QPointF(p_src.x() + sprite.pos.x() * k_src,
-                         p_src.y() + sprite.pos.y() * k_src)
-        return QPointF((shared.x() - p_dst.x()) / k_dst,
-                       (shared.y() - p_dst.y()) / k_dst)
-
-    def _virtual_work_area(self) -> QRect:
-        """所有屏可用工作区的并集（全局逻辑坐标）——多窗拖拽的宽松域用。"""
-        rect = None
-        for screen in self._screens():
-            avail = QRect(screen.availableGeometry())
-            rect = avail if rect is None else rect.united(avail)
-        return rect if rect is not None else QRect()
-
-    def _host_window_rect(self, screen) -> QRect:
-        """该宿主窗口的全局矩形（多窗模式 = 该屏可用区）。"""
-        if self._active_multi() and screen is not None:
-            return QRect(screen.availableGeometry())
-        return self._desktop_bounds(screen)
-
-    def _probe_bounds(self, host) -> QRect:
-        """边缘探头世界的边界。
-
-        单窗：就是本窗（覆盖整桌面）。**多窗（混合缩放）：必须是整张虚拟桌面
-        换算到本窗局部**——否则窗的左缘会被当成"屏幕边缘"，而那里其实是与相邻屏
-        相接的缝：探头的进入判定会在缝上触发，把宠物推到窗外、切成静止站姿
-        （实机："那只子宠不动了、没有动画"）。
-        """
-        if not self._active_multi():
-            return QRect(host.bounds)
-        desktop = self._virtual_work_area()
-        if desktop.isEmpty():
-            return QRect(host.bounds)
-        origin = host.overlay.geometry().topLeft()
-        return QRect(desktop.translated(-origin.x(), -origin.y()))
-
-    def _host_activity(self, host) -> list:
-        """该宿主自己的活动区（多窗模式只有它那块屏，局部原点即本窗原点）。"""
-        if self._active_multi():
-            bounds = host.bounds
-            return [(host.screen, QRect(0, 0, bounds.width(), bounds.height()))]
-        return self._activity_rects()
-
-    def _desktop_bounds(self, home=None) -> QRect:
-        """窗口全局矩形 = 各屏**可用工作区**的并集包围矩形。
-
-        用 availableGeometry 而不是 virtualGeometry：后者含每屏任务栏，窗口铺满
-        它就是以"全屏矩形"存在，Wallpaper Engine / TrafficMonitor 这类按窗口矩形
-        自判全屏的软件会把桌宠当成全屏应用（WE 暂停壁纸、TM 隐藏悬浮窗，#302）。
-
-        **混合 DPR 时退化为家屏可用区**：宁可失去跨屏，也不能看不见（#307）。
-        """
-        # ``home`` 参数只为建壳期（宿主还没建、``self._screen`` 还是 None）
-        if home is None:
-            home = self._screen
-        # 多屏且缩放不是 1:1、又没开跨屏：退化到启动那块屏。单窗在这种机器上
-        # 铺整张虚拟桌面会把 Qt 那个混合坐标系（负原点屏的原生 x + 逻辑宽高，
-        # 见 _scaled_multi_screen）当成真实桌面，宠被画到屏外（issue #310）。
-        if home is not None and self._scaled_multi_screen() and not self._multi_window():
-            return QRect(home.availableGeometry())
-        rect = None
-        for screen in self._screens():
-            avail = QRect(screen.availableGeometry())
-            rect = avail if rect is None else rect.united(avail)
-        return rect if rect is not None else QRect()
-
-    def _screen_rect(self, screen, *, multi=None) -> QRect:
-        """某屏可用工作区在窗口局部坐标里的矩形（活动区的一块；比例/落位同源）。
-
-        ``multi``：**几何事务**里要按"实际有几张窗"传，不能让它自己读判定——
-        拓扑对齐失败时（某块屏的宿主建不起来）判定说多窗、实际只有一张窗，两套
-        坐标系混用会把家屏的活动区写成窗口原点，(位置直接算坏)。
-        """
-        avail = QRect(screen.availableGeometry())
-        if self._active_multi() if multi is None else multi:
-            return QRect(0, 0, avail.width(), avail.height())
-        desktop = self._desktop_bounds()
-        return QRect(avail.translated(-desktop.x(), -desktop.y()))
-
-    def _activity_rects(self, *, multi=None) -> list:
-        """活动区（精灵可站立域）：``((screen, 局部矩形) ...)``。
-
-        各屏可用工作区平移到窗口局部坐标后是**一组**矩形而不是并集：错位拼接
-        的屏间空洞没有显示器，单矩形会让宠走进看不见的地方。关闭跨屏时只留家那
-        块屏——窗仍铺满全桌面，但宠出不去；混合 DPR 时同样只留家那块（窗口本身
-        已退化为家屏，见 ``_desktop_bounds``）。
-        """
-        screens = self._screens()
-        home = self._screen
-        mixed = self._mixed_dpr()
-        rects = []
-        for screen in screens:
-            if screen is not home and (not self._cross_screen_allowed or mixed):
-                continue
-            rects.append((screen, self._screen_rect(screen, multi=multi)))
-        return rects
-
-    def _screen_at_global(self, point):
-        """全局坐标落在哪块屏的可用区上（不在任何屏上返回最近的那块）。"""
-        x, y = int(point.x()), int(point.y())
-        screens = self._screens()
-        for screen in screens:
-            if screen.availableGeometry().contains(x, y):
-                return screen
-        if not screens:
-            return None
-        return min(screens, key=lambda s: self._center_distance(s, x, y))
-
-    @staticmethod
-    def _center_distance(screen, x: int, y: int) -> float:
-        """点到某屏可用区中心距离的平方（不在任何屏上时的兜底取屏）。"""
-        avail = screen.availableGeometry()
-        cx = avail.x() + avail.width() / 2.0
-        cy = avail.y() + avail.height() / 2.0
-        return (cx - x) ** 2 + (cy - y) ** 2
-
-    def _screen_of_sprite(self, sprite):
-        """这只身体中心所在的屏（屏归属/逐只 DPR 的唯一判据）。"""
-        host = self._host_of(sprite) or self._main_host
-        if host is None or sprite is None:
-            return self._initial_screen
-        if self._active_multi():
-            return host.screen
-        origin = host.overlay.geometry().topLeft()
-        body = sprite.body_rect()
-        return self._screen_at_global(
-            QPointF(origin.x() + body.x() + body.width() / 2.0,
-                    origin.y() + body.y() + body.height() / 2.0))
-
-    def _advance_screen_sync(self, _dt=None) -> None:
-        """每 tick 一次（advance 之后）：多屏时才逐只对齐屏归属与 DPR。
-
-        单屏没有信息量（屏归属恒定、DPR 由屏信号重喂），故整段跳过——110Hz 下
-        这是绝大多数用户的形态。
-        """
-        if len(self._screen_list) < 2:
-            return
-        self._sync_sprite_screens()
-        # 拖拽中：弹簧每拍都在动，投影必须跟着刷新，否则缝上的另一半会定格；
-        # 多窗的放宽域也跟着身体走（屏带变了地板线就跟着换）
-        if self._drag_relaxed_sprite is not None:
-            self._refresh_drag_domain()
-            self._sync_drag_projection()
-        if self._active_multi():
-            for host in list(self._hosts):
-                for sprite in list(host.overlay.sprites):
-                    if not getattr(sprite, "_dragging", False):
-                        self._place_sprite_in_physical_screen(sprite, host)
-
-    def _sync_sprite_screens(self) -> None:
-        """每 tick 一次：把每只宠的屏归属与渲染 DPR 对齐到它的实际位置。
-
-        跨屏不产生任何"移交"（同一张窗内自由移动），但两件事必须跟着走：
-        ``sprite.home_screen``（档案 ``screen_name`` 的来源）与逐只 DPR（一张窗
-        只有一个 DPR，每只的 pixmap/命中图按自己那块屏重建）。
-        """
-        for host in self._hosts:
-            for sprite in list(host.overlay.sprites):
-                screen = self._screen_of_sprite(sprite)
-                if screen is None:
-                    continue
-                sprite.home_screen = screen
-            host.overlay._feed_dpr()  # noqa: SLF001 - 同模块协作面
+    # 屏集合、窗口矩形、活动区、跨窗坐标换算与逐只屏归属的实现在宿主层：
+    # ``pet/screen_host/geometry.py``。本类只按它们编排精灵。
 
     @staticmethod
     def _default_corner_pos(bounds: QRect, rect: QRect) -> QPointF:
@@ -7049,25 +6563,8 @@ class OverlayShell(QObject):
         rx, ry = self._body_ratio(sprite, old_rect)
         return self._place_body_ratio(sprite, rx, ry, new_rect)
 
-    @staticmethod
-    def _body_ratio(sprite, rect: QRect) -> tuple:
-        """身体框中心相对 ``rect`` 的比例（= 档案里 rx/ry 的口径）。"""
-        body = sprite.body_rect()
-        cx = body.x() + body.width() / 2.0
-        cy = body.y() + body.height() / 2.0
-        return ((cx - rect.x()) / rect.width(), (cy - rect.y()) / rect.height())
-
-    @staticmethod
-    def _place_body_ratio(sprite, rx: float, ry: float, rect: QRect) -> bool:
-        """按比例落位（身体框中心落在 ``rect`` 的同比例点上）；位置是否真的变了。"""
-        before = QPointF(sprite.pos)
-        body = sprite.body_rect()
-        offset_x = body.x() - sprite.rect().x()
-        offset_y = body.y() - sprite.rect().y()
-        sprite.set_pos(QPointF(
-            rect.x() + rx * rect.width() - body.width() / 2.0 - offset_x,
-            rect.y() + ry * rect.height() - body.height() / 2.0 - offset_y))
-        return QPointF(sprite.pos) != before
+    # 比例取数（``_body_ratio``）与按比例落位（``_place_body_ratio``）在宿主层：
+    # ``pet/screen_host/geometry.py`` —— 它们是精灵身体框与宿主矩形之间的坐标契约。
 
     def _remember_sprite_screen(self, sprite, screen) -> None:
         """记下这只宠的**屏幕归属**（有意换屏时唯一改 ``screen_name`` 的地方）。
@@ -7101,660 +6598,10 @@ class OverlayShell(QObject):
             return
         host.overlay.add_position_listener(sprite, self._on_main_sprite_moved)
 
-    # ---------------------------------------------------------------- 屏事件
-    def _wire_screen_signals(self) -> None:
-        self.app.screenAdded.connect(self.handle_screen_added)
-        self.app.screenRemoved.connect(self.handle_screen_removed)
-        self.app.primaryScreenChanged.connect(self.handle_primary_screen_changed)
 
-    @staticmethod
-    def _connect_screen_signal(screen, name: str, slot) -> None:
-        """按名连接屏信号；假屏缺该信号/已销毁时静默跳过。"""
-        signal = getattr(screen, name, None)
-        if signal is None:
-            return
-        try:
-            signal.connect(slot)
-        except (TypeError, RuntimeError):
-            pass
-
-    @staticmethod
-    def _disconnect_screen_signal(screen, name: str, slot) -> None:
-        signal = getattr(screen, name, None)
-        if signal is None:
-            return
-        try:
-            signal.disconnect(slot)
-        except (TypeError, RuntimeError):
-            pass
-
-    def _connect_host_screen(self, host) -> None:
-        """把**全部**屏的几何/DPI/刷新率变化接到每一张合成窗上。
-
-        注意两件事，别按单窗形态脑补：
-        1. **订阅范围**：每个宿主都订阅**所有**屏，不只是自己承载的那一块——缩放/
-           几何变化会让判定翻转（单窗 ↔ 每屏一窗），任何一块屏的变化都可能需要整组
-           重排，回调驱动的是全局同步，不是"只动自己"；
-        2. **承载范围**：单窗形态下这张窗确实铺满整张虚拟桌面（一片窗含多块屏），
-           每屏一窗形态下每张窗只取**自己那块屏的工作区**（见 `_host_window_rect`）
-           ——本方法对两种形态都成立。下面几行说的是单窗形态的几何口径，多窗下
-           窗口不铺整个虚拟桌面。
-
-        窗覆盖整个虚拟桌面，所以任何一块屏的几何、任务栏、缩放变化都要重算窗口
-        矩形与活动区——只挂家那块屏的话，别的屏在窗里留下的那块矩形会停在旧值。
-
-        刷新率同理：tick 间隔取**全部**屏的最高档（``TickDriver._refresh_rate``），
-        失效通知就必须覆盖同一范围。整片窗只归属一块屏（Qt 按窗口左上角判），
-        只挂那块屏的 ``refreshRateChanged`` 会让副屏升/降刷静默失效——升刷时
-        宠物卡在旧频率，降刷时继续按高频空转唤醒。
-        """
-        if host is None:
-            return
-        self._disconnect_host_screen(host)
-        geometry = host._geometry_slot = (
-            lambda *args: self._sync_host_geometry())
-        dpr = host._dpr_slot = lambda *args: self._feed_screen_dpr()
-        refresh = host._refresh_slot = (
-            lambda *args: self._refresh_tick_interval())
-        screens = host._signal_screens = list(self._screens())
-        for screen in screens:
-            for name in ("geometryChanged", "availableGeometryChanged"):
-                self._connect_screen_signal(screen, name, geometry)
-            for name in ("logicalDotsPerInchChanged",
-                         "physicalDotsPerInchChanged"):
-                self._connect_screen_signal(screen, name, dpr)
-            self._connect_screen_signal(screen, "refreshRateChanged", refresh)
-
-    def _disconnect_host_screen(self, host) -> None:
-        geometry = getattr(host, "_geometry_slot", None)
-        dpr = getattr(host, "_dpr_slot", None)
-        refresh = getattr(host, "_refresh_slot", None)
-        screens = getattr(host, "_signal_screens", ())
-        host._geometry_slot = None
-        host._dpr_slot = None
-        host._refresh_slot = None
-        host._signal_screens = ()
-        for screen in screens:
-            for name in ("geometryChanged", "availableGeometryChanged"):
-                self._disconnect_screen_signal(screen, name, geometry)
-            for name in ("logicalDotsPerInchChanged",
-                         "physicalDotsPerInchChanged"):
-                self._disconnect_screen_signal(screen, name, dpr)
-            self._disconnect_screen_signal(screen, "refreshRateChanged", refresh)
-
-    def _feed_screen_dpr(self) -> None:
-        """某块屏的显示缩放变了：逐只按自己那块屏重喂 DPR + 配图缓存换尺寸。
-
-        逐**宿主**喂：多窗（混合缩放）下每张窗的 DPR 各自不同，只喂主宿主时副屏
-        那张窗里的精灵不会立刻换 DPI（几何变化的路径已经逐 host 喂过了，这里补齐
-        缩放信号这条）。
-        """
-        if not self._hosts:
-            return
-        for each in list(self._hosts):
-            each.overlay._feed_dpr()  # noqa: SLF001 - 同模块协作面
-        self._refresh_self_talk_image_cache_for_dpr()
-        self._reconcile_hosts_for_dpi()
-
-    def _adopt_new_host(self, screen, *, visible: bool) -> None:
-        """运行期补一张宿主窗：建窗 + 下发窗口级配置 + **继承**当前显隐。
-
-        两条入口共用（缩放翻转补窗、热插屏补窗）。漏了 caps 那张窗停在出厂默认
-        （关了置顶它照样盖在最上面、锁定位在副屏不生效）；漏了显隐继承会在全屏
-        避让隐藏中把宠放出来——而 `_on_fullscreen_changed` 见 `_auto_hidden` 已置位
-        就不会再 hide，那一屏的宠会一直露在游戏上面。
-        """
-        try:
-            host = self._create_host(screen)
-            self._apply_host_window_caps(host)
-            if visible:
-                host.overlay.show()
-                host.overlay.start()
-        except Exception:
-            # **半成品宿主必须撤干净**：`_create_host` 先把宿主登记进 `_hosts`，
-            # 之后的接线/能力下发/显示任一失败都会留下"登记了但没初始化好"的窗。
-            # 完整性判据只认"该屏有没有宿主"，不清掉就会被当成补齐成功——不再重试，
-            # 而且回位时会把宠搬进一张没 show 过的窗。
-            partial = host if "host" in locals() else next(
-                (candidate for candidate in self._hosts if candidate.screen is screen), None)
-            if partial is not None and partial in self._hosts:
-                self._discard_partial_host(partial)
-            raise
-
-    def _discard_partial_host(self, host) -> None:
-        """撤掉一张建到一半的宿主：摘表、断信号、**把成员交回主宿主**、关窗。
-
-        顺序讲究：先把成员与岛桥交回存活宿主，再关窗——否则精灵会留在一张已关闭的
-        窗里（``_host_of`` 之后就找不到它），气泡跟随器也还挂着旧 overlay。
-        关窗失败要留日志继续收尾，不能因为 ``hide()`` 抛了就跳过 ``close()``。
-        """
-        if host is None:
-            return
-        survivor = next((other for other in self._hosts if other is not host), None)
-        if survivor is not None:
-            for sprite in list(host.overlay.sprites):
-                try:
-                    rx, ry = self._body_ratio(sprite, host.bounds)
-                    host.overlay.remove_sprite(sprite, release_clip=False)
-                    survivor.overlay.add_sprite(sprite)
-                    survivor.apply_activity(sprite)
-                    sprite.home_screen = survivor.screen
-                    self._place_body_ratio(sprite, rx, ry, survivor.bounds)
-                    self._bind_position_listener(sprite)
-                    self._rebind_bubble_follower(sprite, survivor)
-                except Exception:
-                    logging.exception("overlay: 撤宿主时交回成员失败")
-        try:
-            self._disconnect_host_screen(host)
-        except Exception:
-            logging.debug("overlay: 摘半成品宿主的屏信号失败", exc_info=True)
-        if self.driver is not None:
-            try:
-                self.driver.detach(host.overlay)
-            except Exception:
-                logging.debug("overlay: 从驱动器摘半成品宿主失败", exc_info=True)
-        try:
-            host.overlay.hide()
-        except Exception:
-            logging.debug("overlay: 隐藏半成品宿主窗失败", exc_info=True)
-        try:
-            host.overlay.close()
-        except Exception:
-            logging.debug("overlay: 关闭半成品宿主窗失败", exc_info=True)
-        if host in self._hosts:
-            self._hosts.remove(host)
-        self._applied_screen_rects.pop(_screen_name(host.screen), None)
-        # 岛墙若绑在这张窗上，撤掉后必须改绑，否则桥引用的是已关闭宿主的世界。
-        if getattr(self, "_island_host", None) is host:
-            self._island_host = None
-            self._rebind_island_host()
-        # 会话通知是"按 HWND 注册、新的会顶掉旧的"（见 session_watcher 的注册口径）：
-        # 这张窗在能力下发时可能已经把注册抢过去，撤掉后必须把存活宿主**显式登记
-        # 回来**。不能只调 `_apply_host_window_caps`——置顶标志没变化时它会早退，
-        # 早退路径不碰通知注册（用户设了 on_top=False 时就是这条）。
-        if survivor is not None:
-            try:
-                self._apply_host_window_caps(survivor)
-            except Exception:
-                logging.debug("overlay: 撤宿主后恢复存活宿主的窗口能力失败", exc_info=True)
-            try:
-                self._register_session_notifications(survivor)
-            except Exception:
-                logging.debug("overlay: 撤宿主后重新登记会话通知失败", exc_info=True)
-
-    def _capture_screen_ratios(self) -> list[tuple]:
-        """记下每只的（屏归属，该屏内比例）；拓扑变化前调用，变化后按它回位。
-
-        比例按**归属屏**的矩形算，不按宿主 ``bounds`` 算：单窗下 ``bounds`` 是整个
-        虚拟桌面，多窗下才是单块屏——同一只宠在拓扑翻转前后用这两种口径量出来的
-        比例不是一回事，直接拿宿主 bounds 会在拆窗时把它挪到主屏中间（实测
-        1920 屏 + 1920 屏、身体中心 x=960，翻转后落到 x≈480）。
-        """
-        plan: list[tuple] = []
-        for sprite in self._all_sprites():
-            host = self._host_of(sprite)
-            if host is None:
-                continue
-            assigned = self._assigned_screen(sprite) or host.screen
-            if assigned is None or assigned not in self._screens():
-                continue
-            # 比例必须在**这只所在宿主的坐标系**里量。两种形态不能混用：
-            # - 每屏一窗时，那张窗的原点就是该屏原点 → 归属屏在当地是 (0,0,w,h)；
-            # - 单窗时所有屏共用一张窗，归属屏在当地是"可用区相对窗原点的平移"。
-            # 而且这里不能读 `_multi_window()`：缩放信号到达时判定已经翻转，而
-            # 精灵的坐标还是**旧**形态的（实测：拆窗时按新判定量出 0.25 而不是 0.5，
-            # 宠从主屏正中掉到 25% 处）。
-            rect = self._screen_rect_in_host(assigned, host)
-            if rect.width() <= 0 or rect.height() <= 0:
-                continue
-            rx, ry = self._body_ratio(sprite, rect)
-            plan.append((sprite, assigned, rx, ry))
-        return plan
-
-    def _remember_applied_screen_rect(self, screen, host=None) -> None:
-        """登记某块屏**此刻真正被应用**的宿主窗局部矩形（比例定标的唯一旧值来源）。"""
-        if screen is None:
-            return
-        name = _screen_name(screen)
-        if host is None:
-            host = self._host_of_screen(screen)
-        if host is None:
-            return
-        self._applied_screen_rects[name] = (host, self._compute_screen_rect_in_host(screen, host))
-
-    def _host_of_screen(self, screen):
-        for host in self._hosts:
-            if host.screen is screen:
-                return host
-        return self._main_host
-
-    @staticmethod
-    def _compute_screen_rect_in_host(screen, host) -> QRect:
-        """现算：某块屏在指定宿主窗坐标系里的矩形（只看那张窗的原点，不看拓扑判定）。"""
-        if screen is None or host is None:
-            return QRect()
-        origin = host.overlay.geometry().topLeft()
-        return QRect(screen.availableGeometry()).translated(-origin.x(), -origin.y())
-
-    def _screen_rect_in_host(self, screen, host) -> QRect:
-        """某块屏在**指定宿主窗**坐标系里的矩形。
-
-        取**上次已应用**的那份（``_applied_screen_rects``）：缩放信号到达时
-        ``availableGeometry()`` 已经是新尺寸，而精灵坐标还是旧形态，现算会把旧坐标
-        除以新宽高（实测 0.5 → 1.0，宠被扔到屏边）。缓存没有时才现算。
-        """
-        if screen is None or host is None:
-            return QRect()
-        # 首选**宿主当前活动区**里那块屏的矩形：它就是"上一次真正应用"的局部矩形
-        # （物理/碰撞都在用它），缩放信号到达时它还是旧值，而 availableGeometry()
-        # 已经变新了 —— 这正是比例定标需要的那份旧状态。
-        for candidate, rect in getattr(host, "activity", ()) or ():
-            if candidate is screen:
-                return QRect(rect)
-        cached = self._applied_screen_rects.get(_screen_name(screen))
-        # 缓存要连**宿主身份**一起对：同名屏、或宿主被拆掉重建后，旧条目属于另一个
-        # 坐标系原点，直接拿来量比例会错位。
-        if cached is not None and cached[0] is host and not cached[1].isEmpty():
-            return QRect(cached[1])
-        return self._compute_screen_rect_in_host(screen, host)
-
-    def _restore_screen_ratios(self, plan: list[tuple]) -> None:
-        """按 :meth:`_capture_screen_ratios` 的结果把每只放回自己那块屏的同一位置。"""
-        for sprite, assigned, _rx, _ry in plan:
-            host = self.host_for_screen(assigned)
-            if host is None or host is self._host_of(sprite):
-                continue
-            # 先交出宿主（这一步只保证"在哪块屏"，精确位置下一步写）
-            self.move_sprite_to_screen(sprite, assigned)
-        for sprite, assigned, rx, ry in plan:
-            host = self.host_for_screen(assigned)
-            if host is None:
-                continue
-            self._place_body_ratio(
-                sprite, rx, ry, self._screen_rect_in_host(assigned, host))
-
-    def _topology_needs_reconcile(self) -> bool:
-        """宿主集合是否与当前拓扑判定不一致（**看集合，不只数数量**）。
-
-        只判 ``len(hosts) > 1`` 会漏掉"补齐到一半"的状态：三屏补窗时第二张宿主
-        创建失败，hosts 是 2、判定要 3，数量判据却认为"已经是多窗"而永久不再补。
-        """
-        want_multi = self._multi_window()
-        if want_multi != self._active_multi():
-            return True
-        if not want_multi:
-            return False
-        return any(screen is not None
-                   and not any(host.screen is screen for host in self._hosts)
-                   for screen in self._screens())
-
-    def _reconcile_hosts_for_dpi(self) -> None:
-        """缩放变化会翻转「单窗 ↔ 每屏一窗」：把宿主集合与新拓扑对齐。
-
-        ``_multi_window()`` 按平台、当前屏幕与跨屏开关判定目标形态。
-        运行中改显示缩放（控制面板把副屏从 100% 拖到 125%）会让判定翻转，只喂
-        DPR 会留下错位：单窗却按多窗算几何（副屏没有窗，那边的宠被按主宿主重新
-        落位）、多窗却按单窗算（旧副屏宿主仍挂着成员，主窗又按整桌面铺开）。
-
-        两个方向共用一套"先记归属屏 + 屏内比例，改完再回位"的事务：只回位被搬动
-        的那几只是不够的——留在主宿主的宠会被 `_sync_host_geometry` 用**旧**主宿主
-        的整桌面 bounds 量比例，再落进新主屏的单屏 bounds，位置直接跑偏。
-
-        **有界循环，不是递归**：事务期间到达的信号会置 ``_topology_recheck``，
-        这里循环重做；每轮都重新用**集合判据**判断，并且"这一轮有没有真推进"
-        作为退出条件——递归会在每层重新拿到预算，遇到持续翻转能一路递归下去。
-        循环结束仍有缺口时留一次 pending 并留日志（不静默吞掉）。
-        """
-        if self._main_host is None:
-            return
-        if self._topology_txn:
-            # 同一事务已经在上层跑：不在一半状态（宿主建了/拆了但几何还没同步）
-            # 上再开一层，否则 capture 会量到中间态的矩形。记一笔，上层收口时补做。
-            self._topology_recheck = True
-            return
-        try:
-            for _attempt in range(_TOPOLOGY_MAX_PASSES):
-                if not self._topology_needs_reconcile() and not self._topology_recheck:
-                    return
-                self._topology_recheck = False
-                if not self._run_topology_pass():
-                    break  # 没推进就别空转
-        finally:
-            # 无论是"对齐完就 return"还是"跑满预算"，都要把事务里被拒写的那次拖拽
-            # 位置补存掉（`finally` 保证早退路径不漏）。
-            self._flush_deferred_geometry_save()
-        if self._topology_needs_reconcile():
-            # 收敛不了（例如某块屏的宿主建不起来）：留 pending 等下一次信号重试，
-            # 并且**留一条日志**——静默失败会让"副屏没有窗"变成查不出原因的现象。
-            self._topology_recheck = True
-            logging.warning("overlay: 屏拓扑未能对齐（宿主 %d 张 / 需要 %s），下次屏信号再试",
-                            len(self._hosts),
-                            "每屏一张" if self._multi_window() else "一张")
-
-    def _run_topology_pass(self) -> bool:
-        """跑一轮拓扑事务；返回**这一轮有没有真的推进**（宿主集合变了）。"""
-        want_multi = self._multi_window()
-        before = [(host, host.screen) for host in self._hosts]
-        # 先按**目标**形态置标志：建窗期 `_host_window_rect` 就要按目标算几何。
-        # 这一轮若没做到（补窗失败），finally 里回落到实际张数——降级态必须让
-        # 窗口、活动区、归属、落盘四者口径一致。
-        self._multi_mode = bool(want_multi)
-        self._topology_txn = True
-        try:
-            self._reconcile_hosts_locked(want_multi)
-        finally:
-            self._topology_txn = False
-            applied = len(self._hosts) > 1
-            changed = applied != self._multi_mode
-            self._multi_mode = applied
-            if changed:
-                # 这一轮没达成目标（例如补窗失败）：按**实际**形态把几何重算一遍，
-                # 否则会留下"窗口按多窗、活动区按单窗"的混合口径。直接调
-                # `_apply_geometry` 而不是 `_sync_host_geometry`——后者会再次进入
-                # 拓扑对齐，和本循环互相递归。
-                self._apply_geometry()
-        after = [(host, host.screen) for host in self._hosts]
-        return before != after
-
-    def _reconcile_hosts_locked(self, want_multi: bool) -> None:
-        """拓扑重排事务本体（调用方已置 ``_topology_txn`` 闸）。"""
-        # 先记下"正被拖的那只"：下面的几何事务会调 `_end_drag`，它会把
-        # `_drag_relaxed_sprite` 清掉，之后再记就永远是 None。
-        dragged = self._drag_relaxed_sprite
-        plan = self._capture_screen_ratios()
-        if want_multi:
-            was_visible = any(host.overlay.isVisible() for host in self._hosts)
-            missing = [screen for screen in self._screens()
-                       if screen is not None
-                       and not any(host.screen is screen for host in self._hosts)]
-            for screen in missing:
-                # 单块屏建窗失败不许把整次重排（以及调用它的屏信号）打崩：记下来、
-                # 跳过，剩下的交给调用方的有界循环与"未能对齐"日志。
-                try:
-                    self._adopt_new_host(screen, visible=was_visible)
-                except Exception:
-                    logging.exception("overlay: 为 %s 建宿主窗失败",
-                                      _screen_name(screen))
-        else:
-            home = self._main_host
-            for host in list(self._hosts):
-                if host is home:
-                    continue
-                self._dismantle_host(host, home.screen)
-        self._sync_host_geometry()
-        self._restore_screen_ratios(plan)
-        # 宿主集合变了 ⇒ 岛墙绑的那张窗可能已经不在了（岛自己没有几何事件就不会
-        # 自己重绑）。所有重排事务收口都补一次。
-        self._rebind_island_host()
-        # 事务里的 `_end_drag` 走过一次拖拽收尾，但那时拒写（防错误比例）。记下这只，
-        # 事务收口后补存——"这次不写"是为了不写错，不是永远不写。
-        if dragged is not None and self._geometry_save_after_txn is None:
-            # 已有待补存记录时不覆盖：多轮事务里第一轮就记下了，而 `_drag_relaxed_sprite`
-            # 在几何事务里已被清掉——这一轮的 `dragged` 是 None，覆盖会把它丢掉。
-            self._geometry_save_after_txn = dragged
-
-    def _flush_deferred_geometry_save(self) -> None:
-        """拓扑事务收口后，把被拒写的拖拽位置补存一次（拓扑已对齐时才有意义）。
-
-        **记录只在"真的存上"或"对象已经不存在"时才消费**：未对齐就原样留着等下一次
-        信号——先清记录再判条件，会把"这次没对齐"变成"这次没存过"，补窗成功后也没人
-        再补。
-        """
-        sprite = getattr(self, "_geometry_save_after_txn", None)
-        if sprite is None or self._topology_txn:
-            return
-        if sprite not in self._all_sprites():
-            self._geometry_save_after_txn = None   # 这只已经被关掉：记录作废
-            return
-        if self._topology_needs_reconcile():
-            return                                 # 仍未对齐：留着，不消费
-        try:
-            saved = self._save_child_geometry(sprite)
-        except Exception:
-            logging.debug("overlay: 拓扑事务后补存拖拽位置失败", exc_info=True)
-            return
-        if saved:
-            self._geometry_save_after_txn = None
-        else:
-            logging.debug("overlay: 拖拽位置补存未落盘（会被下次事务或关闭时再试）")
-
-    def _refresh_tick_interval(self) -> None:
-        """某块屏的刷新率变了（或屏集合变了）：重读刷新率重算 tick 间隔。
-
-        QTimer 只是改间隔，不新增定时器、不轮询：通知到即重算，与驱动器
-        ``refresh_tick_interval`` 的 M-1 语义（只改满速档，不打回降档）一致。
-        """
-        driver = self.driver
-        if driver is not None:
-            driver.refresh_tick_interval()
-
-    def handle_geometry_changed(self, *args) -> None:
-        """屏几何变化入口（真信号与测试直调共用）：几何同步 + DPR 重喂。"""
-        self._sync_host_geometry()
-
-    def _dismantle_host(self, dead, target_screen=None) -> None:
-        """拆掉一张宿主窗：成员按比例并到存活宿主，再关窗、摘表、断信号。
-
-        拔屏/模式翻转都走这里。少了它，被拔那块屏上的宠会留在**已失效的宿主**里
-        ——窗口还在但屏没了，宠要么看不见，要么停在 Qt 自动搬去的错位置。
-        """
-        if dead is None or dead not in self._hosts or len(self._hosts) <= 1:
-            return
-        target = None
-        if target_screen is not None:
-            target = next((h for h in self._hosts if h.screen is target_screen
-                           and h is not dead), None)
-        if target is None:
-            target = next((h for h in self._hosts if h is not dead), None)
-        if target is None:
-            return
-        for sprite in list(dead.overlay.sprites):
-            rx, ry = self._body_ratio(sprite, dead.bounds)
-            dead.overlay.remove_sprite(sprite, release_clip=False)
-            target.overlay.add_sprite(sprite)
-            target.apply_activity(sprite)
-            sprite.home_screen = target.screen
-            self._place_body_ratio(sprite, rx, ry, target.bounds)
-            # 换窗摘掉了位置监听（移除即 pop）：跟随面全部改挂到并进去的宿主。
-            self._bind_position_listener(sprite)
-            self._rebind_bubble_follower(sprite, target)
-        self._disconnect_host_screen(dead)
-        dead.overlay.hide()
-        dead.overlay.close()
-        if self.driver is not None:
-            self.driver.detach(dead.overlay)
-        self._hosts.remove(dead)
-
-    def handle_screen_added(self, screen) -> None:
-        """屏插入：窗口矩形与活动区重算，并补做归属屏晚到的恢复。
-
-        "不迁宠"只对**用户已经摆好**的宠成立（位置记忆归各宠的 ``screen_name``）；
-        启动时归属屏不在线、被记了待恢复记号的那几只，正是要在这里搬回档案位置。
-        """
-        logging.info("overlay: screen added (%s)", _screen_name(screen))
-        if not any(candidate is screen for candidate in self._screen_list):
-            self._screen_list.append(screen)
-        if (self._multi_window() and screen is not None
-                and not any(h.screen is screen for h in self._hosts)):
-            # 多窗：新插进来的屏也要有自己的窗，否则拖不过去。caps 与显隐两条
-            # 继承口径与缩放翻转补窗完全一致（见 `_adopt_new_host`）。
-            was_visible = any(host.overlay.isVisible() for host in self._hosts)
-            self._adopt_new_host(screen, visible=was_visible)
-        for each in list(self._hosts):
-            self._connect_host_screen(each)
-        self._sync_host_geometry()
-        self._refresh_tick_interval()  # 屏集合变了，刷新率取数范围跟着变
-        self._settle_awaiting_screens()
-
-    def handle_screen_removed(self, screen) -> None:
-        """屏拔出：收尾在途拖拽 → 家那块屏没了就换家 → 重算窗口与活动区。
-
-        拔掉的那块屏上的宠由几何同步按比例搬进仍在用的屏；连兜底屏都没有时
-        活动区不变（它们本来就该跟着那块屏一起消失）。
-        """
-        logging.info("overlay: screen removed (%s)", _screen_name(screen))
-        host = self._main_host
-        if host is None:
-            return
-        self._end_drag()  # 拖拽中拔屏处置（v1.1 §10）
-        self._screen_list = [s for s in self._screen_list if s is not screen]
-        dead = next((h for h in self._hosts if h.screen is screen), None)
-        if dead is not None:
-            self._dismantle_host(dead, self._fallback_screen(screen))
-        if host.screen is screen or host.screen not in self._screen_list:
-            self._migrate_to_screen(self._fallback_screen(screen))
-        for each in list(self._hosts):
-            self._connect_host_screen(each)
-        self._sync_host_geometry()
-        self._refresh_tick_interval()  # 拔掉的那块屏不再参与刷新率取数
-        # 岛的墙可能挂在刚被拆掉的那块屏的宿主世界里：拔屏后主动重绑一次，不等岛
-        # 自己下一次几何事件（否则拔屏到岛下一次移动之间，宠撞不到岛）。
-        self._rebind_island_host()
-
-    def handle_primary_screen_changed(self, screen) -> None:
-        """主屏变更：**不迁宠**（用户把哪块屏设成主屏是系统级操作，与桌宠落位无关；
-        宠的位置由各自的 ``screen_name`` 记忆与拖拽决定）。只记日志。"""
-        logging.info("overlay: primary screen changed -> %s", _screen_name(screen))
-
-    def _fallback_screen(self, removed):
-        """屏被拔除后的兜底屏：当前主屏；它也被拔了就取任一存活屏。"""
-        screens = [s for s in self._screens() if s is not removed]
-        primary = QGuiApplication.primaryScreen()
-        if primary is not None and primary in screens:
-            return primary
-        return screens[0] if screens else None
-
-    def _migrate_to_screen(self, new_screen) -> None:
-        """把"家"挪到另一块屏（主宠的记忆指向别的屏、或家那块屏被拔掉）。
-
-        单窗铺满整个虚拟桌面，换家**不重建窗口**：HWND、正在显示的气泡、岛墙与
-        在途会话都留在原地，只换家的记录（关闭跨屏时它决定唯一活动区）再同步一次
-        几何。
-        """
-        host = self._main_host
-        if host is None or new_screen is None or new_screen is host.screen:
-            return
-        host.screen = new_screen
-        self._sync_host_geometry()
-
-    def _sync_host_geometry(self) -> None:
-        """屏几何/可用区/拓扑变化：窗口矩形、活动区、成员位置与 DPR 一起换。
-
-        顺序不能变（每一步都是一个已修过的实机缺陷）：
-
-        1. **先按旧活动区取每只的比例**——换域会就地钳一次，旧比例当场消失；
-        2. 再换窗口矩形与活动区（控制器与成员一起换域）；
-        3. 最后按新矩形写落点——``set_pos`` 受当前域钳制，先写会被旧域截断
-           （实测宽 1000→1600：比例落点 x≈1230 被旧边界钳成 744）；
-        4. 原点真变时同步气泡跟随器与岛墙原点——重建跟随器会丢正在显示的气泡，
-           不同步则气泡/墙停在旧全局坐标上。
-
-        拔掉的那块屏上的宠落到家那块屏（同比例）；家也没了才落到整桌面。
-        """
-        host = self._main_host
-        if host is None:
-            return
-        # 拓扑与判定不一致（缩放变化时几何信号可能先到、DPI 信号后到）：先把宿主
-        # 集合补齐/拆掉，再由那次调用按新拓扑算几何。不先对齐就按**判定**选分支，
-        # 单窗的整桌面 bounds 会被当成单屏比例分母——主屏正中的宠直接掉到 25%
-        # 处，而且这次错误结果还会把活动区一起覆盖掉，后面的重排再也救不回原比例。
-        if not self._topology_txn and self._topology_needs_reconcile():
-            self._reconcile_hosts_for_dpi()
-            return
-        self._apply_geometry()
-
-    def _apply_geometry(self) -> None:
-        """按**已应用形态**重算几何（``_sync_host_geometry`` 的对齐前置之后）。
-
-        分支取 `_active_multi()`（模型标志），不取 `_multi_window()`（目标）：拓扑
-        对齐失败时两者会不一致，按目标选分支会拿整桌面 bounds 当单屏分母，把位置
-        算坏。
-        """
-        host = self._main_host
-        if host is None:
-            return
-        multi = self._active_multi()
-        if multi:
-            # 多窗：每张窗跟**自己那块屏**的可用区走；探头边界同样用虚拟桌面
-            # 拖拽中的会话先收尾：拖拽域（放宽到虚拟桌面）、投影、弹簧目标全是
-            # 按旧几何算出来的，换域之后它们指向窗外，松手会把这只丢在无显示器的
-            # 空洞里。
-            for each in list(self._hosts):
-                self._end_drag(each)
-            for each in list(self._hosts):
-                rect = QRect(each.screen.availableGeometry())
-                if rect.isEmpty():
-                    continue
-                # 比例必须在换域**之前**取：``set_bounds`` 会就地按新域钳一次，
-                # 那时旧比例已经没了（实测宽 1920→1600：比例被钳成绝对位置的比例）
-                old_bounds = QRect(each.bounds)
-                plan = [(sprite, *self._body_ratio(sprite, old_bounds))
-                        for sprite in list(each.overlay.sprites)]
-                old_origin = each.overlay.geometry().topLeft()
-                each.overlay.setGeometry(rect)
-                each.set_bounds(QRect(0, 0, rect.width(), rect.height()))
-                self._remember_applied_screen_rect(each.screen, each)
-                each.set_activity(self._host_activity(each))
-                if each.probe is not None:
-                    each.probe.set_bounds(self._probe_bounds(each))
-                # 落点必须在换域**之后**写（``set_pos`` 受当前域钳制）
-                for sprite, rx, ry in plan:
-                    self._place_body_ratio(sprite, rx, ry, QRect(each.bounds))
-                # 气泡跟随器/岛墙把窗原点缓存在自己身上：原点变了不同步就会留在
-                # 旧全局坐标上（屏平移后气泡停在原地）
-                self._sync_bubble_origin(each, old_origin)
-                each.overlay._feed_dpr()  # noqa: SLF001 - 同模块协作面
-            self._sync_sprite_screens()
-            self._refresh_self_talk_image_cache_for_dpr()
-            return
-        desktop = self._desktop_bounds()
-        if desktop.isEmpty():
-            # 一块屏都不剩（屏全拔了/会话收尾中）：没有几何可算，保持现状等屏回来
-            # ——按空矩形同步会把每只宠钳到 (0,0)。
-            return
-        old_origin = host.overlay.geometry().topLeft()
-        plan = self._geometry_plan(host, multi=multi)
-        host.overlay.setGeometry(desktop)
-        host.set_bounds(QRect(0, 0, desktop.width(), desktop.height()))
-        host.set_activity(self._activity_rects(multi=multi))
-        # 单窗下每块屏在窗里的位置也是"已应用状态"，同样要刷新给下一次比例定标用。
-        for screen in self._screens():
-            self._remember_applied_screen_rect(screen, host)
-        for sprite, rx, ry, target_rect in plan:
-            self._place_body_ratio(sprite, rx, ry, target_rect)
-        self._sync_bubble_origin(host, old_origin)
-        host.overlay._feed_dpr()  # noqa: SLF001 - 同模块协作面（几何变化常连带 DPR）
-        self._sync_sprite_screens()
-        self._refresh_self_talk_image_cache_for_dpr()
-
-    def _geometry_plan(self, host, *, multi=None) -> list:
-        """(sprite, rx, ry, 新矩形)：几何变化前的**一次性取数**，必须在换域之前。
-
-        比例取自换域之前的身体位置（换域会就地钳一次，那时旧比例已经没了）；新
-        矩形按**同一块屏**认——旧活动区里含身体中心的那一块认定屏，那块屏没了
-        （拔屏）就落到家那块屏，家也没了就落到整张窗。
-        """
-        desktop = self._desktop_bounds()
-        new_rects = {screen: rect for screen, rect in self._activity_rects(multi=multi)}
-        fallback = new_rects.get(self._screen, QRect(0, 0, desktop.width(),
-                                                     desktop.height()))
-        plan = []
-        for sprite in list(host.overlay.sprites):
-            body = sprite.body_rect()
-            cx = body.x() + body.width() / 2.0
-            cy = body.y() + body.height() / 2.0
-            source = None
-            target = fallback
-            for screen, rect in host.activity:
-                if QRectF(rect).contains(cx, cy):
-                    source = QRect(rect)
-                    target = new_rects.get(screen, fallback)
-                    break
-            if source is None:
-                source = QRect(host.bounds)
-            rx, ry = self._body_ratio(sprite, source)
-            plan.append((sprite, rx, ry, target))
-        return plan
+    # ---------------------------------------------------------------- 宿主动作里的呈现面
+    # 几何/拔屏/换宿主之后壳侧要跟着动的两件事：气泡跟随器与岛墙缓存的窗口原点，
+    # 以及被事务打断的那次拖拽的收尾。调用方全在宿主层。
 
     def _sync_bubble_origin(self, host, old_origin: QPoint) -> None:
         """某宿主 overlay 全局原点变化后同步"按全局原点取坐标"的消费方。
