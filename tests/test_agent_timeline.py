@@ -472,6 +472,40 @@ def test_load_day_keeps_legacy_rows_without_character(tmp_path):
     assert [tool.name for task in result.tasks for tool in task.tools] == ["fs_read"]
 
 
+# 严格归属（4.5.0 终审 A）：上面的「老行属于所有人」对**角色**是正确方向（升级不许
+# 丢历史），对**助手**是错的：助手的时间线会把角色早期那些没有 character 的匿名行
+# 全部继承下来，用户看到的是别人的工具记录。所以严格策略是显式开关，默认不变。
+def test_load_day_strict_ownership_drops_anonymous_rows(tmp_path):
+    day = datetime.now().date()
+    anonymous = _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_read")
+    anonymous.pop("character")
+    _write_audit(tmp_path, [
+        anonymous,
+        _audit_row(ts=_iso(day, 9, 1, 0), tool="fs_list", turn="t-a", session="s-a",
+                   character="assistant"),
+    ])
+
+    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True)
+    assert [tool.name for task in strict.tasks for tool in task.tools] == ["fs_list"]
+
+    # 同一份数据，角色侧的默认口径不变：匿名老行照留（助手那行照旧不属于角色）。
+    legacy_default = load_day(tmp_path, "", CHAR, day)
+    assert [tool.name for task in legacy_default.tasks for tool in task.tools] == ["fs_read"]
+
+
+def test_load_day_strict_ownership_still_keeps_rows_that_own_themselves(tmp_path):
+    """严格 ≠ 空：真正属于本命名空间的行照旧逐条读出（含没有 turn 的老式行）。"""
+    day = datetime.now().date()
+    _write_audit(tmp_path, [
+        _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_list", character="assistant"),
+        _audit_row(ts=_iso(day, 10, 0, 1), tool="fs_write", turn="t9", session="s9",
+                   character=CHAR),
+    ])
+
+    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True)
+    assert [tool.name for task in strict.tasks for tool in task.tools] == ["fs_list"]
+
+
 def test_load_day_without_character_id_keeps_every_character(tmp_path):
     """不传 character_id = 旧行为（全量），供不知道归属的调用方沿用。"""
     day = datetime.now().date()

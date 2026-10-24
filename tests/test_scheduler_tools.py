@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import QApplication
 
 from pet.catalog import DEFAULT_CHARACTER
 from pet.scheduler import engine, model, policy, timeline
+from pet.scheduler import runtime as scheduler_runtime
 from pet.scheduler import tools as tools_module
 from tests.scheduler_harness import (
     FakeConfirmer,
@@ -34,6 +36,8 @@ from tests.scheduler_harness import (
 
 UTC = timezone.utc
 BASE = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
+#: 第二个角色 id（真实的单段目录名形状；用来问"另一个角色的任务能被写吗"）。
+OTHER_CHARACTER = "big_blue_fat_fish"
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +47,9 @@ def _harness_cleanup():
     from tests.scheduler_harness import stop_all
 
     stop_all()
+    # 助手真实宿主用例会把服务挂进进程级 `peek_service()`：收尾必须摘掉，
+    # 否则后一个用例的 `schedule_*` 会连到上一个用例已删除的服务上。
+    scheduler_runtime.clear_service()
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +58,13 @@ def qt_app():
     yield app
 
 
-def _handler(harness, name: str, *, origin="user", origin_of=None, character_id=""):
+def _handler(harness, name: str, *, origin="user", origin_of=None,
+             character_id=DEFAULT_CHARACTER):
+    """取一条 `schedule_*` 的 handler。
+
+    `character_id` 默认是**这一轮的角色**（真实宿主里每个窗口都有身份：聊天窗口是
+    角色 id，助手是保留命名空间）。要测"没有身份"的退化形状就显式传 `""`。
+    """
     specs = tools_module.scheduler_tools(
         service_provider=lambda: harness.service,
         turn_uid="turn-1",
@@ -479,6 +492,230 @@ def test_an_unmountable_tool_is_refused_with_an_actionable_hint(qt_app, tmp_path
     assert "定时任务" in outcome.text and "用不了" in outcome.text
     assert harness.confirmer.cards == []
     assert harness.service.tasks() == []
+
+
+# ---------------------------------------------------------------- 归属硬隔离（4.5.0 终审 A）
+#
+# 终审发现的洞：`schedule_create` 的 schema 把 `character` 暴露给模型，模型显式给
+# **另一个角色**时被原样保留；到点按该任务 character 装配记忆，于是助手那一轮就能把
+# 「记一句话」写进某个角色的 `memory.json`。修法是把归属收回 runtime 身份：
+# schema 不再提供这个字段、模型给别的角色一律拒；pause/resume/cancel 同样先核归属，
+# 不符就拒（**不弹卡、不回报任务标题**）。写错了归属 = 写到别人的记忆里，不可接受。
+
+def test_the_create_schema_no_longer_offers_a_character_to_the_model():
+    """归属只来自 runtime 身份：schema 里不该再有 `character` 这个字段。"""
+    specs = {spec.name: spec for spec in tools_module.scheduler_tools(
+        service_provider=lambda: None)}
+    parameters = specs["schedule_create"].parameters
+    assert "character" not in parameters["properties"]
+    assert "character" not in parameters.get("required", [])
+
+
+def test_create_refuses_a_character_the_model_names_instead_of_the_trusted_one(qt_app, tmp_path):
+    """模型显式给另一个角色 → 稳定原因码拒绝，零弹卡零落盘，审计不带正文。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", character_id=DEFAULT_CHARACTER)
+
+    outcome = handler(_draft(title="私密标题", character=OTHER_CHARACTER,
+                             action=_memory_action("周会改到周四")))
+
+    assert outcome.ok is False
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH
+    assert outcome.code in model.REJECT_CODES
+    assert harness.confirmer.cards == [], "归属不符连卡都不该弹（没有可授权的归属）"
+    assert harness.service.tasks() == []
+    assert harness.service.store_paths()["tasks"].exists() is False
+    rows = _anomalies(harness)
+    assert [(row["code"], row["detail"]) for row in rows] == [
+        (model.REJECT_CHARACTER_MISMATCH, "schedule_create")
+    ]
+    text = _audit_text(harness)
+    assert "私密标题" not in text and "周会改到周四" not in text
+
+
+def test_create_needs_a_trusted_identity_to_bind_the_task_to(qt_app, tmp_path):
+    """没有受信身份时，模型给的合法角色 id 也不能自证归属（fail-closed）。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", character_id="")
+
+    outcome = handler(_draft(character=OTHER_CHARACTER))
+
+    assert outcome.ok is False
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH
+    assert harness.confirmer.cards == []
+    assert harness.service.tasks() == []
+
+
+def test_create_accepts_the_value_the_model_copied_from_the_trusted_identity(qt_app, tmp_path):
+    """消融方向：模型照着本轮身份填同一个值不算越权（旧 prompt 还会这么填）。"""
+    harness = Harness(tmp_path)
+    handler = _handler(harness, "schedule_create", character_id=DEFAULT_CHARACTER)
+
+    outcome = handler(_draft(character=DEFAULT_CHARACTER))
+
+    assert outcome.ok, outcome.text
+    assert harness.service.tasks()[0]["character"] == DEFAULT_CHARACTER
+
+
+@pytest.mark.parametrize(("tool_name", "start_state", "expected_state"), [
+    ("schedule_pause", model.STATE_ENABLED, model.STATE_ENABLED),
+    ("schedule_resume", model.STATE_PAUSED, model.STATE_PAUSED),
+    ("schedule_cancel", model.STATE_ENABLED, model.STATE_ENABLED),
+])
+def test_cross_owner_write_tools_are_refused_before_any_effect(
+        qt_app, tmp_path, tool_name, start_state, expected_state):
+    """别人的任务：pause/resume/cancel 一律拒，且不弹卡、不回报标题、状态不变。"""
+    harness = Harness(tmp_path)
+    task = harness.add_task(title="别人的私密任务", kind="every",
+                            schedule={"period_s": 300}, action=notify_action(),
+                            character=OTHER_CHARACTER)
+    if start_state == model.STATE_PAUSED:
+        assert harness.service.pause_task(task["task_id"])  # noqa: SLF001 - 造前置状态
+    handler = _handler(harness, tool_name, character_id=DEFAULT_CHARACTER)
+
+    outcome = handler({"task_id_prefix": task["task_id"][:8]})
+
+    assert outcome.ok is False
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH, outcome.text
+    assert "别人的私密任务" not in outcome.text, "拒绝话术不许复述别人的任务正文"
+    assert harness.confirmer.cards == [], "归属不符不许弹确认卡"
+    assert harness.service.task_by_id(task["task_id"])["state"] == expected_state
+    rows = _anomalies(harness)
+    assert [(row["code"], row["detail"], row["task_id"]) for row in rows] == [
+        (model.REJECT_CHARACTER_MISMATCH, tool_name, None)
+    ], rows
+    assert "别人的私密任务" not in _audit_text(harness)
+
+
+def test_a_task_without_an_owner_is_not_writable_by_anyone(qt_app, tmp_path):
+    """老任务没有 `character`（写这个字段之前的版本）：不属于任何身份，写操作全拒。"""
+    harness = Harness(tmp_path)
+    task = harness.add_task(kind="every", schedule={"period_s": 300}, action=notify_action())
+    task.pop("character")
+    assert harness.service._save_tasks()  # noqa: SLF001 - 磁盘形状与内存态一致
+    handler = _handler(harness, "schedule_pause", character_id=DEFAULT_CHARACTER)
+
+    outcome = handler({"task_id_prefix": task["task_id"][:8]})
+
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+
+
+def test_write_tools_refuse_when_the_caller_has_no_identity(qt_app, tmp_path):
+    """调用方自己拿不到身份 → 也不许靠"空 == 空"认领一条无归属的任务。"""
+    harness = Harness(tmp_path)
+    task = harness.add_task(kind="every", schedule={"period_s": 300}, action=notify_action())
+    task.pop("character")
+    assert harness.service._save_tasks()  # noqa: SLF001
+    handler = _handler(harness, "schedule_cancel", character_id="")
+
+    outcome = handler({"task_id_prefix": task["task_id"][:8]})
+
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH
+    assert harness.confirmer.cards == []
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+
+
+def test_only_the_owner_can_write_its_own_task(qt_app, tmp_path):
+    """消融方向：归属相符时三个写操作照常生效（隔离不是"谁都写不了"）。"""
+    harness = Harness(tmp_path)
+    task = harness.add_task(kind="every", schedule={"period_s": 300}, action=notify_action(),
+                            character=DEFAULT_CHARACTER)
+    prefix = {"task_id_prefix": task["task_id"][:8]}
+    handlers = {name: _handler(harness, name, character_id=DEFAULT_CHARACTER)
+                for name in ("schedule_pause", "schedule_resume", "schedule_cancel")}
+
+    assert handlers["schedule_pause"](prefix).ok
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_PAUSED
+    assert handlers["schedule_resume"](prefix).ok
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_ENABLED
+    assert handlers["schedule_cancel"](prefix).ok
+    assert harness.service.task_by_id(task["task_id"])["state"] == model.STATE_CANCELLED
+
+
+# ---------------------------------------------------------------- 助手真实宿主形状
+#
+# 这两条走**真实装配**：`assistant.turn.prepare_turn`（助手这一轮的 runtime）→
+# `agent_registry`（模型看到的工具面）→ `schedule_create` → 到点由
+# `scheduler.runtime.make_tool_runner` 真跑工具 → 真写 `memory.json`。
+# 不走 `scheduler_tools()` 的裸装：越权的成因就在"runtime 身份没被绑定"。
+
+def _assistant_registry(tmp_path):
+    """`(harness, config, 注册表)`：助手回合的真实工具面，调度器服务已挂上。
+
+    服务是**进程级**的（`peek_service`），注册表在调用时才解析它，所以这里挂上、
+    由用例自己 `clear_service()` 摘掉（fixture 兜底再清一次）。
+    """
+    from pet.assistant import turn as asst_turn
+    from pet.chat.agent_tools import agent_registry
+    from pet.config import Config
+
+    config = Config(base=tmp_path)
+    # 与真实宿主同形：任务/审计/记忆都落在 `config.dir` 下（`Config(base=...)` 会把
+    # 配置目录解析成 `<base>/dsh-pet-standalone`）。两处用不同目录会造出"写到了别处"
+    # 的假象，正好掩盖本用例要钉的归属问题。
+    harness = Harness(config.dir, tool_runner=scheduler_runtime.make_tool_runner(config))
+    scheduler_runtime.set_service(harness.service)
+    plan = asst_turn.prepare_turn(config, user_text="每天提醒我开会")
+    return harness, config, agent_registry(plan.runtime)
+
+
+def test_the_assistant_tool_face_binds_the_task_to_the_assistant_identity(qt_app, tmp_path):
+    """助手回合里给了别的角色 → 拒绝；助手身份不需要模型再声明一次。"""
+    harness, _config, registry = _assistant_registry(tmp_path)
+    try:
+        outcome = registry.run("schedule_create", _draft(character=DEFAULT_CHARACTER))
+    finally:
+        scheduler_runtime.clear_service()
+
+    assert outcome.ok is False
+    assert outcome.code == model.REJECT_CHARACTER_MISMATCH
+    assert harness.confirmer.cards == []
+    assert harness.service.tasks() == []
+
+
+def test_a_scheduled_assistant_memory_write_lands_only_in_the_assistant_memory(qt_app, tmp_path):
+    """到点核对：助手自己 `memory.json` 有内容，任何角色的 `memory.json` 不存在。"""
+    from pet.assistant.namespace import ASSISTANT_NAMESPACE
+    from pet.chat.memory import ChatMemory
+    from pet.chat.session_store import SessionStore
+
+    harness, config, registry = _assistant_registry(tmp_path)
+    try:
+        draft = {
+            "title": "记住周会改期",
+            "kind": "at",
+            "schedule": {"at_utc": timeline.format_iso_utc(BASE + timedelta(minutes=10))},
+            "action": _memory_action("周会改到周四下午三点"),
+        }
+        outcome = registry.run("schedule_create", draft)
+    finally:
+        scheduler_runtime.clear_service()
+
+    assert outcome.ok, outcome.text
+    task = harness.service.tasks()[0]
+    assert task["character"] == ASSISTANT_NAMESPACE, "归属必须是受信的助手身份"
+
+    planned = timeline.parse_iso_utc(task["schedule"]["at_utc"])
+    harness.clock.moment = planned + timedelta(seconds=2)
+    harness.service.replan_now()
+
+    ends = [record for record in _audit_events(harness)
+            if record.get("event") == "occurrence_end" and record.get("task_id") == task["task_id"]]
+    assert [(record["status"], record["code"]) for record in ends] == [("executed", "ok")]
+
+    assistant_memory = Path(config.dir) / "sessions" / ASSISTANT_NAMESPACE / "memory.json"
+    texts = [entry.get("text") for entry in ChatMemory(assistant_memory).load()]
+    assert texts == ["周会改到周四下午三点"], (
+        f"助手记忆 {assistant_memory} 读不到那条记忆：{texts}；"
+        f"目录下现有：{sorted(str(p) for p in Path(config.dir).rglob('memory.json'))}"
+    )
+    role_memory = SessionStore(str(config.dir), "").root / DEFAULT_CHARACTER / "memory.json"
+    assert not role_memory.exists(), "角色记忆一个字都不许被写"
+    assert sorted(str(p) for p in Path(config.dir).rglob("memory.json")) == [
+        str(assistant_memory)
+    ]
+
 
 
 # ---------------------------------------------------------------- S12 注入防护

@@ -39,6 +39,7 @@ __all__ = [
     "MIN_PERIOD_S",
     "MISSED_GRACE_S",
     "PRESENCE_IDLE_S",
+    "REJECT_CHARACTER_MISMATCH",
     "REJECT_CODES",
     "REJECT_MEMORY_CREDENTIAL",
     "REJECT_MEMORY_ONESHOT_ONLY",
@@ -179,6 +180,10 @@ REJECT_MEMORY_ONESHOT_ONLY = "memory_oneshot_only"
 #: 动作里的工具在定时任务的工具面上装配不到（`policy.UNMOUNTED_TOOLS`）。
 #: 这类任务"创建能过、到点必失败"，用户白等一次——创建期直接拒。
 REJECT_TOOL_NOT_MOUNTED = "tool_not_mounted"
+#: 任务归属角色 ≠ 这一轮的受信身份（或根本拿不到受信身份）。
+#: 归属决定"到点把记忆写进哪个角色的 `memory.json`"，所以它是**身份判据**不是普通参数：
+#: 模型的声明一律不能覆盖运行环境给的身份（4.5.0 终审 A：助手能借这一条把记忆写进角色）。
+REJECT_CHARACTER_MISMATCH = "character_mismatch"
 
 #: 拒绝族全清单（§2.7.4；封闭集合，测试逐条钉住）。
 REJECT_CODES = (
@@ -198,6 +203,7 @@ REJECT_CODES = (
     REJECT_MEMORY_CREDENTIAL,
     REJECT_MEMORY_ONESHOT_ONLY,
     REJECT_TOOL_NOT_MOUNTED,
+    REJECT_CHARACTER_MISMATCH,
 )
 
 _ABSOLUTE_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|/)")

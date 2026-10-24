@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -208,6 +210,14 @@ class AssistantSettingsDrawer(QFrame):
         actions.addStretch(1)
         root.addLayout(actions)
 
+        # 保存失败的可见出口（默认隐藏）：`Config.save()` 返回 False 或抛异常时
+        # 逐字写出原因，别让"改了但没存上"只留在日志里。
+        self.save_status = QLabel("", self)
+        self.save_status.setObjectName("assistantSettingsSaveStatus")
+        self.save_status.setWordWrap(True)
+        self.save_status.hide()
+        root.addWidget(self.save_status)
+
         reset_hint = QLabel(
             "这些权限是全局设置（不随角色变化）：AI 对话不再使用它们，"
             "只作用于肥鱼助手。", self)
@@ -236,6 +246,8 @@ class AssistantSettingsDrawer(QFrame):
 
     def refresh(self) -> None:
         cfg = self.config
+        # 回读磁盘上的值 = 控件与配置重新对齐，之前那条"未保存"提示就不成立了。
+        self.save_status.hide()
         self._tools.setChecked(bool(cfg.get("chat_agent_tools", True)))
         try:
             rounds = int(cfg.get("chat_agent_tool_rounds", 5) or 5)
@@ -251,7 +263,13 @@ class AssistantSettingsDrawer(QFrame):
         self.summary_label.setText(self.summary_text())
 
     def save(self) -> bool:
-        """写回配置并落盘（返回是否成功）。控件值先归一，再交给 Config 归一。"""
+        """写回配置并落盘（返回是否成功）。控件值先归一，再交给 Config 归一。
+
+        **失败不报成功**（终审 A）：`Config.save()` 返回 False 或抛异常时既 refresh
+        也不发 `settings_saved`——面板拿那个信号刷新顶部摘要，发了就等于告诉用户
+        "已经存好了"。失败原因写在抽屉里的 `save_status` 上（UI 可见），而不是只进
+        日志：用户看不见的失败与静默丢改动是一回事。
+        """
         cfg = self.config
         values = {
             "chat_agent_tools": self._tools.isChecked(),
@@ -265,15 +283,25 @@ class AssistantSettingsDrawer(QFrame):
         try:
             for key, value in values.items():
                 cfg.set(key, value)
-            ok = cfg.save()
-        except Exception:  # noqa: BLE001 - 保存失败要如实上报，不吞
-            import logging
-
+            ok = bool(cfg.save())
+        except Exception as exc:  # noqa: BLE001 - 保存失败要如实上报，不吞
             logging.getLogger(__name__).exception("助手设置保存失败")
+            self._report_unsaved(
+                f"未保存：写配置时出错（{type(exc).__name__}），改动重启后会丢失。")
             return False
+        if not ok:
+            self._report_unsaved(
+                "未保存：配置没能写到磁盘（磁盘空间或权限），改动重启后会丢失。")
+            return False
+        self.save_status.hide()
         self.refresh()
         self.settings_saved.emit()
-        return bool(ok)
+        return True
+
+    def _report_unsaved(self, reason: str) -> None:
+        """把"没保存成功"写进 UI；同时清掉控件上的"已同步"错觉（不回读配置）。"""
+        self.save_status.setText(str(reason))
+        self.save_status.show()
 
     # ------------------------------------------------------------ 摘要
     def persona_preview(self) -> str:

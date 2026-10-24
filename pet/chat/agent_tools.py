@@ -1123,8 +1123,9 @@ def _scheduler_tools(coordinator, turn_uid: str, character_id: str = ''):
     **关着也挂**是刻意的：不挂的话模型只会撞「未知工具」，用户得不到「定时任务未开启，
     请在任务面板开启后再试」这条可行动的提示（§2.7.4 的拒绝族）。
 
-    `character_id` 只做一件事：模型没填 `character` 时把**这一轮的角色**注入 draft。
-    任务归属哪个角色必须来自发起它的那个窗口，不能靠默认值猜。
+    `character_id` 是**受信身份**：任务的归属只由它决定（schema 里没有 `character`
+    字段，模型显式给别的角色会被 `scheduler_tools` 以 `character_mismatch` 拒）。
+    任务归属哪个角色必须来自发起它的那个窗口，不能靠默认值猜，也不能由模型声明。
     """
     try:
         from ..scheduler.runtime import peek_service
