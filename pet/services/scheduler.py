@@ -167,12 +167,17 @@ class SchedulerAssembly:
 
         接管失败（`TodoSource` 体检/迁移不通过、服务拒绝）一律回退到待办自己的 30s
         表：``没有人 tick`` 比 ``两套都跑`` 更糟（v3 D1 的既有取舍）。
+
+        ``absent``（没有登记的源）分支只做一件：**把调度器上残留的挂载摘掉**。它既
+        不起待办的表（源已经退役，起表等于让一个关掉的提醒继续跑），也不碰
+        ``_pending_todo_source``（那已经由调用方清掉或从来没设过）。
         """
         desired = self._todo_tick_desired()
         if desired is TodoTickOwner.SCHEDULER and self._attach_pending_todo_source():
             self._todo_tick_owner = TodoTickOwner.SCHEDULER
             return self._todo_tick_owner.value
         if desired is TodoTickOwner.ABSENT:
+            self._detach_todo_source("todo_source_absent")
             self._todo_tick_owner = TodoTickOwner.ABSENT
             return self._todo_tick_owner.value
         self._release_todo_source()
@@ -210,6 +215,26 @@ class SchedulerAssembly:
             logging.exception("待办接入调度器失败，回退为独立 30s tick")
         return False
 
+    def retire_todo_tick_source(self, todo_service=None) -> None:
+        """待办服务**退役**（提醒被关掉 / 服务被释放）：这个源不再有效。
+
+        与 :meth:`attach_todo_tick_source` 对称的**待办族声明面**：只有待办族知道"我这
+        一族被关了"，调度器不该去读它的配置判据（那是第二个真值）。退役之后登记的源
+        清空、状态机按事实落地（``absent``：摘源、不起任何表）——旧 `TodoSource` 攥着
+        的对象与关之前的 `_prefs` 快照从此再也拿不到一拍，用户关掉待办提醒就真的不再
+        收到提醒。
+
+        `todo_service` 用来防错配：只有"退役的正是当前登记的那个对象"才清（面板开着
+        时对象会被保留，重新开启时可能已经换成新对象）。不传则按"登记的源退役"处理。
+        """
+        source = getattr(self, "_pending_todo_source", None)
+        if source is None:
+            return
+        if todo_service is not None and source is not todo_service:
+            return
+        self._pending_todo_source = None
+        self._apply_todo_tick_state()
+
     def release_todo_tick(self) -> None:
         """交还请求：把「该由谁跑表」重新算一遍并按结论落地。
 
@@ -236,18 +261,23 @@ class SchedulerAssembly:
         `_pending_todo_source` **故意保留**：它不是"还挂着"的标记，而是"这是谁的 tick"
         的记忆——重新打开总开关时要靠它再接管一次。
         """
+        self._detach_todo_source("scheduler_disabled")
         todo_service = getattr(self, "_pending_todo_source", None)
-        service = getattr(self, "scheduler_service", None)
-        detach = getattr(service, "detach_todo_source", None)
-        if callable(detach):
-            try:
-                detach("scheduler_disabled")
-            except Exception:  # noqa: BLE001 - 摘源失败要留日志，但不挡住起表
-                logging.exception("摘除待办数据源失败（待办仍会自己跑表）")
         if todo_service is not None:
             fallback = getattr(todo_service, "start_own_tick", None)
             if callable(fallback):
                 fallback()
+
+    def _detach_todo_source(self, reason: str) -> None:
+        """只把数据源从调度器上摘掉（**不**碰待办自己的表）。"""
+        service = getattr(self, "scheduler_service", None)
+        detach = getattr(service, "detach_todo_source", None)
+        if not callable(detach):
+            return
+        try:
+            detach(str(reason or "scheduler_disabled"))
+        except Exception:  # noqa: BLE001 - 摘源失败要留日志，但不挡住别的动作
+            logging.exception("摘除待办数据源失败")
 
     def _on_suspend_changed(self, active: bool, reason: str = "") -> None:
         """锁屏/挂起/恢复（`session_watcher` 的回调是注入面，§2.3.4）。

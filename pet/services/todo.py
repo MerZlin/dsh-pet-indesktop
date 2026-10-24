@@ -76,10 +76,22 @@ class TodoAssembly:
             elif callable(getattr(service, "start", None)):
                 service.start()
         elif getattr(self, "todo_service", None) is not None:
+            released = self.todo_service
             try:
-                self.todo_service.stop()
+                released.stop()
             except Exception:
                 logging.exception("停止待办提醒服务失败")
+            # 退役要**由本族声明**（`attach_todo_tick_source` 的反方向）：调度器只知道
+            # "我挂着一个 TodoSource"，它读不出"待办提醒被关了"——不通知就会拿着旧的
+            # 条目副本与关之前的 `_prefs` 快照继续发提醒（面板开着、对象被保留时连
+            # "是不是同一个对象"都判不出来）。顺序在 `stop()` 之后：先停表再摘源，
+            # 中间不留给两套 tick 同时推进的窗口。
+            retire = getattr(self, "retire_todo_tick_source", None)
+            if callable(retire):
+                try:
+                    retire(released)
+                except Exception:
+                    logging.exception("通知调度器「待办源已退役」失败")
             # 面板持有 app 引用并动态读取 todo_service；面板还开着时保留对象。
             if getattr(self, "todo_panel", None) is None:
                 self.todo_service = None
