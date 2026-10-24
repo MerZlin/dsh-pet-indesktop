@@ -12,14 +12,14 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from pet.chat.widgets import (
+from pet.chat.attachments import (
     MAX_ATTACHMENTS,
     MAX_IMAGE_BYTES,
     MAX_IMAGE_TOTAL_BYTES,
     MAX_TEXT_TOTAL_CHARS,
-    ChatComposer,
     validate_attachment_additions,
 )
+from pet.chat.widgets import ChatComposer
 
 
 def _app() -> QApplication:

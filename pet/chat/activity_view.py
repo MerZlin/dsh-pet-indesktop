@@ -1,0 +1,240 @@
+# -*- coding: utf-8 -*-
+"""聊天时间线上的 activity 展示：思考/联网过程面板与工具执行卡片。
+
+从 `pet/chat/widgets.py` 拆出的唯一归属地（4.5.0 C 线）。两类 activity 都在这里：
+
+- `ThinkingPanel`：气泡顶部的折叠面板（思考过程 + 工具/联网进度行）。它只认
+  「已收到的文本行」，不知道这些行从哪来——`ChatService.activity` 的分发留在窗口；
+- `ExecCardPresenter`：把执行卡片快照接到本节对话的时间线上（归属过滤、100ms
+  节流、卡片登记）。节流与有界队列的**纯逻辑**在 `pet/chat/exec_card.py` 的
+  `ExecCardDeck` 里，本类只做 Qt 侧的落点与刷新。
+
+两个类都不决定文案与排队语义，只决定"显示成什么控件、在哪一格"。
+"""
+
+from __future__ import annotations
+
+import logging
+
+from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtWidgets import QLabel, QToolButton
+
+from . import agent_progress
+
+#: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
+EXEC_CARD_INTERVAL_MS = 100
+
+
+class ThinkingPanel(QObject):
+    """思考过程 / 联网检索过程：默认隐藏，收到对应事件才出现；可点击折叠。
+
+    面板由两个控件组成（折叠按钮 + 正文标签），构造时按**原次序**挂进宿主给的
+    布局——它刻意不是容器控件：拆分前这两个控件就是气泡 surface 的直接子控件，
+    多包一层 `QWidget` 会改变控件树（findChildren/QSS 祖先链）并给每个气泡加一次
+    布局与 polish 的成本。归属搬走的是**行为**（攒行、算摘要、展开/收起），落位
+    仍由宿主气泡决定。
+
+    面板自身只负责三件事：攒行、算摘要文案、按点击展开/收起。
+    """
+
+    def __init__(self, surface, layout, parent=None):
+        super().__init__(parent)
+        self._reasoning_text = ""
+        self._activity_lines: list[str] = []
+        self._thinking_done = False
+        self.toggle = QToolButton(surface)
+        self.toggle.setObjectName("thinking-toggle")
+        self.toggle.setCheckable(True)
+        self.toggle.setChecked(True)
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.toggle.setStyleSheet(
+            "QToolButton#thinking-toggle { border: none; background: transparent; padding: 2px 0;"
+            " color: rgba(128,128,128,0.95); font-size: 12px; text-align: left; }"
+            "QToolButton#thinking-toggle:hover { color: rgba(90,140,220,1); }"
+        )
+        self.toggle.toggled.connect(self._on_toggled)
+        self.toggle.hide()
+        layout.addWidget(self.toggle)
+        self.body = QLabel(surface)
+        self.body.setObjectName("thinking-body")
+        self.body.setWordWrap(True)
+        self.body.setTextFormat(Qt.TextFormat.PlainText)
+        self.body.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+            | Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        self.body.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.body.setStyleSheet(
+            "QLabel#thinking-body { color: rgba(128,128,128,0.95); font-size: 12px;"
+            " border-left: 2px solid rgba(128,128,128,0.35); padding: 2px 0 2px 10px; margin: 2px 0 8px 0; }"
+        )
+        self.body.hide()
+        layout.addWidget(self.body)
+        # 思维链增量很密：合并到 ~80ms 刷一次，避免长文本每个 token 都重排
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(80)
+        self._refresh_timer.timeout.connect(self.refresh)
+
+    # ---- 攒行 ------------------------------------------------------------
+
+    @property
+    def has_content(self) -> bool:
+        return bool(self._reasoning_text or self._activity_lines)
+
+    @property
+    def record(self) -> tuple[str, list[str]]:
+        """(思考过程, 联网进度行)，随回复一起落盘，重新打开会话时回显。"""
+        return self._reasoning_text, list(self._activity_lines)
+
+    def append_reasoning(self, text: str) -> None:
+        self._reasoning_text += str(text)
+        self._show_panel()
+
+    def add_activity(self, text: str) -> None:
+        self._activity_lines.append(str(text))
+        self._show_panel()
+
+    def restore(self, reasoning: str, activity: list[str] | None = None) -> None:
+        """从会话记录恢复思考 / 联网面板（收起状态）。"""
+        self._reasoning_text = str(reasoning or "")
+        self._activity_lines = [str(x) for x in (activity or [])]
+        if not self.has_content:
+            return
+        self._thinking_done = True
+        self.toggle.setChecked(False)
+        self.toggle.show()
+        self.refresh()
+
+    def finish(self) -> None:
+        """正文开始输出或本轮结束：面板收起为一行摘要，点击可展开。"""
+        if self._thinking_done or not self.has_content:
+            return
+        self._thinking_done = True
+        self.toggle.setChecked(False)
+        self.refresh()
+
+    # ---- 展示 ------------------------------------------------------------
+
+    def _show_panel(self) -> None:
+        if self.toggle.isHidden():
+            self.toggle.show()
+            self.body.setVisible(self.toggle.isChecked())
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    def _summary(self) -> str:
+        buckets = [agent_progress.line_bucket(line) for line in self._activity_lines]
+        searched = "search" in buckets
+        used_tools = "tool" in buckets
+        # agent 模式（挂着 fs/memory 工具）本轮没调工具时，activity 行不以任何
+        # 前缀命中——不能回落成「联网」文案（k3 审查建议 2）
+        agent_hint = any("工具" in line for line in self._activity_lines)
+        if not self._thinking_done:
+            if self._reasoning_text:
+                label = "💭 深度思考中…"
+            elif used_tools:
+                label = "🛠 工具调用中…"
+            elif agent_hint:
+                label = "🛠 工具判断中…"
+            else:
+                label = "🌐 联网检索中…"
+        elif self._reasoning_text and searched:
+            label = "💭 已联网搜索并深度思考"
+        elif self._reasoning_text:
+            label = "💭 已深度思考"
+        elif searched:
+            label = "🔍 已联网搜索"
+        elif used_tools:
+            label = "🛠 已调用工具"
+        elif agent_hint:
+            label = "🛠 工具判断过程"
+        else:
+            label = "🌐 联网检索过程"
+        arrow = "▾" if self.toggle.isChecked() else "▸"
+        return f"{arrow} {label}（{len(self._reasoning_text)} 字）" if self._reasoning_text else f"{arrow} {label}"
+
+    def refresh(self) -> None:
+        parts = []
+        if self._activity_lines:
+            parts.append("\n".join(self._activity_lines))
+        if self._reasoning_text:
+            parts.append(self._reasoning_text.strip())
+        self.body.setText("\n\n".join(parts))
+        self.toggle.setText(self._summary())
+
+    def _on_toggled(self, checked: bool) -> None:
+        if not self.has_content:
+            return
+        self.body.setVisible(checked)
+        self.refresh()
+
+
+class ExecCardPresenter(QObject):
+    """执行卡片在本窗时间线上的落点：归属过滤 + 节流渲染 + 卡片登记。
+
+    归属规则（spec §4.3-7）：只认本节对话的会话 id，别的窗口的卡片不串窗；
+    快照按 100ms 节流合并（`ExecCardDeck` 决定"这次该渲染哪一条"），本次窗只负责
+    把它挂到在途气泡里。没有在途气泡时这一格没有落点——结果仍会进工具结果。
+    """
+
+    def __init__(self, *, session_id_provider, bubble_provider, on_rendered=None, parent=None):
+        super().__init__(parent)
+        self._session_id_provider = session_id_provider
+        self._bubble_provider = bubble_provider
+        self._on_rendered = on_rendered
+        self._deck = None
+        self._cards: dict = {}
+        self._timer = QTimer(self)
+        self._timer.setInterval(int(EXEC_CARD_INTERVAL_MS))
+        self._timer.timeout.connect(self.drain)
+
+    def attach(self) -> None:
+        """接到进程级执行快照总线（卡片只是展示层，接线失败不影响对话）。"""
+        try:
+            from .exec_card import card_bus
+
+            card_bus().signal.connect(self.snapshot, Qt.ConnectionType.QueuedConnection)
+        except Exception:  # noqa: BLE001 - 卡片只是展示层，失败不影响对话
+            logging.getLogger(__name__).exception("执行卡片总线接线失败")
+
+    def snapshot(self, snapshot) -> None:
+        """收到一条执行快照：登记到本节对话的卡片，按 100ms 节流渲染。"""
+        from .exec_card import ExecCardDeck
+
+        owner = str(getattr(snapshot, "session_id", "") or "")
+        current = str(self._session_id_provider() or "")
+        if owner and owner != current:
+            return  # 别的窗口的会话：卡片不串窗
+        if self._deck is None:
+            self._deck = ExecCardDeck()
+        ready = self._deck.apply(snapshot)
+        if ready is not None:
+            self._render(*ready)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def drain(self) -> None:
+        if self._deck is None:
+            self._timer.stop()
+            return
+        ready = self._deck.drain()
+        if ready is None:
+            self._timer.stop()
+            return
+        self._render(*ready)
+
+    def _render(self, key: str, snapshot) -> None:
+        from .exec_card import ExecTaskCard
+
+        card = self._cards.get(key)
+        if card is None:
+            bubble = self._bubble_provider()
+            if bubble is None:
+                return  # 没有在途气泡：这一格没有落点（结果仍会进工具结果）
+            card = ExecTaskCard()
+            self._cards[key] = card
+            bubble.add_exec_card(card.widget)
+        card.apply(snapshot)
+        if self._on_rendered is not None:
+            self._on_rendered()
