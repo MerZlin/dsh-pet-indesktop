@@ -162,20 +162,49 @@ class _Scrim(QWidget):
 
     clicked = Signal()
 
+    #: 右缘淡出带宽度：抽屉左缘往左这么宽的一段，主区文字逐渐淡到画布色
+    FADE_WIDTH = 190
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-scrim")
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        #: 抽屉左缘的 x（主区坐标）：淡出带的终点。由 `_layout_overlay()` 更新。
+        self._fade_edge = 0
+
+    def set_fade_edge(self, x: int) -> None:
+        x = int(x)
+        if x == self._fade_edge:
+            return
+        self._fade_edge = x
+        self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        from PySide6.QtCore import QRectF
         from PySide6.QtGui import QColor as _QColor
-        from PySide6.QtGui import QPainter
+        from PySide6.QtGui import QLinearGradient, QPainter
 
         painter = QPainter(self)
-        color = _QColor(theme.PRIMARY)
-        color.setAlpha(20)  # ≈8%
+        # 用正文墨色而不是主蓝：蓝色 40% 会把整块画面染成紫蓝，中性深色才读作"压暗"
+        color = _QColor(theme.INK)
+        # 复审 P1-1：8% 太浅——抽屉左缘被切开的副标题仍然清晰可读，像布局坏了。
+        # 加深到约 40%，被抽屉压住的主区整体退成背景，不再和被切断的文字抢注意力。
+        color.setAlpha(102)  # ≈40%
         painter.fillRect(self.rect(), color)
+        # 抽屉左缘再补一段"淡出到画布色"的渐变：只压暗的话，被抽屉切开的半行文字
+        # 依旧是深墨色（对比度不降反升，实测 6:1 仍清晰可读）；这里让那一段真正溶进底色。
+        edge = int(self._fade_edge)
+        if 0 < edge <= self.width():
+            start = max(0, edge - self.FADE_WIDTH)
+            gradient = QLinearGradient(float(start), 0.0, float(edge), 0.0)
+            canvas = _QColor(theme.CANVAS)
+            canvas.setAlpha(0)
+            gradient.setColorAt(0.0, canvas)
+            canvas_end = _QColor(theme.CANVAS)
+            canvas_end.setAlpha(235)
+            gradient.setColorAt(1.0, canvas_end)
+            painter.fillRect(QRectF(start, 0.0, edge - start, float(self.height())), gradient)
         painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
@@ -661,14 +690,15 @@ class AssistantPanel(QDialog):
         self.status_label.setText(self.status_text())
         # 「执行每次都要确认」这件事留在**设置说明 + 真实确认卡**里；细头只在悬停时
         # 说一句，不常驻一枚警句 chip（用户反馈：一屏安全提示太丑）。
-        # 完全授权下悬停说明也要跟着改口，否则顶部在说一件已经不成立的事。
+        # 复审 P2：顶栏只留「工作区」——模型名对普通用户没有价值，但也没扔：
+        # 它挂在同一行的 tooltip 里（想查的人悬停就能看到），和执行说明拼成一句。
+        model = str(self.settings.active_config.model or "")
+        parts = [f"模型 {model}"] if model else []
         if turn_mod.auto_exec_confirmed(self.config):
-            self.status_label.setToolTip(
-                "执行已开启：助手跑内置配方不再弹确认框（完全授权），每次执行都有记录。")
+            parts.append("执行已开启：助手跑内置配方不再弹确认框（完全授权），每次执行都有记录。")
         elif turn_mod.needs_confirmation(self.config):
-            self.status_label.setToolTip("执行已开启：每条命令都会先弹一次确认框。")
-        else:
-            self.status_label.setToolTip("")
+            parts.append("执行已开启：每条命令都会先弹一次确认框。")
+        self.status_label.setToolTip("\n".join(parts))
         self._sync_exec_trust_badge()
 
     def _sync_exec_trust_badge(self) -> None:
@@ -811,6 +841,8 @@ class AssistantPanel(QDialog):
             return
         if self.scrim is not None:
             self.scrim.setGeometry(frame.rect())
+            if self.drawer is not None:
+                self.scrim.set_fade_edge(self.drawer.x())
         if self.drawer is not None:
             # 抽屉是**浮起来的白卡**：四边留 DRAWER_INSET 的呼吸间隙（右侧也不贴窗口边），
             # 圆角/描边/阴影由 QSS 与 QGraphicsDropShadowEffect 给。

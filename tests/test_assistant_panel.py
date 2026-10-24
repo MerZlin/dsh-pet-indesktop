@@ -175,18 +175,22 @@ def test_panel_is_constructible_offscreen_and_uses_its_own_object_name(tmp_path)
         _pump_deferred()
 
 
-def test_header_shows_the_model_and_the_workspace_as_plain_facts(tmp_path):
-    """顶部是**轻量事实**（模型 · 工作区），不是"权限 只读"那种警句。"""
+def test_header_shows_the_workspace_and_keeps_the_model_in_the_tooltip(tmp_path):
+    """顶部只留**工作区**这一项事实（复审 P2：模型名对普通用户没有价值）。
+
+    模型名没有丢：它和执行说明一起挂在同一行的 tooltip 上，想查的人悬停就能看到。
+    """
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_write_enabled", False)
         cfg.set("chat_agent_exec", False)
         panel.refresh_status()
         header = panel.status_text()
-        assert cfg.chat_settings().active_config.model in header
         assert "工作区" in header and "只读" in header
+        assert "模型" not in header, "顶栏不再摆模型名"
         assert "权限" not in header, "顶部的警句式『权限 …』已经撤掉"
         assert header == panel.status_label.text()
+        assert cfg.chat_settings().active_config.model in panel.status_label.toolTip()
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -211,7 +215,11 @@ def test_header_follows_permission_changes(tmp_path):
         cfg.set("chat_agent_exec", False)
         panel.refresh_status()
         assert not panel.chip_visible()
-        assert panel.status_label.toolTip() == "", "执行关掉后连悬停说明也不该挂着"
+        tooltip = panel.status_label.toolTip()
+        assert "确认框" not in tooltip and "免确认" not in tooltip, (
+            "执行关掉后不该再挂着执行确认的说明")
+        # 只剩模型名那一行（P2 之后它只活在 tooltip 里）
+        assert cfg.chat_settings().active_config.model in tooltip
     finally:
         panel.deleteLater()
         _pump_deferred()

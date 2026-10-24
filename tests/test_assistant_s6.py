@@ -147,8 +147,10 @@ def test_task_log_empty_state_is_quiet(tmp_path):
         drawer.refresh()
         assert drawer.task_count() == 0
         assert drawer.empty_hint_visible()
-        # 视觉第二版：空态就是列表最上面一行安静的小字
-        assert drawer.empty_label.text() == "还没有任务记录"
+        # 空态是安静的两行：一句"没有记录" + 一句去哪看（复审 P2 补的引导）
+        text = drawer.empty_label.text()
+        assert text.startswith("还没有任务记录")
+        assert "这里会留下记录" in text
         assert drawer.day_headers() == []
         assert drawer.error_label.isHidden(), "空态不该显示错误提示"
     finally:

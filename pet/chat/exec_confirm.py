@@ -113,13 +113,10 @@ QLabel#execConfirmRiskChip {
 QLabel#execConfirmRiskChip[severity="high"] {
     color: #D2554E; background: #FDECEA; border: 1px solid #F2C7C3;
 }
-QLabel#execConfirmHeadline { color: #64708A; font-size: 12.5px; }
 QLabel#execConfirmSource { color: #64708A; font-size: 12.5px; }
 QLabel#execConfirmRisk { color: #202A44; font-size: 13px; }
-QLabel#execConfirmTier { color: #64708A; font-size: 12px; }
 QLabel#execConfirmMeta { color: #64708A; font-size: 12.5px; }
 QLabel#execConfirmCountdown { color: #9A6A28; font-size: 12px; }
-QLabel#execConfirmDataTitle { color: #64708A; font-size: 12.5px; }
 QPlainTextEdit#execConfirmArgv {
     background: #EEF2F8;
     border: 1px solid #DDE4F0;
@@ -253,14 +250,8 @@ class ExecConfirmDialog(QDialog):
         title_row.addStretch(1)
         layout.addLayout(title_row)
 
-        headline = QLabel(
-            f"配方：{sanitize_display(presentation.recipe_id)}",
-            card,
-        )
-        headline.setTextFormat(Qt.TextFormat.PlainText)
-        headline.setWordWrap(True)
-        headline.setObjectName("execConfirmHeadline")
-        layout.addWidget(headline)
+        # 复审 P1-2：不再单列「配方：xxx」——`pytest_repo` 这类内部标识对用户没有意义，
+        # 下面的命令块已经把"要跑什么"说清楚了（recipe_id 仍随请求摘要进授权链，不显示）。
 
         # 来源行（v3 §2.11-B1）：谁发起的这次请求。只由可信端给出（定时任务），
         # 用户当场的请求没有这一行；文本与其他区块同级消毒，不渲染任何富文本。
@@ -283,20 +274,12 @@ class ExecConfirmDialog(QDialog):
             risk.setProperty("severity", "high")
         layout.addWidget(risk)
 
-        if presentation.tier_lines:
-            tier_label = QLabel(
-                "\n".join(sanitize_display(line) for line in presentation.tier_lines), card
-            )
-            tier_label.setTextFormat(Qt.TextFormat.PlainText)
-            tier_label.setWordWrap(True)
-            tier_label.setObjectName("execConfirmTier")
-            layout.addWidget(tier_label)
+        # 复审 P1-2：标题旁的「中风险」标签已经说明了档位，不再复述「风险档：中
+        # （本地命令，120 秒上限）」——同一件事说三遍只会稀释真正的风险提示。
 
         # ---- 数据区（只读、纯文本、逐项一行、可滚动） ----------------------
-        data_title = QLabel("将执行的命令（每行一个参数，参数边界原样保留）：", card)
-        data_title.setTextFormat(Qt.TextFormat.PlainText)
-        data_title.setObjectName("execConfirmDataTitle")
-        layout.addWidget(data_title)
+        # 复审 P2：删掉「将执行的命令（每行一个参数…）」这行引导语——下面的代码块
+        # 自解释，多一行反而是噪音。
         self.argv_view = QPlainTextEdit(card)
         self.argv_view.setObjectName("execConfirmArgv")
         self.argv_view.setReadOnly(True)

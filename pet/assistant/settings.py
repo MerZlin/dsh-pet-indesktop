@@ -253,6 +253,9 @@ class AssistantSettingsDrawer(QFrame):
         self._accent = theme.accent_for(config)
         self.rows: dict[str, QWidget] = {}
         self._hints: dict[str, str] = {}
+        self._short_hints: dict[str, str] = {}
+        self._details: dict[str, str] = {}
+        self._detail_toggles: dict[str, tuple[QWidget, QWidget]] = {}
         #: 四张卡片（能力 / 位置 / 人设 / 记忆）——分组是视觉契约的一部分
         self.sections: list[_Card] = []
         #: 粘在抽屉底部的操作条（保存 / 撤销 / 未保存提示），由面板放进抽屉页脚
@@ -264,17 +267,82 @@ class AssistantSettingsDrawer(QFrame):
 
     # ------------------------------------------------------------ 构建
     def _row(self, key: str, title: str, hint: str,
-             control: QWidget, *, stacked: bool = False) -> SettingRow:
-        """造一行（登记控件与说明），由调用方放进某一张卡。"""
+             control: QWidget, *, stacked: bool = False,
+             detail: str = "") -> SettingRow:
+        """造一行（登记控件与说明），由调用方放进某一张卡。
+
+        `hint` 是**收起态**那一行人话（主人："每项说明压到一行人话"）；`detail` 是原来
+        那整段说明，收进「了解更多」展开里。`hint_for()` 返回的是**两段合起来**的全文
+        ——"收进展开区"不等于丢：断言与搜索读到的仍是同一份用户可见文案。
+        """
         self.rows[key] = control
-        self._hints[key] = hint
+        detail = str(detail or "").strip()
+        self._short_hints[key] = hint
+        self._details[key] = detail
+        self._hints[key] = f"{hint} {detail}".strip() if detail else hint
         row = SettingRow(key, title, hint, control, self, stacked=stacked)
         row.setObjectName(f"settingRow_{key}")
         # 卡片自己带 16px 内边距，行不再重复缩进（SettingRow 默认 16 是给无卡片版面用的）
         layout = row.layout()
         if layout is not None:
             layout.setContentsMargins(0, 9, 0, 9)
+        if detail:
+            self._attach_detail(row, detail)
         return row
+
+    # ---- 「了解更多」展开 ------------------------------------------------
+    @staticmethod
+    def _layout_holding(host: QWidget, target: QWidget):
+        """找到直接装着 `target` 的那一层布局（SettingRow 的内部布局没有公开）。
+
+        必须**递归**：非 stacked 行的标题在 `copy` 里的 `title_line` 里，隔了两层；
+        只扫一层会返回 None，控件于是不进布局、叠在别的东西上面（实测文字互相压印）。
+        """
+        def scan(layout):
+            if layout is None:
+                return None
+            for index in range(layout.count()):
+                item = layout.itemAt(index)
+                if item is None:
+                    continue
+                if item.widget() is target:
+                    return layout
+                found = scan(item.layout())
+                if found is not None:
+                    return found
+            return None
+
+        return scan(host.layout())
+
+    def _attach_detail(self, row: SettingRow, detail: str) -> None:
+        """在标题行右侧挂一枚「了解更多」，展开后显示原来的整段说明。"""
+        toggle = QPushButton("了解更多", row)
+        toggle.setObjectName("settingMore")
+        toggle.setFlat(True)
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setAutoDefault(False)
+        toggle.setAccessibleName(f"展开「{row.label.text()}」的详细说明")
+        label = QLabel(detail, row)
+        label.setObjectName("settingDetail")
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.hide()
+
+        def _toggle() -> None:
+            shown = label.isHidden()
+            label.setVisible(shown)
+            toggle.setText("收起" if shown else "了解更多")
+            row.updateGeometry()
+
+        toggle.clicked.connect(_toggle)
+
+        title_line = self._layout_holding(row, row.label)
+        if title_line is not None:
+            title_line.insertWidget(title_line.indexOf(row.label) + 1, toggle)
+        copy_layout = self._layout_holding(row, row.hint_label) or row.layout()
+        if copy_layout is not None:
+            copy_layout.insertWidget(copy_layout.indexOf(row.hint_label) + 1, label)
+        self._detail_toggles[row.objectName()] = (toggle, label)
 
     def _card(self, title: str, rows: list[QWidget]) -> _Card:
         card = _Card(title, rows, self)
@@ -323,28 +391,32 @@ class AssistantSettingsDrawer(QFrame):
         root.addWidget(self._card(GROUP_TITLES[0], [
             self._row(
                 "chat_agent_tools", "允许助手干活",
-                "开关一开，它就能读写工作区、跑命令、建定时任务；关掉只剩聊天与联网。默认开启。",
-                self._tools),
+                "开着它才能读写工作区、跑命令。默认开启。",
+                self._tools,
+                detail="关掉之后只剩聊天与联网：不碰文件、不跑命令、也不建定时任务。"),
             self._row(
                 "chat_agent_write_enabled", "允许写文件",
-                # 真实副作用一句不省：源侧删除 + 目标范围是 SETTINGS-CHANGE-GATES 的
-                # 准入要求（tests/test_agent_write.py 钉住），压缩文案不许把它压掉。
-                "新建/改写工作区里的文本文件（有备份、能撤销）；移动会把源文件真正移走，"
-                "目标只能是工作区。默认开启。",
-                self._write_enabled),
+                # 收起态一行人话；真实副作用（源侧删除、目标范围、撤销）收进展开区，
+                # 一句不省（SETTINGS-CHANGE-GATES 的准入要求，见 tests/test_agent_write.py）。
+                "在工作区里新建或改写文本文件。默认开启。",
+                self._write_enabled,
+                detail="改写有备份、能撤销；把可读目录里的文件挪进来时，源文件会被真正"
+                       "移走，目标只能是工作区，不覆盖已有文件。"),
             self._row(
                 "chat_agent_exec", "允许执行命令",
-                "用你当前的用户权限跑内置配方，不是沙箱；每次执行都会弹一次确认框"
-                "（完全授权模式（下一行）下不再弹框）。每回合执行预算 120 秒。默认开启。",
-                self._exec_enabled),
+                "每次执行命令前都会先问你。",
+                self._exec_enabled,
+                detail="用你当前的用户权限跑内置配方，不是沙箱；每次执行都会弹一次确认框"
+                       "（完全授权模式（下一行）下不再弹框），确认只覆盖那一次；"
+                       "每回合执行预算 120 秒。默认开启。"),
             self._row(
                 TRUST_ROW_KEY, "免确认执行（完全授权）",
-                # 「免打扰期间也会执行」是必须如实说出来的那一条：quiet 只管"要不要
-                # 弹卡"，完全授权下它不再等于"不能干活"。
-                "开了之后助手跑内置配方不再问你，直接执行。能跑的仍然只有那几条内置配方，"
-                "仍然只在你设的目录里、用你当前的用户权限跑，不是沙箱；免打扰期间也会执行。"
-                "每次执行都有记录可查。默认关，关了就是每条都问你。",
-                self._exec_trust),
+                # 收起态也要看得懂"开了会怎样"：这一行承担风险披露，不是普通偏好。
+                "开启后不再问你，直接跑内置配方。默认关。",
+                self._exec_trust,
+                detail="能跑的仍然只有那几条内置配方；仍然只在你设的目录里、用你当前的"
+                       "用户权限跑，不是沙箱；免打扰期间也会执行；每次执行都有记录可查；"
+                       "关了就是每条都问你。"),
             self._row(
                 "chat_agent_tool_rounds", "工具轮数上限",
                 "一次提问最多连续用几轮工具。默认 5。",
@@ -384,7 +456,8 @@ class AssistantSettingsDrawer(QFrame):
 
         log_row = QHBoxLayout()
         log_row.setContentsMargins(0, 0, 0, 0)
-        self._task_log_btn = QPushButton("打开", self)
+        # 复审："打开"在这一行有歧义（打开什么？），按钮自己把话说全
+        self._task_log_btn = QPushButton("打开任务记录", self)
         self._task_log_btn.setObjectName("assistantTaskLogBtn")
         self._task_log_btn.setProperty("variant", "small")
         self._task_log_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -433,7 +506,8 @@ class AssistantSettingsDrawer(QFrame):
         actions.setObjectName("assistant-settings-actions")
         actions_layout = QVBoxLayout(actions)
         actions_layout.setContentsMargins(16, 10, 16, 12)
-        actions_layout.setSpacing(8)
+        # 复审 P1-5：红字与保存栏原来只隔 8px，贴着按钮像按钮的注释；拉到 10px
+        actions_layout.setSpacing(10)
 
         self.save_status = QLabel("", actions)
         self.save_status.setObjectName("assistantSettingsSaveStatus")
@@ -462,7 +536,20 @@ class AssistantSettingsDrawer(QFrame):
 
     # ------------------------------------------------------------ 读写
     def hint_for(self, key: str) -> str:
+        """用户能看到的**全部**说明：收起态那一行 + 「了解更多」里的细节。"""
         return self._hints.get(str(key), "")
+
+    def short_hint_for(self, key: str) -> str:
+        """收起态那一行（视觉上的行高与密度按它算）。"""
+        return self._short_hints.get(str(key), "")
+
+    def detail_for(self, key: str) -> str:
+        """「了解更多」展开里的细节（空串 = 这一行没有展开区）。"""
+        return self._details.get(str(key), "")
+
+    def detail_toggle_for(self, key: str):
+        """(「了解更多」按钮, 细节标签)：自审/测试用；没有展开区时是 None。"""
+        return self._detail_toggles.get(f"settingRow_{key}")
 
     def section_titles(self) -> list[str]:
         """四张卡的标题（行为测试与视觉自审读分组）。"""

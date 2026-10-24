@@ -1020,7 +1020,24 @@ class AssistantBubble(QWidget):
         self.set_conclusion(failure_headline(line), line, file_fact(prior))
         if self.steps is not None:
             self.steps.collapse()
+            # 复审 P1-4：成功态步骤本来就在正文之上；失败态之前把摘要留在按钮下面，
+            # 顺序反过来且没信息量。这里把它移到结论行之上；
+            # 本轮**一步都没有**时整块不显示（"1 步 · 有失败"里的那一步就是这句失败
+            # 标记本身，对用户没有任何信息量）。
+            if prior:
+                self._move_steps_above_conclusion()
+            else:
+                self.steps.hide()
         self._refresh_width_floor()
+
+    def _move_steps_above_conclusion(self) -> None:
+        """把步骤条排到"角色行"之后、"结论行"之前（只在失败态调用）。"""
+        if self.steps is None:
+            return
+        if self._layout.indexOf(self.steps) < 0:
+            return
+        self._layout.removeWidget(self.steps)
+        self._layout.insertWidget(1, self.steps)
 
     def stopped(self) -> None:
         if self.thinking is not None:

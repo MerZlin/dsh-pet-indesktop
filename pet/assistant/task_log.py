@@ -37,6 +37,9 @@ from ..chat.agent_timeline import load_day
 from . import theme
 from .namespace import ASSISTANT_NAMESPACE
 
+#: 列表说明（复审 P2：去掉"只读 / 只在本机"的术语腔，说人话）
+_SUBTITLE = "这里只记录助手做过的事，都在你这台电脑上。"
+
 #: 用户主动拒绝类的结果码（这些不算故障，行文案/配色按"已拒绝"处理）
 _DENIED_CODES = frozenset({"exec_denied_by_user", "denied"})
 
@@ -205,7 +208,7 @@ class TaskLogDrawer(QFrame):
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
         head.setSpacing(8)
-        self.subtitle = QLabel("只显示助手自己干过的事；只读、只在本机。", self)
+        self.subtitle = QLabel(_SUBTITLE, self)
         self.subtitle.setObjectName("assistant-drawer-summary")
         self.subtitle.setWordWrap(True)
         self.refresh_btn = QPushButton("刷新", self)
@@ -220,7 +223,8 @@ class TaskLogDrawer(QFrame):
         root.addSpacing(14)
 
         # 空态是列表最上面一行安静的小字（不是压在抽屉底部的"页脚"）
-        self.empty_label = QLabel("还没有任务记录", self)
+        self.empty_label = QLabel(
+            "还没有任务记录\n让助手整理文件或跑命令后，这里会留下记录。", self)
         self.empty_label.setObjectName("assistantTaskLogEmpty")
         self.empty_label.setProperty("hint", True)
         self.empty_label.setWordWrap(True)
@@ -274,7 +278,7 @@ class TaskLogDrawer(QFrame):
         if day.tasks_truncated:
             self.subtitle.setText("当日任务过多，只显示最近的若干条（审计文件有上限）。")
         else:
-            self.subtitle.setText("只显示助手自己干过的事；只读、只在本机。")
+            self.subtitle.setText(_SUBTITLE)
         self._render_rows(now=now or _local_now())
 
     def _clear_rows(self) -> None:

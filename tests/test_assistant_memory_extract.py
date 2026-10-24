@@ -378,7 +378,10 @@ def test_panel_extraction_skipped_on_error(tmp_path, monkeypatch):
         panel.service.provider = _ExplodingProvider()
         panel.set_input_text(USER_TEXT)
         panel.send_message()
-        assert _pump_until(lambda: panel.state_text().startswith("失败")), panel.state_text()
+        # P0-2 之后底部是「上一轮失败 · 可重试」：既说清失败，也说清可以重试
+        assert _pump_until(
+            lambda: "失败" in panel.state_text() and "可重试" in panel.state_text()
+        ), panel.state_text()
         assert captured == [], "失败终态不该提炼（没有可提炼的助手正文）"
     finally:
         panel.deleteLater()

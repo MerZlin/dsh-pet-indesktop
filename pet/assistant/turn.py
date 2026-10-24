@@ -149,8 +149,8 @@ def status_summary(config) -> str:
     执行开着时不再写「可执行」——那件事由顶部的「命令需确认」小 chip 说，和
     `permission_summary`（设置抽屉里那份完整摘要）各管一处，不重复喊。
     """
-    model = str(config.chat_settings().active_config.model or "")
-    parts = [f"模型 {model}", f"工作区 {workspace_label(config)}"]
+    # 复审 P2：顶栏只留对普通用户有意义的那一项（模型名进 tooltip，见 panel.refresh_status）
+    parts = [f"工作区 {workspace_label(config)}"]
     if not _tools_enabled(config):
         parts.append("工具已关闭")
     return " · ".join(parts)

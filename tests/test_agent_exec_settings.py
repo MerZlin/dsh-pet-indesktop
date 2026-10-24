@@ -104,7 +104,12 @@ def test_settings_row_wording_covers_the_required_traits(qt_app, tmp_path):
     try:
         row = page.findChild(SettingRow, "settingRow_chat_agent_exec")
         assert row is not None
-        text = row.hint_label.text()
+        # 复审 P1-3：说明压成一行人话，细则收进「了解更多」——断言读**全文**
+        # （收起态 + 展开态），关键词一个没丢，只是搬到了展开区。
+        text = page.hint_for("chat_agent_exec")
+        assert page.short_hint_for("chat_agent_exec") in row.hint_label.text()
+        assert page.detail_for("chat_agent_exec"), "细则必须还在（只是收起来了）"
+        assert len(page.short_hint_for("chat_agent_exec")) <= 26, "收起态要是一行人话"
         assert "当前的用户权限" in text and "不是沙箱" in text
         assert "每次执行都会弹一次确认框" in text
         assert "120 秒" in text

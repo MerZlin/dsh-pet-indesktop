@@ -623,6 +623,30 @@ QLabel#assistant-card-title {
     color: __PRIMARY__;
 }
 
+/* 「了解更多」：标题行右侧的小字链接；展开体是同一行下面的一段灰字 */
+QPushButton#settingMore {
+    background: transparent;
+    border: none;
+    padding: 0 2px;
+    font-size: 12px;
+    color: __PRIMARY__;
+}
+
+QPushButton#settingMore:hover {
+    color: __PRIMARY_DEEP__;
+    text-decoration: underline;
+}
+
+QPushButton#settingMore:focus {
+    color: __PRIMARY_DEEP__;
+    text-decoration: underline;
+}
+
+QLabel#settingDetail {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
 QLabel#settingLabel {
     font-size: 13px;
     font-weight: 600;

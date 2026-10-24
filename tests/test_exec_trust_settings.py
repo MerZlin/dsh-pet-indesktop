@@ -79,8 +79,13 @@ def test_the_row_title_is_the_full_授权_wording(tmp_path):
         row = drawer.findChild(SettingRow, f"settingRow_{ROW_KEY}")
         assert row is not None
         assert row.label.text() == "免确认执行（完全授权）"
-        # 说明里必须如实告知「免打扰期间也会执行」（用户可见的知情面）
-        assert "免打扰" in row.hint_label.text()
+        # 说明里必须如实告知「免打扰期间也会执行」（用户可见的知情面）。
+        # 复审 P1-3 之后它收在「了解更多」里，读全文断言同一个事实。
+        assert "免打扰" in drawer.hint_for(ROW_KEY)
+        assert "免打扰" in drawer.detail_for(ROW_KEY)
+        # 收起态虽然只有一行，也必须看得懂"开了会怎样"
+        short = drawer.short_hint_for(ROW_KEY)
+        assert "不再问" in short and "内置配方" in short, short
     finally:
         drawer.deleteLater()
 
