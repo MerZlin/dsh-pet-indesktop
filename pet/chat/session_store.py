@@ -75,6 +75,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .models import ChatSession, utc_now
+from .roleplay_state import merge_with_disk
 
 log = logging.getLogger("dsh-pet-standalone")
 
@@ -1512,6 +1513,13 @@ class SessionStore:
         读最新快照，把内存里没有的（按 ``message_id`` 判定）外部消息按原顺序补进
         ``session.messages`` 再保存。
 
+        **扮演状态也要对账**（2026-10-24 复核缺陷 1）：后台压缩成功时会把
+        ``summary`` 与 v2 状态（cast/threads）一次 save 落盘，而本窗手里的快照还是
+        压缩前的 v1；只吸收消息的话，这次整会话保存就把盘上的 v2 冲回去了。
+        判据见 ``roleplay_state.merge_with_disk``：同一场戏以盘上为准，换了场以
+        内存为准（本窗刚重建的新场景还没落盘）。合并结果同时写回内存快照，调用方
+        本轮的提示词与播报 guard 因此用得上压缩产出的内容。
+
         只增不减：内存里已有的消息（含"会话被并发删除后本地兜底"只在内存的那几条）
         一条都不会因为这次保存消失。``_io_lock_for`` 是 RLock，锁内再走 ``save``
         （它自己也取同一把锁）是同一线程重入，不会自锁。
@@ -1519,6 +1527,11 @@ class SessionStore:
         with _io_lock_for(self.root):
             fresh = self.load(session.session_id, session.character_id)
             absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
+            if fresh is not None:
+                merged = merge_with_disk(
+                    getattr(session, "roleplay", None), getattr(fresh, "roleplay", None))
+                if merged != getattr(session, "roleplay", None):
+                    session.roleplay = merged
             return self.save(session), absorbed
 
     def save_roleplay(self, session, state) -> bool:

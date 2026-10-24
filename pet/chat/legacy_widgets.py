@@ -40,8 +40,8 @@ from .memory import (
 from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
-from .prompt import PromptBuilder, load_character_manifest
-from .roleplay_state import guard_fragments, sync_session
+from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
+from .roleplay_state import guard_fragments, sync_session, thread_fragments
 from .service import ChatService
 from .session_store import SessionStore
 from .utils import _short_title
@@ -1293,21 +1293,11 @@ class ChatWindow(QDialog):
                 return index
         return None
 
-    def _roleplay_inputs(self) -> tuple[bool, str, str]:
-        """本轮的扮演开关与场景卡（每宠键：`config` 可能是 slot 路由视图，必须逐键 ``get``）。
-
-        与现代窗 / 快捷气泡同一读法，避免出现第二套行为。
-        """
-        on = bool(self.config.get("roleplay_enabled", False))
-        scene = str(self.config.get("roleplay_scene", "") or "") if on else ""
-        cast = str(self.config.get("roleplay_cast", "") or "") if on else ""
-        return on, scene, cast
-
     def _begin_generation(self, text: str) -> None:
         # 扮演状态 v1（4.5.0 P2-1）：与现代窗同一个 seam——指纹对得上就沿用，
         # 对不上就地重建，只改内存，随下面既有的 save_absorbing 一起落盘。
         # 扮演关着时一个字节都不动已存的状态。
-        roleplay_on, roleplay_scene, roleplay_cast = self._roleplay_inputs()
+        roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
         roleplay_state = {}
         if roleplay_on:
             roleplay_state, _changed = sync_session(
@@ -1317,6 +1307,8 @@ class ChatWindow(QDialog):
         # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
         # 保存前先吸收外部追加，别让旧内存快照覆盖 busy 期间落盘的写入（复核 F2）。
         _saved, absorbed = self.store.save_absorbing(self.session)
+        if roleplay_on:
+            roleplay_state = self.session.roleplay  # 压缩刚落盘的 v2 已由 save_absorbing 合并回内存
         if absorbed:
             self._load()  # 吸收到外部消息：先按最新会话重绘，气泡随后再挂
         self._bubble = self._add("assistant", "")
@@ -1338,7 +1330,9 @@ class ChatWindow(QDialog):
         config.agent = build_agent_runtime(
             self.config, self.character_id, screen_access=self._screen_access,
             turn=turn_id, session=self.session.session_id,
-            status_guard=(roleplay_scene, roleplay_cast))
+            # 线索走宽松档（整串命中、拆开要 ≥4 字）：它是句子，进严格档会被拆出
+            # 「文件」这类通用词，把正常播报一起杀光（见 roleplay_state.thread_fragments）。
+            status_guard=(roleplay_scene, roleplay_cast, *thread_fragments(roleplay_state)))
         # 人物卡与场景卡的**敏感度不同**：人物姓名通常 2-3 个字，走场景卡那条 4 字阈值
         # 等于把真名放行。场景卡走宽松一档（guard），人物卡另走严格一档
         # （`agent_status_guard_strict`，任何非空片段都算命中）。经典窗漏了这一步时，
@@ -1354,6 +1348,7 @@ class ChatWindow(QDialog):
             roleplay_scene=str(self.config.get("roleplay_scene", "") or ""),
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
+            roleplay_turn_id=turn_id,
         )
         # 与 widgets.py 同款：id 必须先落本窗在途状态再 send（`started` 在
         # send() 内同步发出，晚赋值会让 `_started` 的 id 过滤恒命中）。

@@ -38,6 +38,7 @@ from pet.chat.roleplay_state import (
     render_state,
     scene_revision,
     sync_session,
+    thread_fragments,
     turns_since,
 )
 
@@ -53,6 +54,17 @@ def _qapp():
 
 def _state(scene=SCENE_A, cast=CAST_A, anchor="m1") -> dict:
     return next_state(None, scene=scene, cast=cast, anchor=anchor)
+
+
+def _scene_identity(state) -> dict:
+    """状态里"是哪一版场景卡 + 锚点在哪"的部分（去掉 `started_at` 这类时钟字段）。
+
+    用例里比较 `_state()` **全等**会跨秒失败：`started_at` 写的是"现在"，而盘上那份是
+    上一秒写的——那是时钟边界抖动，不是产品行为。身份字段的比较才是这些用例的本意。
+    """
+    keys = ("v", "scene_rev", "scene", "source")
+    current = state if isinstance(state, dict) else {}
+    return {key: current[key] for key in keys if key in current}
 
 
 def _v2_state(**kwargs) -> dict:
@@ -198,11 +210,12 @@ def test_turns_come_from_the_anchor_not_storage():
     assert turns_since(state, []) is None
 
 
-def test_guard_fragments_carry_the_v2_cast_names():
-    """状态里的在场人物姓名进严格 guard；v1（无人物）为空。"""
-    assert guard_fragments(_state()) == ()
-    assert guard_fragments(None) == ()
+def test_guard_fragments_carry_the_v2_cast_names_and_threads():
+    """人物姓名进严格档、未收束线索进宽松档；v1（无 v2 字段）两档都为空。"""
+    assert guard_fragments(_state()) == () and thread_fragments(_state()) == ()
+    assert guard_fragments(None) == () and thread_fragments(None) == ()
     assert guard_fragments(_v2_state()) == (NAME,)
+    assert thread_fragments(_v2_state()) == (THREAD,)
 
 
 def test_merge_extraction_keeps_the_scene_identity_and_rejects_junk():
@@ -306,7 +319,7 @@ def test_save_roleplay_only_touches_the_roleplay_key(tmp_path):
     reloaded = store.load(session.session_id, "shenshen")
     assert reloaded.summary["text"] == "外部摘要"
     assert [m.message_id for m in reloaded.messages] == ["m1", "m2"]
-    assert reloaded.roleplay == _state()
+    assert _scene_identity(reloaded.roleplay) == _scene_identity(_state())
 
 
 def test_deleting_a_session_leaves_no_roleplay_residue(tmp_path):
@@ -436,6 +449,12 @@ def test_a_broadcast_line_with_a_state_name_is_dropped():
     strict = guard_fragments(_v2_state())
     assert strict == (NAME,)
     assert validate_public_status(f"{NAME}把杯子擦得更用力了", guard_strict=strict) == ""
+    # 线索同样是私密剧情：走**宽松**档，整串命中不看长度（缺陷 6 的裁决）
+    loose = thread_fragments(_v2_state())
+    assert loose == (THREAD,)
+    assert validate_public_status(f"顺手提了一句{THREAD}", guard=loose) == ""
+    # 严格档不接线索：它是句子，拆出的通用短词会把正常播报一起杀光
+    assert validate_public_status(f"顺手提了一句{THREAD}", guard_strict=strict) != ""
     # 松档（场景卡那 4 字阈值）对**多段人物卡里的短姓名**是失效的：整串匹配不到、
     # 拆开的 2 字片段又不够长——这正是严格档存在的理由
     card = (f"{NAME}，小满",)
@@ -444,6 +463,8 @@ def test_a_broadcast_line_with_a_state_name_is_dropped():
     assert validate_public_status(leaked, guard_strict=card) == ""
     assert validate_public_status(
         "正在读文件", guard_strict=strict) == "正在读文件"
+    assert validate_public_status(
+        "杯子擦得挺认真", guard_strict=strict) == "杯子擦得挺认真", "不许把正常播报一起杀掉"
 
 
 
@@ -479,7 +500,7 @@ def _compaction_config(tmp_path):
     return cfg
 
 
-def _run_compaction(cfg, store, session, reply, captured: dict):
+def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None):
     import threading
 
     from pet.chat.compaction import schedule_compaction
@@ -489,6 +510,9 @@ def _run_compaction(cfg, store, session, reply, captured: dict):
     class _Provider:
         def _complete_json(self, payload, provider_config, response_holder):
             captured.setdefault("requests", []).append(payload)
+            if during is not None:
+                # 模拟“压缩请求在途时另一个写者动了盘上的状态”（换卡 / 另一前端清空）
+                during()
             return {"content": reply}
 
     def _on_summary(session_id, summary, session_updated_at):
@@ -556,7 +580,8 @@ def test_compaction_writes_summary_and_state_in_one_save(tmp_path):
     "reply",
     [
         "只有摘要，没有状态段",
-        "摘要\n【状态】\n在场人物：\n未收束线索：",
+        # 字段缺失 / 解析失败 ≠ 字段显式为空的语义在下面
+        # `test_compaction_with_explicit_empty_fields_clears_the_old_state` 单独钉住。
         "摘要\n【状态】\n这行不是状态格式",
     ],
 )
@@ -579,7 +604,8 @@ def test_malformed_state_block_keeps_the_old_state(tmp_path, reply):
 
     fresh = store.load(session.session_id, "shenshen")
     assert fresh.summary["text"].startswith("摘要") or fresh.summary["text"]
-    assert fresh.roleplay == _state(), "畸形状态块必须保留旧状态"
+    assert _scene_identity(fresh.roleplay) == _scene_identity(_state()), "畸形状态块必须保留旧状态"
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay
 
 
 def test_compaction_without_a_roleplay_session_keeps_the_old_request(tmp_path):
@@ -753,8 +779,9 @@ def test_classic_window_syncs_the_state_and_persists_it(tmp_path, monkeypatch):
         reloaded = window.store.load(window.session.session_id, "shenshen")
         assert reloaded.roleplay["scene_rev"] == scene_revision(SCENE_A, CAST_A)
 
-        # 严格 guard 与状态同名人物
+        # 严格 guard 与状态同名人物（状态来自压缩 ⇒ 盘上与内存都是 v2）
         window.session.roleplay = _v2_state()
+        assert window.store.save(window.session) and window.store.flush(timeout=10)
         window._begin_generation("再来")
         assert NAME in seen[-1].agent_status_guard_strict
     finally:
@@ -812,3 +839,456 @@ def test_build_summary_request_import_is_available():
     """（放在最后：`build_summary_request` 的公开签名仍可只用两个位置参数调用）"""
     request = build_summary_request("", [ChatMessage("user", "hi", message_id="m1")])
     assert len(request) == 2 and request[1]["role"] == "user"
+
+
+# ---------------------------------------------------------------- 9. 复核缺陷回归
+# 三路盲审确认的六条缺陷，每条一个（或一组）用例；每条都先红后绿。
+
+# ---- 缺陷 1：压缩结果重试后被旧状态覆盖 --------------------------------
+def test_save_absorbing_keeps_a_fresher_state_written_by_compaction(tmp_path):
+    """压缩刚落盘的 v2 不许被「本窗手里的旧快照」整份保存冲回 v1。
+
+    复现路径（盲审缺陷 1）：现代窗持 v1 → 后台压缩成功写入 v2（cast/threads）
+    → 回答失败/被停止 → 重试走 ``_begin_generation``：``sync_session`` 保留旧 v1，
+    随后 ``save_absorbing`` 只吸收消息、不回读 roleplay，整份 save 把盘上 v2 冲掉。
+    """
+    from pet.chat.session_store import SessionStore
+
+    store = SessionStore(tmp_path)
+    session = store.create("shenshen", "p", "system")
+    session.messages.append(ChatMessage("user", "第一条", message_id="m1"))
+    session.roleplay = _state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 另一个写者（后台压缩线程）在同一场戏里把状态推进到 v2 并与摘要一次落盘
+    fresh = store.load(session.session_id, "shenshen")
+    fresh.summary = {"text": "压缩摘要", "covered": [], "updated_at": "2026-10-24T00:00:00+00:00"}
+    fresh.roleplay = merge_extraction(fresh.roleplay, {
+        "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+    assert store.save(fresh) and store.flush(timeout=20)
+
+    # 本窗手里的快照还是压缩前的 v1：这次整会话保存不许把它盖回去
+    assert session.roleplay.get("v") == 1
+    accepted, _absorbed = store.save_absorbing(session)
+    assert accepted and store.flush(timeout=20)
+
+    after = store.load(session.session_id, "shenshen")
+    assert after.roleplay.get("cast") == [{"name": NAME, "note": "总在擦杯子"}]
+    assert after.roleplay.get("threads") == [THREAD]
+    assert after.roleplay.get("v") == 2
+    assert session.roleplay.get("threads") == [THREAD], "合并结果也要回到内存"
+
+
+def test_save_absorbing_keeps_the_locally_switched_scene(tmp_path):
+    """反方向：本窗刚换卡（新 scene_rev）时，旧盘上状态不许覆盖新场景。"""
+    from pet.chat.session_store import SessionStore
+
+    store = SessionStore(tmp_path)
+    session = store.create("shenshen", "p", "system")
+    session.messages.append(ChatMessage("user", "第一条", message_id="m1"))
+    session.roleplay = _state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 本窗这一轮换了卡、就地重建了状态（还只在内存）
+    session.roleplay = next_state(
+        session.roleplay, scene="天台，风很大。", cast="", anchor="m2")
+    accepted, _absorbed = store.save_absorbing(session)
+    assert accepted and store.flush(timeout=20)
+
+    after = store.load(session.session_id, "shenshen")
+    assert after.roleplay.get("scene") == "天台，风很大。"
+    assert after.roleplay.get("scene_rev") == session.roleplay["scene_rev"]
+
+
+def test_retry_after_compaction_injects_the_fresh_state_and_keeps_it_on_disk(tmp_path, monkeypatch):
+    """现代窗真装配：压缩写盘 → 重试 → 提示词与 guard 用新状态，盘上不被冲回。"""
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    sent: list = []
+
+    def fake_send(messages, provider_config=None, request_id=None):
+        sent.append((messages, provider_config))
+        return request_id or "r"
+
+    monkeypatch.setattr(window.service, "send", fake_send)
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert len(sent) == 1
+        assert NAME not in sent[0][0][0]["content"], "压缩前不会有 v2 人物"
+        assert window.store.flush(timeout=20)
+        before = window.store.load(window.session.session_id, "shenshen")
+        assert before.roleplay.get("v") == 1
+
+        # 后台压缩成功：摘要与 v2 状态同一次 save 落盘，然后回调进本窗内存
+        compacted = window.store.load(window.session.session_id, "shenshen")
+        compacted.summary = {
+            "text": "本场摘要", "covered": [], "updated_at": "2026-10-24T00:00:00+00:00"}
+        compacted.roleplay = merge_extraction(compacted.roleplay, {
+            "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+        assert window.store.save(compacted) and window.store.flush(timeout=20)
+        window._on_compaction_applied(
+            window.session.session_id, compacted.summary, compacted.updated_at)
+
+        # 回答失败 → 重试（重试不经过 append_message，手里就是压缩前的旧快照）
+        window.retry_last()
+        assert len(sent) == 2
+        system = sent[1][0][0]["content"]
+        assert NAME in system and THREAD in system, "重试这一轮就该用上压缩产出的状态"
+        assert NAME in sent[1][1].agent_status_guard_strict
+        assert THREAD in sent[1][1].agent.status_guard, "线索走宽松档（runtime.status_guard）"
+
+        after = window.store.load(window.session.session_id, "shenshen")
+        assert after.roleplay.get("threads") == [THREAD], "重试不许把盘上 v2 冲回 v1"
+        assert after.roleplay.get("v") == 2
+        assert window.session.roleplay.get("threads") == [THREAD], "内存也要同步到 v2"
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+# ---- 缺陷 2：压缩状态未绑定场景 ----------------------------------------
+def test_compaction_discards_the_extraction_when_the_card_changed_in_flight(tmp_path):
+    """换卡为 B 后压缩仍总结 A：抽取结果不许挂到 B 的 scene_rev 上；摘要照常写。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(22)
+    session.roleplay = _state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    def switch_card():
+        live = store.load(session.session_id, "shenshen")
+        live.roleplay = next_state(
+            live.roleplay, scene="天台，风很大。", cast="", anchor="m22")
+        assert store.save(live) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session,
+            "本场摘要正文\n【状态】\n"
+            f"在场人物：{NAME}：总在擦杯子\n"
+            f"未收束线索：{THREAD}",
+            captured, during=switch_card,
+        )
+    finally:
+        store.flush(timeout=20)
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "本场摘要正文", "摘要与状态无关，照常写"
+    assert fresh.roleplay.get("scene") == "天台，风很大。"
+    assert fresh.roleplay.get("scene_rev") == next_state(
+        None, scene="天台，风很大。", cast="")["scene_rev"]
+    dumped = json.dumps(fresh.roleplay, ensure_ascii=False)
+    assert NAME not in dumped and THREAD not in dumped, "A 的 cast/threads 挂到了 B 上"
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay
+
+
+def test_compaction_does_not_resurrect_a_state_a_concurrent_window_cleared(tmp_path):
+    """并发窗口把状态清空（关掉扮演/换到空卡）：迟到的压缩结果不许把它复活。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(22)
+    session.roleplay = _state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    def clear_state():
+        live = store.load(session.session_id, "shenshen")
+        live.roleplay = {}
+        assert store.save(live) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session,
+            f"本场摘要正文\n【状态】\n在场人物：{NAME}：总在擦杯子\n未收束线索：{THREAD}",
+            captured, during=clear_state,
+        )
+    finally:
+        store.flush(timeout=20)
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "本场摘要正文"
+    assert fresh.roleplay == {}, "迟到的抽取把别人清掉的状态写回来了"
+
+
+# ---- 缺陷 3：合法空字段不能清除旧值 ------------------------------------
+def test_split_summary_response_tells_missing_fields_from_explicitly_empty_ones():
+    """字段缺失 → 不带这个键（保留旧值）；字段显式为空 → 带空列表（清空旧值）。"""
+    from pet.chat.roleplay_state import split_summary_response
+
+    summary, fields = split_summary_response(
+        "摘要正文\n【状态】\n在场人物：\n未收束线索：")
+    assert summary == "摘要正文"
+    assert fields == {"cast": [], "threads": []}
+
+    _summary, only_cast = split_summary_response(
+        "摘要正文\n【状态】\n在场人物：小满：转笔")
+    assert only_cast == {"cast": [{"name": "小满", "note": "转笔"}]}, "缺失的线索键不许凭空出现"
+
+    assert split_summary_response("摘要正文")[1] == {}, "没有状态段 = 字段全缺失"
+    assert split_summary_response("摘要正文\n【状态】\n这行不是状态格式")[1] == {}
+
+
+def test_merge_extraction_clears_old_values_for_explicitly_empty_fields():
+    """显式空字段清空对应的旧值；字段缺失仍然保留旧值。"""
+    base = _v2_state()
+    assert base["cast"] and base["threads"]
+
+    cast_cleared = merge_extraction(base, {"cast": []})
+    assert "cast" not in cast_cleared and cast_cleared["threads"] == [THREAD]
+    threads_cleared = merge_extraction(base, {"threads": []})
+    assert "threads" not in threads_cleared and threads_cleared["cast"] == base["cast"]
+    both = merge_extraction(base, {"cast": [], "threads": []})
+    assert "cast" not in both and "threads" not in both
+    assert both["scene_rev"] == base["scene_rev"] and both["v"] == 2
+
+    # 字段缺失（空 dict / None 值）仍然保留旧状态
+    assert merge_extraction(base, {}) == {}
+    assert merge_extraction(base, {"cast": None, "threads": None}) == {}
+
+
+def test_compaction_with_explicit_empty_fields_clears_the_old_state(tmp_path):
+    """模型按契约给了空字段：旧人物/线索被清掉（不是「保留旧值」）。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(22)
+    session.roleplay = _v2_state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session,
+            "本场摘要正文\n【状态】\n在场人物：\n未收束线索：", captured)
+    finally:
+        store.flush(timeout=20)
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "本场摘要正文"
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay
+    assert fresh.roleplay.get("scene_rev") == _v2_state()["scene_rev"]
+
+
+# ---- 缺陷 4：轮数少一轮 ------------------------------------------------
+def test_turns_count_the_pending_user_message():
+    """按真实装配口径：history 不含本轮待答消息，所以它要额外算一轮。"""
+    first = _state(anchor="u1")
+    # 首轮：锚点就是本轮待答消息（它还在 history 之外）
+    assert turns_since(first, [], current_turn_id="u1") == 1
+    # 第二轮：history 里只有 u1（和一条回复），本轮是 u2
+    history = [
+        ChatMessage("user", "一", message_id="u1"),
+        ChatMessage("assistant", "回复一", message_id="a1"),
+    ]
+    assert turns_since(first, history, current_turn_id="u2") == 2
+    history.append(ChatMessage("user", "二", message_id="u2"))
+    assert turns_since(first, history, current_turn_id="u3") == 3
+    # 锚点被裁掉/被摘要覆盖：不报假数字（宁可少说一句）
+    assert turns_since(_state(anchor="gone"), history, current_turn_id="u9") is None
+    assert turns_since(first, history) == 2, "不给待答 id 时行为不变（数窗口里的轮次）"
+
+
+def test_build_messages_numbers_the_first_and_the_second_turn():
+    """真 `build_messages`：首轮 U1 = 第 1 轮，U2 = 第 2 轮。"""
+    first = _state(anchor="u1")
+    assert "本场第 1 轮" in _system(roleplay_state=first, roleplay_turn_id="u1")
+    history = [
+        ChatMessage("user", "一", message_id="u1"),
+        ChatMessage("assistant", "回复一", message_id="a1"),
+    ]
+    second = _system(
+        roleplay_state=first, roleplay_turn_id="u2", history=history)
+    assert "本场第 2 轮" in second
+    assert "本场第 1 轮" not in second
+
+
+def test_modern_window_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch):
+    """现代窗真装配：第一条气泡第 1 轮，第二条第 2 轮。"""
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    sent: list = []
+    monkeypatch.setattr(
+        window.service, "send",
+        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert "本场第 1 轮" in sent[0][0]["content"]
+        window.input.setPlainText("继续")
+        window.send_message()
+        assert "本场第 2 轮" in sent[1][0]["content"]
+        assert "本场第 1 轮" not in sent[1][0]["content"]
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+def test_classic_window_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch):
+    """经典窗真装配：同一条口径（不许出现第二套行为）。"""
+    from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = LegacyChatWindow(config, "shenshen")
+    sent: list = []
+    monkeypatch.setattr(
+        window.service, "send",
+        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert "本场第 1 轮" in sent[0][0]["content"]
+        window.input.setPlainText("继续")
+        window.send_message()
+        assert "本场第 2 轮" in sent[1][0]["content"]
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+def test_quick_chat_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch):
+    """快捷气泡真装配：同一条口径。"""
+    from pet.config import Config
+    from pet.quick_chat import QuickChatBubble
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    bubble = QuickChatBubble(config)
+    sent: list = []
+    monkeypatch.setattr(
+        bubble.service, "send",
+        lambda messages, provider_config=None, **k: sent.append(messages) or "r")
+    try:
+        bubble.input.setText("你好")
+        bubble._send()
+        assert "本场第 1 轮" in sent[0][0]["content"]
+        bubble.input.setText("继续")
+        bubble._send()
+        assert "本场第 2 轮" in sent[1][0]["content"]
+    finally:
+        bubble.close()
+        _qapp().processEvents()
+
+
+# ---- 缺陷 5：文档口径（runtime 里确实有 guard 形态）----------------------
+def test_the_runtime_only_holds_the_guard_not_the_roleplay_state(tmp_path):
+    """`AgentRuntime.status_guard` **确实**持有场景卡/人物卡原文——但只作禁播片段。
+
+    这是把「绝不进 AgentRuntime」改成准确表述之后的机器化口径：guard 之外的
+    runtime 字段、planner prompt、工具 schema、最近对话里都不许出现状态内容。
+    """
+    from dataclasses import asdict
+
+    from pet.chat.agent_tools import agent_registry, build_agent_runtime, planner_prompt
+    from pet.chat.providers import _recent_dialogue
+    from pet.config import Config
+
+    state = _v2_state()
+    messages = PromptBuilder().build_messages(
+        ChatSettings(), "test-character", [], "你好",
+        role_prompt="你是测试角色。", roleplay_enabled=True,
+        roleplay_scene=SCENE_A, roleplay_cast=CAST_A, roleplay_state=state,
+    )
+    config = Config(tmp_path)
+    runtime = build_agent_runtime(config, "shenshen", status_guard=(SCENE_A, CAST_A))
+    assert runtime is not None
+    # ① guard 形态：场景卡/人物卡原文只在这一档里
+    assert runtime.status_guard == (SCENE_A, CAST_A)
+    dumped = {k: str(v) for k, v in asdict(runtime).items()}
+    assert SCENE_A in dumped["status_guard"] and CAST_A in dumped["status_guard"]
+    others = {k: v for k, v in dumped.items() if k != "status_guard"}
+    for text in (SCENE_A, CAST_A, NAME, THREAD, STATE_HEADER):
+        assert all(text not in value for value in others.values()), (text, others)
+    # ② 状态块的一个字节都不进工具面
+    registry = agent_registry(runtime)
+    surface = json.dumps(
+        {"planner": planner_prompt(registry), "schemas": registry.schemas(),
+         "dialogue": _recent_dialogue(messages)},
+        ensure_ascii=False, default=str)
+    for marker in (STATE_HEADER, NAME, THREAD, "本场第", "在场：", "线索："):
+        assert marker not in surface, marker
+
+
+def test_the_window_hands_the_card_to_the_runtime_only_as_a_broadcast_guard(tmp_path, monkeypatch):
+    """真装配：现代窗进 runtime 的只有 guard 形态（场景卡/人物卡原文作禁播片段），
+    扮演状态块本身一个字节都不进——这是「准确口径」的机器化版本。"""
+    from dataclasses import fields as dataclass_fields
+
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    seen: list = []
+    monkeypatch.setattr(
+        window.service, "send",
+        lambda messages, provider_config=None, request_id=None: seen.append(provider_config) or "r")
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        runtime = seen[0].agent
+        assert runtime is not None
+        assert runtime.status_guard == (SCENE_A, CAST_A), "场景卡/人物卡原文确实作为禁播片段下传"
+        assert seen[0].agent_status_guard_strict == (CAST_A,), "状态里还没有人物时严格档只有人物卡"
+        # runtime 里有 Qt 对象（progress），不能用 asdict 深拷贝，逐个字段浅看
+        others = {
+            item.name: str(getattr(runtime, item.name))
+            for item in dataclass_fields(runtime) if item.name != "status_guard"}
+        for marker in (STATE_HEADER, "本场第", "【场景状态】"):
+            assert all(marker not in value for value in others.values()), (marker, others)
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+# ---- 缺陷 6：threads 也进严格 guard（私密线索不许被播报复述）-----------
+def test_threads_enter_the_loose_guard_but_one_character_ones_do_not():
+    """决定：线索进**宽松** guard（姓名仍在严格档）；1 字线索不进制。"""
+    from pet.chat.agent_progress import validate_public_status
+
+    with_short = clean_state({
+        "v": 2, "scene_rev": "0123456789ab", "scene": SCENE_A,
+        "cast": [{"name": NAME}], "threads": [THREAD, "药"],
+    })
+    threads = thread_fragments(with_short)
+    assert THREAD in threads and "药" not in threads, "1 字线索整串命中会误杀含该字的播报"
+    assert guard_fragments(with_short) == (NAME,), "严格档仍然只收姓名"
+    assert validate_public_status("刚收拾好桌面", guard=threads) == "刚收拾好桌面"
+    # 2 字线索被原样复述照样拦（宽松档整串永远命中，不看长度）
+    short = clean_state({
+        "v": 2, "scene_rev": "0123456789ab", "scene": SCENE_A, "threads": ["钥匙"]})
+    assert validate_public_status("他把钥匙收好了", guard=thread_fragments(short)) == ""
+    # 线索拆出来的通用短词不误杀：<4 字的片段在宽松档不算命中
+    split = clean_state({
+        "v": 2, "scene_rev": "0123456789ab", "scene": SCENE_A,
+        "threads": ["读 文件"]})
+    assert validate_public_status("正在读文件", guard=thread_fragments(split)) != "",         "宽松档把 1-3 字片段放行，通用词不许杀正常播报"

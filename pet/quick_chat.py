@@ -28,7 +28,7 @@ from .speech_bubble_text import truncate_bubble_text
 from .chat.models import ChatMessage
 from .chat.markdown_view import markdown_to_html
 from .chat.memory_extract import schedule_extraction
-from .chat.prompt import PromptBuilder
+from .chat.prompt import PromptBuilder, roleplay_inputs
 from .chat.roleplay_state import sync_session
 from .chat.service import ChatService
 from .chat.session_store import SessionStore
@@ -408,14 +408,13 @@ class QuickChatBubble(QFrame):
         # 这一个键（同一把 io 锁内读-改-写，不整会话覆盖别人刚落盘的摘要/消息）。
         # 快捷气泡不装配 agent 运行环境，所以这里没有播报档可接——现状如此，
         # 与"三面统一"不冲突：状态注入与落盘三条路一致。扮演关着时不动已存状态。
-        roleplay_on = bool(self.config.get("roleplay_enabled", False))
-        roleplay_scene = str(self.config.get("roleplay_scene", "") or "") if roleplay_on else ""
-        roleplay_cast = str(self.config.get("roleplay_cast", "") or "") if roleplay_on else ""
+        roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
         roleplay_state = {}
+        turn_id = self.session.messages[-1].message_id if self.session.messages else ""
         if roleplay_on:
             roleplay_state, changed = sync_session(
                 self.session, scene=roleplay_scene, cast=roleplay_cast,
-                anchor=self.session.messages[-1].message_id if self.session.messages else "")
+                anchor=turn_id)
             if changed:
                 self.store.save_roleplay(self.session, roleplay_state)
         # 气泡快速对话刻意不注入记忆：一次性问答，注入只会拖慢首字；它仍然
@@ -428,6 +427,7 @@ class QuickChatBubble(QFrame):
             roleplay_scene=str(self.config.get("roleplay_scene", "") or ""),
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
+            roleplay_turn_id=turn_id,
         )
         self._request_pet_window = self.pet_window
         self._active_request_id = self.service.send(messages, config)

@@ -46,6 +46,21 @@ ROLEPLAY_GUIDE = (
 )
 
 
+def roleplay_inputs(config) -> tuple[bool, str, str]:
+    """本轮的扮演开关与场景卡（每宠键：``config`` 可能是 slot 路由视图，必须逐键 ``get``）。
+
+    三个装配口（现代窗 `pet/chat/widgets.py` / 经典窗 `pet/chat/legacy_widgets.py` /
+    快捷气泡 `pet/quick_chat.py`）共用这一处读法：`chat_settings()` 转发的是主配置，
+    读不到这只宠的场景卡（前科见
+    `docs/PR-REPORT-CHAT-ARGS-CONTRACT-R4-2026-10-24.md`）。收在这里是为了让三面
+    只有一份实现（`prompt.py` 零 Qt、零磁盘，装配口只做接线）。
+    """
+    on = bool(config.get("roleplay_enabled", False))
+    scene = str(config.get("roleplay_scene", "") or "") if on else ""
+    cast = str(config.get("roleplay_cast", "") or "") if on else ""
+    return on, scene, cast
+
+
 def roleplay_context(scene, cast) -> str:
     """roleplay 引导段 + 非空场景卡；场景/人物都空时只返回引导段。"""
     parts = [ROLEPLAY_GUIDE]
@@ -100,7 +115,7 @@ class PromptBuilder:
         return settings.default_system_prompt.strip()
     def build_messages(self,settings,character_id,history,user_text,role_prompt=None,now=None,memory_text=None,
                        roleplay_enabled=None,roleplay_scene=None,roleplay_cast=None,memory_payload=None,
-                       summary_text=None,roleplay_state=None):
+                       summary_text=None,roleplay_state=None,roleplay_turn_id=""):
         """时间感知：历史用户消息前加发送时间标记，system **末尾**附当前时间与距上条
         消息的间隔。时间取自已落盘的 ChatMessage.created_at，只在发给模型时附加，
         不改动会话文件。
@@ -125,7 +140,9 @@ class PromptBuilder:
         roleplay_state（4.5.0 P2-1，`pet/chat/roleplay_state.py`）：本场扮演状态，
         注入在**场景卡之后、记忆之前**（只换卡时才变，且不越过末尾时间块，前缀缓存
         仍然命中）。None/空/畸形 → 一个字节都不加，输出与没有状态时**逐字节**相同。
-        轮数由状态里的 `anchor` 在当前 history 里现算，锚点被裁掉就不显示轮数。"""
+        轮数由状态里的 `anchor` 在当前 history 里现算，锚点被裁掉就不显示轮数；
+        `roleplay_turn_id` 是本轮**待答**用户消息的 id（按装配口径它不在 history 里，
+        见 `roleplay_state.turns_since`：首轮要报"第 1 轮"就必须知道它）。"""
         now=(now or datetime.now().astimezone()).astimezone()
         if roleplay_enabled is None:
             roleplay_enabled=bool(getattr(settings,'roleplay_enabled',False))
@@ -136,7 +153,8 @@ class PromptBuilder:
         system=self.effective_system_prompt(settings,character_id,role_prompt)
         if roleplay_enabled and system.strip():
             system=(system+'\n\n'+roleplay_context(roleplay_scene,roleplay_cast)).strip()
-            state_text=render_state(roleplay_state,turns=turns_since(roleplay_state,history))
+            turns=turns_since(roleplay_state,history,current_turn_id=roleplay_turn_id)
+            state_text=render_state(roleplay_state,turns=turns)
             if state_text: system=(system+'\n\n'+state_text).strip()
         if memory_payload is not None:
             memory_text=memory_payload.text

@@ -27,10 +27,15 @@
 
 **红线 / 不变量**：
 
-- 扮演状态/场景卡正文**绝不**进 `AgentRuntime`、planner prompt、工具 schema 或结果
-  （对 agent 的唯一形态是"不许复述"的 guard）——`pet/chat/agent_tools.py`、
-  `pet/chat/providers.py` 一行未改，由 `test_state_never_reaches_the_planner_or_the_tool_surface`
-  对着**真实** `planner_prompt` / `_recent_dialogue` / `agent_registry().schemas()` 钉住；
+- 扮演**状态块**（`render_state` 的正文与 `cast`/`threads` 结构）进不了 `AgentRuntime`、
+  planner prompt、工具 schema 或结果。**准确口径（R2 修正，见第九节）**：场景卡与人物卡
+  的**原文确实**由 `AgentRuntime.status_guard` / `config.agent_status_guard_strict` 持有，
+  但只作"不许复述"的禁播片段——它们不进 planner prompt、不进工具 schema/结果，agent 侧
+  既不读也不返回。原文写"绝不进 `AgentRuntime`"是不准确的。`pet/chat/agent_tools.py`、
+  `pet/chat/providers.py` 一行未改；`test_state_never_reaches_the_planner_or_the_tool_surface`
+  对着**真实** `planner_prompt` / `_recent_dialogue` / `agent_registry().schemas()` 钉住，
+  R2 又加了 `test_the_runtime_only_holds_the_guard_not_the_roleplay_state`（字段级）
+  与 `test_the_window_hands_the_card_to_the_runtime_only_as_a_broadcast_guard`（真装配）；
 - 状态缺失/损坏时 `build_messages` 输出**逐字节**等于旧行为；
 - 不新增用户配置键、不新增 sidecar / 线程 / 写盘通道，不改 `trim_history`、不改时间块位置，
   不动 `pet/pet_sprite.py`、`pet/overlay_shell.py`、`pet/settings_domains/`、
@@ -100,8 +105,9 @@
 8. **播报只接姓名**：`guard_fragments(state)` 只返回 v2 的在场人物姓名并进**严格档**
    （任何非空片段都算命中）——姓名通常 2–3 字，走场景卡那条 4 字阈值等于把真名放行
    （`validate_public_status` 的 `guard=` 对「格雷，小满」这种多段卡实测**放行**）。
-   场景文本仍走它原来那档宽松 guard（再塞进严格档会把「桌子」这类通用名词一并杀掉），
-   `threads` 是剧情线索不是人名，不进禁播。
+   场景文本仍走它原来那档宽松 guard（再塞进严格档会把「桌子」这类通用名词一并杀掉）。
+   `threads`（未收束线索）**进宽松档**、不进严格档——R2 修正，原文写"不进禁播"是缺陷 6，
+   裁决与理由见第九节。
 9. **关掉扮演不清状态**：三个装配口都在 `roleplay_on` 为真时才 `sync_session`。
    关掉再打开同一张卡，故事接着演（清空场景卡才算改卡）；关着时状态既不注入也不进 guard。
 
@@ -231,8 +237,12 @@ planner prompt 与最近对话里 0 处**（红线）。
    "明确不做"保留；锚点被清掉后轮数不再显示（`turns_since` 返回 `None`）。
 5. **快捷气泡没有播报面**：它不装配 `AgentRuntime`，所以 status guard 在那一面无可接
    （不是漏接，用例断言 `sent[0][1].agent is None`）。
-6. **`threads` 不进禁播**：它是剧情线索不是人名，进严格档会把正常播报大面积杀成中性行。
-   若后续认为线索也算隐私，需要单独一档，不能直接复用严格档。
+6. **`threads` 进宽松档**（R2 修正，原写"不进禁播"）：线索是用户私密剧情，"复述一条
+   私密线索"与"复述一个人名"是同类泄露。但它是**句子**，进严格档会被 `_guard_fragments`
+   按标点/空白拆出「文件」这类通用短词，把正常播报大面积杀成中性行，所以走宽松档：
+   整串命中不看长度（2 字线索「钥匙」照样拦），拆开的片段要 ≥4 字才算。1 字线索不进制
+   （整串命中会把任何含该字的播报杀光）。已知边界：同义改写的复述仍可能漏过，
+   这是既有 guard 机制的形状，不新造第二套检测。
 
 ## 八、风险与回滚
 
@@ -249,3 +259,168 @@ planner prompt 与最近对话里 0 处**（红线）。
   `ChatSession.from_dict` 在旧版本里忽略未知键、`to_dict` 不会再写它，因此**无残留状态**；
   若一定要清干净，删掉会话 JSON 里的 `roleplay` 即可（或新建会话）。
 - **不影响**：agent 工具面、planner、审计、调度器、记忆、设置页、打包。
+
+## 九、复核轮（2026-10-24 R2）：三路盲审确认的扮演状态缺陷与修复
+
+> 第一节至第八节**保持原样**（只在三处不准确的口径上加了「R2 修正」标注并指向本节）。
+> 本节追加三路盲审（两票独立 + 一票裁决）确认的六条缺陷、修法与证据。
+> 同一分支 `fix/45-roleplay-state-consistency`，基于 `main` @ `ca64cc39`。
+
+### 9.1 缺陷、修法与回归（逐条）
+
+| # | 缺陷（盲审原文口径） | 修法 | 回归用例 |
+|---|---|---|---|
+| 1 | 压缩结果被重试后的旧内存状态覆盖 | `save_absorbing` 在 io 锁内回读盘上状态并与内存对账（`roleplay_state.merge_with_disk`），合并结果写回内存；两个窗口在保存后用合并后的状态装配本轮提示词与 guard | `test_save_absorbing_keeps_a_fresher_state_written_by_compaction`、`test_save_absorbing_keeps_the_locally_switched_scene`、`test_retry_after_compaction_injects_the_fresh_state_and_keeps_it_on_disk` |
+| 2 | 压缩状态未绑定场景（换卡/迟到压缩把 A 的 cast 挂到 B） | `_commit_summary` 提交时比对「发起压缩时的 `scene_rev`」与锁内 fresh 状态的 `scene_rev`；不一致只写 summary、**保留 fresh 状态** | `test_compaction_discards_the_extraction_when_the_card_changed_in_flight`、`test_compaction_does_not_resurrect_a_state_a_concurrent_window_cleared` |
+| 3 | 合法空字段清不掉旧值 | `split_summary_response` 用「标签是否出现」决定键是否存在（显式空 → 空列表）；`merge_extraction` 对空列表**清空**旧值，缺失 / `None` 仍保留 | `test_split_summary_response_tells_missing_fields_from_explicitly_empty_ones`、`test_merge_extraction_clears_old_values_for_explicitly_empty_fields`、`test_compaction_with_explicit_empty_fields_clears_the_old_state` |
+| 4 | 轮数少一轮（history 不含当前用户消息） | `turns_since` 增加 `current_turn_id`：锚点即待答消息 → 第 1 轮；否则数「锚点起（含）的用户消息」+ 待答这一轮。三个装配口把待答 id 传进 `build_messages(..., roleplay_turn_id=)` | `test_turns_count_the_pending_user_message`、`test_build_messages_numbers_the_first_and_the_second_turn` + 现代窗 / 经典窗 / 快捷气泡三个真装配用例 |
+| 5 | 文档口径不准（`AgentRuntime` 确实持有场景卡 / 人物卡原文） | `roleplay_state` 模块文档与本文三处改成准确表述：guard **确实**持有原文，但只作禁播片段，不进 planner / 工具 schema / 结果；`AgentRuntime` 产品代码一行未改 | `test_the_runtime_only_holds_the_guard_not_the_roleplay_state`、`test_the_window_hands_the_card_to_the_runtime_only_as_a_broadcast_guard`（pin，见 9.5） |
+| 6 | cast 之外，threads 是否也该进播报禁播 | **决定：进宽松档**（`thread_fragments`，接到 `runtime.status_guard`）。理由：线索是句子，进严格档会被拆出「文件」这类通用短词杀死正常播报；宽松档整串命中不看长度（2 字线索照样拦）、拆开片段要 ≥4 字 | `test_threads_enter_the_loose_guard_but_one_character_ones_do_not`、`test_guard_fragments_carry_the_v2_cast_names_and_threads`、`test_a_broadcast_line_with_a_state_name_is_dropped` |
+
+缺陷 1 的复现路径（用例就是这么写的）：现代窗持 v1 → 后台压缩成功写入 v2（与 summary 一次
+save）→ 回答失败 / 被停止 → `retry_last()` 不经过 `append_message`，手里就是压缩前的旧快照 →
+`sync_session` 保留旧 v1 → 整份 `save`。修复后同一路径下：盘上仍是 v2、内存被合并成 v2、
+重试这一轮的提示词里有 `在场：格雷（总在擦杯子）` 与 `线索：座钟停在三点十七分`。
+
+### 9.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/roleplay_state.py` | +115 / −23 | `merge_with_disk`（内存 / 盘上状态对账，缺陷 1）、`turns_since` 加 `current_turn_id` 与含锚点计数（缺陷 4）、`split_summary_response` 区分字段缺失与显式为空（缺陷 3）、`merge_extraction` 支持清空（缺陷 3）、新增 `thread_fragments`（缺陷 6，宽松档），模块文档改准确口径（缺陷 5） |
+| `pet/chat/session_store.py` | +13 / −0 | `save_absorbing` 在同一把 io 锁内回读并合并 `roleplay`（缺陷 1）。仍是同一条写盘通道、同一次 `save` |
+| `pet/chat/compaction.py` | +24 / −4 | `_commit_summary(..., expect_scene_rev=)` + `_scene_still_matches`：场景指纹不一致时只写 summary（缺陷 2）。两个分支（有 / 无 `.root`）同步改 |
+| `pet/chat/prompt.py` | +21 / −3 | `build_messages(..., roleplay_turn_id="")`（缺陷 4）；新增 `roleplay_inputs(config)`——把三面重复的「逐键读场景卡」收成唯一实现（为缺陷 4 的接线腾行数，见 9.4） |
+| `pet/chat/widgets.py` | +9 / −15 | 用共享 `roleplay_inputs`、保存后取合并后的状态（缺陷 1）、传 `roleplay_turn_id`（缺陷 4）、`status_guard` 并入 `thread_fragments`（缺陷 6）。**净减 6 行**（2767 → 2761，行数预算只降不升） |
+| `pet/chat/legacy_widgets.py` | +9 / −14 | 与 widgets.py 同款四处，不留第二套行为 |
+| `pet/quick_chat.py` | +5 / −5 | 用共享 `roleplay_inputs`、传 `roleplay_turn_id`（它没有 agent 运行环境，因此没有播报档可接） |
+| `tests/test_chat_roleplay_state.py` | +489 / −9 | 51 例（原 36 例 + 本轮 15 例）；另修掉两处**既有**时钟边界抖动（`_state()` 全等比较跨秒失败，改比场景身份字段，见 9.6 之后的说明） |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | 三处口径修正 + 本节 | 「绝不进 AgentRuntime / threads 不进禁播」改成准确表述并标注 R2；追加本节 |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +2 / −0 | 设计稿 §三 补一句现状澄清（guard 形态确实持有原文） |
+| `docs/INDEX.md` | 1 行 | 报告条目补一句复核轮内容（仍为同一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/agent_tools.py`、`pet/chat/providers.py`（`AgentRuntime`
+产品代码一行未改）、scheduler / overlay / settings / app services、`pet/app.py`、
+`CHAT_WIDGETS_PY_LINE_BUDGET`。**不新增** LLM 调用、配置键、写盘通道或线程。
+
+### 9.3 性能分析（本轮新增路径，实测）
+
+**方法**：`PYTHONPATH=. python .scratch/bench_rpstate_r2.py`（每个函数 2000 次 × 3 轮取最好值）。
+环境：Windows 11 / CPython **3.13.7** / 本机桌面会话。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `merge_with_disk`（同场戏：压缩产出回流） | **71.2 µs** | 每条消息一次（`save_absorbing` 内） |
+| `merge_with_disk`（换卡：内存胜出） | **50.3 µs** | 同上，只在换卡那一次走这条分支 |
+| `clean_state(v2, 3 线索)`（对照） | **45.0 µs** | 既有 |
+| `thread_fragments`(v2, 3 线索) | **45.8 µs** | 每条消息一次（与既有 `guard_fragments` 45.9 µs 同档） |
+| `turns_since`（带待答 id） | **27.3 µs** | 每条消息一次（注入路径内） |
+| `split_summary_response`（显式空字段） | **2.9 µs** | 仅压缩时 |
+| `merge_extraction`（显式空 → 清空） | **71.8 µs** | 仅压缩时 |
+| `_commit_summary` 多出的一次 `clean_state` | **45.0 µs** | 仅压缩时（后台线程，锁内） |
+
+**逐条回答**：
+
+1. **稳态开销变化**：每条消息的发送路径新增 **≈0.12 ms**（`save_absorbing` 内的
+   `merge_with_disk` 71 µs + `thread_fragments` 46 µs）。`turns_since` 的 27 µs 是替换原有
+   同一条调用（旧实现同样数一遍列表）。对照同一路径既有的整会话序列化 0.17 ms（40 条消息）
+   与以秒计的模型请求，这档开销在噪声里但**不是零**，如实记在这里。
+2. **新增路径的绝对成本与触发频率**：压缩提交多一次 `clean_state`（45 µs，后台线程、锁内，
+   压缩本身已是后台 HTTP 请求）；`merge_with_disk` 只在 `save_absorbing`（每条消息一次）与
+   压缩后的第一次保存里跑。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。缺陷 1 的「回读」用的是
+   `save_absorbing` 本来就有的那一次 `store.load`（同一把 io 锁、同一份 pending 语义），
+   没有新增读；缺陷 2 的比对只在 `_commit_summary` 锁内已有的 `load` 结果上做内存比较；
+   缺陷 4 只多一个参数；缺陷 6 只多一次纯函数拼接。仍然是**一次** `save`、零新线程。
+4. **内存增长**：无新缓存、无新进程级结构；状态块上限未变（v1 ≤300 / v2 ≤600 字符）。
+
+### 9.4 行数预算
+
+`pet/chat/widgets.py` 从 **2767 → 2761** 行（预算 `CHAT_WIDGETS_PY_LINE_BUDGET = 2767`
+未动）。缺陷 4 需要三个装配口各传一个参数、缺陷 1 需要在保存后取合并结果——为了不把新增
+职责塞进骨架文件，把三面重复的「逐键读场景卡」（现代窗 11 行 + 经典窗 9 行 + 快捷气泡 4 行）
+收进 `pet/chat/prompt.py:roleplay_inputs`（零 Qt、零磁盘的唯一实现）。
+`test_c_line_structural_line_budgets` 仍绿。
+
+### 9.5 测试与消融（逐缺陷先红后绿）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 红（新用例 + 旧实现） | `pytest tests/test_chat_roleplay_state.py -q` | **15 failed / 35 passed**（新用例全红，且红在各自缺陷上） |
+| 绿 | `pytest tests/test_chat_roleplay_state.py -q` | **51 passed**（连跑 3 次稳定：3.44 / 3.18 / 3.23 s） |
+| 全部 chat 族 + 存储 + 架构 + 报告纪律 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **1004 passed / 1 skipped**（82.87 s） |
+| 静态检查 | `python -m ruff check pet tests` | All checks passed |
+| 编译 | `python -m py_compile <7 个实现文件>` | 通过 |
+
+**逐缺陷消融**（`python .scratch/ablate_rpstate.py`：临时回退一条修复 → 跑它的用例 → 恢复）：
+
+| 缺陷 | 回退后 | 恢复后 |
+|---|---|---|
+| 1 保存路径回读合并 | 2 failed | 2 passed |
+| 2 压缩状态绑定场景 | 2 failed | 2 passed |
+| 3 显式空字段清空 | 3 failed | 3 passed |
+| 4 轮数少一轮（函数 + 调用口径一起回退） | 5 failed | 5 passed |
+| 6 threads 进宽松 guard | 4 failed | 4 passed |
+| 全部恢复 | — | 51 passed |
+
+缺陷 5 **没有产品行为改动**（`AgentRuntime` 按硬约束一行未改），因此它的两条用例是
+**pin 而不是红→绿**：修复前后都绿，钉住的是「runtime 里只有 guard 形态持有原文、其余字段 /
+planner / 工具 schema / 最近对话零状态内容」这一事实——正是文档改成准确表述的依据。
+
+### 9.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r2.py`
+（真 `Config` → 真 `ChatWindow` / 真 `LegacyChatWindow` / 真 `QuickChatBubble` → 真
+`SessionStore` 落盘；`service.send` 只拦在网络边界上）：
+
+```text
+== 现代窗：两轮真装配的轮数 ==
+    【场景状态】 / 场景：雨夜的便利店，灯管忽明忽暗。 / 本场第 1 轮
+    【场景状态】 / 场景：雨夜的便利店，灯管忽明忽暗。 / 本场第 2 轮
+   runtime.status_guard = ('雨夜的便利店，灯管忽明忽暗。', '店员阿澈：总在擦同一个杯子。')
+   agent_status_guard_strict = ('店员阿澈：总在擦同一个杯子。',)
+== 现代窗：压缩写盘 → 重试 ==
+   重试前盘上 roleplay = {"v": 1, "scene_rev": "5bbf306dfdec", ..., "source": "scene_switch"}
+   压缩产出（v2）后盘上 roleplay = {"v": 2, ...,
+       "cast": [{"name": "格雷", "note": "总在擦杯子"}], "threads": ["座钟停在三点十七分"]}
+    重试这一轮注入：在场：格雷（总在擦杯子） / 线索：座钟停在三点十七分 / 本场第 2 轮
+   重试这一轮 status_guard = ('雨夜的便利店，灯管忽明忽暗。', '店员阿澈：总在擦同一个杯子。', '座钟停在三点十七分')
+   重试这一轮 strict = ('店员阿澈：总在擦同一个杯子。', '格雷')
+   重试后盘上 roleplay = {"v": 2, ..., "threads": ["座钟停在三点十七分"]}
+   runtime 除 status_guard 外含状态内容的字段 = 无
+== 经典窗：两轮真装配的轮数 ==   → 本场第 1 轮 / 本场第 2 轮
+== 快捷气泡：两轮真装配的轮数 == → 本场第 1 轮 / 本场第 2 轮
+```
+
+这一段同时证明了本轮修复在**真装配链**上的效果：① 三面轮数都是 1、2（缺陷 4）；
+② 压缩写盘 → 重试后盘上仍是 v2，且重试这一轮就用上了 `cast` / `threads`（缺陷 1）；
+③ 线索进了宽松档 `status_guard`、姓名仍在严格档（缺陷 6）；④ runtime 里除 `status_guard`
+外没有任何状态内容（缺陷 5 的准确口径）。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen），所以「列表标题 / 气泡外观」这类要
+人眼看的部分本轮**没有人眼验收记录**；能自动断言的部分（提示词、落盘、guard、runtime 字段）
+全部由用例与上面这段探针覆盖。
+
+**无法自动验证的能力（如实登记）**：真实模型是否按 `STATE_PROMPT` 在「没有内容时」真的输出
+`在场人物：`（带空值）而不是省略整行——本机**没有发过真实压缩请求**（探针里的 provider 是
+替身）。缺陷 3 修的是「模型给了空字段时我们能不能清空」，不是「模型会不会给空字段」。
+
+**既有抖动顺手修掉的两处**（不是本轮缺陷，但在同一条用例集里会偶发红）：
+`test_malformed_state_block_keeps_the_old_state` 与 `test_save_roleplay_only_touches_the_roleplay_key`
+原来用 `fresh.roleplay == _state()` 做全等比较，而 `_state()` 的 `started_at` 取「当前秒」——
+跨秒就红。现在比场景身份字段（`v`/`scene_rev`/`scene`/`source`）＋断言 v1 无 cast/threads，
+含义不变、不再依赖时钟边界（复跑 6 次稳定）。
+
+### 9.7 本轮确认的已知边界
+
+1. **锚点被摘要覆盖后不显示轮数**：`turns_since` 的「锚点不在窗口里 → None」没变。现代窗的
+   `history` 过滤了被 `covered` 覆盖的消息，因此压缩之后锚点常常不在窗口里，轮数会消失。
+   这是「宁可少说一句也不报假数字」的既有裁决，本轮**未改**（改它要把轮数锚点与摘要覆盖
+   解耦，属设计变更，不在本轮缺陷范围内）。
+2. **`threads` 的复述保护是整串 / 实体片段匹配**：同义改写的复述仍可能漏过；这是既有 guard
+   机制的形状，本轮不新造第二套检测。1 字线索不进 guard（整串命中会杀光含该字的播报）。
+3. **缺陷 2 的判据是 `scene_rev` 相等**：同一张卡演了两场（中间换走再换回）时指纹相同，
+   迟到压缩仍会被接受——`scene_rev` 是设计稿写定的场景身份，没有第二把更细的钥匙。
+4. **`save_absorbing` 的对账以「同一场戏盘上为准」**：盘上是写入序最新的整份快照，因此同一
+   `scene_rev` 下内存里的手改会被盘上覆盖。这是缺陷 1 的方向性选择（盘上更新不许被陈旧内存
+   冲掉），`test_save_absorbing_keeps_the_locally_switched_scene` 钉住反方向（换卡时内存胜出）。

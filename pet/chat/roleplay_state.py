@@ -5,10 +5,14 @@
 落点是 `ChatSession.roleplay`（与 `summary` 平级），注入点是
 `PromptBuilder.build_messages` 的 system（场景卡之后、记忆之前）。
 
-为什么不在 `AgentRuntime` 里：`AgentRuntime` 是工具循环唯一可见的每回合运行环境，
-把扮演正文放进去等于把可信端设定交给工具面，破坏「两张皮」边界。扮演正文对 agent
-的唯一形态是播报 guard 的"不许复述"（`status_guard` / `status_guard_strict`），
-本模块只提供要禁播的片段，不提供任何要注入的东西。
+为什么本模块的状态块不进 `AgentRuntime`：`AgentRuntime` 是工具循环唯一可见的每回合
+运行环境，状态块（`render_state` 的正文、`cast`/`threads` 的结构化字段）进去就等于
+把可信端设定交给工具面。**准确口径**（2026-10-24 复核修正，原稿写成「绝不进
+AgentRuntime」是不准确的）：`AgentRuntime.status_guard` /
+`config.agent_status_guard_strict` **确实**持有场景卡与人物卡的原文，但只作
+"不许复述"的禁播片段——不参与 planner prompt、不进工具 schema、不进工具结果，
+agent 侧既不读也不返回。扮演状态本身（本模块的状态块与清单之外的字段）对 agent
+同样只有这一种形态：本模块只提供要禁播的片段，不提供任何要注入的东西。
 
 存什么 / 不存什么（设计稿 §2）：
 - 存：当前场景卡是哪一版（`scene_rev` + `scene` 首行）、场景起点（`started_at`）、
@@ -50,6 +54,9 @@ CAST_NAME_MAX_CHARS = 12
 CAST_NOTE_MAX_CHARS = 20
 THREADS_MAX_ITEMS = 3
 THREAD_MAX_CHARS = 40
+#: 线索进播报 guard（宽松档）的最短长度：宽松档的整串命中不看长度，1 个字的线索
+#: （「药」）会把任何含那个字的播报一起杀成中性行，代价高于收益；2 字起才算真线索。
+GUARD_THREAD_MIN_CHARS = 2
 
 #: 整块落盘上限：超限整块拒绝写入（**不截断后假装成功**）。
 V1_BLOCK_MAX_CHARS = 300
@@ -314,6 +321,13 @@ def merge_extraction(base, fields, *, source="compact") -> dict:
     是可信端（场景卡）定下的身份，模型不许改写——否则一次摘要就能把"当前是哪一版
     场景卡"改掉，改卡的旧场景就漏回来了。
 
+    **字段缺失 ≠ 字段为空**（2026-10-24 复核缺陷 3）：
+
+    - 键缺失 / 值为 `None` → 这个字段"这轮没产出"，保留旧值；
+    - 键存在且是空列表 → 模型明确说了"没有"，**清空**旧值（`在场人物：` 后面留空
+      是设计稿 §v2 写明的合法输出；旧口径把它当"没产出"，于是旧人物永远清不掉）；
+    - 两个键都缺失 → 返回 `{}`（= 保留旧状态，压缩只写摘要）。
+
     `base` 为空（这个会话根本没有扮演状态）时返回 `{}`：v2 不负责替 v1 起头。
     """
     previous = clean_state(base)
@@ -322,16 +336,24 @@ def merge_extraction(base, fields, *, source="compact") -> dict:
     payload = fields if isinstance(fields, dict) else {}
     if not _extraction_within_limits(payload):
         return {}
-    cast = _clean_cast(payload.get("cast"))
-    threads = _clean_threads(payload.get("threads"))
-    if not cast and not threads:
+    has_cast = payload.get("cast") is not None
+    has_threads = payload.get("threads") is not None
+    if not has_cast and not has_threads:
         return {}
     state = dict(previous)
     state["v"] = STATE_VERSION_V2
-    if cast:
-        state["cast"] = cast
-    if threads:
-        state["threads"] = threads
+    if has_cast:
+        cast = _clean_cast(payload.get("cast"))
+        if cast:
+            state["cast"] = cast
+        else:
+            state.pop("cast", None)
+    if has_threads:
+        threads = _clean_threads(payload.get("threads"))
+        if threads:
+            state["threads"] = threads
+        else:
+            state.pop("threads", None)
     if source in SOURCES:
         state["source"] = source
     return clean_state(state)
@@ -397,35 +419,51 @@ def render_state(state, *, turns=None) -> str:
     return "\n".join(lines)
 
 
-def turns_since(state, messages) -> int | None:
-    """本场第几轮：锚点之后（不含锚点）的用户消息数 + 1；锚点不在窗口里 → `None`。
+def turns_since(state, messages, *, current_turn_id="") -> int | None:
+    """本场第几轮：窗口里锚点**起**的用户消息数 + 1；锚点不在窗口里 → `None`。
 
     轮数**不落盘**（设计稿 §2）：长历史/裁剪之后仍能按 `anchor` 现算；锚点被裁掉
     就返回 `None`，调用方不显示轮数，宁可少说一句也不报假数字。
+
+    `current_turn_id` 是本轮**待答**用户消息的 id —— 按三个装配口的真实口径，它
+    还没进 `history`（`build_messages` 的 history 是它之前的历史）。2026-10-24 复核
+    缺陷 4：旧口径按"锚点之后的用户消息 + 1"数，锚点那条既是第一轮、又不在窗口里，
+    于是首轮（锚点就是待答消息）算不出、第二轮只报"第 1 轮"——少一轮。现在的口径：
+
+    - 待答 id 就是锚点 → 第 1 轮；
+    - 锚点在窗口里 → 从锚点（含）数用户消息，再加上还没进窗口的待答这一轮。
+
+    不给 `current_turn_id` 时只数窗口里已有的轮次（锚点那条若本身是用户消息，算作
+    第一轮）——这是纯函数层的口径，三个装配口都会把待答 id 传下来。
     """
     current = clean_state(state)
     anchor = str(current.get("anchor") or "")
     if not anchor:
         return None
+    pending = str(current_turn_id or "")
+    if pending and anchor == pending:
+        return 1
     items = list(messages or ())
     for index, message in enumerate(items):
         if str(getattr(message, "message_id", "") or "") != anchor:
             continue
         rounds = sum(
-            1 for item in items[index + 1:]
+            1 for item in items[index:]
             if str(getattr(item, "role", "") or "") == "user"
         )
-        return rounds + 1
+        return rounds + (1 if pending else 0)
     return None
 
 
 def guard_fragments(state) -> tuple[str, ...]:
     """播报**严格**档的禁播片段：v2 状态里的在场人物姓名（不做长度阈值）。
 
-    为什么只有姓名：人物姓名通常 2–3 个字，走场景卡那条 4 字阈值等于把真名放行
-    （`agent_progress._leaks_guard` 的 `strict` 一档就是为它开的）。场景文本仍走
-    既有的宽松档（`roleplay_scene` 本来就在 `status_guard` 里，再塞进严格档会把
-    「桌子」这类通用名词一并杀掉）；`threads` 是剧情线索不是人名，不进禁播。
+    为什么只有姓名、且走严格档：人物姓名通常 2–3 个字，走场景卡那条 4 字阈值等于把
+    真名放行（`agent_progress._leaks_guard` 的 `strict` 一档就是为它开的）。场景文本仍
+    走既有的宽松档（`roleplay_scene` 本来就在 `status_guard` 里，再塞进严格档会把
+    「桌子」这类通用名词一并杀掉）。
+
+    `threads` 不走这一档，走 :func:`thread_fragments`（宽松档）——理由见那里。
     """
     current = clean_state(state)
     names: list[str] = []
@@ -434,6 +472,52 @@ def guard_fragments(state) -> tuple[str, ...]:
         if name and name not in names:
             names.append(name)
     return tuple(names)
+
+
+def thread_fragments(state) -> tuple[str, ...]:
+    """播报**宽松**档的禁播片段：v2 状态里的未收束线索（2026-10-24 复核缺陷 6）。
+
+    为什么线索也要进禁播：`threads` 是用户私密剧情，"播报复述一条私密线索"与
+    "播报复述一个人名"是同一类泄露，不该只有人名受保护。
+
+    为什么走宽松档而不是严格档：线索是**句子**，`agent_progress._guard_fragments`
+    会按标点/空白/斜杠把它拆成片段，严格档对任何非空片段都算命中——「读 文件」
+    这类线索拆出「文件」就会把「正在读文件」这种正常播报一起杀掉。宽松档的两条
+    规矩正好够用：①整串永远算命中（不看长度），所以「钥匙」这种 2 字线索被原样
+    复述也会被拦；②拆开的片段要 ≥`GUARD_FRAGMENT_MIN` 字才算，通用短词不误杀。
+    1 个字的线索不进制（:data:`GUARD_THREAD_MIN_CHARS`）：整串命中意味着任何含那个
+    字的播报都被杀，代价高于收益。已知边界（如实登记）：改写/同义化的复述仍可能
+    漏过——这是既有 guard 机制的形状，本模块不新造第二套检测。
+    """
+    current = clean_state(state)
+    threads: list[str] = []
+    for item in current.get("threads") or ():
+        thread = str(item or "").strip()
+        if len(thread) >= GUARD_THREAD_MIN_CHARS and thread not in threads:
+            threads.append(thread)
+    return tuple(threads)
+
+
+def merge_with_disk(memory_state, disk_state) -> dict:
+    """内存快照与盘上状态对账：同一场戏以盘上为准，换了场以内存为准。
+
+    为什么需要（2026-10-24 复核缺陷 1）：后台压缩把 v2 与 summary 一起落盘时，
+    本窗手里的内存快照还是压缩前的 v1；随后一次整会话 ``save_absorbing`` 会把盘上
+    更新冲掉。判据只用场景身份：
+
+    - 盘上 `scene_rev` 与内存一致 → 这是同一场戏，盘上是**写入序最新**的那份
+      （压缩产出的 cast/threads 只会更全），取盘上；
+    - 盘上不同（或为空而内存有）→ 内存里的换卡决定还没落盘，取内存，下一保存即写回。
+
+    两侧都先过 ``clean_state``：畸形/未知版本照旧降级为空，绝不把坏状态带进内存。
+    """
+    current = clean_state(memory_state)
+    fresh = clean_state(disk_state)
+    if not fresh:
+        return current
+    if not current:
+        return fresh
+    return fresh if fresh.get("scene_rev") == current.get("scene_rev") else current
 
 
 def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bool]:
@@ -470,8 +554,13 @@ def split_summary_response(raw) -> tuple[str, dict]:
     """压缩响应 → `(摘要正文, 结构化状态字段)`。
 
     两个出口都必须"坏得起来"：模型没给状态段（常见，非扮演会话）→ `(整段, {})`；
-    给了但字段读不出来 → `(状态段之前的部分, {})`。调用方据此**保留旧状态、不写盘**，
-    绝不拿半截数据覆盖已有状态。
+    给了但一个字段标签都读不出来 → `(状态段之前的部分, {})`。调用方据此**保留旧
+    状态、不写盘**，绝不拿半截数据覆盖已有状态。
+
+    **字段缺失 ≠ 字段显式为空**（2026-10-24 复核缺陷 3）：`在场人物：` 后面留空是
+    设计稿 §v2 明确允许的输出（"没有内容就把那个冒号后留空"），它必须变成
+    `{"cast": []}`（= 清空旧人物），而不是"这个键不存在"（= 保留旧人物）。
+    因此这里按**标签是否出现**决定键是否存在，值可能是空列表。
 
     摘要正文里不许留状态段：它会被注入 system，混进 `【状态】` 就是第二次出错。
     """
@@ -483,12 +572,15 @@ def split_summary_response(raw) -> tuple[str, dict]:
     tail = text[index + len(EXTRACT_HEADER):]
     cast: list[dict] = []
     threads: list[str] = []
+    cast_seen = False
+    threads_seen = False
     for line in tail.splitlines():
         line = line.strip().strip("`").strip()
         if not line:
             continue
         payload = _split_labels(line, _CAST_LABELS)
         if payload is not None:
+            cast_seen = True
             for item in _ITEM_SPLIT_RE.split(payload):
                 item = item.strip()
                 if not item:
@@ -502,11 +594,12 @@ def split_summary_response(raw) -> tuple[str, dict]:
             continue
         payload = _split_labels(line, _THREAD_LABELS)
         if payload is not None:
+            threads_seen = True
             threads.extend(
                 part.strip() for part in _ITEM_SPLIT_RE.split(payload) if part.strip())
     fields: dict = {}
-    if cast:
+    if cast_seen:
         fields["cast"] = cast
-    if threads:
+    if threads_seen:
         fields["threads"] = threads
     return summary, fields
