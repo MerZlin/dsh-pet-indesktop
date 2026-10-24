@@ -424,3 +424,197 @@ planner / 工具 schema / 最近对话零状态内容」这一事实——正是
 4. **`save_absorbing` 的对账以「同一场戏盘上为准」**：盘上是写入序最新的整份快照，因此同一
    `scene_rev` 下内存里的手改会被盘上覆盖。这是缺陷 1 的方向性选择（盘上更新不许被陈旧内存
    冲掉），`test_save_absorbing_keeps_the_locally_switched_scene` 钉住反方向（换卡时内存胜出）。
+# -*- coding: utf-8 -*-
+"""把第二轮复核（R3：缺陷 A/B）一节追加到 PR 报告（保持 CRLF）。"""
+from pathlib import Path
+
+TARGET = Path("docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md")
+
+BLOCK = r'''
+
+## 十、复核轮（2026-10-24 R3）：清空卡片后旧状态复活 / 跨场景压缩
+
+> 第九节（R2）保持原样。本节追加**第二轮**审查确认的两条 P2 及其修复证据。
+> 同一分支的第二段：`fix/45-roleplay-state-consistency-2`，基于 `main` @ `1a719ed2`。
+
+### 10.1 缺陷、修法与契约
+
+| # | 缺陷（复现链） | 修法 | 回归用例 |
+|---|---|---|---|
+| A | **清空场景卡/人物卡后旧状态复活**：会话有 v2 状态 → 用户在设置里把两张卡都清空（扮演仍开）→ `next_state` 返回 `{}`、`sync_session` 清内存 → 现代窗/经典窗 `save_absorbing` → `merge_with_disk` 把「内存空」当成需要补齐，返回盘上旧状态 → 旧场景/人物/线索重新注入并落盘。快捷气泡（`save_roleplay({})`）反而清得掉，三面不一致 | 把「显式清空」升为一等概念：新增 `roleplay_state.explicit_clear(scene, cast)`（扮演开 + 两张卡都空）；`merge_with_disk(..., cleared=)` 在该情形**直接返回 `{}`**（清空是决定，不是缺失）；`SessionStore.save_absorbing(..., roleplay_cleared=)` 把声明透传下去并删掉盘上状态；现代窗/经典窗在装配口算这个标志。扮演**关闭**时不调用 `sync_session`、也不传标志 ⇒ 旧状态按设计保留 | `test_merge_with_disk_tells_an_explicit_clear_from_a_missing_snapshot`、`test_save_absorbing_deletes_the_disk_state_when_the_cards_were_cleared`、`test_clearing_both_cards_deletes_the_state_on_disk_and_stops_injecting`（现代窗真装配）、`test_classic_window_clears_the_state_when_both_cards_are_cleared`、`test_quick_chat_clears_the_state_when_both_cards_are_cleared`（三面一致，pin）、`test_clearing_the_cards_while_roleplay_is_off_keeps_the_state` |
+| B | **跨场景压缩仍把旧剧情挂到新场景**：场景 A 有达到阈值的未覆盖历史 → 换卡为 B → 发第一条消息 → 压缩取 A 的旧消息，抽取结果并入 B（`expect_scene_rev` 只比读取时的卡指纹，B 仍是 B，故放行）。A→B→A 也会通过 rev 检查；迟到压缩还能用旧快照覆盖第二次 A 的新 `anchor` | 压缩任务绑定**被摘要历史的场景边界**：`plan_compaction(..., scene_anchor=)` 只取锚点（含）之后的消息，锚点不在这一批里就一条都不摘要；`schedule_compaction(..., scene_anchor=)` 在 `to_summarize` 为空时**不排线程、不发请求**；`_run` 读到盘上状态后先与调度时的边界对账（不一致就这一轮不压）；提交判据从 `scene_rev` 升级为完整场景身份 `(scene_rev, anchor)`（`roleplay_state.scene_identity`）——不一致只写 summary、保留盘上状态 | `test_plan_compaction_never_reaches_before_the_scene_anchor`、`test_a_card_switch_stops_the_old_scene_from_being_summarized`、`test_compaction_after_a_card_switch_summarizes_only_the_new_scene`、`test_a_late_compaction_cannot_overwrite_the_new_anchor_after_a_b_a`、`test_modern_window_binds_compaction_to_the_scene_anchor`（真装配） |
+
+**契约（写进各函数 docstring，契约就是判据）**：
+
+| 情形 | 内存 | 盘上应有 | 谁负责 |
+|---|---|---|---|
+| 显式清空（扮演开 + 两张卡都空） | `{}` | **无 `roleplay` 键** | 调用方传 `save_absorbing(roleplay_cleared=True)` |
+| 手里没有快照（本窗没同步过） | 空 | 保持盘上 | `merge_with_disk(cleared=False)` 按盘上补 |
+| 扮演关闭（卡清不清都一样） | 原样保留 | 原样保留 | 调用方**不调** `sync_session`、不传标志 |
+| 同一场戏（含压缩产物回流） | 盘上为准 | 盘上 | `merge_with_disk` 比 `scene_rev` |
+| 换了场（本窗刚改卡） | 内存为准 | 下一次保存写回 | `merge_with_disk` 比 `scene_rev` |
+
+`anchor` 是否足以表达"被摘要历史的下边界"——这是本轮唯一需要论证的设计点，结论是**够用，且不需要新字段**：
+
+1. `anchor` 在 R2 已落盘（`roleplay_state.ANCHOR_MAX_CHARS`、`turns_since` 已在用），语义是"这一场戏的第一条消息"（装配口把刚落盘的待答消息 id 当锚点）；
+2. 它与 `scene_rev`（哪一版卡）**正交**：同一张卡演两次 → rev 相同、anchor 不同，正好区分 A→B→A；
+3. 它同时是"边界"和"轮数锚点"，两处口径一致（同一个字段，不是第二套真相）；
+4. 边界不可知（锚点不在这一批消息里 / 被裁掉）时按"这一轮不压"处理——失败方向是少压一次摘要，不是压错一场戏。
+
+**不新增**：LLM 调用、配置键、写盘通道、线程。压缩仍然是那一个后台线程、那一次 `save`。
+
+### 10.2 修改文件说明（本轮）
+
+| 文件 | 增删 | 改动意图 |
+|---|---|---|
+| `pet/chat/roleplay_state.py` | +47 / −1 | 新增 `explicit_clear(scene, cast)`（缺陷 A 的判据）、`scene_identity(state)`（缺陷 B 的场景身份）；`merge_with_disk(..., cleared=False)` 支持"显式清空直接判空"；`sync_session` 文档写清返回 `{}` 的两种含义与调用方义务 |
+| `pet/chat/session_store.py` | +8 / −2 | `save_absorbing(session, *, roleplay_cleared=False)`：把"显式清空"透传给 `merge_with_disk`，盘上旧状态被删掉而不是补齐；仍是同一把 io 锁、同一次 `save` |
+| `pet/chat/compaction.py` | +82 / −23 | `plan_compaction(..., scene_anchor=)` + 新增 `_scene_boundary`（边界不可知 → 空计划）；`schedule_compaction(..., scene_anchor=)`（无本场历史 → 不排线程）；`_run` 的边界一致性闸（盘上锚点 ≠ 调度边界 → 这一轮不压）；`_commit_summary(..., expect_identity=)` / `_scene_still_matches` 改成比 `(scene_rev, anchor)` |
+| `pet/chat/widgets.py` | +9 / −2 | 装配口：算 `roleplay_cleared` 传给 `save_absorbing`；`schedule_compaction(scene_anchor=...)` 传本场锚点。**2761 → 2768 行**（预算 2771 未动） |
+| `pet/chat/legacy_widgets.py` | +6 / −2 | 与 widgets.py 同款的两处（缺陷 A 的清空标志），不留第二套行为 |
+| `tests/test_chat_roleplay_state.py` | +403 / −2 | 11 条新用例（缺陷 A 6 条、缺陷 B 5 条）；`_run_compaction` 测试替身转发 `scene_anchor` / `messages` |
+| `docs/PR-REPORT-ROLEPLAY-STATE-2026-10-24.md` | 本节 | 追加 R3 一节（口径、契约、证据） |
+| `docs/ROLEPLAY-STATE-DESIGN-2026-10-24.md` | +2 / −0 | §五 生命周期表补「清空两张卡」一行、§四 补压缩绑定场景边界一句（没有新的机制，只是把既有裁决写进设计稿） |
+| `docs/INDEX.md` | 1 行 | 报告条目追加一句 R3 内容（仍为同一条登记，不新增文档） |
+
+**未改动（按硬约束）**：`pet/chat/agent_tools.py`、`pet/chat/providers.py`（`AgentRuntime`
+产品代码一行未改）、scheduler / overlay / settings / app services、`pet/app.py`、
+`CHAT_WIDGETS_PY_LINE_BUDGET`。
+
+### 10.3 性能分析（本轮新增路径，实测）
+
+**方法**：`PYTHONPATH=. python .scratch/bench_rpstate_r3.py`（每项 2000 次 × 3 轮取最好值）。
+环境：Windows 11 / CPython **3.13.7** / 本机桌面会话。
+
+| 指标 | 实测 | 触发频率 |
+|---|---:|---|
+| `explicit_clear(两张卡都空)` | **0.2 µs** | 每条消息一次（两窗装配口） |
+| `explicit_clear(有卡)` | **1.3 µs** | 同上 |
+| `merge_with_disk({}, v2, cleared=True)` | **0.1 µs** | 每条消息一次（`save_absorbing` 内，清空后提前返回） |
+| `merge_with_disk(换卡)`（对照，既有） | 89.9 µs | 换卡那一次 |
+| `scene_identity(v2)` | **38.1 µs** | 仅压缩时（后台线程，读一次 + 提交一次） |
+| `plan_compaction(40 条, 无边界)`（对照，既有） | 9.9 µs | 每条消息一次（调度护栏内） |
+| `plan_compaction(40 条, 带锚点)` | **10.2 µs**（+0.3 µs） | 同上（扮演会话） |
+| `plan_compaction(400 条, 无边界)`（对照） | 104.9 µs | 长历史 |
+| `plan_compaction(400 条, 带锚点)` | **105.6 µs**（+0.7 µs） | 同上 |
+| `plan_compaction(400 条, 锚点不在窗口)` | **91.8 µs**（更便宜：提前返回空计划） | 换卡第一轮 |
+
+**逐条回答**：
+
+1. **稳态开销变化**：每条消息的发送路径新增 **≈0.3 µs**（`explicit_clear` + 两处早返回）——
+   与既有的 `merge_with_disk`（89.9 µs，本来就有）相比在噪声之下；扮演关着时是 0（不进任何
+   新分支）。压缩调度护栏内的边界扫描是 **+0.3 µs（40 条）/ +0.7 µs（400 条）**，比它已经
+   在做的那次遍历低一个数量级。
+2. **新增路径的绝对成本与触发频率**：`scene_identity` 的 38.1 µs 每次压缩付两次（读快照、
+   提交），都在**后台线程**、且压缩本身是一次 HTTP 请求；换卡第一轮反而更快（空计划提前返回）。
+3. **有没有新的系统调用 / 网络 / 磁盘 / 线程**：**没有**。缺陷 A 只多一个布尔参数（写盘仍是
+   那次 `save`，而且清空后盘上少一个键）；缺陷 B 只多一个字符串参数与一次纯内存比对，
+   请求数**减少**（换卡第一轮不发请求）。零新增配置键、零新增写盘通道、零新增线程。
+4. **内存增长**：无新缓存、无新进程级结构；状态块上限未变（v1 ≤300 / v2 ≤600 字符）。
+
+### 10.4 行数预算
+
+`pet/chat/widgets.py` **2761 → 2768** 行（预算 `CHAT_WIDGETS_PY_LINE_BUDGET = 2771` 未动，
+余量 3 行）。新增的两处接线（清空标志、场景边界）都在装配口，责任本来就在这个文件；
+详细解释写进 `roleplay_state.explicit_clear` / `compaction.plan_compaction` 的 docstring，
+窗口侧只留两行指向它。`test_c_line_structural_line_budgets` 仍绿。**余量已经只剩 3 行，
+下一次改这两个装配口应当先把「扮演装配」抽成 `pet/chat/` 下的责任模块**（与预算表里写明的
+方向一致），而不是继续在这个文件里加行。
+
+### 10.5 测试与消融（逐缺陷先红后绿）
+
+| 阶段 | 命令 | 结果 |
+|---|---|---|
+| 基线（改动前） | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **79 passed** |
+| 红（新用例 + 旧实现） | 同上 | **16 failed / 46 passed**：9 条新用例红（现代窗/经典窗清空后 `【场景状态】`仍在、`plan/schedule` 无边界参数）+ 7 条既有用例红在新契约参数上（契约缺口，`TypeError`） |
+| 红（缺陷 A 的行为红） | 同上 | 断言原文：`assert '【场景状态】' not in ...` / 片段 `场景：雨夜的便利店，灯管忽明忽暗。/ 在场：格雷（总在擦杯子）` —— 即"清空后旧状态复活" |
+| 红（缺陷 B 的行为红） | `PYTHONPATH=. python .scratch/probe_b_baseline.py`（修前旧 API 探针） | `scheduled=True`、`请求里出现 A 的正文: True`、`A 的人物挂到 B 上了: True` |
+| 绿 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py -q` | **90 passed**（51+28 既有 + 11 新） |
+| 绿（连跑） | 同上 ×3 | 90 passed / 5.83 s、5.94 s、5.86 s |
+
+**逐缺陷消融**（`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/ablate_rpstate_r3.py`：
+临时回退一条修复 → 跑它的用例 → 按字节恢复）：
+
+| 消融 | 回退后 | 恢复后 |
+|---|---|---|
+| A：`merge_with_disk` 忽略显式清空声明 | **4 failed / 2 passed**（红：单元 / store / 现代窗 / 经典窗；绿的两条正是 pin：快捷气泡本来就对、扮演关着保留状态） | 6 passed |
+| B：调度口不传场景边界 | **2 failed / 1 passed**（红：换卡首轮仍发请求、B 首轮的请求里带 A 的正文；纯函数因自己仍带边界而绿） | 3 passed |
+| B：计划层忽略边界（边界恒为 0） | **3 failed** | 3 passed |
+| B：提交只比卡指纹（`scene_rev`） | **1 failed / 2 passed**（红的正是 A→B→A 迟到写；另两条本来 rev 就不同，仍被挡住） | 3 passed |
+| 全部恢复 | — | **90 passed** |
+
+| 门 | 命令 | 结果 |
+|---|---|---|
+| 静态检查 | `python -m ruff check pet tests` | All checks passed |
+| 编译 | `python -m py_compile pet/chat/{roleplay_state,compaction,session_store,widgets,legacy_widgets}.py` | 通过 |
+| 新用例 + 压缩 + 架构 + 报告纪律 | `pytest tests/test_chat_roleplay_state.py tests/test_chat_compaction.py tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **394 passed** |
+| 全部 chat 族 + 快捷 + 会话存储 | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py -q` | **717 passed / 1 skipped**（81.04 s） |
+| 扮演/提示词/记忆/播报 族 | `pytest tests/test_chat_roleplay.py tests/test_chat_time_awareness.py tests/test_chat_memory.py tests/test_chat_agent_progress.py -q` | 含在上一条内 |
+| 功能门/灵动岛对话/主动播报 | `pytest tests/test_island_chat.py tests/test_island_chat_identity.py tests/test_overlay_chat_proactive.py tests/test_feature_modules_gating.py -q` | **146 passed** |
+| 受影响族合计（收尾复跑） | `pytest tests/test_chat_*.py tests/test_quick_chat.py tests/test_child_bubble_quick_chat.py tests/test_session_store_async.py tests/test_architecture.py tests/test_pr_report_discipline.py -q` | **1021 passed / 1 skipped**（84.55 s） |
+| 全量 | 未跑（按指令只跑聚焦族） | — |
+
+### 10.6 实机运行记录（本轮）
+
+**本机真实环境**（Windows 11 / CPython 3.13.7 / 真 Qt `QApplication`，offscreen），
+命令：`PYTHONPATH=. QT_QPA_PLATFORM=offscreen python .scratch/probe_rpstate_r3.py`
+（真 `Config` → 真 `ChatWindow` / 真 `LegacyChatWindow` / 真 `QuickChatBubble` → 真
+`SessionStore` 落盘；`service.send` 与压缩 provider 只拦在网络边界上）：
+
+```text
+== A. 清空两张卡之后（三个面）==
+  [现代窗] 清空前盘上 roleplay: cast=[{'name': '格雷', 'note': '总在擦杯子'}] threads=['座钟停在三点十七分']
+  [现代窗] 清空后盘上 roleplay: {} / 文件里有 roleplay 键: False
+  [现代窗] 这一轮 system 含【场景状态】: False / 含旧场景: False / 含旧人物: False / 含旧线索: False
+  [现代窗] 下下轮盘上 roleplay: {}
+  [经典窗] …同上（盘上 {}、文件无键、system 四处皆 False、下下轮仍是 {}）
+  [快捷气泡] …同上
+== A. 扮演关闭 + 清空两张卡（按设计保留旧状态）==
+  关着清卡后盘上 roleplay 仍是同一场: True / cast 还在: True / threads 还在: True
+  这一轮 system 含【场景状态】: False
+== B. 换卡为 B 的第一轮（真窗口 + 真 store + 真 schedule_compaction）==
+  压缩请求条数: 0（修前是 1，请求里带 A 的正文）
+  请求里出现 A 的正文: False
+  盘上 roleplay: {"v": 1, "scene_rev": "17f9ba613938", "scene": "天台，风很大。", "anchor": "fe27b07f…"}
+  盘上 summary: {}
+  A 的人物挂到 B 上了: False
+  当前卡指纹仍是 B: True
+  compaction_applied 回调次数: 0
+  B 攒够历史后请求条数: 3
+  每个请求里出现 A 的正文: [False, False, False]
+  cast/threads: [{'name': '格雷', 'note': '总在擦杯子'}] / ['座钟停在三点十七分']
+  锚点仍是 B 的入场消息: fe27b07f3b8248e9afa61214ee1b97fe
+== B. A→B→A 迟到写（提交时比完整场景身份）==
+  scheduled: True / 回调: 1
+  摘要（与场景身份无关，照写）: '摘要正文'
+  盘上锚点: m22（修前会被盖回 m1）
+  盘上 cast/threads: None / None
+```
+
+这一段同时证明了本轮的六件事：① 三个面清空之后盘上**没有** `roleplay` 键（不只是空 dict），
+下一轮仍是空的；② 清空那一轮的 system 里旧场景/人物/线索四处皆无；③ 扮演关着时清卡不删状态
+（`scene_rev` 不变、`cast`/`threads` 还在）；④ 换卡为 B 的第一轮**一个压缩请求都没发**
+（修前是 1 个、且请求里带 A 的正文），盘上状态与 summary 都没被旧剧情污染；⑤ B 攒够自己的
+历史之后才压缩，请求里 A 的正文 0 处，`anchor` 仍是 B 的入场消息；⑥ A→B→A 的迟到压缩照写
+摘要，但**不覆盖**新锚点、也不写入上一场的 `cast`/`threads`。
+
+**用户可见行为**：窗口没有真的弹到桌面上（offscreen），所以"清空后在设置里看到什么、气泡外观"
+这类要人眼看的部分本轮**没有人眼验收记录**；能自动断言的部分（盘上内容、提示词内容、请求内容、
+回调次数）全部由用例与上面这段探针覆盖。
+
+**无法自动验证的能力（如实登记）**：真实模型在"换卡后的第一轮"会不会因为请求里只有本场历史而
+给出更准的 cast/threads——本机**没有发过真实压缩请求**（探针里的 provider 是替身，只回放固定
+字符串）。缺陷 B 修的是"不该给它上一场的剧情"，不是"它抽取的质量"。
+
+### 10.7 本轮确认的已知边界
+
+1. **换卡之后，上一场的未覆盖历史不再被自动摘要**：边界规则是"只摘要本场 anchor 之后"，
+   所以 A 的历史会一直留在会话里（未覆盖 ⇒ 仍进 history 窗口），直到用户把那张卡演回去。
+   这是"宁可多带一点上下文，也不许把 A 的剧情抽成 B 的状态"的方向性取舍；要同时满足两端，
+   得把"摘要正文"与"结构化状态抽取"拆成两个请求（新增一次 LLM 调用），**不在本轮范围**。
+2. **边界不可知时这一轮不压**：换卡第一轮的锚点正好是待答消息（装配口传的历史不含它），
+   因此那一轮 `to_summarize` 为空、不发请求；下一轮锚点进入历史，自然恢复。
+3. **边界一致性闸会跳过整轮压缩**：调度时的边界（内存里的状态）与后台读到的盘上状态锚点不一致
+   （典型是多窗口并发换卡）时，这一轮**不发请求**，只写一行 info 日志；下一轮重来。
+4. **`explicit_clear` 只看两张卡是否都空**：卡里写了凭据形态文本时 `clean_state` 会拒绝整块，
+   但 `explicit_clear` 返回 False（那不是用户清空），盘上旧状态保留——沿用"宁可旧、不要错"。

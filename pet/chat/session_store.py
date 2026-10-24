@@ -1503,7 +1503,7 @@ class SessionStore:
                 log.warning("会话追加未落盘（写盘已关闭）: %s", session.session_id)
             return fresh, absorbed
 
-    def save_absorbing(self, session) -> tuple[bool, int]:
+    def save_absorbing(self, session, *, roleplay_cleared: bool = False) -> tuple[bool, int]:
         """整会话保存前先吸收外部追加，返回 ``(是否被接受, 吸收的消息条数)``。
 
         ``save`` 用调用方的内存快照覆盖整个文件：本窗生成中（busy）时别的前端
@@ -1520,6 +1520,11 @@ class SessionStore:
         内存为准（本窗刚重建的新场景还没落盘）。合并结果同时写回内存快照，调用方
         本轮的提示词与播报 guard 因此用得上压缩产出的内容。
 
+        `roleplay_cleared`（第二轮复核缺陷 A）是调用方对本轮**用户显式清空**的
+        声明（扮演开着、场景卡与人物卡都空，见 ``roleplay_state.explicit_clear``）。
+        它让"内存里没有状态"不再被当成"需要从盘上补齐"：盘上那份旧状态被删掉，
+        不许复活。扮演关闭时调用方**不传**这个参数（保持旧行为：状态按设计保留）。
+
         只增不减：内存里已有的消息（含"会话被并发删除后本地兜底"只在内存的那几条）
         一条都不会因为这次保存消失。``_io_lock_for`` 是 RLock，锁内再走 ``save``
         （它自己也取同一把锁）是同一线程重入，不会自锁。
@@ -1529,7 +1534,8 @@ class SessionStore:
             absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
             if fresh is not None:
                 merged = merge_with_disk(
-                    getattr(session, "roleplay", None), getattr(fresh, "roleplay", None))
+                    getattr(session, "roleplay", None), getattr(fresh, "roleplay", None),
+                    cleared=roleplay_cleared)
                 if merged != getattr(session, "roleplay", None):
                     session.roleplay = merged
             return self.save(session), absorbed

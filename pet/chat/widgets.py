@@ -59,7 +59,7 @@ from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
-from .roleplay_state import guard_fragments, sync_session, thread_fragments
+from .roleplay_state import explicit_clear, guard_fragments, sync_session, thread_fragments
 from .screen_access import QtScreenAccess
 from . import themes as chat_themes
 from .service import ChatService
@@ -2230,6 +2230,9 @@ class ChatWindow(QDialog):
         # 关掉再打开同一张卡，故事该接着演（清空场景卡才算改卡）。
         roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
         roleplay_state = {}
+        # 显式清空（扮演开着、两张卡都空）是**决定**而不是"没有状态"：必须传给
+        # save_absorbing，否则盘上旧场景/人物/线索会被当成缺失补回来（第二轮复核缺陷 A）。
+        roleplay_cleared = roleplay_on and explicit_clear(roleplay_scene, roleplay_cast)
         if roleplay_on:
             roleplay_state, _changed = sync_session(
                 self.session, scene=roleplay_scene, cast=roleplay_cast,
@@ -2239,7 +2242,8 @@ class ChatWindow(QDialog):
         # （append_message 返回 None 时消息只在内存）。保存前先吸收外部追加：
         # busy 期间由 app 落盘的写入（如文件识别摘要）不能被旧内存快照整会话覆盖
         # （v1-beta 复核 F2：busy→摘要落盘→生成失败→重试，摘要消失）。
-        _saved, absorbed = self.store.save_absorbing(self.session)
+        _saved, absorbed = self.store.save_absorbing(
+            self.session, roleplay_cleared=roleplay_cleared)
         if roleplay_on:
             roleplay_state = self.session.roleplay  # 压缩刚落盘的 v2 已由 save_absorbing 合并回内存
         if absorbed:
@@ -2317,6 +2321,8 @@ class ChatWindow(QDialog):
         self.service.send(messages, config, request_id=request_id)
         if auto_compact:
             # 护栏/后台线程都在 compaction 内：这里只做微秒级检查，绝不阻塞发送。
+            # scene_anchor 把待摘要历史钉在本场戏上（第二轮复核缺陷 B，判据见
+            # compaction.plan_compaction）；没有扮演状态时是空串 ⇒ 旧行为逐字不变。
             schedule_compaction(
                 config=self.config,
                 store=self.store,
@@ -2328,6 +2334,7 @@ class ChatWindow(QDialog):
                 provider=self.service.provider,
                 provider_config=config,
                 on_summary=self.compaction_applied.emit,
+                scene_anchor=str((roleplay_state or {}).get("anchor") or ""),
             )
         self._bottom()
 

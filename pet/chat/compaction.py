@@ -23,7 +23,12 @@ from typing import Any, Callable, Iterable
 from .. import feature_activation as _fa
 from .models import ChatMessage, utc_now
 from .providers import thinking_payload
-from .roleplay_state import clean_state, merge_extraction, split_summary_response
+from .roleplay_state import (
+    clean_state,
+    merge_extraction,
+    scene_identity,
+    split_summary_response,
+)
 
 log = logging.getLogger(__name__)
 
@@ -146,17 +151,46 @@ def should_compact(messages, *, trigger_messages, trigger_chars) -> bool:
     return sum(len(_message_content(m)) for m in items) >= char_limit
 
 
-def plan_compaction(messages, covered_ids, *, keep_recent) -> CompactionPlan:
+def _scene_boundary(items, scene_anchor) -> int | None:
+    """本场在 `items` 里的起点下标；`None` = 边界不可知（这一批一条都不该摘要）。
+
+    返回 `0`（没有边界 = 非扮演会话，与旧行为逐字相同）或锚点那条消息的下标
+    （**含**锚点：它是这一场的第一条，属于本场历史）。
+
+    `None` 有两种来源，方向都是"宁可这一轮不压"：锚点不在这一批消息里（装配口传的
+    历史切掉了待答消息，所以换卡**第一轮**的锚点必然不在；或锚点被裁掉）。压缩请求
+    是后台跑的、要写回会话级状态，判不清边界就不能拿别的场的对话凑数。
+    """
+    anchor = str(scene_anchor or "").strip()
+    if not anchor:
+        return 0
+    for index, message in enumerate(items):
+        if _message_id(message) == anchor:
+            return index
+    return None
+
+
+def plan_compaction(messages, covered_ids, *, keep_recent, scene_anchor="") -> CompactionPlan:
     """只摘要「未覆盖且不在尾部 keep_recent 条之内」的消息，保持原顺序。
 
     ``covered_ids`` 单调累加：返回的 tuple 先保留既有顺序，再按消息顺序追加
     本批新覆盖的 id；``keep`` 是发送侧仍保留的未覆盖消息（尾部 N 条）。
+
+    ``scene_anchor``（第二轮复核缺陷 B）是本场扮演状态的锚点消息 id：给了它就只摘要
+    **锚点（含）之后**的消息，锚点之前的属于上一场，既不进摘要也不进本批 covered
+    （它们的剧情不许被抽取成这一场的 cast/threads）。锚点不在这一批里 → 一条都不摘要
+    （返回空的 `to_summarize`，`covered_ids` 原样返回）。空串 = 没有扮演状态，行为与
+    旧版本逐字相同。
     """
     items = list(messages or ())
     covered_order = _dedupe_ids(covered_ids)
     covered = set(covered_order)
     keep_count = _bounded_int(keep_recent, DEFAULT_KEEP_RECENT, 0, len(items))
     cutoff = max(0, len(items) - keep_count)
+    boundary = _scene_boundary(items, scene_anchor)
+    if boundary is None:
+        return CompactionPlan(
+            [], tuple(covered_order), [m for m in items if _message_id(m) not in covered])
     to_summarize: list[ChatMessage] = []
     keep: list[ChatMessage] = []
     new_ids: list[str] = []
@@ -165,13 +199,13 @@ def plan_compaction(messages, covered_ids, *, keep_recent) -> CompactionPlan:
         message_id = _message_id(message)
         if message_id and message_id in covered:
             continue
-        if index < cutoff:
+        if index < boundary or index >= cutoff:
+            keep.append(message)
+        else:
             to_summarize.append(message)
             if message_id and message_id not in new_id_set:
                 new_id_set.add(message_id)
                 new_ids.append(message_id)
-        else:
-            keep.append(message)
     return CompactionPlan(to_summarize, tuple(covered_order + new_ids), keep)
 
 
@@ -240,11 +274,17 @@ def schedule_compaction(
     provider,
     provider_config,
     on_summary: Callable[[str, dict[str, Any], str], None] | None = None,
+    scene_anchor: str = "",
 ) -> bool:
     """护栏全过后在**后台线程**安排一次滚动摘要；返回这次有没有真的安排上。
 
     本函数只做微秒级的同步护栏检查（特性门 / 开关 / 阈值 / 在途锁），真正的
     摘要请求与写回全在后台线程；对话路径不被压缩阻塞，异常只写日志。
+
+    ``scene_anchor`` 是本场扮演状态的锚点消息 id（没有状态 = 空串 = 旧行为）。
+    它把这一批待摘要历史钉在**当前的这一场戏**上（第二轮复核缺陷 B）：换卡之后
+    A 的历史既不进请求也不进 covered；本场还没有可摘要的历史时直接返回 False，
+    **一个请求都不发**（不是发一个空请求）。
     """
     try:
         if not _fa.is_active("chat"):
@@ -264,7 +304,8 @@ def schedule_compaction(
         if not should_compact(
             uncovered, trigger_messages=trigger_messages, trigger_chars=trigger_chars):
             return False
-        plan = plan_compaction(messages, covered_ids, keep_recent=keep_recent)
+        plan = plan_compaction(
+            messages, covered_ids, keep_recent=keep_recent, scene_anchor=scene_anchor)
         if not plan.to_summarize:
             return False
         with _inflight_lock:
@@ -284,6 +325,7 @@ def schedule_compaction(
                     provider_config,
                     store,
                     on_summary,
+                    str(scene_anchor or ""),
                 ),
                 daemon=True,
                 name=f"chat-compact-{sid[:8]}",
@@ -309,11 +351,12 @@ def _run_safely(
     provider_config,
     store,
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
+    scene_anchor: str = "",
 ) -> None:
     """后台线程入口：失败只写日志，异常绝不穿出线程；出口必清在途标记。"""
     try:
         _run(session_id, character_id, to_summarize, covered_ids,
-             prev_summary, provider, provider_config, store, on_summary)
+             prev_summary, provider, provider_config, store, on_summary, scene_anchor)
     except Exception:
         log.exception("对话压缩失败（已静默）: %s", session_id)
     finally:
@@ -331,11 +374,20 @@ def _run(
     provider_config,
     store,
     on_summary: Callable[[str, dict[str, Any], str], None] | None,
+    scene_anchor: str = "",
 ) -> None:
     # v2（扮演状态）：本会话**已经有**扮演状态时，才让这次压缩顺手产出结构化状态段。
     # 决策完全由数据决定（没有状态 = 请求逐字节等于旧行为），不新增配置键、不新增
     # 参数、不新增 LLM 调用。读快照在后台线程，与写回的那一次 load 是两次独立读。
     base_state = _session_roleplay(store, character_id, session_id)
+    identity = scene_identity(base_state)
+    bound = str(scene_anchor or "").strip()
+    if bound and identity[1] != bound:
+        # 发起时按"锚点之后的历史"挑好了一批消息，可盘上那一场戏已经不是它了
+        # （别的窗口换了卡）。这一批的剧情不一定属于现在这一场，宁可这一轮不压：
+        # 摘要是后台动作，下一轮会重新按新边界挑历史。
+        log.info("对话压缩跳过（场景边界与盘上状态不一致）: %s", session_id)
+        return
     request = build_summary_request(prev_summary, to_summarize, roleplay=bool(base_state))
     raw = _complete(provider, request, provider_config, max_tokens=800 if base_state else 600)
     # 无论有没有扮演状态都切掉状态段：摘要正文会被注入 system，混进一个【状态】块
@@ -348,7 +400,7 @@ def _run(
     summary = {"text": text, "covered": list(covered_ids), "updated_at": utc_now()}
     session_updated_at = _commit_summary(
         store, character_id, session_id, summary, roleplay=roleplay or None,
-        expect_scene_rev=str(base_state.get("scene_rev") or ""))
+        expect_identity=identity)
     if not session_updated_at:
         return
     if callable(on_summary):
@@ -378,7 +430,7 @@ def _session_roleplay(store, character_id: str, session_id: str) -> dict[str, An
 
 def _commit_summary(
     store, character_id: str, session_id: str, summary: dict[str, Any],
-    *, roleplay: dict[str, Any] | None = None, expect_scene_rev: str = "",
+    *, roleplay: dict[str, Any] | None = None, expect_identity: tuple[str, str] = ("", ""),
 ) -> str:
     """在会话读写锁内 load → 写 summary（+ 可选的扮演状态）→ **一次** save。
 
@@ -387,12 +439,15 @@ def _commit_summary(
     有产出时与 summary 在**同一个会话对象、同一次 save** 里落盘：不会出现
     「摘要换了、状态还是旧的」这种半截组合，也不新增第二条写盘通道。
 
-    ``expect_scene_rev`` 是**发起这次压缩时**盘上状态的场景指纹（
-    `roleplay_state.scene_rev`）。提交时拿它与锁内刚读到的 fresh 状态比对
-    （2026-10-24 复核缺陷 2）：压缩请求是后台跑的，期间用户可能已经换卡——这次
-    摘要总结的还是旧卡的历史，它的 cast/threads 属于旧场景，挂到新卡的
-    `scene_rev` 上就是错状态。不一致时**保留 fresh 状态、丢掉抽取结果**，
-    summary 照常写（摘要与"当前是哪一版场景卡"无关，压掉的历史该被压掉）。
+    ``expect_identity`` 是**发起这次压缩时**那一场戏的身份
+    `(scene_rev, anchor)`（见 `roleplay_state.scene_identity`）。提交时拿它与锁内
+    刚读到的 fresh 状态比对（2026-10-24 复核缺陷 2 的原判据只有 `scene_rev`，
+    第二轮复核缺陷 B 补上 `anchor`）：请求是后台跑的，期间用户可能已经换卡——
+    这次摘要总结的还是旧卡的历史，它的 cast/threads 属于旧场景，挂到新卡的
+    `scene_rev` 上就是错状态；A→B→A 时 `scene_rev` 会转回同一个值，只有
+    `anchor`（这次进场的消息）能区分前后两场，迟到写因此不能把新锚点盖回旧锚点。
+    不一致时**保留 fresh 状态、丢掉抽取结果**，summary 照常写（摘要与"当前是哪一版
+    场景卡"无关，压掉的历史该被压掉）。
 
     返回落盘后的 ``session.updated_at``；失败/会话已删返回空串。前端据此同步
     ``updated_at``，避免下次 append 把这次纯摘要写入误判成「外部新增消息」。
@@ -403,7 +458,7 @@ def _commit_summary(
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
-        if _scene_still_matches(fresh, expect_scene_rev, roleplay):
+        if _scene_still_matches(fresh, expect_identity, roleplay):
             fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
@@ -415,23 +470,27 @@ def _commit_summary(
         if fresh is None:
             return ""
         fresh.summary = dict(summary)
-        if _scene_still_matches(fresh, expect_scene_rev, roleplay):
+        if _scene_still_matches(fresh, expect_identity, roleplay):
             fresh.roleplay = dict(roleplay)
         if not store.save(fresh):
             return ""
         return str(getattr(fresh, "updated_at", "") or "")
 
 
-def _scene_still_matches(fresh, expect_scene_rev: str, roleplay=None) -> bool:
+def _scene_still_matches(fresh, expect_identity, roleplay=None) -> bool:
     """这份抽取结果能不能写进 ``fresh``：只有"发起时那一场戏还在盘上"才行。
 
-    ``roleplay`` 为 None（这次没有可信产出）→ 不写；``expect_scene_rev`` 为空
-    （发起时根本没有状态）→ 不写（v2 不替 v1 起头）。
+    ``roleplay`` 为 None（这次没有可信产出）→ 不写；``expect_identity`` 的指纹为空
+    （发起时根本没有状态）→ 不写（v2 不替 v1 起头）。判据是**完整的场景身份**
+    `(scene_rev, anchor)`：只比指纹的话，A→B→A 与"迟到压缩覆盖新锚点"都会混过去。
     """
-    if roleplay is None or not expect_scene_rev:
+    if roleplay is None:
         return False
-    current = clean_state(getattr(fresh, "roleplay", None))
-    return str(current.get("scene_rev") or "") == expect_scene_rev
+    expected = tuple(expect_identity or ("", ""))
+    if len(expected) != 2 or not expected[0]:
+        return False
+    current = scene_identity(getattr(fresh, "roleplay", None))
+    return current == (str(expected[0]), str(expected[1]))
 
 
 def _complete(provider, messages: list[dict[str, Any]], config, *, max_tokens: int = 600) -> str:
