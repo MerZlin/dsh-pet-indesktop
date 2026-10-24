@@ -52,6 +52,12 @@
 `pet/chat/exec_runtime.py`）、`chat_agent_exec` 开关与设置页。因此这里没有 Qt、没有
 socket/网络；``subprocess`` 只在 ``job.py`` 里用于纯函数 ``list2cmdline``（执行路径不用
 ``Popen``）。
+
+**授权档位（2026-10-25）不在本包**：`confirm` / `always` 的判定、免确认记录都在
+`pet/chat/exec_trust.py`（确认面那一层的包装器）。本包只认
+:class:`pet.agent_exec.confirm.ConfirmDecision` 这一个协议：完全授权绕过的是**整张确认
+卡片**（一次真实点击），不是 `coordinator.py` 里的任何一道闸——预算、单槽、指纹账本、
+`WorkspaceGate`、身份重算、latch、审计链全部照旧跑。
 """
 
 from __future__ import annotations

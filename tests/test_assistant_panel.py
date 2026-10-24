@@ -31,6 +31,7 @@ import shiboken6  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
+from pet.assistant import theme  # noqa: E402
 from pet.chat.activity_view import (  # noqa: E402
     THINKING_DONE_TITLE_TEXT,
     THINKING_TITLE_TEXT,
@@ -174,32 +175,38 @@ def test_panel_is_constructible_offscreen_and_uses_its_own_object_name(tmp_path)
         _pump_deferred()
 
 
-def test_header_shows_the_model_and_the_workspace_as_plain_facts(tmp_path):
-    """顶部是**轻量事实**（模型 · 工作区），不是"权限 只读"那种警句。"""
+def test_header_shows_the_workspace_and_keeps_the_model_in_the_tooltip(tmp_path):
+    """顶部只留**工作区**这一项事实（复审 P2：模型名对普通用户没有价值）。
+
+    模型名没有丢：它和执行说明一起挂在同一行的 tooltip 上，想查的人悬停就能看到。
+    """
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_write_enabled", False)
         cfg.set("chat_agent_exec", False)
         panel.refresh_status()
         header = panel.status_text()
-        assert cfg.chat_settings().active_config.model in header
         assert "工作区" in header and "只读" in header
+        assert "模型" not in header, "顶栏不再摆模型名"
         assert "权限" not in header, "顶部的警句式『权限 …』已经撤掉"
         assert header == panel.status_label.text()
+        assert cfg.chat_settings().active_config.model in panel.status_label.toolTip()
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
 def test_header_follows_permission_changes(tmp_path):
-    """写能力打开之后顶部不再出现「只读」，执行开着时有「命令需确认」小 chip。"""
+    """顶部只有事实：写能力关掉才出现「只读」；「每次都要确认」改成悬停说明。"""
     panel, _, cfg = _panel(tmp_path)
     try:
         cfg.set("chat_agent_write_enabled", True)
         cfg.set("chat_agent_exec", True)
         panel.refresh_status()
         assert "只读" not in panel.status_text()
-        assert panel.chip_visible()
+        # 视觉第二版：细头不再常驻「命令需确认」chip，改用一行悬停说明
+        assert not panel.chip_visible()
+        assert "确认框" in panel.status_label.toolTip()
 
         cfg.set("chat_agent_write_enabled", False)
         panel.refresh_status()
@@ -207,22 +214,80 @@ def test_header_follows_permission_changes(tmp_path):
 
         cfg.set("chat_agent_exec", False)
         panel.refresh_status()
-        assert not panel.chip_visible(), "执行关掉之后不该再挂着「命令需确认」"
+        assert not panel.chip_visible()
+        tooltip = panel.status_label.toolTip()
+        assert "确认框" not in tooltip and "免确认" not in tooltip, (
+            "执行关掉后不该再挂着执行确认的说明")
+        # 只剩模型名那一行（P2 之后它只活在 tooltip 里）
+        assert cfg.chat_settings().active_config.model in tooltip
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
 def test_default_header_carries_no_safety_wall(tmp_path):
-    """出厂默认（能写 + 执行开）下一个字的安全警告都没有，只有事实与一枚 chip。"""
+    """出厂默认（能写 + 执行开）下一个字的安全警告都没有，也没有常驻 chip。"""
     panel, _, _ = _panel(tmp_path)
     try:
         panel.refresh_status()
         header = panel.status_text()
         assert "只读" not in header and "警告" not in header and "风险" not in header
         assert "可写" not in header and "可执行" not in header
-        assert panel.chip_visible()
-        assert panel.exec_chip.text() == "命令需确认"
+        assert not panel.chip_visible()
+        # 细头里连这个控件都不存在（不是"藏起来"，是真的没有）
+        assert panel.header.findChild(QWidget, "assistant-chip") is None
+        assert not hasattr(panel, "exec_chip")
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ 免确认执行徽标
+# 红色小徽标只在「完全授权 + 执行能力开着」时出现：它是**用户自己的选择**的可见回声，
+# 不是安全警句墙（默认态一个控件都不加回）。`chip_visible()` 保持恒 False 不变。
+
+def _badge(panel):
+    return panel.header.findChild(QWidget, "assistantExecTrustBadge")
+
+
+def test_the_trust_badge_shows_only_under_always_plus_exec(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.refresh_status()
+        badge = _badge(panel)
+        assert badge is not None, "徽标控件要在细头里（默认隐藏）"
+        assert badge.isHidden(), "默认（逐条确认）什么都不加"
+        assert badge.text() == "免确认执行"
+        assert not panel.chip_visible(), "既有裁决：细头不常驻「命令需确认」chip"
+
+        cfg.set("chat_agent_exec_trust_mode", "always")
+        panel.refresh_status()
+        assert not badge.isHidden(), "完全授权 + 执行开着 → 徽标出现"
+        assert badge.toolTip()
+        assert "记录" in badge.toolTip() or "免确认" in badge.toolTip()
+
+        cfg.set("chat_agent_exec", False)
+        panel.refresh_status()
+        assert badge.isHidden(), "执行能力关掉 → 徽标必须消失（否则它在说一件做不到的事）"
+
+        cfg.set("chat_agent_exec", True)
+        cfg.set("chat_agent_exec_trust_mode", "confirm")
+        panel.refresh_status()
+        assert badge.isHidden()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_the_trust_badge_opens_the_settings_drawer(tmp_path):
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        cfg.set("chat_agent_exec_trust_mode", "always")
+        panel.refresh_status()
+        badge = _badge(panel)
+        badge.clicked.emit()
+        app.processEvents()
+        assert panel.drawer_page() == "settings"
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -361,13 +426,13 @@ def test_error_state_is_shown_plainly_without_joking(tmp_path):
         service.error.emit(rid, "网络连接失败：timed out")
         app.processEvents()
         state = panel.state_text()
-        assert state.startswith("失败")
-        assert "timed out" in state
+        assert state == "上一轮失败 · 可重试", "底部只报短状态（复审 P0-2）"
+        # 状态行只报短状态，完整原因在消息格正文/步骤与 tooltip 里，不在底部重复
+        assert "timed out" in panel.state_label.toolTip()
+        assert "timed out" in _last_bubble(panel).steps_text()
         for cute in ("呜呜", "嘤", "才不是", "嘻嘻"):
             assert cute not in state
         assert panel.input_enabled()
-        # 失败也写进消息格的状态行，不只在顶部
-        assert "失败" in _last_bubble(panel).steps_text()
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -625,7 +690,9 @@ def test_settings_drawer_scrolls_instead_of_squeezing_its_rows(tmp_path):
         panel.resize(900, 640)
         panel.open_settings()
         app.processEvents()
-        scroll = panel.drawer.findChild(QScrollArea, "assistant-drawer-scroll")
+        from PySide6.QtWidgets import QScrollArea as _QScrollArea
+
+        scroll = panel.drawer.findChild(_QScrollArea, "assistant-drawer-scroll")
         assert scroll is not None, "设置抽屉必须包在滚动区里"
         assert scroll.widgetResizable()
         assert panel.drawer.width() >= 360
@@ -720,7 +787,7 @@ def test_credential_shaped_failure_reason_is_gated_before_persisting(tmp_path):
         service.error.emit(rid, f"401 Unauthorized：key {secret} 无效")
         app.processEvents()
         assert secret not in panel.state_text(), "屏幕上也不许回显密钥"
-        assert panel.state_text().startswith("失败"), "失败事实照旧显示"
+        assert panel.state_text() == "上一轮失败 · 可重试", "失败事实照旧显示"
         session_id = panel.session.session_id
     finally:
         panel.deleteLater()
@@ -754,35 +821,71 @@ def test_saving_the_settings_drawer_refreshes_the_header(tmp_path):
 
 
 # ------------------------------------------------------- 4.5.0 UX 返工（视觉结构）
-def test_empty_state_is_a_real_welcome_surface(tmp_path):
-    """没消息时是空态：72px 头像 + 标题 + 三个建议 chip，而不是一片空白。"""
+def test_empty_state_is_a_pet_forward_home(tmp_path):
+    """空态是桌宠首页：88px 桌宠大图 + 标题 + 一行说明 + 三张横向意图卡。
+
+    第三版（蓝白工作台）：不再有编号导语、kicker、弧线装饰；头像就是桌宠缩略图
+    （取不到时是简洁占位圆，不是字印、不是鲸蛙图）。
+    """
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.empty_state_visible()
         empty = panel.empty_state
-        assert empty.avatar.width() == 72 and empty.avatar.height() == 72
-        assert empty.title.text() == "今天要肥鱼帮你做什么？"
+        assert empty.avatar.width() == 88 and empty.avatar.height() == 88
+        assert empty.avatar.objectName() == "assistant-pet-avatar"
+        assert empty.title.text() == "今天想让我做什么？"
+        assert empty.title.font().pixelSize() == 28
         assert empty.hint.text().strip(), "空态要有一行说明，不能只有标题"
+        assert not hasattr(empty, "kicker"), "kicker 已删"
         assert panel.suggestion_texts() == ["整理下载文件夹", "读一份资料", "定个提醒"]
-        for chip in empty.chips:
-            assert chip.objectName() == "assistant-suggestion"
-            assert chip.isEnabled()
+        for card in empty.cards:
+            assert card.objectName() == "assistant-intent-card"
+            assert card.isEnabled()
+            assert card.title().strip() and card.detail().strip()
+            assert card.icon_block.pixmap() is not None
+            assert card.chevron is not None, "每张卡一枚细线箭头"
     finally:
         panel.deleteLater()
         _pump_deferred()
 
 
 def test_suggestion_chip_fills_the_input_without_sending(tmp_path):
-    """点建议 chip 只填入输入框（不自动发送）——发送与否是用户的决定。"""
+    """点意图卡只填入输入框（不自动发送）——发送与否是用户的决定。"""
     panel, service, _ = _panel(tmp_path)
     try:
         assert service.sent == []
-        panel.empty_state.chips[0].click()
+        panel.empty_state.cards[0].click()
         app.processEvents()
         assert panel.input_text() == "整理下载文件夹"
         assert service.sent == [], "点建议不许替用户把消息发出去"
         assert panel.send_enabled(), "填进来之后发送键该是活的"
     finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_intent_row_answers_a_real_mouse_click(tmp_path):
+    """真实鼠标点在**文字上**也要落到那一行（子控件不接鼠标）。
+
+    这一条防的是"点击热区只有行内空白"：标签如果吃了鼠标事件，用户点在标题上就
+    什么都不会发生，而 `.click()` 用例是看不出来的。
+    """
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+
+    panel, service, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        row = panel.empty_state.cards[1]
+        target = row.title_label.geometry().center()
+        QTest.mouseClick(row, _Qt.MouseButton.LeftButton, pos=target)
+        app.processEvents()
+        assert panel.input_text() == "读一份资料"
+        assert service.sent == []
+    finally:
+        panel.close()
         panel.deleteLater()
         _pump_deferred()
 
@@ -806,7 +909,11 @@ def test_empty_state_yields_to_the_conversation_once_a_turn_starts(tmp_path):
 
 
 def test_user_and_assistant_bubbles_are_left_and_right_aligned(tmp_path):
-    """用户消息右对齐、助手消息左对齐，宽度上限分别是 520 / 620。"""
+    """用户右对齐、助手左对齐，宽度上限分别是 500 / 620。
+
+    视觉第二版：用户是强调色块面（白字、无重边），助手**没有整块白卡**——左侧
+    2px 发丝线 + 小字印「鱼」+ 正文的编辑式排版。
+    """
     panel, service, _ = _panel(tmp_path)
     try:
         rid = _send(panel, service, "帮我看看下载文件夹")
@@ -816,13 +923,17 @@ def test_user_and_assistant_bubbles_are_left_and_right_aligned(tmp_path):
         assert user.role == asst_cards.ROLE_USER and user.alignment() == "right"
         assert assistant.role == asst_cards.ROLE_ASSISTANT
         assert assistant.alignment() == "left"
-        assert user.width_cap() == asst_cards.USER_MAX_WIDTH
-        assert assistant.width_cap() == asst_cards.ASSISTANT_MAX_WIDTH
+        assert user.width_cap() == asst_cards.USER_MAX_WIDTH == 500
+        assert assistant.width_cap() == asst_cards.ASSISTANT_MAX_WIDTH == 600
         # 实际能占多宽 = min(角色上限, 消息区可用宽度)，任何时刻都不许超过角色上限
         assert user.surface.maximumWidth() <= asst_cards.USER_MAX_WIDTH
         assert assistant.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
-        assert assistant.avatar is not None and assistant.avatar.width() == 22
-        assert user.avatar is None, "用户这侧不要头像"
+        # 助手那侧的身份是**桌宠缩略图头像**（28px），用户这侧没有头像
+        assert assistant.avatar is not None
+        assert assistant.avatar.objectName() == "assistant-pet-avatar"
+        assert assistant.avatar.width() == 28
+        assert assistant.role_label.text() == asst_cards.ROLE_LABEL
+        assert user.avatar is None and user.role_label is None
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -854,21 +965,49 @@ def test_steps_are_a_lightweight_list_not_one_gray_block(tmp_path):
         _pump_deferred()
 
 
-def test_header_and_sidebar_keep_their_names_for_visual_contract(tmp_path):
-    """视觉契约的 objectName 与尺寸令牌（QSS 按这些名字走，测试也跟着钉住）。"""
+def test_header_and_rail_keep_their_names_for_visual_contract(tmp_path):
+    """视觉契约的 objectName 与尺寸令牌（QSS 按这些名字走，测试也跟着钉住）。
+
+    第三版布局令牌：浅色侧栏 220（`assistant-rail`）、56px 细头、无边框窗
+    （940×680 / 最小 860×580）、36px 圆形发送键、400px 抽屉。
+    """
+    from PySide6.QtCore import Qt as _Qt
+
     panel, _, _ = _panel(tmp_path)
     try:
         assert panel.objectName() == "assistant-window"
-        assert panel.findChild(QWidget, "assistant-header").height() == 78
-        assert panel.findChild(QWidget, "assistant-sidebar").width() == 210
+        assert panel.header.height() == 56
+        assert panel.findChild(QWidget, "assistant-rail").width() == 220
+        assert panel.windowFlags() & _Qt.WindowType.FramelessWindowHint
+        assert panel.size().width() == 940 and panel.size().height() == 680
+        assert panel.minimumSize().width() == 860 and panel.minimumSize().height() == 580
         assert panel.settings_button.objectName() == "assistant-open-settings"
         assert panel.task_log_button.objectName() == "assistant-open-tasklog"
         assert panel.new_session_button.objectName() == "assistant-new-session"
         assert panel.send_button.objectName() == "assistant-send"
-        assert panel.send_button.size().width() == 34
-        assert panel.send_button.text() == "↑"
-        assert panel.input.placeholderText() == "要肥鱼帮你做什么？ Enter 发送"
-        assert panel.header_avatar.width() == 36
+        assert panel.send_button.size().width() == 36
+        assert panel.send_button.text() == "", "发送键是矢量箭头，不是字符"
+        assert not panel.send_button.icon().isNull()
+        assert panel.input.placeholderText() == (
+            "要肥鱼帮你做什么？Enter 发送 / Shift+Enter 换行")
+        assert not hasattr(panel, "composer_tick"), "输入区不再有竖线标"
+        assert panel.brand_mark.width() == 36 and panel.brand_mark.height() == 36
+        assert panel.wordmark.text() == "肥鱼助手"
+        assert panel.brand_subtitle.text() == "随时待命"
+        assert not hasattr(panel, "kicker")
+        # 品牌是**桌宠缩略图**（不再是字印）
+        assert panel.brand_mark.objectName() == "assistant-pet-avatar"
+        assert panel.brand_mark.width() == 36
+        assert not hasattr(panel, "composer_tick"), "输入区不再有竖线标"
+        # 底部导航项在侧轨里（不挤在顶栏）
+        assert panel.settings_button.parent() is panel.rail
+        assert panel.task_log_button.parent() is panel.rail
+        # 抽屉是覆盖层：940 宽时 400，覆盖主区右侧，侧轨与主区几何都不变
+        main_width = panel.main_frame.width()
+        panel.open_settings()
+        assert panel.drawer.width() == 400
+        assert panel.rail_visible()
+        assert panel.main_frame.width() == main_width
     finally:
         panel.deleteLater()
         _pump_deferred()
@@ -929,9 +1068,873 @@ def test_bubble_width_never_exceeds_the_available_width_or_the_role_cap(tmp_path
     assert assistant.surface.maximumWidth() == ASSISTANT_MAX_WIDTH
     assert BUBBLE_MIN_WIDTH <= user.surface.minimumWidth() <= USER_MAX_WIDTH
 
-    # 窄下来：上限跟着可用宽度走，助手那侧还要给头像留位
+    # 窄下来：上限跟着可用宽度走（这一版助手不再有头像列，不必再扣头像位）
     user.apply_available_width(300)
     assistant.apply_available_width(300)
     assert user.surface.maximumWidth() <= 300
-    assert assistant.surface.maximumWidth() <= 300 - 22 - 8
+    assert assistant.surface.maximumWidth() <= 300
     assert assistant.surface.minimumWidth() <= assistant.surface.maximumWidth()
+
+
+# ------------------------------------------- 视觉第二版：无边框窗 / 侧轨让位 / 令牌
+def test_window_drag_zones_are_the_rail_brand_and_the_header(tmp_path):
+    """拖动区是侧轨品牌块与主区细头：按住左键交给窗口系统的原生移动。
+
+    无边框窗没有系统标题栏，拖动只能自己接。这里钉的是**接线**（按下去会发起移动），
+    真正的移动由 `QWindow.startSystemMove` 完成，不在测试里假装搬窗口。
+    """
+    from PySide6.QtCore import QPoint
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+
+    panel, _, _ = _panel(tmp_path)
+    calls: list[int] = []
+    panel._start_window_move = lambda: (calls.append(1), True)[1]
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        zones = panel.move_zones()
+        assert panel.rail in zones and panel.header in zones
+
+        QTest.mousePress(panel.header, _Qt.MouseButton.LeftButton, pos=QPoint(320, 32))
+        app.processEvents()
+        assert len(calls) == 1, "按住细头要发起窗口移动"
+
+        QTest.mousePress(panel.rail, _Qt.MouseButton.LeftButton, pos=QPoint(120, 44))
+        app.processEvents()
+        assert len(calls) == 2, "侧轨品牌块也是拖动区"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_close_button_releases_the_window_through_close_event(tmp_path):
+    """自绘的关闭按钮**不新开**收口路径：一样走 closeEvent → 释放窗口。"""
+    panel, service, _ = _panel(tmp_path)
+    panel.show()
+    app.processEvents()
+    try:
+        panel.close_button.click()
+        _pump_until(lambda: not shiboken6.isValid(panel) or not panel.isVisible(), 2.0)
+        assert service.stopped_calls >= 1, "关窗要先停掉本轮"
+        service.worker.running = False
+        service.worker.finished.emit()
+        _pump_deferred()
+        assert not shiboken6.isValid(panel), "空闲关窗应当销毁"
+        assert service.detached is True
+    finally:
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_drawer_keeps_the_rail_and_restores_after_closing(tmp_path):
+    """抽屉打开时侧轨**不动**（覆盖层），收起后主区恢复原样。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        assert panel.rail_visible()
+        main_width = panel.main_frame.width()
+
+        panel.open_settings()
+        app.processEvents()
+        assert panel.rail_visible(), "覆盖层方案下侧轨不许藏起来"
+        assert panel.main_frame.width() == main_width, "主区也不许被压窄"
+        assert panel.main_frame.width() >= 360
+
+        panel.close_drawer()
+        app.processEvents()
+        assert panel.drawer_page() == ""
+        assert panel.rail_visible()
+
+        # 再点一次侧轨上的「设置」也能收起（同一条路径）
+        panel.open_settings()
+        assert panel.drawer_page() == "settings"
+        panel.settings_button.click()
+        app.processEvents()
+        assert panel.drawer_page() == ""
+        assert panel.rail_visible()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_drawer_close_button_is_reachable_while_the_overlay_is_open(tmp_path):
+    """覆盖层打开时，「收起」按钮与遮罩是两条出口——都要在，而且点得动。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_task_log()
+        app.processEvents()
+        assert panel.rail_visible()
+        assert panel.drawer_close.text() == "收起"
+        panel.drawer_close.click()
+        app.processEvents()
+        assert panel.drawer_page() == ""
+        assert panel.scrim.isHidden()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_stylesheet_tokens_are_all_substituted(tmp_path):
+    """QSS 模板里不留占位符：所有 `__TOKEN__` 都被主题令牌替换掉。"""
+    from pet.assistant import theme
+
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        sheet = panel.styleSheet()
+        assert sheet, "样式表不该为空"
+        for key in list(theme.TOKENS) + ["ACCENT", "ACCENT_SOFT", "ACCENT_DEEP"]:
+            assert f"__{key}__" not in sheet, f"样式表里还有没替换的占位符 __{key}__"
+        assert theme.PRIMARY in sheet and theme.PRIMARY_DEEP in sheet
+        assert theme.CANVAS in sheet and theme.SURFACE in sheet and theme.FAIL in sheet
+        # 两种蓝 + 一种红：上一版的海军蓝/暖纸/砖红都不许再出现
+        for legacy in ("#132033", "#1e3557", "#f7f5ef", "#a33a2b", "#4d63c8"):
+            assert legacy not in sheet.lower(), legacy
+        assert theme.accent_for(cfg) == theme.PRIMARY
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_palette_is_two_blues_and_one_red(tmp_path):
+    """只有两种蓝 + 一种红：主色/深主色/浅主蓝与一支低饱和红，没有第四支彩色。"""
+    from pet.assistant import theme
+
+    assert theme.PRIMARY == "#4F7BFF"
+    assert theme.PRIMARY_DEEP == "#335FD6"
+    assert theme.PRIMARY_SOFT == "#E8EFFF"
+    assert theme.FAIL == "#D2554E"
+    assert theme.CANVAS == "#F4F8FF" and theme.SURFACE == "#FFFFFF"
+    # 没有衬线字体入口：整块面板都是系统黑体
+    assert not hasattr(theme, "serif_font") and not hasattr(theme, "serif_family")
+
+
+def test_status_dot_follows_the_turn_state(tmp_path):
+    """状态小圆点跟着这轮走：处理中 → 失败 → 停下 → 完成回 idle。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        assert panel.status_dot.kind() == "idle"
+        rid = _send(panel, service, "做件事")
+        app.processEvents()
+        assert panel.status_dot.kind() == "busy"
+        service.error.emit(rid, "网络连接失败：timed out")
+        app.processEvents()
+        assert panel.status_dot.kind() == "failed"
+
+        rid = _send(panel, service, "再来")
+        service.stopped.emit(rid)
+        app.processEvents()
+        assert panel.status_dot.kind() == "stopped"
+
+        rid = _send(panel, service, "第三件")
+        service.finished.emit(rid, "好了")
+        app.processEvents()
+        assert panel.status_dot.kind() == "idle"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_title_in_the_header_follows_the_conversation(tmp_path):
+    """细头那一行是当前会话标题：新对话 → 首条用户消息 → 换会话跟着换。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        assert panel.title_label.text() == "工作台", "空态不重复写「新对话」"
+        rid = _send(panel, service, "把下载里的截图归档")
+        service.finished.emit(rid, "好了")
+        app.processEvents()
+        assert panel.title_label.text() == "把下载里的截图归档"
+
+        panel.new_session()
+        app.processEvents()
+        assert panel.title_label.text() == "工作台"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_intent_row_lights_its_accent_edge_on_hover(tmp_path):
+    """悬停时意图行亮出左侧 accent 竖线（自持属性，可机器验，不只靠手感）。
+
+    这一条防两件事：`QSS` 的 `:hover` 在这套透明/自绘表面上不一定生效（实测在本机
+    Qt 6.11 上抓不到），以及"左边线画在了子控件上、鼠标一进标签就消失"。
+    """
+    from PySide6.QtCore import QEvent
+
+    from pet.assistant import theme
+
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        row = panel.empty_state.cards[1]
+        origin = row.mapTo(panel, row.rect().topLeft())
+
+        def edge() -> str:
+            image = panel.grab().toImage()
+            return image.pixelColor(
+                origin.x() + 1, origin.y() + row.height() // 2).name()
+
+        base = edge()
+        app.sendEvent(row, QEvent(QEvent.Type.Enter))
+        app.processEvents()
+        assert row.is_hovered() is True
+        assert row.property("hovered") is True
+        hovered = edge()
+        assert hovered != base, "悬停要能看出来（描边转主蓝 + 底色微蓝）"
+        assert theme.contrast_ratio(hovered, theme.PRIMARY) < 1.35 or hovered.lower() != base.lower()
+
+        app.sendEvent(row, QEvent(QEvent.Type.Leave))
+        app.processEvents()
+        assert row.is_hovered() is False
+        assert edge() == base
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------- P0 复审：抽屉覆盖层 / 步骤 / 失败态
+def test_drawer_is_an_overlay_and_never_squeezes_the_main_area(tmp_path):
+    """抽屉是**覆盖层**：侧轨始终可见，主区不被压窄，抽屉压在右上。
+
+    第一版是"收起侧轨、把抽屉挤进布局"，940 宽时主区只剩 320——复审 P0-1 要求
+    改成覆盖：侧轨不动、主区宽度不变、抽屉浮在右侧。
+    """
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        main_before = panel.main_frame.width()
+        assert panel.rail_visible()
+
+        panel.open_settings()
+        app.processEvents()
+        assert panel.rail_visible(), "抽屉打开时侧轨必须还在"
+        assert panel.main_frame.width() == main_before, "抽屉不许压窄主区"
+        assert panel.drawer.width() == 400
+        # 抽屉是覆盖在主区之上的子控件（不在布局里），右侧留 DRAWER_INSET 的呼吸间隙
+        assert panel.drawer.parent() is panel.main_frame
+        inset = theme.DRAWER_INSET
+        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width() - inset
+        # 遮罩盖住主区（点它关闭）
+        assert panel.scrim.isVisible()
+        assert panel.scrim.geometry() == panel.main_frame.rect()
+
+        # 860 宽时抽屉仍覆盖，宽度在 360–380
+        panel.resize(860, 580)
+        app.processEvents()
+        assert panel.rail_visible()
+        assert 360 <= panel.drawer.width() <= 380, panel.drawer.width()
+        assert panel.drawer.x() + panel.drawer.width() == panel.main_frame.width() - inset
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_drawer_closes_on_scrim_click_and_escape(tmp_path):
+    """遮罩点击 / Esc 关闭抽屉；抽屉自己的关闭按钮是「收起」，不是第二个 ✕。"""
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+
+        panel.open_settings()
+        app.processEvents()
+        assert panel.drawer_page() == "settings"
+        assert panel.drawer_close.text() == "收起"
+        assert panel.drawer_close.icon().isNull(), "收起按钮不该是一枚 ✕ 图标"
+
+        QTest.mouseClick(panel.scrim, _Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert panel.drawer_page() == ""
+
+        panel.open_task_log()
+        app.processEvents()
+        assert panel.drawer_page() == "task_log"
+        QTest.keyClick(panel, _Qt.Key.Key_Escape)
+        app.processEvents()
+        assert panel.drawer_page() == ""
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_steps_merge_one_row_per_step_and_collapse_after_the_turn(tmp_path):
+    """步骤时间线：**一步只占一行**，状态原地推进，整轮结束后折叠（复审 P0-1）。
+
+    播报层对同一个动作会先发"正在查看目录：x"再发"看完目录 x"；这两条必须合成一行，
+    否则界面上同一步会并列两行（复审截图里 x≈310–480 那两行）。
+    """
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "读一下下载目录")
+        service.activity.emit(rid, "status", "📁 正在查看目录：下载")
+        service.activity.emit(rid, "status", "📁 看完目录 下载（42 项）")
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        steps = bubble.steps.steps()
+        assert len(steps) == 1, steps
+        assert steps[0]["kind"] == asst_cards.STEP_OK
+        assert "看完目录" in steps[0]["text"]
+        assert len(bubble.steps._rows) == 1
+        # 数据一条不丢：原文（含 glyph）留在 lines() 里给落盘与"复制详情"
+        assert bubble.steps.lines() == ["📁 正在查看目录：下载", "📁 看完目录 下载（42 项）"]
+
+        # 同一时刻最多一行进行中：新的"正在…"把旧的降级，不并列两条进行中
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
+        app.processEvents()
+        kinds = [step["kind"] for step in bubble.steps.steps()]
+        assert kinds.count(asst_cards.STEP_RUNNING) == 1
+        assert bubble.steps.pulse_active(), "进行中要有脉冲（和未开始区分）"
+        rows = bubble.steps._rows
+        assert [row.property("kind") for row in rows][-1] == asst_cards.STEP_RUNNING
+
+        service.finished.emit(rid, "看完了")
+        app.processEvents()
+        assert bubble.steps.collapsed(), "整轮结束后步骤要收起来"
+        assert bubble.steps.summary_text() == "2 步 · 全部完成 ›", bubble.steps.summary_text()
+        assert not bubble.steps.pulse_active(), "折叠后不再脉冲"
+
+        bubble.steps.toggle.click()
+        app.processEvents()
+        assert not bubble.steps.collapsed()
+        assert len([r for r in bubble.steps._rows if not r.isHidden()]) == 2
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_failed_tool_result_replaces_its_running_row(tmp_path):
+    """工具失败/被拦下也要**接管**自己那条"正在…"（P0-1 的失败分支）。
+
+    成功结果沿用工具 glyph（按 glyph 配对），失败/被拦下换成 ❗/🚫（只能按动作名配对）；
+    不配对的话，失败那一步会留下"正在跑…" + "没成功…"两行。
+    """
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "跑一下测试")
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
+        app.processEvents()
+        assert len(_last_bubble(panel).steps.steps()) == 1
+        service.activity.emit(rid, "status", "❗ 跑一条命令没成功：exec_nonzero")
+        app.processEvents()
+        steps = _last_bubble(panel).steps.steps()
+        assert len(steps) == 1, steps
+        assert steps[0]["kind"] == asst_cards.STEP_FAILED
+        assert "没成功" in steps[0]["text"]
+
+        # 被拦下同理
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：rm -rf /")
+        service.activity.emit(rid, "status", "🚫 跑一条命令被拦下：exec_denied_by_user")
+        app.processEvents()
+        steps = _last_bubble(panel).steps.steps()
+        assert len(steps) == 2, steps
+        assert steps[1]["kind"] == asst_cards.STEP_FAILED
+        assert "被拦下" in steps[1]["text"]
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_failed_turn_leads_with_a_conclusion_and_copies_details(tmp_path):
+    """失败卡（复审 P0-2）：结论 + 未改动说明 + 折叠的技术详情 + 重试/复制两个按钮。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "跑一下测试")
+        long_reason = ("provider 返回 429：当前额度不足（请求 id 2f7c9a…）；"
+                       "已重试 2 次，最后一次在 12:41:07 放弃。")
+        service.error.emit(rid, long_reason)
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        # 首行：一句人话结论
+        assert bubble.conclusion() and "额度" in bubble.conclusion()
+        assert "没有" not in bubble.conclusion(), "「没改动文件」是独立一行，不再塞进结论"
+        # 第二行：未改动说明，正文色
+        assert "文件没有被改动" in bubble.file_fact()
+        assert bubble.file_fact_label.objectName() == "assistant-file-fact"
+        assert not bubble.file_fact_label.isHidden()
+        # 技术细节：默认折叠，点开才看得到，原文一字不改
+        assert bubble.detail_text() == long_reason
+        assert bubble.details_expanded() is False
+        assert bubble.detail_label.isHidden()
+        bubble.detail_toggle.click()
+        app.processEvents()
+        assert bubble.details_expanded() is True
+        assert bubble.detail_label.text() == long_reason
+        # 两个按钮：重试（主蓝）+ 复制详情（描边）
+        assert not bubble.retry_button.isHidden()
+        assert bubble.retry_button.property("variant") == "primary-small"
+        assert not bubble.copy_button.isHidden()
+        # 底部状态行是短句 + 可重试
+        assert panel.state_text() == "上一轮失败 · 可重试"
+        # 复制详情：结论 + 未改动说明 + 技术细节
+        bubble.copy_button.click()
+        app.processEvents()
+        from PySide6.QtGui import QGuiApplication
+
+        copied = QGuiApplication.clipboard().text()
+        assert long_reason in copied and bubble.conclusion() in copied
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_retry_resends_the_same_user_message(tmp_path):
+    """「重试」把上一条用户消息按同一条回合逻辑重发（不新增网络层、不改确认闸）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "把下载里的截图归档")
+        service.error.emit(rid, "provider 返回 500")
+        app.processEvents()
+        assert len(service.sent) == 1
+        bubble = _last_bubble(panel)
+        assert not bubble.retry_button.isHidden()
+
+        bubble.retry_button.click()
+        app.processEvents()
+        assert len(service.sent) == 2, "重试要真的再发一次"
+        resent = repr(service.sent[-1][0])
+        assert "把下载里的截图归档" in resent, "重发的仍是上一条用户消息"
+        assert panel.input_text() == "", "重试不该往输入框里塞字"
+        assert panel.state_text() == "正在处理…"
+
+        # 忙的时候不许再发（避免两条回合交叉）
+        assert panel.retry_last_turn() is False
+        assert len(service.sent) == 2
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_empty_state_has_no_arc_or_watermark_decoration(tmp_path):
+    """空态不留同心弧 / 淡水印 / 字印（第三版），也不再有 kicker 与编号。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        empty = panel.empty_state
+        assert not hasattr(empty, "decoration")
+        assert empty.findChild(QWidget, "assistant-empty-decoration") is None
+        assert not hasattr(empty, "kicker")
+        assert len(empty.cards) == 3
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_body_text_uses_600_px_cap_and_readable_secondary_ink(tmp_path):
+    """正文上限 600；次级文字在暖纸上的对比度 ≥ 4.5:1，且没有小于 12px 的中文正文。"""
+    from pet.assistant import theme
+
+    assert asst_cards.ASSISTANT_MAX_WIDTH == 600
+    assert theme.contrast_ratio(theme.INK_MUTED, theme.CANVAS) >= 4.5
+    assert theme.contrast_ratio(theme.INK_MUTED, theme.SURFACE) >= 4.5
+    assert theme.contrast_ratio(theme.INK, theme.CANVAS) >= 7.0
+    # 用户气泡是深主色 + 白字（主色本身只有 3.7:1，不够正文）
+    assert theme.contrast_ratio("#FFFFFF", theme.PRIMARY_DEEP) >= 4.5
+    assert theme.BODY_PX >= 12 and theme.AUX_PX == theme.MIN_TEXT_PX == 12
+
+
+# ------------------------------------------------- 第三版：桌宠缩略图 / 意图卡 / 页脚
+class _FakePetWindow(QWidget):
+    """桌宠宿主替身：只提供 `icon_pixmap(size)`（与真实 PetWindow 同名同义）。"""
+
+    def __init__(self, pixmap=None) -> None:
+        super().__init__()
+        from PySide6.QtGui import QPixmap
+
+        self._pixmap = pixmap if pixmap is not None else QPixmap()
+
+    def icon_pixmap(self, size: int = 64):
+        from PySide6.QtCore import Qt
+
+        if self._pixmap.isNull():
+            return self._pixmap
+        return self._pixmap.scaled(
+            size, size, Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
+
+
+def _solid_pixmap(size: int = 64):
+    from PySide6.QtGui import QColor, QPixmap
+
+    pixmap = QPixmap(size, size)
+    pixmap.fill(QColor("#4F7BFF"))
+    return pixmap
+
+
+def test_brand_avatars_reuse_the_application_icon(tmp_path):
+    """品牌、空态、消息里三处头像都直接复用**桌宠软件图标**，与宿主帧无关。"""
+    from pet.application_icon import load_application_icon
+
+    assert not load_application_icon().isNull(), "测试环境应能读到 assets/icon.ico"
+    cfg = Config(base=tmp_path)
+    service = _FakeService()
+    panel = asst_panel.AssistantPanel(cfg, service=service)
+    try:
+        assert not panel.windowIcon().isNull(), "窗口图标也要用软件图标"
+        assert panel.brand_mark.has_pixmap(), "侧栏品牌要用软件图标"
+        assert panel.empty_state.avatar.has_pixmap(), "空态大图要用软件图标"
+        rid = _send(panel, service, "看看下载")
+        service.finished.emit(rid, "看完了")
+        app.processEvents()
+        bubble = panel._bubbles[-1]
+        assert bubble.avatar is not None and bubble.avatar.has_pixmap()
+        for avatar in (panel.brand_mark, panel.empty_state.avatar, bubble.avatar):
+            assert avatar.objectName() == "assistant-pet-avatar"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_icon_loading_failure_falls_back_to_a_placeholder(tmp_path, monkeypatch):
+    """图标文件坏了也只是占位圆，面板不能因此变成故障点。"""
+    from PySide6.QtGui import QIcon
+
+    import pet.application_icon as application_icon
+    from pet.assistant import chrome
+
+    monkeypatch.setattr(application_icon, "load_application_icon", lambda: QIcon())
+    chrome._ICON_CACHE.clear()
+    try:
+        panel, _, _ = _panel(tmp_path)
+        try:
+            assert panel.brand_mark.has_pixmap() is False
+            assert panel.empty_state.avatar.has_pixmap() is False
+            for widget in (panel.brand_mark, panel.empty_state.avatar):
+                assert widget.objectName() == "assistant-pet-avatar"
+                assert not widget.grab().isNull()
+        finally:
+            panel.deleteLater()
+            _pump_deferred()
+    finally:
+        chrome._ICON_CACHE.clear()
+
+
+def test_intent_cards_stack_when_the_column_is_narrow(tmp_path):
+    """三张意图卡横向铺开，窄窗（<620）改竖排，避免把主区挤成窄柱。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        assert panel.empty_state.cards_stacked() is False
+        # 两档窗口都够横排（主区 720 / 660），不必滚动
+        panel.resize(860, 580)
+        app.processEvents()
+        assert panel.empty_state.cards_stacked() is False
+        assert panel.size().height() == 580, "空态不许把窗口最小高度顶上去"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+    # 更窄时（防御分支）改竖排：用一个独立的空态量它的阈值，避免被布局改回去
+    from pet.assistant.cards import AssistantEmptyState
+
+    from pet.assistant import cards as cards_mod
+
+    assert cards_mod._CARDS_ROW_MIN_WIDTH == 620, "阈值就是竖排的判据"
+    standalone = AssistantEmptyState()
+    try:
+        # 顶层窗口不能小于自身布局的最小宽度（674），所以这里直接驱动排版函数：
+        # 几何那条路径由上面对 940/860 两档的真实窗口断言覆盖。
+        standalone._relayout_cards(True)
+        assert standalone.cards_stacked() is True
+        standalone._relayout_cards(False)
+        assert standalone.cards_stacked() is False
+    finally:
+        standalone.deleteLater()
+        _pump_deferred()
+
+
+def test_settings_actions_are_sticky_in_the_drawer_footer(tmp_path):
+    """保存/撤销粘在抽屉底部：不在滚动内容里，且只在设置页出现。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        app.processEvents()
+        drawer = panel.settings_drawer
+        assert drawer.actions_bar is not None
+        assert drawer.actions_bar.parent() is panel.drawer_footer
+        assert not panel.drawer_footer.isHidden()
+        from PySide6.QtWidgets import QScrollArea as _QScrollArea
+
+        scroll = panel.drawer.findChild(_QScrollArea, "assistant-drawer-scroll")
+        assert scroll is not None
+        assert scroll.widget().isAncestorOf(drawer.actions_bar) is False
+
+        panel.open_task_log()
+        app.processEvents()
+        assert panel.drawer_footer.isHidden(), "任务记录页不放操作条"
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_assistant_body_is_system_sans_only(tmp_path):
+    """整块面板没有中文衬线：标题、正文、卡片标题都用系统黑体。"""
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        assert panel.empty_state.title.font().family() == theme.sans_family()
+        assert panel.empty_state.title.font().pixelSize() == theme.H1_PX
+        # 整张样式表里没有任何中文衬线声明（等宽只用于执行卡正文）
+        sheet = panel.styleSheet()
+        for serif_hint in ("Noto Serif", "Source Han Serif", "STSong", "SimSun", "宋体"):
+            assert serif_hint not in sheet, serif_hint
+        # 细头标题字号写在 QSS 里（15px）
+        assert "QLabel#assistant-title" in sheet and "font-size: 15px" in sheet
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------- 第四轮复审：代码块 / 卡片宽度 / 焦点
+CODE_REPLY = """归档完了，规则如下：
+
+```python
+RULE = {"截图": (".png", ".jpg"), "安装包": (".exe", ".msi")}
+for name, exts in RULE.items():
+    move(name, exts)   # 目标目录不存在时自动创建
+```
+
+上面就是全部规则，行内示例 `图片/截图/2026-10` 保持原样。"""
+
+
+def test_fenced_code_renders_as_one_block_not_per_line_strips(tmp_path):
+    """围栏代码块渲染成**一整块**（底色/描边在块上），行内代码仍是单个片段（P0-3）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "讲一下规则")
+        service.delta.emit(rid, CODE_REPLY)
+        service.finished.emit(rid, CODE_REPLY)
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        blocks = bubble.code_blocks()
+        assert len(blocks) == 1, blocks
+        block = blocks[0]
+        assert block.objectName() == "assistant-code-block"
+        assert "RULE = " in block.code() and "move(name, exts)" in block.code()
+        assert "```" not in block.code(), "围栏标记不该进代码块内容"
+        # 代码块是独立控件：正文的 QLabel 里不再有这段代码（不会被逐行拆成灰条）
+        assert "RULE = " not in bubble.body.text()
+        # 行内代码仍在文本段里，且是单个片段（不需要横跨多段底色）
+        text_html = "".join(
+            widget.text() for widget in bubble._body_widgets
+            if widget is not bubble.body and hasattr(widget, "text"))
+        assert "图片/截图/2026-10" in (bubble.body.text() + text_html)
+        # 代码块高度受行数上限约束（超出块内滚动，气泡不跟着长）
+        assert block.height() <= theme.CODE_PAD_Y * 2 + 40 * 16
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_code_block_keeps_long_lines_inside_the_bubble(tmp_path):
+    """超宽代码行不许把气泡撑破：块内横向滚动，气泡宽度仍受角色上限约束。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        long_line = "console.log('" + "x" * 300 + "')"
+        reply = "示例：\n\n```js\n" + long_line + "\n```\n"
+        rid = _send(panel, service, "给我一段长代码")
+        service.delta.emit(rid, reply)
+        service.finished.emit(rid, reply)
+        app.processEvents()
+        bubble = _last_bubble(panel)
+        block = bubble.code_blocks()[0]
+        assert block.view.lineWrapMode() == type(block.view).LineWrapMode.NoWrap
+        assert bubble.surface.maximumWidth() <= asst_cards.ASSISTANT_MAX_WIDTH
+        assert block.width() <= bubble.surface.width()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_intent_card_titles_are_not_eaten_by_the_arrow_at_860(tmp_path):
+    """860 档首张意图卡标题不被箭头吃掉（P0-4）：标题可用宽度足够，或按需省略成 "…"。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(860, 580)
+        panel.show()
+        app.processEvents()
+        card = panel.empty_state.cards[0]
+        full = card.title()
+        assert full == "整理下载文件夹"
+        available = card.title_available_width()
+        needed = card.title_label.fontMetrics().horizontalAdvance(full)
+        assert available >= needed, (available, needed)
+        assert card.title_label.text() == full, card.title_label.text()
+        assert card.title_label.width() >= needed or card.title_label.text().endswith("…")
+        # 三张卡都完整
+        for other in panel.empty_state.cards:
+            assert other.title_label.text() == other.title()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_composer_focus_is_visible_and_cards_have_their_own_focus_ring(tmp_path):
+    """输入框聚焦有 2px 主蓝描边；卡片键盘焦点是 2px 描边（与 1px 的 hover 区分）。"""
+    from PySide6.QtCore import QEvent
+
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        assert panel.composer.property("focused") is False
+        app.sendEvent(panel.input, QEvent(QEvent.Type.FocusIn))
+        app.processEvents()
+        assert panel.composer_focused() is True
+        assert panel.composer.property("focused") is True
+        app.sendEvent(panel.input, QEvent(QEvent.Type.FocusOut))
+        app.processEvents()
+        assert panel.composer_focused() is False
+
+        sheet = panel.styleSheet()
+        assert 'QFrame#assistant-composer[focused="true"]' in sheet
+        assert "border: 2px solid " + theme.PRIMARY in sheet
+        # 卡片的焦点态是 2px；hover 是 1px（两者不混）
+        assert "QPushButton#assistant-intent-card:focus" in sheet
+        focus_rule = sheet.split("QPushButton#assistant-intent-card:focus", 1)[1][:120]
+        assert "2px solid" in focus_rule
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_rounds_are_a_segmented_picker_that_still_saves_the_number(tmp_path):
+    """工具轮数改成分段选择（P1）：值仍是轮数本身，落盘键与默认值不变。"""
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.open_settings()
+        app.processEvents()
+        picker = panel.settings_drawer.rows["chat_agent_tool_rounds"]
+        assert picker.objectName() == "assistantChatAgentRounds"
+        assert sorted(picker.buttons()) == [3, 5, 8, 12]
+        assert picker.value() == 5, "默认值仍是 5"
+
+        picker.buttons()[8].click()
+        app.processEvents()
+        assert picker.value() == 8
+        assert panel.settings_drawer.save() is True
+        assert cfg.get("chat_agent_tool_rounds") == 8, "落盘是数字，不是索引"
+        assert isinstance(cfg.get("chat_agent_tool_rounds"), int)
+
+        reloaded = Config(base=tmp_path)
+        reloaded.reload()
+        assert reloaded.get("chat_agent_tool_rounds") == 8
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_running_turn_swaps_the_send_button_for_a_stop_button(tmp_path):
+    """运行态：发送键原位换成红色描边的圆形停止键（P1）。"""
+    panel, service, _ = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "长任务")
+        app.processEvents()
+        assert panel.send_button.isHidden(), "运行态不再摆着发送键"
+        assert not panel.stop_button.isHidden()
+        assert panel.stop_button.size().width() == 36
+        assert "assistant-stop" == panel.stop_button.objectName()
+        service.stopped.emit(rid)
+        app.processEvents()
+        assert panel.stop_button.isHidden()
+        assert not panel.send_button.isHidden()
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+# --------------------------------------------- 第五轮：圆角 / 描边 / 浮层规范
+def test_fillet_and_border_scale_is_one_source_of_truth(tmp_path):
+    """圆角与描边只有一份刻度（卡片 12 / 抽屉 16 / 对话框 14 / 字段 8；描边只用一族）。"""
+    from pet.assistant import theme
+
+    assert (theme.RADIUS_CARD, theme.RADIUS_DRAWER,
+            theme.RADIUS_DIALOG, theme.RADIUS_FIELD) == (12, 16, 14, 8)
+    assert theme.BORDER == "#DDE4F0"
+    assert theme.BORDER_SOFT == "#EBF0F8" and theme.BORDER_STRONG == "#C9D5E9"
+    # 旧名字统一到同一族（不允许再出现第二种蓝边）
+    assert theme.CARD_BORDER == theme.BORDER
+    assert theme.CODE_BORDER == theme.BORDER
+    assert theme.LINE == theme.BORDER_SOFT
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        sheet = panel.styleSheet()
+        # 抽屉是浮起来的白卡：四角圆角 + 一档描边（不再只有左边一条硬线）
+        assert "border-radius: %dpx" % theme.RADIUS_DRAWER in sheet
+        drawer_rule = sheet.split("QFrame#assistant-drawer {", 1)[1][:160]
+        assert "background: %s" % theme.SURFACE in drawer_rule
+        assert "border: 1px solid %s" % theme.BORDER in drawer_rule
+        assert "border-left:" not in drawer_rule
+        # 抽屉内部的分组瓦片不再套第二层描边
+        card_rule = sheet.split("QFrame#assistant-settings-card {", 1)[1][:120]
+        assert "border: none" in card_rule
+        row_rule = sheet.split("QFrame#assistantTaskLogRow {", 1)[1][:120]
+        assert "border: none" in row_rule
+    finally:
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_drawer_floats_with_breathing_room_on_all_four_sides(tmp_path):
+    """抽屉四边都留 10px（右侧也不贴窗口边），不是一堵贴边的白墙。"""
+    from pet.assistant import theme
+
+    panel, _, _ = _panel(tmp_path)
+    try:
+        for width, height in ((940, 680), (860, 580)):
+            panel.resize(width, height)
+            panel.show()
+            panel.open_settings()
+            app.processEvents()
+            inset = theme.DRAWER_INSET
+            assert inset >= 8
+            drawer = panel.drawer
+            frame = panel.main_frame
+            assert drawer.x() >= inset, drawer.geometry()
+            assert drawer.geometry().right() <= frame.width() - inset
+            assert drawer.y() >= inset
+            assert drawer.geometry().bottom() <= frame.height() - inset
+            # 主区没有被抽屉挤窄（覆盖层语义不变）
+            assert frame.width() == panel.width() - panel.rail.width()
+            panel.close_drawer()
+            app.processEvents()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()

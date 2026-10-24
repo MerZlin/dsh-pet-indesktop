@@ -898,6 +898,35 @@ def _clean_game_fps_target_mode(value) -> str:
     return mode if mode in GAME_FPS_TARGET_MODES else GAME_FPS_DEFAULT_TARGET_MODE
 
 
+#: 受控执行的**授权档位**（2026-10-25）：``confirm`` = 每次执行都弹确认框（出厂默认），
+#: ``always`` = 免确认执行（用户显式打开，带二次确认）。这是**授权**键，不是能力键：
+#: ``chat_agent_exec`` 决定"能不能执行"，本键只决定"执行前要不要问一句"——关掉它
+#: 不等于关掉执行，打开 ``always`` 也不等于绕过预算/账本/围栏/审计链。
+EXEC_TRUST_MODES = frozenset({"confirm", "always"})
+DEFAULT_EXEC_TRUST_MODE = "confirm"
+
+
+def _clean_exec_trust_mode(value) -> str:
+    """``chat_agent_exec_trust_mode`` 归一化：**只有精确的 ``always`` 才开门**。
+
+    判据刻意收得比"真值"窄得多：本键一旦被当成布尔语义（``bool("false") is True``、
+    ``str(True).lower() == "true"``），手写的脏配置、旧版本写入、或是某个调用方顺手
+    传进来的 ``True`` 就会把免确认执行打开。因此这里不认任何"看起来像真值"的形态：
+
+    - ``str()`` 在前（同 ``_clean_game_fps_target_mode``）：json 合法脏值可以是 list/dict，
+      直接成员判断会抛 ``TypeError: unhashable type``，那会让 ``Config()`` 构造失败；
+    - ``True`` / ``1`` / ``"true"`` / ``"on"`` / ``"yes"`` / ``["always"]`` / ``{...}`` /
+      ``""`` / ``None`` → 全部回落 ``confirm``（``str(True) == "True"`` 不在闭集里，
+      ``str(["always"]) == "['always']"`` 也不在，所以"包一层"骗不过去）；
+    - 只有去空白后**恰好等于** ``"always"`` 才是 ``always``（``"ALWAYS"`` / ``" always "``
+      由 ``strip().lower()`` 收敛，用户手写大小写不该被当成脏值丢掉）。
+
+    幂等：把输出再喂一次得到同一个值。
+    """
+    mode = str(value if value is not None else "").strip().lower()
+    return mode if mode in EXEC_TRUST_MODES else DEFAULT_EXEC_TRUST_MODE
+
+
 def _clean_game_fps_process(value) -> str:
     """``game_fps_process`` 归一化：只留**一个纯 exe 名**（路径/引号/参数/元字符剥掉）。
 
@@ -1437,6 +1466,12 @@ class Config:
             # 常量，不做成配置键（避免用户调大预算绕过产品约束）；禁用 latch 独立于
             # 本开关，拨开关清不掉（§2.5.6）。
             "chat_agent_exec": True,
+            # 授权档位（2026-10-25）：`confirm` = 每次执行都弹确认框（默认），
+            # `always` = 免确认执行（用户显式打开，UI 走二次确认）。**能力 ≠ 授权**：
+            # 上一行的 `chat_agent_exec` 决定"能不能执行"，本键只决定"执行前问不问"。
+            # **授权 ≠ 无约束**：`always` 下预算/单槽/指纹账本/围栏/审计链一个字都不变，
+            # 被 latch 时照样零执行；它是**持久**选择（不随重启复位、不自动过期）。
+            "chat_agent_exec_trust_mode": "confirm",
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1745,6 +1780,8 @@ class Config:
             "chat_memory_dream_min_interval_hours",
             "chat_memory_dream_fact_archive_days",
             "chat_agent_exec",
+            # 2026-10-25 授权档位：设置进程写盘后主进程必须能读到（缺这一行则改档位要重启）
+            "chat_agent_exec_trust_mode",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
@@ -2266,6 +2303,11 @@ class Config:
             self.data.get("chat_agent_write_enabled"), True)
         # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开；默认开）。
         self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), True)
+        # 授权档位（2026-10-25）：两档精确白名单，**只有精确的 always 才开门**。
+        # 这里刻意不走 `_bool_or_default`：布尔归一认 "true"/"on"/"yes"，那几种写法
+        # 一旦被当成授权就等于「手改配置即可免确认执行」（见 `_clean_exec_trust_mode`）。
+        self.data["chat_agent_exec_trust_mode"] = _clean_exec_trust_mode(
+            self.data.get("chat_agent_exec_trust_mode"))
         # 肥鱼助手人设：非字符串（手改配置/旧版本写入）按字符串归一；strip 后截到上限。
         # 上限与 `pet/assistant/persona.py` 的 PERSONA_MAX_CHARS 必须一致——纯函数层不许
         # 反向 import 配置层，两份由 tests/test_assistant_persona.py 钉住相等。
@@ -2544,6 +2586,8 @@ class Config:
             "chat_agent_write_enabled",
             "chat_agent_write_root",
             "chat_agent_exec",
+            # 2026-10-25 授权档位：set() 之后必须重新归一（脏值不许留在内存里）
+            "chat_agent_exec_trust_mode",
             # 助手人设：写入即 strip + 截断（上限见 ASSISTANT_PERSONA_MAX_CHARS）
             "assistant_persona",
         }:

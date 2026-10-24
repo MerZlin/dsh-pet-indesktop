@@ -115,6 +115,56 @@ recovery
 5. **视觉与文档**：本记录即变更记录；面板视觉改动（header / 空态 / 气泡对齐 / 步骤条 /
    悬浮输入面 / QSS 令牌）的说明与截图清单见 PR 报告（随 PR 补交）。
 
+**后继变更**：本刀写的「执行仍然是每次一次确认，不新增任何免确认配置键」这一句在
+2026-10-25 被改变——新增了用户可选、默认关闭的授权档位 `chat_agent_exec_trust_mode`
+（见下一条）。默认值、迁移与本刀其它结论不变；本条保留历史原文，不回写。
+
+### 2026-10-25 — 新增全局键 `chat_agent_exec_trust_mode`（助手设置抽屉「能力」卡：免确认执行）
+
+用户原话：「应该给个完全授权的模式，不然做一点自动化任务用户还要一直点授权」。本刀
+**新增一个持久设置**：两档、默认关、可随时关回，只跳过那张确认卡片。
+
+| 项 | 本刀口径 |
+|---|---|
+| 键 | `chat_agent_exec_trust_mode`：取值精确白名单 `"confirm"` / `"always"`，**默认 `"confirm"`** |
+| 语义 | `confirm` = 每次执行都弹确认框（= 今天的行为）；`always` = 免确认执行。它是**授权**键，不是能力键：`chat_agent_exec` 管"能不能执行"，本键只决定"执行前问不问" |
+| 归属 | 助手设置抽屉 →「能力」卡 → 紧接 `chat_agent_exec` 的下一行「免确认执行（完全授权）」（`_AccentToggle`，objectName `assistantChatAgentExecTrust`）；AI 设置页不构造本行 |
+| 依赖 | 依赖 `chat_agent_tools` + `chat_agent_exec`：执行能力关着时本档位**不生效**（徽标也不出现）。反向不成立——本键不影响任何别的能力 |
+| 保存语义 | **即时写盘**（`commit_policy = confirm + immediate`）：开启方向先过一次二次确认（默认按钮与焦点都是「暂时不用」，Esc 同），确认后当场 `set` + `save`；关闭方向不弹确认，同样当场写盘。写失败 → 开关回退 + 内存值回退 + 复用「未保存」提示（`_report_unsaved`） |
+| 迁移 | **无迁移**：新键出厂即 `confirm`。4.5.0 的「旧工作区 → 桌面」一次性迁移**一个字都不碰**本键（升级用户永远不会被自动设成完全授权，`tests/test_config_schema.py::test_the_legacy_workspace_migration_never_touches_the_trust_mode` 钉住） |
+| 归一 | `_clean_exec_trust_mode`：`str()` 后判精确 `always`（`strip().lower()` 收敛大小写与空白）；`True` / `1` / `"true"` / `"on"` / `"yes"` / `["always"]` / `{...}` / `""` / `None` **一律回落 `confirm`**——「看起来像真值」不是授权 |
+| 三档恢复 | ①关掉本开关（立刻恢复逐条确认，不需要重启：确认面每次 `ask()` 现读配置）；②关掉 `chat_agent_exec`（连配方都不挂）；③`reset_to_defaults()` 归回 `confirm`。另外**无自动过期、不随重启复位**是刻意的：它是用户的选择，不是会话内信任 |
+| 平台 / 变体 | 三端同建，无平台分支。no-chat 变体不构造助手面板与确认面，配置层照旧持有该键（无消费方）；`pet/config.py` 不 import `pet.chat`，两处字面量由 `tests/test_exec_trust.py` 对账 |
+| 文案（行说明，≤130 字） | 「开了之后助手跑内置配方不再问你，直接执行。能跑的仍然只有那几条内置配方，仍然只在你设的目录里、用你当前的用户权限跑，不是沙箱；免打扰期间也会执行。每次执行都有记录可查。默认关，关了就是每条都问你。」同卡上一行（`chat_agent_exec`）补「完全授权模式（下一行）下不再弹框」与「每回合执行预算 120 秒」 |
+| 二次确认正文（开启方向） | ①能跑的仍然只有内置的那几条配方，没有自由命令；②仍然只在你设定的目录里、用你当前的用户权限运行，不是沙箱，也不会提权；③免打扰或全屏期间也会执行；④每次执行都会留下一条记录，可在「配方与执行状态」里查看；⑤随时可以关掉，关掉之后立刻恢复逐条确认 |
+| 免确认记录 | `config.dir/exec-trust.jsonl`：`{"kind":"auto","ts","request_id","recipe_id","effective_tier","request_digest","mode":"always"}`，**只放关联键，不放 argv 与任何参数正文**；档位切换另写一条 `{"kind":"mode","ts","to"}`；超过 512 KB 追加前尽力轮转成 `.1`。**fail-closed**：记录写不出去（证明不了这次是免确认执行）→ 回落弹卡，零自动批准 |
+| 不变的闸 | 每回合预算（3 次确认 / 120 秒）、单槽、指纹账本（同 payload 二次 `duplicate_request`）、工作区围栏、身份重算、禁用 latch（`denied_exec_disabled` 且不弹卡）、审计链（`exec_request{shown}` / `exec_approved` / `exec_launch` / `exec_stop` / `exec_end` 一条不少）全部照旧；`pet/agent_exec/` 行为零改动 |
+| 免打扰 × 完全授权 | **照常执行**。`quiet_mode` 只管"要不要弹卡"，不管"能不能干活"；但开启文案里如实告知「免打扰期间也会执行」（知情面不能省） |
+| 「不做」清单 | ①不做「会话内信任」（确认卡自己不许记忆授权，且盘上的"临时值"等于第二份真值）；②不做"免打扰时硬停"（那是把展示层判据偷偷变成授权判据）；③不做"定时任务创建时的额外确认"（本刀不碰调度器）；④不把预算/超时做成配置键（避免用户调大预算绕过产品约束） |
+
+准出对应：
+
+1. **契约**：默认值、依赖、保存语义（即时 + 二次确认 + 失败回退）、恢复路径与「不做」清单
+   逐条写在上表；用户可见文案（行说明 + 二次确认正文）在本条里全文写出。
+2. **TDD**：`tests/test_exec_trust.py`（档位归一 15 例反例、confirm 档三分支与直接调内层
+   逐位一致、always 下 `ask_count == 0` 且 digest 一致且 `on_shown` 一次且无 deadline、
+   记录写失败/provider 抛异常回落弹卡、`close` 委托与 superseded 不自动批准、记录不含 argv、
+   mode 只记一条、`read_recent` 有界并跳坏行、协调器级 `py_version` 真出 `completed` 且审计
+   链七条齐全、预算仍记 1 次且二次 `duplicate_request`、latch 不被清掉、免打扰两档对照、
+   策略拒绝族不变）；`tests/test_exec_trust_settings.py`（行存在与文案、取消不写盘、确认后
+   当场落盘、关闭不弹确认、写失败回退、确认框默认按钮、保存往返）；既有断言同步
+   （`test_assistant_defaults` / `test_assistant_settings` / `test_config_schema` /
+   `test_agent_exec_tool` / `test_assistant_panel` / `test_architecture`）。
+3. **布局与可访问性**：新行复用既有 `SettingRow` + `_AccentToggle`（几何/点击/可访问性与同
+   卡其它开关逐位一致），`objectName` / `accessibleName` / `accessibleDescription` 齐备；
+   二次确认框是 `Qt.PlainText` 的普通 `QDialog`，正文可换行、按钮在页脚，默认方向=不放开。
+   细头徽标是 `QLabel#assistantExecTrustBadge`（红色小圆角块，`PlainText`，可点 → 打开设置
+   抽屉），键盘用户走侧轨「设置」同一入口。
+4. **跨平台**：产品代码无新平台分支；真实 GUI 验收在 Windows 完成（offscreen 用例覆盖
+   控件形状与文案），macOS/Linux 未截图。
+5. **视觉与文档**：本记录即变更记录；`AGENTS.md` 的 Context pointers 增加一条长期约束
+   （完全授权只跳过确认卡），设计稿 §7.4 键表补一行。
+
 ### 2026-10-24 — 「允许写文件（仅工作区）」文案同步 `fs_move`（无新增/删除设置项）
 
 本刀**不改任何持久设置、默认值、归属或保存语义**，只改

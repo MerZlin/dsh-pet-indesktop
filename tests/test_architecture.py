@@ -372,6 +372,9 @@ def test_pure_logic_modules_do_not_import_qt():
         # 前者由 ChatSession.from_dict 在**会话解析路径**上调用（不含窗口），
         # 后者被三条闸共用（记忆落库 / 播报 / 扮演状态）。真值表要能脱离 Qt 单测。
         "chat/roleplay_state.py", "chat/credential_shapes.py",
+        # 2026-10-25 授权档位（`confirm` / `always`）与免确认记录：跑在协调器线程里、
+        # 不建窗口，档位判定与记录写入都要能在没有 Qt 的进程里完整验证。
+        "chat/exec_trust.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"

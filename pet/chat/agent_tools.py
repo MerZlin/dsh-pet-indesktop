@@ -1038,6 +1038,9 @@ class AgentRuntime:
     exec_coordinator: Any = None
     #: 执行卡片快照的发布点（工具在线程里发布、界面在 GUI 线程收）。
     exec_progress: Any = None
+    #: 授权档位（2026-10-25）：本回合是否**免确认执行**（`trust_active(config)` 现算，
+    #: 每回合重新读一次配置）。只影响 `exec_shell` 的描述与状态行文案，不是授权通道。
+    exec_auto_approve: bool = False
     #: 本回合的身份（§2.3.5）：`turn_uid` 由可信端在收到新用户输入时生成一次。
     turn_uid: str = ''
     session_id: str = ''
@@ -1047,6 +1050,19 @@ class AgentRuntime:
     status_guard: tuple = ()
     #: v4 播报：一回合一个旁白器（渲染 + 合并/节流）。None = provider 侧新建中性旁白。
     progress: Any = None
+
+
+def _exec_auto_approve(config) -> bool:
+    """本回合是否免确认执行（`trust_active(config)` 现算）。
+
+    读失败按**逐条确认**：文案不许比真实授权更宽松（那会让模型对用户说反话）。
+    """
+    try:
+        from .exec_trust import trust_active
+
+        return bool(trust_active(config))
+    except Exception:  # noqa: BLE001 - 文案层读不到就按逐条确认
+        return False
 
 
 def _clamp_rounds(value) -> int:
@@ -1097,6 +1113,8 @@ def agent_registry(runtime, *, audit: AgentAuditLog | None = None) -> ToolRegist
             session_id=getattr(runtime, 'session_id', ''),
             character=getattr(runtime, 'character_id', ''),
             progress=getattr(runtime, 'exec_progress', None),
+            # 授权档位（2026-10-25）：本回合现算的快照，只影响模型可见文案。
+            auto_approve=bool(getattr(runtime, 'exec_auto_approve', False)),
         ))
     tools.extend(_scheduler_tools(
         coordinator,
@@ -1352,6 +1370,7 @@ def build_agent_runtime(config, character_id, *, screen_access=None,
         vision_ready=vision_ready,
         exec_coordinator=exec_coordinator,
         exec_progress=exec_progress,
+        exec_auto_approve=_exec_auto_approve(config),
         turn_uid=str(turn or ''),
         session_id=str(session or ''),
         status_guard=tuple(str(item) for item in (status_guard or ()) if str(item or '').strip()),

@@ -330,3 +330,66 @@ def test_p1_1_a_user_turn_dialog_has_no_source_line(qt_app):
     finally:
         dialog.deleteLater()
         qt_app.processEvents()
+
+
+# ---------------------------------------------------------------- 外观（复审 P0-6）
+def test_dialog_wears_the_blue_white_card_skin(qt_app):
+    """确认框换外观（白卡 + 蓝白配色），**行为与文案语义一个字都没动**。"""
+    from PySide6.QtWidgets import QFrame, QPushButton
+
+    dialog = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    try:
+        # 标题语义不变（程序生成，与模型无关）
+        assert dialog.windowTitle() == "确认执行（高风险：L3）"
+        # 白卡容器 + 一句人话标题 + 风险标签
+        assert dialog.findChild(QFrame, "execConfirmCard") is not None
+        title = dialog.findChild(QLabel, "execConfirmTitle")
+        assert title is not None and title.text() == "要执行这条命令吗？"
+        chip = dialog.findChild(QLabel, "execConfirmRiskChip")
+        assert chip is not None and chip.text() == "高风险"
+        assert chip.property("severity") == "high"
+        # 命令块：代码块观感（12.5px 等宽 + 浅底），高度最多 6 行
+        assert dialog.argv_view.objectName() == "execConfirmArgv"
+        six_rows = dialog.argv_view.fontMetrics().lineSpacing() * 6 + 40
+        assert dialog.argv_view.height() <= six_rows
+        # 按钮权重：拒绝是描边 + 默认焦点，允许是蓝色实心（语义/默认值未变）
+        assert isinstance(dialog.deny_button, QPushButton)
+        assert dialog.deny_button.text() == "拒绝"
+        assert dialog.allow_button.text() == "允许本次执行"
+        assert dialog.allow_button.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert dialog.allow_button.autoDefault() is False
+        assert dialog.deny_button.autoDefault() is False
+        # 样式表里带了蓝白令牌（不是系统默认灰）
+        sheet = dialog.styleSheet()
+        assert "#4F7BFF" in sheet and "#EEF2F8" in sheet
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+
+
+def test_medium_tier_chip_says_medium_risk(qt_app):
+    dialog = ui.ExecConfirmDialog(_presentation(effective_tier=2), digest_hint="d")
+    try:
+        chip = dialog.findChild(QLabel, "execConfirmRiskChip")
+        assert chip is not None and chip.text() == "中风险"
+        assert chip.property("severity") is None
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+
+
+def test_skin_did_not_change_the_allow_guard(qt_app):
+    """外观改动后，防伪造三道闸照旧：程序化 click 不产生授权。"""
+    decisions: list[str] = []
+    dialog = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    dialog.bind(lambda _rid, decision, _nonce: decisions.append(decision))
+    try:
+        dialog.show()
+        qt_app.processEvents()
+        dialog.allow_button.click()
+        qt_app.processEvents()
+        assert decisions == [], "程序化 click 仍然不算授权"
+        assert dialog.argv_view.isReadOnly()
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()

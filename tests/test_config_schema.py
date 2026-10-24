@@ -22,6 +22,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -58,6 +59,8 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_agent_write_root",
         "chat_auto_compact",
         "chat_agent_exec",
+        # 2026-10-25 受控执行授权档位（confirm / always 精确白名单，默认 confirm）
+        "chat_agent_exec_trust_mode",
         "chat_background",
         "chat_background_fill",
         "chat_background_opacity",
@@ -1158,3 +1161,53 @@ def test_file_interpret_sync_digest_default_and_normalization(tmp_path):
     cfg2.path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     cfg2.reload()
     assert cfg2.get("file_interpret")["sync_digest_to_chat"] is True
+
+# ---------------------------------------------------------------- 授权档位（2026-10-25）
+# `chat_agent_exec_trust_mode`：两档精确白名单（confirm / always），默认 confirm。
+# 「看起来像真值」一律不算授权——这几个例把字面量、脏值与迁移三个方向都钉住。
+
+TRUST_MODE_KEY = "chat_agent_exec_trust_mode"
+
+
+def test_exec_trust_mode_defaults_to_confirm_by_source_literal(tmp_path):
+    """出厂默认必须是**源码字面量** `"confirm"`，不只是归一化顺手盖住的结果。"""
+    cfg = Config(base=tmp_path)
+    assert cfg.get(TRUST_MODE_KEY) == "confirm"
+    source = inspect.getsource(config_mod.Config._initial_data)
+    assert re.search(rf'"{TRUST_MODE_KEY}":\s*"confirm"', source), (
+        f'pet/config.py 的 `_initial_data()` 里找不到 `"{TRUST_MODE_KEY}": "confirm"`'
+    )
+
+
+def test_a_dirty_trust_mode_on_disk_never_opens_the_gate(tmp_path):
+    """手改成 true / 1 / "on" / 数组 / 对象 / 空 → 一律回落 confirm（不放行）。"""
+    for index, dirty in enumerate((True, 1, "true", "on", "yes", ["always"], {"mode": "always"}, "", None)):
+        cfg_dir = tmp_path / f"dirty-{index}" / config_mod.APP_DIR_NAME
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "config.json").write_text(
+            json.dumps({TRUST_MODE_KEY: dirty}, ensure_ascii=False), encoding="utf-8")
+        cfg = Config(base=tmp_path / f"dirty-{index}")
+        assert cfg.get(TRUST_MODE_KEY) == "confirm", f"脏值 {dirty!r} 被当成了授权"
+
+
+def test_the_legacy_workspace_migration_never_touches_the_trust_mode(tmp_path):
+    """4.5.0 的旧工作区迁移只碰工作区 + 写/执行两个开关，**绝不**顺手打开完全授权。"""
+    cfg_dir = tmp_path / config_mod.APP_DIR_NAME
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    legacy_root = str(Path(config_mod.default_agent_write_root()) / "肥鱼工作区")
+    (cfg_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "chat_agent_write_root": legacy_root,
+                "chat_agent_write_enabled": False,
+                "chat_agent_exec": False,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config(base=tmp_path)
+    # 迁移确实发生了（另两处的用例会验细节），档位仍然是 confirm
+    assert Path(cfg.get("chat_agent_write_root")) == Path(config_mod.default_agent_write_root())
+    assert cfg.get("chat_agent_exec") is True
+    assert cfg.get(TRUST_MODE_KEY) == "confirm"

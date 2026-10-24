@@ -1309,7 +1309,9 @@ def test_settings_row_copy_discloses_the_new_side_effect(tmp_path):
     try:
         row = page.findChild(SettingRow, "settingRow_chat_agent_write_enabled")
         assert row is not None
-        text = row.hint_label.text()
+        # 复审 P1-3：副作用披露收进「了解更多」，断言读全文（收起态 + 展开态）
+        text = page.hint_for("chat_agent_write_enabled")
+        assert page.detail_for("chat_agent_write_enabled")
         assert "真正移走" in text, text
         assert "撤销" in text and "默认开启" in text
         assert "目标只能是工作区" in text, "写入/移动的目标范围要写清楚"

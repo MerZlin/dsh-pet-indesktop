@@ -36,6 +36,11 @@
   这不是本层能拦的；本层拦的是「用按钮 API 假装用户点了」。
 
 无 `QApplication` / 无可用窗口 / 父窗已销毁 → 直接 `no_surface`（T6：不扣预算、不写账本）。
+
+**授权档位（2026-10-25）**：`pet/chat/exec_trust.TrustConfirmBroker` 会包住本适配器，
+`always` 档下整张卡片**根本不会被构造**（不建窗、不展示、没有 60s 窗口）。被跳过的是
+「这张卡 + 一次真实点击」，本模块上面那些防伪造闸（nonce、真实按下、纯文本消毒、
+只读数据区）一条都没被放宽——它们只在卡片真的出现时才有意义。
 """
 
 from __future__ import annotations
@@ -48,15 +53,17 @@ from dataclasses import dataclass
 from typing import Callable
 
 from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -86,10 +93,58 @@ __all__ = [
     "widget_parent",
 ]
 
+#: 确认框的**外观**样式（复审 P0-6）。色值与助手面板的蓝白工作台同一套，但这里是
+#: 自包含的一份：`pet.chat` 不许反向依赖 `pet.assistant`（依赖方向见 AGENTS.md），
+#: 所以只能"抄色值 + 注明来源"，不许 import。
+#: 行为/默认值/超时/返回值一概不在这份样式能碰的范围内——它只设置控件外观。
+_EXEC_CONFIRM_QSS = """
+/* 圆角/描边与助手面板同一套：卡片 12、对话框 14、描边只用 #DDE4F0 一族 */
+QDialog#execConfirmDialog { background: #F4F8FF; }
+QFrame#execConfirmCard {
+    background: #FFFFFF;
+    border: 1px solid #DDE4F0;
+    border-radius: 14px;
+}
+QLabel#execConfirmTitle { color: #202A44; font-size: 15px; font-weight: 600; }
+QLabel#execConfirmRiskChip {
+    color: #9A6A28; background: #FCF2DF; border: 1px solid #F0DFBE;
+    border-radius: 8px; padding: 1px 8px; font-size: 12px;
+}
+QLabel#execConfirmRiskChip[severity="high"] {
+    color: #D2554E; background: #FDECEA; border: 1px solid #F2C7C3;
+}
+QLabel#execConfirmSource { color: #64708A; font-size: 12.5px; }
+QLabel#execConfirmRisk { color: #202A44; font-size: 13px; }
+QLabel#execConfirmMeta { color: #64708A; font-size: 12.5px; }
+QLabel#execConfirmCountdown { color: #9A6A28; font-size: 12px; }
+QPlainTextEdit#execConfirmArgv {
+    background: #EEF2F8;
+    border: 1px solid #DDE4F0;
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: #202A44;
+    font-size: 12.5px;
+}
+QFrame#execConfirmFooter { background: transparent; border: none; }
+QPushButton#execConfirmDeny {
+    background: #FFFFFF; border: 1px solid #DDE4F0; border-radius: 10px;
+    padding: 7px 16px; font-size: 13px; color: #202A44;
+}
+QPushButton#execConfirmDeny:hover { border-color: #4F7BFF; color: #335FD6; }
+QPushButton#execConfirmDeny:focus { border: 2px solid #4F7BFF; }
+QPushButton#execConfirmAllow {
+    background: #4F7BFF; border: none; border-radius: 10px;
+    padding: 8px 18px; font-size: 13px; font-weight: 500; color: #FFFFFF;
+}
+QPushButton#execConfirmAllow:hover { background: #335FD6; }
+"""
+
 #: 展示期最多等多久「窗口真的建出来」（GUI 线程忙时别把 60s 预算算进去）。
 _SHOW_TIMEOUT_S = 5.0
 #: 对话框内容区的最大高度：再长的 argv 只让滚动条变长，按钮永远在页脚（§1.7 末条）。
 _CONTENT_MAX_HEIGHT = 320
+#: 命令块最多显示几行（复审 P0-6：高度自适应，最多 6 行）
+_ARGV_MAX_ROWS = 6
 
 
 def title_for(tier: int) -> str:
@@ -157,26 +212,53 @@ class ExecConfirmDialog(QDialog):
         self._allow_button: QPushButton
         self._deadline_mono: float | None = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 12)
+        self.setStyleSheet(_EXEC_CONFIRM_QSS)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(0)
+        card = QFrame(self)
+        card.setObjectName("execConfirmCard")
+        # 与抽屉同一套中性扩散阴影：卡片浮在 12px 的浅蓝留白上，不是一堵白墙
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(24.0)
+        shadow.setOffset(0.0, 0.0)
+        shadow.setColor(QColor(20, 40, 90, 31))
+        card.setGraphicsEffect(shadow)
+        outer.addWidget(card)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(10)
 
         # ---- 程序生成的部分（模型永远够不到这些文案） ----------------------
-        headline = QLabel(
-            f"它想执行一条配方：{sanitize_display(presentation.recipe_id)}",
-            self,
-        )
-        headline.setTextFormat(Qt.TextFormat.PlainText)
-        headline.setWordWrap(True)
-        headline.setObjectName("execConfirmHeadline")
-        layout.addWidget(headline)
+        # 标题行：一句人话问题 + 风险等级小标签（都按 effective_tier 程序生成）
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(8)
+        title = QLabel("要执行这条命令吗？", card)
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setObjectName("execConfirmTitle")
+        title_row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
+        tier_value = int(presentation.effective_tier)
+        chip_text = "高风险" if tier_value >= 3 else ("中风险" if tier_value >= 2 else "低风险")
+        chip = QLabel(chip_text, card)
+        chip.setTextFormat(Qt.TextFormat.PlainText)
+        chip.setObjectName("execConfirmRiskChip")
+        if tier_value >= 3:
+            chip.setProperty("severity", "high")
+        title_row.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        title_row.addStretch(1)
+        layout.addLayout(title_row)
+
+        # 复审 P1-2：不再单列「配方：xxx」——`pytest_repo` 这类内部标识对用户没有意义，
+        # 下面的命令块已经把"要跑什么"说清楚了（recipe_id 仍随请求摘要进授权链，不显示）。
 
         # 来源行（v3 §2.11-B1）：谁发起的这次请求。只由可信端给出（定时任务），
         # 用户当场的请求没有这一行；文本与其他区块同级消毒，不渲染任何富文本。
         if presentation.source_lines:
             source = QLabel(
                 "来源：" + "\n".join(sanitize_display(line) for line in presentation.source_lines),
-                self,
+                card,
             )
             source.setTextFormat(Qt.TextFormat.PlainText)
             source.setWordWrap(True)
@@ -184,7 +266,7 @@ class ExecConfirmDialog(QDialog):
             layout.addWidget(source)
 
         risk_text = "\n".join(sanitize_display(line) for line in presentation.risk_lines)
-        risk = QLabel(risk_text, self)
+        risk = QLabel(risk_text, card)
         risk.setTextFormat(Qt.TextFormat.PlainText)
         risk.setWordWrap(True)
         risk.setObjectName("execConfirmRisk")
@@ -192,20 +274,13 @@ class ExecConfirmDialog(QDialog):
             risk.setProperty("severity", "high")
         layout.addWidget(risk)
 
-        if presentation.tier_lines:
-            tier_label = QLabel(
-                "\n".join(sanitize_display(line) for line in presentation.tier_lines), self
-            )
-            tier_label.setTextFormat(Qt.TextFormat.PlainText)
-            tier_label.setWordWrap(True)
-            tier_label.setObjectName("execConfirmTier")
-            layout.addWidget(tier_label)
+        # 复审 P1-2：标题旁的「中风险」标签已经说明了档位，不再复述「风险档：中
+        # （本地命令，120 秒上限）」——同一件事说三遍只会稀释真正的风险提示。
 
         # ---- 数据区（只读、纯文本、逐项一行、可滚动） ----------------------
-        data_title = QLabel("将执行的命令（每行一个参数，参数边界原样保留）：", self)
-        data_title.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(data_title)
-        self.argv_view = QPlainTextEdit(self)
+        # 复审 P2：删掉「将执行的命令（每行一个参数…）」这行引导语——下面的代码块
+        # 自解释，多一行反而是噪音。
+        self.argv_view = QPlainTextEdit(card)
         self.argv_view.setObjectName("execConfirmArgv")
         self.argv_view.setReadOnly(True)
         self.argv_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -215,33 +290,44 @@ class ExecConfirmDialog(QDialog):
                 for index, token in enumerate(presentation.argv_display)
             )
         )
-        self.argv_view.setMaximumHeight(_CONTENT_MAX_HEIGHT)
+        # 高度自适应：最多 6 行（再多就块内滚动），不再固定 320 留出大片空白
+        document = self.argv_view.document()
+        document.setDocumentMargin(0)
+        # 行高按**实际排版出来的块高**量（fontMetrics.lineSpacing 与真机渲染差 1px，
+        # 差这一像素就会把第 7 行露出一条边）
+        block = document.documentLayout().blockBoundingRect(document.firstBlock())
+        line_height = max(12, int(round(block.height())) + 1)
+        rows = max(1, min(_ARGV_MAX_ROWS, len(presentation.argv_display) or 1))
+        # 内容 = rows 行 + 上下内边距各 10（与 QSS 的 padding 一致）+ 2px 边
+        self.argv_view.setFixedHeight(min(_CONTENT_MAX_HEIGHT, rows * line_height + 22))
+        self.argv_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.argv_view)
 
         cwd_label = QLabel(
             "工作目录：" + ("替身空目录" if presentation.cwd_role == "sandbox_cwd" else "工作区根目录")
             + f"\n执行预算上限：本次最多 {int(presentation.timeout_s)} 秒；每回合执行预算 120 秒，"
             "每次确认最多等 60 秒（最坏约 5 分钟）。",
-            self,
+            card,
         )
         cwd_label.setTextFormat(Qt.TextFormat.PlainText)
         cwd_label.setWordWrap(True)
         cwd_label.setObjectName("execConfirmMeta")
         layout.addWidget(cwd_label)
 
-        self.countdown = QLabel("", self)
+        self.countdown = QLabel("", card)
         self.countdown.setTextFormat(Qt.TextFormat.PlainText)
         self.countdown.setObjectName("execConfirmCountdown")
         layout.addWidget(self.countdown)
 
         # ---- 页脚：按钮在滚动区之外，内容再长也挤不走它 ---------------------
-        footer = QFrame(self)
+        footer = QFrame(card)
         footer.setObjectName("execConfirmFooter")
         buttons = QHBoxLayout(footer)
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(10)
         buttons.addStretch(1)
-        self.deny_button = QPushButton("拒绝（默认）", footer)
+        self.deny_button = QPushButton("拒绝", footer)
         self.deny_button.setObjectName("execConfirmDeny")
         self.deny_button.setAutoDefault(False)
         self.deny_button.setDefault(False)

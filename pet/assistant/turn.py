@@ -128,6 +128,19 @@ def needs_confirmation(config) -> bool:
     return _tools_enabled(config) and _exec_enabled(config)
 
 
+def auto_exec_confirmed(config) -> bool:
+    """**免确认执行此刻真的生效**：完全授权 + 执行能力开着（缺一个都不算）。
+
+    只回答「界面要不要收回声」——真正的判据在 `pet.chat.exec_trust.trust_active`，
+    它每次 `ask()` 现读配置；这里只是同一份读数的界面用法，不另存一份真值。
+    """
+    if not needs_confirmation(config):
+        return False
+    from ..chat.exec_trust import trust_active
+
+    return trust_active(config)
+
+
 def status_summary(config) -> str:
     """顶部那一行**轻量事实**：模型 · 工作区（必要时追加一项能力事实）。
 
@@ -136,8 +149,8 @@ def status_summary(config) -> str:
     执行开着时不再写「可执行」——那件事由顶部的「命令需确认」小 chip 说，和
     `permission_summary`（设置抽屉里那份完整摘要）各管一处，不重复喊。
     """
-    model = str(config.chat_settings().active_config.model or "")
-    parts = [f"模型 {model}", f"工作区 {workspace_label(config)}"]
+    # 复审 P2：顶栏只留对普通用户有意义的那一项（模型名进 tooltip，见 panel.refresh_status）
+    parts = [f"工作区 {workspace_label(config)}"]
     if not _tools_enabled(config):
         parts.append("工具已关闭")
     return " · ".join(parts)

@@ -68,21 +68,37 @@ def test_legacy_dir_name_is_shared_by_config_and_agent_write():
 
 
 def test_execution_still_needs_a_confirmation(tmp_path):
-    """默认开执行**不等于**免确认：装配出来的运行时仍挂着需要用户点确认的协调器。
+    """默认开执行**不等于**免确认：装配出来的确认面默认仍是「每次都要一次真实点击」。
 
-    这里只验「有确认面」这件事本身（真正的确认框行为在 `tests/test_agent_exec_*`
-    里逐条钉住）：默认开执行之后，运行时拿到的协调器仍然要求每次执行经过
-    `confirm` 回调，而不是自带一个批准。
+    2026-10-25 起确认面是两层：外层 `TrustConfirmBroker`（按授权档位决定要不要弹卡）
+    包住内层 `QtConfirmBroker`（真窗口）。默认档位是 `confirm`，所以外层只是转发——
+    与今天逐位相同。
     """
-    from pet.chat import exec_confirm, exec_runtime
+    from pet.chat import exec_confirm, exec_runtime, exec_trust
 
     cfg = Config(base=tmp_path)
     assert exec_runtime.exec_enabled(cfg) is True
-    # 确认面仍是装配里唯一的那一个（`QtConfirmBroker`：每次请求都要一次真实点击）。
-    assert isinstance(exec_runtime._default_broker(cfg), exec_confirm.QtConfirmBroker)
-    # 并且没有「免确认」配置键：默认开执行不许顺手长出一条绕过确认的通道。
-    assert not [key for key in cfg.data
-                if "confirm" in key.lower() or "approve" in key.lower()]
+    broker = exec_runtime._default_broker(cfg)
+    assert isinstance(broker, exec_trust.TrustConfirmBroker)
+    assert isinstance(broker._inner, exec_confirm.QtConfirmBroker)
+    assert exec_trust.trust_active(cfg) is False, "默认档位必须不活跃（每次都要确认）"
+
+
+#: 免确认相关的**全部**配置键（具名白名单）。新增键必须在这里显式登记，并由
+#: `tests/test_config_schema.py` 的白名单快照一起钉住——"顺手长出一条绕过确认的通道"
+#: 才是这条用例真正要防的事，而不是"配置里出现某几个字眼"。
+AUTHORIZATION_KEYS = frozenset({"chat_agent_exec_trust_mode"})
+
+
+def test_the_only_authorization_key_is_the_trust_mode_and_it_defaults_closed(tmp_path):
+    cfg = Config(base=tmp_path)
+    suspicious = {
+        key for key in cfg.data
+        if any(marker in key.lower() for marker in ("confirm", "approve", "trust"))
+    }
+    assert suspicious == AUTHORIZATION_KEYS, (
+        f"出现了未登记的授权键：{sorted(suspicious - AUTHORIZATION_KEYS)}")
+    assert cfg.get("chat_agent_exec_trust_mode") == "confirm"
 
 
 # ------------------------------------------------------------------ 旧配置迁移

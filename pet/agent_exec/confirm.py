@@ -26,6 +26,13 @@
 
 `decision` 的取值是封闭集合：`allow` / `deny` / `expired` / `no_surface` /
 `superseded` / `cancelled`。协调器不解析自由文本，只按这六种走迁移表。
+
+**授权档位（2026-10-25）与接口的关系**：`confirm` / `always` 是**确认面**的选择，落成
+`pet/chat/exec_trust.TrustConfirmBroker`——一个包住本接口实现的包装器。它绕过的只是
+「用户点一次按钮」这张卡片（`ask()` 直接返回 `allow` + 同一份 `request_digest`，并照调
+`on_shown()`），**不绕过本文件里任何一条契约**：回执仍要绑定展示的那份快照、`close()`
+仍要能打断等待、期限与会话/回合失效全在协调器那边。换言之它是"谁来回答 `ask()`"的
+替换，不是"跳过校验"的开关。
 """
 
 from __future__ import annotations

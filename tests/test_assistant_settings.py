@@ -31,6 +31,8 @@ AGENT_ROWS = (
     "chat_agent_write_enabled",
     "chat_agent_write_root",
     "chat_agent_exec",
+    # 授权档位（2026-10-25）：与上一行不是一回事（一个管"能不能"，一个管"问不问"）
+    "chat_agent_exec_trust_mode",
     "chat_agent_exec_status",
     "chat_agent_timeline",
 )
@@ -188,36 +190,43 @@ def test_drawer_copy_does_not_leak_markdown_emphasis(tmp_path):
         task_log.deleteLater()
 
 
-def test_drawer_shows_the_model_and_workspace_summary(tmp_path):
-    """抽屉顶部的摘要同样是**事实**（模型 · 工作区），不是「权限 …」警句。"""
+def test_drawer_does_not_duplicate_the_model_summary(tmp_path):
+    """模型 · 工作区只在细头里出现一次：抽屉顶部不再重复一条同样的摘要（复审 P1）。"""
     from pet.assistant.settings import AssistantSettingsDrawer
 
     cfg = _cfg(tmp_path)
     drawer = AssistantSettingsDrawer(cfg)
     try:
-        summary = drawer.summary_text()
-        assert cfg.chat_settings().active_config.model in summary
-        assert "工作区" in summary
-        assert "权限" not in summary
-        assert drawer.summary_label.text() == summary
+        assert not hasattr(drawer, "summary_label")
+        assert not hasattr(drawer, "summary_text")
+        labels = [child.text() for child in drawer.findChildren(object)
+                  if child.metaObject().className() == "QLabel"]
+        model = cfg.chat_settings().active_config.model
+        assert not [text for text in labels if model and model in text], (
+            "抽屉里不该再出现模型名")
     finally:
         drawer.deleteLater()
 
 
-def test_drawer_groups_its_rows_into_three_light_cards(tmp_path):
-    """抽屉是三张轻卡片（能力 / 工作区 / 人设与记忆），不是一列长墙。"""
-    from pet.assistant.settings import AssistantSettingsDrawer
-    from pet.settings_widgets import SettingsSection
+def test_drawer_groups_its_rows_into_four_white_cards(tmp_path):
+    """抽屉按阅读顺序分组、**细线分区**，不是三张一样的卡片。
+
+    视觉第二版改的是分区方式：行贴着同一条左基线，组头是一枚小字 + 一条发丝线；
+    `settingsCard` 那种白底盒子在这一版里一个都不该有。
+    """
+    from pet.assistant.settings import GROUP_TITLES, AssistantSettingsDrawer
 
     drawer = AssistantSettingsDrawer(_cfg(tmp_path))
     try:
-        assert drawer.section_titles() == ["能力", "工作区", "人设与记忆"]
-        sections = drawer.findChildren(SettingsSection)
-        assert len(sections) == 3
-        for section in sections:
-            # 每张卡片都是既有 SettingsCard 令牌（白底细边 + 行间分隔线）
-            assert section.findChild(object, "settingsCard") is not None
-        # 六项权限键都还在这三张卡片里（一个都没丢）
+        assert drawer.section_titles() == list(GROUP_TITLES)
+        # 第三版的阅读顺序：能力 → 位置 → 人设 → 记忆（四张白卡）
+        assert drawer.section_titles() == ["能力", "位置", "人设", "记忆"]
+        assert len(drawer.sections) == 4
+        for card in drawer.sections:
+            # 每张卡是白底圆角卡（objectName 见 QSS），组标题是 12px 主蓝小字
+            assert card.objectName() == "assistant-settings-card"
+            assert card.title_label.objectName() == "assistant-card-title"
+        # 六项权限键 + 两个只读入口都还在这三组里（一个都没丢）
         for key in AGENT_ROWS:
             assert key in drawer.rows, key
     finally:

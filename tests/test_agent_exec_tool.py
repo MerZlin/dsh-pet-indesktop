@@ -331,3 +331,61 @@ def test_p1_1_the_model_cannot_forge_a_confirmation_source_line(env):
     thread.join(60)
     assert presentation.source_lines == (), "用户回合的卡上不许出现来源行"
     assert box["outcome"].code == "denied_by_user"
+
+# ---------------------------------------------------------------- 授权档位（模型可见文案）
+# 模型看到的描述与状态行必须与真实行为一致：`confirm` 档保留"每次都会弹确认框"，
+# `always` 档明说不会弹。说错一句就等于让模型对用户撒谎（它会说"会弹框问你"，
+# 而实际上没问）。
+
+def test_the_description_keeps_the_confirmation_wording_by_default():
+    spec = tool_module.exec_tool(object(), turn_uid="t")
+    assert "每次执行都会弹一次确认框" in spec.description
+    assert "免确认" not in spec.description
+
+
+def test_the_description_says_no_card_under_auto_approve():
+    spec = tool_module.exec_tool(object(), turn_uid="t", auto_approve=True)
+    assert "每次执行都会弹一次确认框" not in spec.description
+    assert "不会弹确认框" in spec.description
+    assert "免确认" in spec.description
+    # 边界照样说清：能跑的仍然只有内置配方
+    assert "内置配方" in spec.description
+
+
+def test_the_status_line_announces_auto_approve():
+    class _Stub:
+        def submit(self, submission):
+            return SimpleNamespace(
+                request_id="r1", status="completed", code="ok", reason="stub",
+                exit_code=0, out_bytes=0, err_bytes=0, truncated=False, duration_ms=1,
+                stdout=b"", stderr=b"", ok=True, audit_written=True,
+            )
+
+    tool = tool_module.exec_tool(_Stub(), turn_uid="t", auto_approve=True)
+    outcome = tool.handler({"recipe_id": "py_version", "params": {}})
+    assert outcome.status[0] == "🖥️ 免确认执行：py_version"
+
+    confirming = tool_module.exec_tool(_Stub(), turn_uid="t")
+    assert confirming.handler(
+        {"recipe_id": "py_version", "params": {}}).status[0] == "🖥️ 准备执行：py_version"
+
+
+def test_the_assembly_passes_the_trust_mode_from_the_config(tmp_path):
+    """装配处每回合按配置现算：`always` 的配置装配出的 `exec_shell` 说"不会弹"。"""
+    always = _Config(tmp_path / "a", tmp_path / "a-ws",
+                     chat_agent_exec_trust_mode="always")
+    runtime = at.build_agent_runtime(always, "char")
+    registry = at.agent_registry(
+        SimpleNamespace(turn_uid="t", character_id="c", exec_coordinator=object(),
+                        exec_progress=None, exec_auto_approve=True))
+    spec = next(tool for tool in registry.tools if tool.name == "exec_shell")
+    assert "不会弹确认框" in spec.description
+
+    default = _Config(tmp_path / "b", tmp_path / "b-ws")
+    runtime2 = at.build_agent_runtime(default, "char")
+    registry2 = at.agent_registry(
+        SimpleNamespace(turn_uid="t", character_id="c", exec_coordinator=object(),
+                        exec_progress=None,
+                        exec_auto_approve=getattr(runtime2, "exec_auto_approve", False)))
+    spec2 = next(tool for tool in registry2.tools if tool.name == "exec_shell")
+    assert "每次执行都会弹一次确认框" in spec2.description
