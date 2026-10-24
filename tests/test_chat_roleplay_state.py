@@ -500,7 +500,8 @@ def _compaction_config(tmp_path):
     return cfg
 
 
-def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None):
+def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None,
+                    scene_anchor="", messages=None):
     import threading
 
     from pet.chat.compaction import schedule_compaction
@@ -522,9 +523,12 @@ def _run_compaction(cfg, store, session, reply, captured: dict, *, during=None):
 
     scheduled = schedule_compaction(
         config=cfg, store=store, session_id=session.session_id,
-        character_id="shenshen", messages=session.messages, covered_ids=(),
+        character_id="shenshen",
+        messages=session.messages if messages is None else messages,
+        covered_ids=(),
         prev_summary="", provider=_Provider(),
         provider_config=cfg.chat_settings().active_config, on_summary=_on_summary,
+        scene_anchor=scene_anchor,
     )
     assert scheduled is True
     assert done.wait(20), "后台压缩未在时限内完成"
@@ -1292,3 +1296,400 @@ def test_threads_enter_the_loose_guard_but_one_character_ones_do_not():
         "v": 2, "scene_rev": "0123456789ab", "scene": SCENE_A,
         "threads": ["读 文件"]})
     assert validate_public_status("正在读文件", guard=thread_fragments(split)) != "",         "宽松档把 1-3 字片段放行，通用词不许杀正常播报"
+
+
+# ---------------------------------------------------------------- 10. 第二轮复核缺陷 A
+# 用户把场景卡与人物卡都清空（扮演仍开）之后，旧状态不许从盘上复活；三个聊天面一致。
+def test_merge_with_disk_tells_an_explicit_clear_from_a_missing_snapshot():
+    """内存里"空"有两种，方向相反：显式清空要删盘上状态，没有快照才按盘上补。"""
+    from pet.chat.roleplay_state import merge_with_disk
+
+    old = _v2_state()
+    assert merge_with_disk({}, old) == old, "手里没有状态 = 没有配对信息，按盘上补齐"
+    assert merge_with_disk({}, old, cleared=True) == {}, "显式清空必须删掉盘上旧状态"
+    assert merge_with_disk(_state(), old, cleared=True) == {}
+    # 清空不改变反方向：换卡的那一份仍然以内存为准
+    switched = next_state(old, scene="天台，风很大。", cast="", anchor="m9")
+    assert merge_with_disk(switched, old) == switched
+
+
+def test_save_absorbing_deletes_the_disk_state_when_the_cards_were_cleared(tmp_path):
+    """`save_absorbing(roleplay_cleared=True)`：盘上那份 roleplay 必须被删掉，不是被补齐。"""
+    from pet.chat.session_store import SessionStore
+
+    store = SessionStore(tmp_path)
+    session = store.create("shenshen", "p", "system")
+    session.messages.append(ChatMessage("user", "第一条", message_id="m1"))
+    session.roleplay = _v2_state()
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 本窗这一轮：扮演开着、两张卡都空 → 内存同步成空；保存时告诉 store 这是显式清空
+    session.roleplay = {}
+    accepted, _absorbed = store.save_absorbing(session, roleplay_cleared=True)
+    assert accepted and store.flush(timeout=20)
+
+    after = store.load(session.session_id, "shenshen")
+    assert after.roleplay == {}, "显式清空之后盘上不许再有状态"
+    raw = json.loads(
+        (store.root / "shenshen" / f"{session.session_id}.json").read_text("utf-8"))
+    assert "roleplay" not in raw, "盘上文件里连这个键都不该留"
+    assert session.roleplay == {}
+
+
+def test_clearing_both_cards_deletes_the_state_on_disk_and_stops_injecting(tmp_path, monkeypatch):
+    """现代窗真装配：清空两张卡（扮演仍开）→ 旧场景/人物/线索不再注入，盘上状态被删。
+
+    复现链：会话有 v2 状态 → 用户清空两张卡 → `next_state` 返回空、`sync_session`
+    清内存 → `save_absorbing` 把「内存空」当成需要补齐，把盘上旧状态写回来 → 旧场景
+    重新注入并落盘。快捷气泡因为直接 `save_roleplay({})` 反而能清掉，三面不一致。
+    """
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    sent: list = []
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert STATE_HEADER in sent[0][0][0]["content"]
+        assert window.store.flush(timeout=20)
+
+        # 后台压缩把 cast/threads 写进盘上（本窗内存仍是压缩前的 v1）
+        compacted = window.store.load(window.session.session_id, "shenshen")
+        compacted.roleplay = merge_extraction(compacted.roleplay, {
+            "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+        assert window.store.save(compacted) and window.store.flush(timeout=20)
+
+        # 用户在设置里把两张卡都清空，扮演仍然开着
+        config.set("roleplay_scene", "")
+        config.set("roleplay_cast", "")
+        window.input.setPlainText("清空之后第一句")
+        window.send_message()
+
+        system = sent[1][0][0]["content"]
+        assert STATE_HEADER not in system, "清空之后不许再注入旧状态"
+        for text in (SCENE_A, NAME, THREAD):
+            assert text not in system, f"旧状态片段漏进了 system: {text}"
+        assert window.store.flush(timeout=20)
+        after = window.store.load(window.session.session_id, "shenshen")
+        assert after.roleplay == {}, "显式清空必须删掉盘上状态（不许复活）"
+        assert window.session.roleplay == {}, "内存也要跟着清空"
+
+        # 下一轮仍然干净：清空不是一次性特效
+        window.input.setPlainText("再下一句")
+        window.send_message()
+        assert STATE_HEADER not in sent[2][0][0]["content"]
+        assert window.store.flush(timeout=20)
+        assert window.store.load(window.session.session_id, "shenshen").roleplay == {}
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+def test_classic_window_clears_the_state_when_both_cards_are_cleared(tmp_path, monkeypatch):
+    """经典窗：同一个契约（不许出现"现代窗复活、经典窗清掉"的第二套行为）。"""
+    from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = LegacyChatWindow(config, "shenshen")
+    sent: list = []
+    monkeypatch.setattr(
+        window.service, "send",
+        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    try:
+        window._begin_generation("你好")
+        assert STATE_HEADER in sent[0][0]["content"]
+        assert window.store.flush(timeout=20)
+        seeded = window.store.load(window.session.session_id, "shenshen")
+        seeded.roleplay = merge_extraction(seeded.roleplay, {
+            "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+        assert window.store.save(seeded) and window.store.flush(timeout=20)
+
+        config.set("roleplay_scene", "")
+        config.set("roleplay_cast", "")
+        window._begin_generation("清空之后第一句")
+
+        system = sent[1][0]["content"]
+        assert STATE_HEADER not in system
+        for text in (SCENE_A, NAME, THREAD):
+            assert text not in system, f"旧状态片段漏进了 system: {text}"
+        assert window.store.flush(timeout=20)
+        assert window.store.load(window.session.session_id, "shenshen").roleplay == {}
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+def test_quick_chat_clears_the_state_when_both_cards_are_cleared(tmp_path, monkeypatch):
+    """快捷气泡：它本来就清得掉（`save_roleplay({})`）——这条用例钉住三面一致。"""
+    from pet.config import Config
+    from pet.quick_chat import QuickChatBubble
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    bubble = QuickChatBubble(config)
+    sent: list = []
+    monkeypatch.setattr(
+        bubble.service, "send",
+        lambda messages, provider_config, **k: sent.append((messages, provider_config)))
+    try:
+        bubble.input.setText("你好")
+        bubble._send()
+        assert STATE_HEADER in sent[0][0][0]["content"]
+        assert bubble.store.flush(timeout=20)
+        seeded = bubble.store.load(bubble.session.session_id, "shenshen")
+        seeded.roleplay = merge_extraction(seeded.roleplay, {
+            "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+        assert bubble.store.save(seeded) and bubble.store.flush(timeout=20)
+
+        config.set("roleplay_scene", "")
+        config.set("roleplay_cast", "")
+        bubble.input.setText("清空之后第一句")
+        bubble._send()
+
+        system = sent[1][0][0]["content"]
+        assert STATE_HEADER not in system
+        for text in (SCENE_A, NAME, THREAD):
+            assert text not in system, f"旧状态片段漏进了 system: {text}"
+        assert bubble.store.flush(timeout=20)
+        assert bubble.store.load(bubble.session.session_id, "shenshen").roleplay == {}
+    finally:
+        bubble.close()
+        _qapp().processEvents()
+
+
+def test_clearing_the_cards_while_roleplay_is_off_keeps_the_state(tmp_path, monkeypatch):
+    """扮演**关着**时清空两张卡不算显式清空：按设计保留旧状态（关掉再开接着演）。"""
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    sent: list = []
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert window.store.flush(timeout=20)
+        seeded = window.store.load(window.session.session_id, "shenshen")
+        seeded.roleplay = merge_extraction(seeded.roleplay, {
+            "cast": [{"name": NAME, "note": "总在擦杯子"}], "threads": [THREAD]})
+        assert window.store.save(seeded) and window.store.flush(timeout=20)
+
+        config.set("roleplay_enabled", False)
+        config.set("roleplay_scene", "")
+        config.set("roleplay_cast", "")
+        window.input.setPlainText("先不演了")
+        window.send_message()
+        assert STATE_HEADER not in sent[1][0][0]["content"]
+        assert window.store.flush(timeout=20)
+        kept = window.store.load(window.session.session_id, "shenshen").roleplay
+        assert _scene_identity(kept) == _scene_identity(_v2_state()), "关掉扮演不许清状态"
+        assert kept.get("cast") and kept.get("threads")
+
+        # 重新打开同一张卡：还是原来那一场
+        _enable_roleplay(config)
+        window.input.setPlainText("接着来")
+        window.send_message()
+        assert STATE_HEADER in sent[2][0][0]["content"]
+        assert window.store.flush(timeout=20)
+        resumed = window.store.load(window.session.session_id, "shenshen").roleplay
+        assert resumed.get("started_at") == kept.get("started_at")
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()
+
+
+# ---------------------------------------------------------------- 11. 第二轮复核缺陷 B
+# 压缩任务必须绑定**被摘要历史的场景边界**（anchor），不能只绑定读取时的卡指纹。
+SCENE_B = "天台，风很大。"
+NAME_B = "天台上的阿岚"
+
+
+def _scene_messages(prefix: str, start: int, count: int) -> list[ChatMessage]:
+    """带场景标记的历史消息：正文里能直接看出它属于 A 场还是 B 场。"""
+    return [
+        ChatMessage("user" if (start + i) % 2 else "assistant",
+                    f"{prefix}第{start + i}条", message_id=f"m{start + i}")
+        for i in range(count)
+    ]
+
+
+def test_plan_compaction_never_reaches_before_the_scene_anchor():
+    """待摘要消息只能取 anchor（含）之后的部分：上一场的一条都不许进这一批。"""
+    from pet.chat.compaction import plan_compaction
+
+    messages = _scene_messages("A场景", 1, 6)
+    plan = plan_compaction(messages, (), keep_recent=2, scene_anchor="m4")
+    assert [m.message_id for m in plan.to_summarize] == ["m4"]
+    assert plan.covered_ids == ("m4",)
+    assert [m.message_id for m in plan.keep] == ["m1", "m2", "m3", "m5", "m6"]
+    # anchor 就是尾部保留区/窗口之外 → 这一轮一条都不摘要（宁可不动，不许拿上一场凑数）
+    assert plan_compaction(messages, (), keep_recent=2, scene_anchor="m6").to_summarize == []
+    outside = plan_compaction(messages, ("m2",), keep_recent=2, scene_anchor="m99")
+    assert outside.to_summarize == []
+    assert outside.covered_ids == ("m2",), "没摘要的 id 不许进 covered"
+    # 没有边界（非扮演会话）时与旧行为逐字相同
+    assert ([m.message_id for m in plan_compaction(messages, (), keep_recent=2).to_summarize]
+            == ["m1", "m2", "m3", "m4"])
+
+
+def test_a_card_switch_stops_the_old_scene_from_being_summarized(tmp_path):
+    """A→B 第一轮：A 的历史达到阈值也不许被摘要，一个请求都不发。"""
+    from pet.chat.compaction import schedule_compaction
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)  # trigger 20 / keep 4
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    assert store.save(session) and store.flush(timeout=20)
+
+    # 换卡为 B：新消息 m23 就是这一场的入场锚点
+    session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
+    session.roleplay = next_state(session.roleplay, scene=SCENE_B, cast="", anchor="m23")
+    assert store.save(session) and store.flush(timeout=20)
+
+    calls: list = []
+
+    class _Provider:
+        def _complete_json(self, payload, provider_config, response_holder):
+            calls.append(payload)
+            return {"content": f"摘要\n【状态】\n在场人物：{NAME}：乱入\n未收束线索：{THREAD}"}
+
+    scheduled = schedule_compaction(
+        config=cfg, store=store, session_id=session.session_id,
+        character_id="shenshen",
+        messages=session.messages[:-1],  # 装配口就是这样传的：待答消息不在里面
+        covered_ids=(), prev_summary="", provider=_Provider(),
+        provider_config=cfg.chat_settings().active_config,
+        scene_anchor="m23",
+    )
+    assert scheduled is False, "换卡第一轮没有本场可摘要的历史 → 一个请求都不该发"
+    store.flush(timeout=20)
+    assert calls == []
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary == {}, "没有请求就不该有摘要"
+    assert fresh.roleplay.get("scene") == SCENE_B
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay
+
+
+def test_compaction_after_a_card_switch_summarizes_only_the_new_scene(tmp_path):
+    """B 攒够自己的历史之后：请求里只有 B 的消息，A 的正文/人物/线索一条都不进。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)  # trigger 20 / keep 4
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    assert store.save(session) and store.flush(timeout=20)
+
+    session.messages.append(ChatMessage("user", f"{SCENE_B}B场景第23条", message_id="m23"))
+    session.messages.extend(_scene_messages("B场景", 24, 7))  # m24..m30
+    session.roleplay = next_state(session.roleplay, scene=SCENE_B, cast="", anchor="m23")
+    assert store.save(session) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session,
+            f"B家摘要\n【状态】\n在场人物：{NAME_B}：管着天台的门\n未收束线索：{THREAD}",
+            captured, scene_anchor="m23", messages=session.messages[:-1],
+        )
+    finally:
+        store.flush(timeout=20)
+
+    body = captured["requests"][0]["messages"][1]["content"]
+    assert "A场景" not in body, "上一场的正文进了这一场的压缩请求"
+    assert SCENE_A not in body and NAME not in body
+    assert "B场景第23条" in body
+    assert captured["summary"]["covered"] == ["m23", "m24", "m25"], "只覆盖本场 anchor 之后"
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.roleplay["scene"] == SCENE_B
+    assert fresh.roleplay["anchor"] == "m23", "锚点不许被摘要改写"
+    assert fresh.roleplay["cast"] == [{"name": NAME_B, "note": "管着天台的门"}]
+    dumped = json.dumps(fresh.roleplay, ensure_ascii=False)
+    assert NAME not in dumped and SCENE_A not in dumped, "A 的人物/场景挂到了 B 上"
+
+
+def test_a_late_compaction_cannot_overwrite_the_new_anchor_after_a_b_a(tmp_path):
+    """A→B→A：迟到的压缩结果不许覆盖第二次进 A 的新锚点（指纹相同也不行）。"""
+    from pet.chat.session_store import SessionStore
+
+    cfg = _compaction_config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _scene_messages("A场景", 1, 22)
+    session.roleplay = _state(anchor="m1")
+    assert store.save(session) and store.flush(timeout=20)
+
+    def switch_away_and_back():
+        live = store.load(session.session_id, "shenshen")
+        live.roleplay = next_state(live.roleplay, scene=SCENE_B, cast="", anchor="m22")
+        assert store.save(live) and store.flush(timeout=20)
+        back = store.load(session.session_id, "shenshen")
+        back.roleplay = next_state(back.roleplay, scene=SCENE_A, cast=CAST_A, anchor="m22")
+        assert store.save(back) and store.flush(timeout=20)
+
+    captured: dict = {}
+    try:
+        _run_compaction(
+            cfg, store, session,
+            f"第一场的摘要\n【状态】\n在场人物：{NAME}：总在擦杯子\n未收束线索：{THREAD}",
+            captured, scene_anchor="m1", during=switch_away_and_back,
+        )
+    finally:
+        store.flush(timeout=20)
+
+    fresh = store.load(session.session_id, "shenshen")
+    assert fresh.summary["text"] == "第一场的摘要", "摘要与场景身份无关，照常写"
+    assert fresh.roleplay["anchor"] == "m22", "迟到压缩把新锚点盖回了旧锚点"
+    assert fresh.roleplay["scene_rev"] == _state()["scene_rev"]
+    assert "cast" not in fresh.roleplay and "threads" not in fresh.roleplay, \
+        "第二次进 A 之后，第一场的 cast/threads 已经过期"
+
+
+def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatch):
+    """真装配：现代窗把本场锚点交给压缩（非扮演会话仍然是空边界 = 旧行为）。"""
+    from pet.chat import widgets as chat_widgets
+    from pet.chat.widgets import ChatWindow
+    from pet.config import Config
+
+    _qapp()
+    config = Config(tmp_path)
+    _enable_roleplay(config)
+    window = ChatWindow(config, "shenshen")
+    calls: list = []
+    monkeypatch.setattr(chat_widgets, "schedule_compaction", lambda **kw: calls.append(kw) or False)
+    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    try:
+        window.input.setPlainText("你好")
+        window.send_message()
+        assert calls, "自动压缩开着就该尝试排一次"
+        assert calls[0]["scene_anchor"] == window.session.roleplay["anchor"]
+        assert calls[0]["scene_anchor"] == window.session.messages[-1].message_id
+
+        # 非扮演会话：没有边界，压缩行为与旧版本逐字相同
+        config.set("roleplay_enabled", False)
+        window.input.setPlainText("不演了")
+        window.send_message()
+        assert calls[1]["scene_anchor"] == ""
+    finally:
+        window.close()
+        window.deleteLater()
+        _qapp().processEvents()

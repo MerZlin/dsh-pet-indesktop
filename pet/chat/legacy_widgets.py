@@ -41,7 +41,7 @@ from .memory_extract import schedule_extraction
 from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest, roleplay_inputs
-from .roleplay_state import guard_fragments, sync_session, thread_fragments
+from .roleplay_state import explicit_clear, guard_fragments, sync_session, thread_fragments
 from .service import ChatService
 from .session_store import SessionStore
 from .utils import _short_title
@@ -1299,6 +1299,9 @@ class ChatWindow(QDialog):
         # 扮演关着时一个字节都不动已存的状态。
         roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
         roleplay_state = {}
+        # 显式清空（扮演开着、两张卡都空）要传给 save_absorbing：与 widgets.py 同款，
+        # 否则盘上旧状态会被当成缺失补回来（第二轮复核缺陷 A）。
+        roleplay_cleared = roleplay_on and explicit_clear(roleplay_scene, roleplay_cast)
         if roleplay_on:
             roleplay_state, _changed = sync_session(
                 self.session, scene=roleplay_scene, cast=roleplay_cast,
@@ -1306,7 +1309,8 @@ class ChatWindow(QDialog):
         # 整会话冗余 save：与 widgets.py 同款——append_message 已原子落盘，
         # 此处仅作「会话被并发删除后本地兜底」的复活机制（R3 复审：保留）。
         # 保存前先吸收外部追加，别让旧内存快照覆盖 busy 期间落盘的写入（复核 F2）。
-        _saved, absorbed = self.store.save_absorbing(self.session)
+        _saved, absorbed = self.store.save_absorbing(
+            self.session, roleplay_cleared=roleplay_cleared)
         if roleplay_on:
             roleplay_state = self.session.roleplay  # 压缩刚落盘的 v2 已由 save_absorbing 合并回内存
         if absorbed:

@@ -99,6 +99,26 @@ def scene_revision(scene, cast) -> str:
     return digest[:REV_CHARS]
 
 
+def explicit_clear(scene, cast) -> bool:
+    """扮演开着、两张卡都空 → 这一轮是**用户显式清空**（第二轮复核缺陷 A）。
+
+    必须与另外两种"内存里没有状态"区分开，否则旧状态会从盘上复活：
+
+    - **显式清空**（本函数为真）：用户把场景卡与人物卡都清空了，扮演开关仍然开着。
+      这是决定，不是缺失——`next_state` 返回 `{}`，调用方必须把"清空"这件事告诉
+      落盘方（`save_absorbing(..., roleplay_cleared=True)` / `save_roleplay(…, {})`），
+      盘上那份旧状态要被**删掉**，不许当成"内存没有快照"补齐回来；
+    - **手里没有快照**（调用方没同步过）：按盘上补齐——这是
+      `merge_with_disk(..., cleared=False)` 的行为；
+    - **扮演关闭**：调用方根本不调 `sync_session`，状态按设计**保留**（关掉再打开
+      同一张卡，故事接着演）。
+
+    只判"两张卡是否都空"，不看 `clean_state` 的成败：卡里有凭据形态文本时也返回
+    False（那不是用户清空），宁可保留旧状态。
+    """
+    return not scene_revision(scene, cast)
+
+
 # ---------------------------------------------------------------- 清洗
 def _clean_line(value, maximum: int) -> str:
     """单行文本：非 str 一律丢弃（不做 ``str()`` 强转），压空白、去控制字符、带上限。"""
@@ -498,7 +518,18 @@ def thread_fragments(state) -> tuple[str, ...]:
     return tuple(threads)
 
 
-def merge_with_disk(memory_state, disk_state) -> dict:
+def scene_identity(state) -> tuple[str, str]:
+    """场景身份 = `(scene_rev, anchor)`：同一张卡进两次是不同的两场戏。
+
+    `scene_rev` 只说明"用的是哪一版卡"（A→B→A 会回到同一个指纹），`anchor` 说明
+    "这一场从哪条消息开始"。两者合起来才够判"这次摘要/这次迟到的写回还属于当前
+    这一场吗"（第二轮复核缺陷 B）。空状态 → `("", "")`。
+    """
+    current = clean_state(state)
+    return (str(current.get("scene_rev") or ""), str(current.get("anchor") or ""))
+
+
+def merge_with_disk(memory_state, disk_state, *, cleared=False) -> dict:
     """内存快照与盘上状态对账：同一场戏以盘上为准，换了场以内存为准。
 
     为什么需要（2026-10-24 复核缺陷 1）：后台压缩把 v2 与 summary 一起落盘时，
@@ -509,8 +540,16 @@ def merge_with_disk(memory_state, disk_state) -> dict:
       （压缩产出的 cast/threads 只会更全），取盘上；
     - 盘上不同（或为空而内存有）→ 内存里的换卡决定还没落盘，取内存，下一保存即写回。
 
+    ``cleared=True`` 表示调用方观察到**用户显式清空**（扮演开着、两张卡都空，
+    见 :func:`explicit_clear`），此时一律返回 `{}`：清空是决定而不是缺失，盘上那份
+    旧状态必须被删掉，**不许**当成"内存里没有快照"补齐回来（第二轮复核缺陷 A：
+    旧口径正是这样让旧场景/人物/线索复活）。扮演关闭时调用方不会传 True——那种
+    情形状态按设计保留。
+
     两侧都先过 ``clean_state``：畸形/未知版本照旧降级为空，绝不把坏状态带进内存。
     """
+    if cleared:
+        return {}
     current = clean_state(memory_state)
     fresh = clean_state(disk_state)
     if not fresh:
@@ -526,6 +565,13 @@ def sync_session(session, *, scene, cast, anchor="", now=None) -> tuple[dict, bo
     返回 `(要看/注入的状态, 有没有变)`。落盘由调用方已经有的那条保存完成——
     v1 不新开写盘通道（设计稿 §4）：现代窗/经典窗随 `_begin_generation` 开头那次
     `save_absorbing` 走，快捷气泡走 `SessionStore.save_roleplay`。
+
+    **返回值 `{}` 有两种含义，调用方必须分开处理**（第二轮复核缺陷 A）：
+
+    - 扮演开着但两张卡都空 → 用户显式清空：内存清空是**要落盘的决定**，调用方要把
+      `explicit_clear(scene, cast)` 的结果传给落盘方（`save_absorbing(...,
+      roleplay_cleared=True)`），否则盘上旧状态会在下一次整会话保存时被当"缺失"补回来；
+    - 扮演关闭 → 调用方**不要调本函数**：状态按设计保留（原样不动，关掉再开接着演）。
 
     这里**不预清洗**内存里的旧值：`next_state` 内部已经清洗过一遍，再清洗一次只是
     在每一条消息的发送路径上多付一次凭据闸（实测 41 µs）。内存里若不是合法状态
