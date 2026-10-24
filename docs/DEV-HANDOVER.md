@@ -677,7 +677,10 @@ pet/
 │   ├── geometry.py           # 聊天窗跟随定位（双 UI 共享纯函数）
 │   ├── utils.py              # 会话标题/时间格式化（双 UI 共享）
 │   ├── themes.py             # 聊天窗背景主题
-│   ├── widgets.py            # 新版聊天窗
+│   ├── widgets.py            # 新版聊天窗（骨架：会话装配/发送编排/流式生命周期）
+│   ├── activity_view.py      # activity 展示（思考/联网面板 + 工具执行卡片落点）
+│   ├── attachments.py        # 附件接入（上限口径/校验/剪贴板临时物化）
+│   ├── screen_access.py      # 抓屏适配器（GUI 线程抓屏 / PNG 编码 / 本地 OCR）
 │   ├── legacy_widgets.py     # 经典手机式聊天窗
 │   ├── markdown_view.py      # Markdown → HTML（md4c / GitHub 方言 / 不渲染原始 HTML）
 │   ├── ai_settings_page.py   # AI 设置页

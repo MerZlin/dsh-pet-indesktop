@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 CONFIRM_ALERT_ID = "file_interpret:confirm"
 
-# 文本类后缀：聊天附件白名单（pet/chat/widgets.py _TEXT_EXTENSIONS）∪ 常见代码/配置后缀。
+# 文本类后缀：聊天附件白名单（pet/chat/attachments.py TEXT_EXTENSIONS）∪ 常见代码/配置后缀。
 _TEXT_EXTENSIONS = frozenset({
     ".txt", ".md", ".json", ".csv", ".log", ".yaml", ".yml", ".xml",
     ".py", ".js", ".ts", ".jsx", ".tsx", ".html", ".css", ".sql",

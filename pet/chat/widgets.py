@@ -1,18 +1,16 @@
 from __future__ import annotations
 
 import base64
-import json
 import logging
 import mimetypes
 import re
-import tempfile
 import time
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QEvent, QIODevice, QMetaObject, QObject, QPoint, QRect, QRectF, QSize, Slot, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QImageReader, QMouseEvent, QPainter, QPainterPath, QPalette, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal, QTimer
+from PySide6.QtGui import QColor, QGuiApplication, QImageReader, QMouseEvent, QPainter, QPainterPath, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -38,15 +36,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .activity_view import ExecCardPresenter, ThinkingPanel
+from .attachments import (
+    MAX_IMAGE_BYTES,
+    MAX_TEXT_TOTAL_CHARS,
+    attachment_is_text,
+    discard_clipboard_cache,
+    looks_like_real_text,
+    mime_to_image,
+    save_clipboard_image,
+    validate_attachment_additions,
+)
 from .compaction import render_summary_block, schedule_compaction, uncovered_messages
 from .geometry import best_position_near_pet
 from .lifecycle import release_window_when_idle
 from .markdown_view import markdown_to_html
 from .agent_tools import build_agent_runtime
-from . import agent_progress
-#: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
-EXEC_CARD_INTERVAL_MS = 100
-from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
 from .memory import (
     ChatMemory, MemoryPayload, memory_payload, parse_remember_command, reject_notice,
 )
@@ -55,6 +60,7 @@ from .models import ChatMessage
 from .pet_link import PetChatLink
 from .prompt import PromptBuilder, load_character_manifest
 from .roleplay_state import guard_fragments, sync_session
+from .screen_access import QtScreenAccess
 from . import themes as chat_themes
 from .service import ChatService
 from .session_store import SessionStore
@@ -67,263 +73,9 @@ _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _DEFAULT_ACCENT = "#3994ff"
 
 
-class _GuiInvoker(QObject):
-    """把一个可调用对象投递到本对象所属线程执行，并阻塞调用方取回结果。
-
-    屏幕感知工具跑在聊天工作线程；抓屏必须回 GUI 线程（spec 的 spike 结论）。
-    本对象在 UI 装配层（ChatWindow 初始化）创建，线程亲和性即 GUI 线程。
-    """
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._fn = None
-        self._result = None
-        self._error = None
-
-    @Slot()
-    def _run(self):
-        fn, self._fn = self._fn, None
-        try:
-            self._result = fn()
-        except BaseException as exc:  # noqa: BLE001 - 异常原样抛回调用方线程
-            self._error = exc
-
-    def invoke(self, fn):
-        from PySide6.QtCore import QCoreApplication, QThread
-
-        app = QCoreApplication.instance()
-        if app is None or QThread.currentThread() == app.thread():
-            return fn()
-        self._fn = fn
-        self._error = None
-        QMetaObject.invokeMethod(self, "_run", Qt.ConnectionType.BlockingQueuedConnection)
-        if self._error is not None:
-            error, self._error = self._error, None
-            raise error
-        result, self._result = self._result, None
-        return result
-
-
-class QtScreenAccess:
-    """UI 装配层注入给 agent_screen 的抓屏适配器。
-
-    职责边界：
-    - ``marshal``：唯一线程跳板，GUI 线程执行抓屏；
-    - ``capture``：隐藏自家窗口 → 等一帧 → 抓屏 →（可选）裁剪 → 还原窗口；
-    - ``encode_png`` / ``ocr``：在 worker 线程做缩放/编码/本地 OCR。
-
-    ``hider_factory`` / ``grabber`` / ``screen_getter`` / ``settler`` 全部可注入：
-    offscreen 测试用假宿主钉死顺序与线程，不碰真实屏幕。
-    """
-
-    def __init__(self, parent=None, *, hider_factory=None, grabber=None, screen_getter=None, settler=None):
-        self._invoker = _GuiInvoker(parent)
-        self._hider_factory = hider_factory
-        self._grabber = grabber
-        self._screen_getter = screen_getter
-        self._settler = settler
-
-    def marshal(self, fn):
-        return self._invoker.invoke(fn)
-
-    def _screen(self):
-        if self._screen_getter is not None:
-            return self._screen_getter()
-        from PySide6.QtGui import QGuiApplication
-
-        return QGuiApplication.primaryScreen()
-
-    def _hider(self):
-        if self._hider_factory is not None:
-            return self._hider_factory()
-        from ..screen_capture.host import WindowHider, visible_top_level_windows
-
-        return WindowHider(visible_top_level_windows())
-
-    def _grab(self, screen):
-        if self._grabber is not None:
-            return self._grabber(screen)
-        from ..screen_capture.pixels import grab_screen_image
-
-        return grab_screen_image(screen)
-
-    def _wait(self, screen):
-        if self._settler is not None:
-            self._settler(screen)
-            return
-        from ..screen_capture.controller import settle_before_grab
-
-        settle_before_grab(screen)
-
-    def capture(self, region):
-        """在 GUI 线程抓一帧；隐藏/还原自家窗口复用 screen_capture.host 口径。"""
-        screen = self._screen()
-        if screen is None:
-            raise ScreenCaptureError("没有可用的屏幕")
-        hider = self._hider()
-        try:
-            hider.hide_all()
-            self._wait(screen)
-            image = self._grab(screen)
-        finally:
-            hider.restore_all()
-        if image is None or image.isNull():
-            raise ScreenCaptureError("截取屏幕失败，没有拿到画面")
-
-        full_width, full_height = int(image.width()), int(image.height())
-        geometry = screen.geometry() if callable(getattr(screen, "geometry", None)) else None
-        logical_width = int(geometry.width()) if geometry is not None else full_width
-        logical_height = int(geometry.height()) if geometry is not None else full_height
-        actual_region, note = clamp_region(region, logical_width, logical_height)
-        if actual_region is not None:
-            dpr = float(screen.devicePixelRatio() or 1.0)
-            left = int(round(actual_region[0] * dpr))
-            top = int(round(actual_region[1] * dpr))
-            width = int(round((actual_region[2] - actual_region[0]) * dpr))
-            height = int(round((actual_region[3] - actual_region[1]) * dpr))
-            rect = QRect(left, top, width, height).intersected(image.rect())
-            if rect.isEmpty():
-                actual_region, note = None, "区域超出屏幕，已改为全屏"
-            else:
-                image = image.copy(rect)
-                image.setDevicePixelRatio(1.0)
-
-        from ..screen_capture.pixels import to_srgb8
-
-        image = to_srgb8(image)
-        return CapturedFrame(
-            image=image,
-            width=int(image.width()),
-            height=int(image.height()),
-            region=actual_region,
-            full_width=full_width,
-            full_height=full_height,
-            note=note,
-        )
-
-    def encode_png(self, image, *, max_edge):
-        """worker 线程：长边缩到 ``max_edge`` 后编码 PNG（内存，不落盘）。"""
-        scaled = image
-        longest = max(int(image.width()), int(image.height()))
-        if max_edge > 0 and longest > max_edge:
-            scaled = image.scaled(
-                int(max_edge), int(max_edge),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        if scaled.isNull():
-            raise ScreenCaptureError("截图缩放失败")
-        buffer = QBuffer()
-        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise ScreenCaptureError("无法打开内存缓冲用于编码截图")
-        try:
-            if not scaled.save(buffer, "PNG"):
-                raise ScreenCaptureError("截图编码失败")
-            return bytes(buffer.data()), int(scaled.width()), int(scaled.height())
-        finally:
-            buffer.close()
-
-    def ocr(self, image):
-        """worker 线程：复用 screen_capture 的本地 OCR 引擎 seam。"""
-        from ..screen_capture.actions import resolve_ocr_engine
-
-        engine = resolve_ocr_engine()
-        if engine is None:
-            raise ScreenOcrUnavailable("本地文字识别引擎尚未接入")
-        try:
-            return str(engine(image) or "")
-        except Exception as exc:  # noqa: BLE001 - OCR 引擎边界：降级为可读原因
-            logging.getLogger(__name__).warning("屏幕 OCR 失败：%s", type(exc).__name__)
-            raise ScreenOcrUnavailable("本地文字识别失败，请稍后再试") from exc
-
-# 附件上限（与发送逻辑共用，超限时明确提示而非静默跳过）
-MAX_ATTACHMENTS = 10
-MAX_IMAGE_BYTES = 10 * 1024 * 1024          # 单张图片 10MB 上限
-MAX_IMAGE_TOTAL_BYTES = 20 * 1024 * 1024     # 图片总大小 20MB 上限
-MAX_TEXT_TOTAL_CHARS = 200_000               # 文本总长 20 万字符上限
-_TEXT_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".py", ".log", ".yaml", ".yml", ".xml"}
-
 # 历史消息分页：首屏只渲染最新一页，更早的由顶部「加载更早消息」行逐页取回。
 # 全量一次性渲染在 870 条会话上实测同步 ~3s + 事件排空数秒（AppHang 根因）。
 _PAGE_SIZE = 50
-
-
-def _attachment_is_image(path: Path) -> bool:
-    mime = mimetypes.guess_type(path.name)[0] or ""
-    return mime.startswith("image/")
-
-
-def _attachment_is_text(path: Path) -> bool:
-    return path.suffix.lower() in _TEXT_EXTENSIONS
-
-
-def _attachment_file_size(path: Path) -> int:
-    try:
-        return path.stat().st_size
-    except OSError:
-        return 0
-
-
-def _attachment_text_chars(path: Path) -> int:
-    """文本附件的字符数；只读前 MAX_TEXT_TOTAL_CHARS+1 字符，超大文件不整读。"""
-    if not _attachment_is_text(path):
-        return 0
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            return len(fh.read(MAX_TEXT_TOTAL_CHARS + 1))
-    except OSError:
-        return 0
-
-
-def validate_attachment_additions(current, candidates) -> tuple[list[Path], list[str]]:
-    """校验新增附件，返回（应接受的新增路径, 超限警告文案）。
-
-    规则：
-    - 附件总量 ≤ MAX_ATTACHMENTS；
-    - 必须为图片或文本（_attachment_is_image / _attachment_is_text 之一），否则拒绝并提示暂不支持；
-    - 图片单张 ≤ MAX_IMAGE_BYTES，图片总大小 ≤ MAX_IMAGE_TOTAL_BYTES；
-    - 文本总长度 ≤ MAX_TEXT_TOTAL_CHARS；
-    - 重复路径 / 非文件直接忽略（不视为超限）。
-    """
-    accepted: list[Path] = []
-    warnings: list[str] = []
-    seen = set(current)
-    total_count = len(current)
-    image_bytes = sum(_attachment_file_size(p) for p in current if _attachment_is_image(p))
-    text_chars = sum(_attachment_text_chars(p) for p in current if _attachment_is_text(p))
-
-    for value in candidates:
-        path = Path(value).expanduser().resolve()
-        if path in seen:
-            continue
-        if not path.is_file():
-            continue
-        if not (_attachment_is_image(path) or _attachment_is_text(path)):
-            ext = path.suffix.lower() or path.name
-            warnings.append(f"暂不支持 {ext} 的文件格式（支持：文本和图片）")
-            continue
-        if total_count >= MAX_ATTACHMENTS:
-            warnings.append(f"附件最多 {MAX_ATTACHMENTS} 个，{path.name} 未添加")
-            continue
-        if _attachment_is_image(path):
-            size = _attachment_file_size(path)
-            if size > MAX_IMAGE_BYTES:
-                warnings.append(f"图片 {path.name} 超过 10MB，未添加")
-                continue
-            if image_bytes + size > MAX_IMAGE_TOTAL_BYTES:
-                warnings.append(f"图片总大小超过 20MB，{path.name} 未添加")
-                continue
-            image_bytes += size
-        elif _attachment_is_text(path):
-            chars = _attachment_text_chars(path)
-            if text_chars + chars > MAX_TEXT_TOTAL_CHARS:
-                warnings.append(f"文本总长超过 20 万字符，{path.name} 未添加")
-                continue
-            text_chars += chars
-        accepted.append(path)
-        seen.add(path)
-        total_count += 1
-    return accepted, warnings
 
 
 def resolve_bg_pixmap(config_value: str):
@@ -596,43 +348,13 @@ class MessageBubble(QFrame):
         self.surface_layout = surface_layout
         surface_layout.setContentsMargins(0, 0, 0, 0)
         surface_layout.setSpacing(0)
-        # 思考过程 / 联网检索过程：默认隐藏，收到对应事件才出现；可点击折叠。
-        self._reasoning_text = ""
-        self._activity_lines: list[str] = []
-        self._thinking_done = False
-        self.thinking_toggle = QToolButton(self.surface)
-        self.thinking_toggle.setObjectName("thinking-toggle")
-        self.thinking_toggle.setCheckable(True)
-        self.thinking_toggle.setChecked(True)
-        self.thinking_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.thinking_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.thinking_toggle.setStyleSheet(
-            "QToolButton#thinking-toggle { border: none; background: transparent; padding: 2px 0;"
-            " color: rgba(128,128,128,0.95); font-size: 12px; text-align: left; }"
-            "QToolButton#thinking-toggle:hover { color: rgba(90,140,220,1); }"
-        )
-        self.thinking_toggle.toggled.connect(self._on_thinking_toggled)
-        self.thinking_toggle.hide()
-        surface_layout.addWidget(self.thinking_toggle)
-        self.thinking_body = QLabel(self.surface)
-        self.thinking_body.setObjectName("thinking-body")
-        self.thinking_body.setWordWrap(True)
-        self.thinking_body.setTextFormat(Qt.TextFormat.PlainText)
-        self.thinking_body.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-            | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.thinking_body.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
-        self.thinking_body.setStyleSheet(
-            "QLabel#thinking-body { color: rgba(128,128,128,0.95); font-size: 12px;"
-            " border-left: 2px solid rgba(128,128,128,0.35); padding: 2px 0 2px 10px; margin: 2px 0 8px 0; }"
-        )
-        self.thinking_body.hide()
-        surface_layout.addWidget(self.thinking_body)
-        # 思维链增量很密：合并到 ~80ms 刷一次，避免长文本每个 token 都重排
-        self._thinking_refresh = QTimer(self)
-        self._thinking_refresh.setSingleShot(True)
-        self._thinking_refresh.setInterval(80)
-        self._thinking_refresh.timeout.connect(self._refresh_thinking)
+        # 思考过程 / 联网检索过程（activity 展示归 pet/chat/activity_view.ThinkingPanel）：
+        # 默认隐藏，收到对应事件才出现；可点击折叠。面板按原次序把两个控件挂进
+        # surface 布局（不加容器控件，控件树与拆分前逐字节相同），事件分发仍在本窗
+        # （_activity）。
+        self.thinking_panel = ThinkingPanel(self.surface, surface_layout, self)
+        self.thinking_toggle = self.thinking_panel.toggle
+        self.thinking_body = self.thinking_panel.body
         self.body = QLabel(self.surface)
         self.body.setObjectName("bubble-body")
         self.body.setWordWrap(True)
@@ -722,23 +444,21 @@ class MessageBubble(QFrame):
             self.body.setTextFormat(Qt.TextFormat.PlainText)
             self.body.setText(self._raw_text)
 
-    # ---- 思考 / 联网过程 ----
+    # ---- 思考 / 联网过程（面板归 activity_view.ThinkingPanel，这里只做转发） ----
     @property
     def has_thinking(self) -> bool:
-        return bool(self._reasoning_text or self._activity_lines)
+        return self.thinking_panel.has_content
 
     @property
     def thinking_record(self) -> tuple[str, list[str]]:
         """(思考过程, 联网进度行)，随回复一起落盘，重新打开会话时回显。"""
-        return self._reasoning_text, list(self._activity_lines)
+        return self.thinking_panel.record
 
     def append_reasoning(self, text: str) -> None:
-        self._reasoning_text += str(text)
-        self._show_thinking_panel()
+        self.thinking_panel.append_reasoning(text)
 
     def add_activity(self, text: str) -> None:
-        self._activity_lines.append(str(text))
-        self._show_thinking_panel()
+        self.thinking_panel.add_activity(text)
 
     def add_exec_card(self, widget) -> None:
         """把执行卡片插进气泡（思考面板之上）：卡片是独立控件，正文与折叠面板不受影响。"""
@@ -749,75 +469,14 @@ class MessageBubble(QFrame):
 
     def restore_thinking(self, reasoning: str, activity: list[str] | None = None) -> None:
         """从会话记录恢复思考 / 联网面板（收起状态）。"""
-        self._reasoning_text = str(reasoning or "")
-        self._activity_lines = [str(x) for x in (activity or [])]
-        if not self.has_thinking:
-            return
-        self._thinking_done = True
-        self.thinking_toggle.setChecked(False)
-        self.thinking_toggle.show()
-        self._refresh_thinking()
+        self.thinking_panel.restore(reasoning, activity)
 
     def finish_thinking(self) -> None:
         """正文开始输出或本轮结束：面板收起为一行摘要，点击可展开。"""
-        if self._thinking_done or not self.has_thinking:
-            return
-        self._thinking_done = True
-        self.thinking_toggle.setChecked(False)
-        self._refresh_thinking()
-
-    def _show_thinking_panel(self) -> None:
-        if self.thinking_toggle.isHidden():
-            self.thinking_toggle.show()
-            self.thinking_body.setVisible(self.thinking_toggle.isChecked())
-        if not self._thinking_refresh.isActive():
-            self._thinking_refresh.start()
-
-    def _thinking_summary(self) -> str:
-        buckets = [agent_progress.line_bucket(line) for line in self._activity_lines]
-        searched = "search" in buckets
-        used_tools = "tool" in buckets
-        # agent 模式（挂着 fs/memory 工具）本轮没调工具时，activity 行不以任何
-        # 前缀命中——不能回落成「联网」文案（k3 审查建议 2）
-        agent_hint = any("工具" in line for line in self._activity_lines)
-        if not self._thinking_done:
-            if self._reasoning_text:
-                label = "💭 深度思考中…"
-            elif used_tools:
-                label = "🛠 工具调用中…"
-            elif agent_hint:
-                label = "🛠 工具判断中…"
-            else:
-                label = "🌐 联网检索中…"
-        elif self._reasoning_text and searched:
-            label = "💭 已联网搜索并深度思考"
-        elif self._reasoning_text:
-            label = "💭 已深度思考"
-        elif searched:
-            label = "🔍 已联网搜索"
-        elif used_tools:
-            label = "🛠 已调用工具"
-        elif agent_hint:
-            label = "🛠 工具判断过程"
-        else:
-            label = "🌐 联网检索过程"
-        arrow = "▾" if self.thinking_toggle.isChecked() else "▸"
-        return f"{arrow} {label}（{len(self._reasoning_text)} 字）" if self._reasoning_text else f"{arrow} {label}"
+        self.thinking_panel.finish()
 
     def _refresh_thinking(self) -> None:
-        parts = []
-        if self._activity_lines:
-            parts.append("\n".join(self._activity_lines))
-        if self._reasoning_text:
-            parts.append(self._reasoning_text.strip())
-        self.thinking_body.setText("\n\n".join(parts))
-        self.thinking_toggle.setText(self._thinking_summary())
-
-    def _on_thinking_toggled(self, checked: bool) -> None:
-        if not self.has_thinking:
-            return
-        self.thinking_body.setVisible(checked)
-        self._refresh_thinking()
+        self.thinking_panel.refresh()
 
     def set_state(self, state: str) -> None:
         # 打字机每 tick 都会调本方法：状态未变时全部视觉副作用都是冗余
@@ -858,88 +517,6 @@ class MessageBubble(QFrame):
         self.update()
 
 
-#: 粘贴/拖拽进来的内存图落盘处（系统临时目录下；附件链只认路径，图必须先有路径）。
-_CLIPBOARD_IMAGE_DIR = "dsh-pet-chat-clipboard"
-#: 剪贴板缓存的懒清扫阈值：超过一天没人引用的 paste-*.png 在下次落盘时清掉。
-_CLIPBOARD_IMAGE_MAX_AGE_S = 24 * 3600
-
-
-def _clipboard_image_dir() -> Path:
-    root = Path(tempfile.gettempdir()) / _CLIPBOARD_IMAGE_DIR
-    root.mkdir(parents=True, exist_ok=True)
-    cutoff = time.time() - _CLIPBOARD_IMAGE_MAX_AGE_S
-    for stale in root.glob("paste-*.png"):
-        try:
-            if stale.stat().st_mtime < cutoff:
-                stale.unlink()
-        except OSError:
-            pass  # 清扫是顺手的事，占用/权限问题不值得中断粘贴
-    return root
-
-
-def _mime_to_image(mime) -> QImage:
-    """mimeData.imageData() 的两种形态（QImage / QPixmap）归一成 QImage。"""
-    data = mime.imageData()
-    if isinstance(data, QImage):
-        return data
-    if isinstance(data, QPixmap):
-        return data.toImage()
-    return QImage()
-
-
-def _save_clipboard_image(image: QImage) -> Path | None:
-    """内存图 → 临时 PNG（附件链只认路径）。失败返回 None（调用方按无图处理）。"""
-    if image is None or image.isNull():
-        return None
-    try:
-        path = _clipboard_image_dir() / f"paste-{time.time_ns()}.png"
-        if image.save(str(path), "PNG"):
-            return path
-    except OSError:
-        logging.getLogger(__name__).exception("剪贴板图片落盘失败")
-    return None
-
-
-def _is_clipboard_cache_file(path: Path) -> bool:
-    """只认我们自己在剪贴板缓存目录里落盘的文件（用户文件的删除权不在我们）。"""
-    try:
-        resolved = Path(path).resolve()
-    except OSError:
-        return False
-    return (resolved.name.startswith("paste-") and resolved.suffix == ".png"
-            and resolved.parent == (Path(tempfile.gettempdir()) / _CLIPBOARD_IMAGE_DIR).resolve())
-
-
-def _discard_clipboard_cache(path) -> None:
-    """附件移除/发送完成后，把粘贴产生的临时文件收回（用户文件绝不动）。"""
-    try:
-        resolved = Path(path).resolve()
-    except (OSError, TypeError):
-        return
-    if not _is_clipboard_cache_file(resolved):
-        return
-    try:
-        resolved.unlink(missing_ok=True)
-    except OSError:
-        pass  # 删除失败只是临时目录里多躺一天，懒清扫会收
-
-
-def _looks_like_real_text(text: str) -> bool:
-    """剪贴板文本是"真内容"还是截图工具附带的文件名占位。
-
-    占位形态：单行、不超过 260 字符、长得像图片文件名/路径（"xxx.png"、"
-    C:\\tmp\\shot.jpg"）。Office 里复制的文字（多行/自然语言）一律算真内容——
-    那时剪贴板里的位图是 Office 顺手渲染的，不是用户想粘的东西（盲审 M4）。
-    """
-    if not text:
-        return False
-    if "\n" in text or len(text) > 260:
-        return True
-    tail = text.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
-    stem, dot, ext = tail.rpartition(".")
-    return not (dot and stem and ext.lower() in ("png", "jpg", "jpeg", "webp", "gif", "bmp"))
-
-
 class AttachmentTextEdit(QPlainTextEdit):
     """输入框：文本编辑 + 附件入口。
 
@@ -966,8 +543,8 @@ class AttachmentTextEdit(QPlainTextEdit):
             # 一律取图会把"粘文字"变成"粘截图"（盲审 M4）。只在文本是空或
             # 文件名占位（截图工具常附带的 "xxx.png" 这类）时才让图赢。
             text = source.text().strip() if source.hasText() else ""
-            if not _looks_like_real_text(text):
-                path = _save_clipboard_image(_mime_to_image(source))
+            if not looks_like_real_text(text):
+                path = save_clipboard_image(mime_to_image(source))
                 if path is not None:
                     self.files_dropped.emit([str(path)])
                     return
@@ -994,7 +571,7 @@ class AttachmentTextEdit(QPlainTextEdit):
                 event.acceptProposedAction()
                 return
         if mime.hasImage():
-            path = _save_clipboard_image(_mime_to_image(mime))
+            path = save_clipboard_image(mime_to_image(mime))
             if path is not None:
                 self.files_dropped.emit([str(path)])
                 event.acceptProposedAction()
@@ -1171,13 +748,13 @@ class ChatComposer(QFrame):
 
     def remove_attachment(self, path: Path) -> None:
         self.attachment_paths = [item for item in self.attachment_paths if item != path]
-        _discard_clipboard_cache(path)
+        discard_clipboard_cache(path)
         self._refresh_attachments()
         self._update_enabled()
 
     def clear_attachments(self) -> None:
         for path in self.attachment_paths:
-            _discard_clipboard_cache(path)
+            discard_clipboard_cache(path)
         self.attachment_paths.clear()
         self._refresh_attachments()
         self._update_enabled()
@@ -1187,7 +764,7 @@ class ChatComposer(QFrame):
         text_budget = MAX_TEXT_TOTAL_CHARS
         for path in self.attachment_paths:
             header = f"附件：{path.name}（{mimetypes.guess_type(path.name)[0] or 'application/octet-stream'}）"
-            if _attachment_is_text(path):
+            if attachment_is_text(path):
                 try:
                     content = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
@@ -1763,59 +1340,18 @@ class ChatWindow(QDialog):
         self.service.finished.connect(self._finished)
         self.service.error.connect(self._error)
         self.service.stopped.connect(self._stopped)
-        self._exec_deck = None
-        self._exec_cards: dict = {}
-        self._exec_timer = QTimer(self)
-        self._exec_timer.setInterval(int(EXEC_CARD_INTERVAL_MS))
-        self._exec_timer.timeout.connect(self._drain_exec_cards)
-        try:
-            from .exec_card import card_bus
+        # 执行卡片（工具进度）的展示归 activity_view.ExecCardPresenter：本窗只提供
+        # 「本节对话是谁」与「在途气泡在哪」两个读数，不持有节流/登记逻辑。
+        self.exec_cards = ExecCardPresenter(
+            session_id_provider=self._current_session_id,
+            bubble_provider=lambda: self._bubble,
+            on_rendered=self._update_conversation_height,
+            parent=self,
+        )
+        self.exec_cards.attach()
 
-            card_bus().signal.connect(self._exec_snapshot, Qt.ConnectionType.QueuedConnection)
-        except Exception:  # noqa: BLE001 - 卡片只是展示层，失败不影响对话
-            logging.getLogger(__name__).exception("执行卡片总线接线失败")
-
-    # ---- 执行卡片（受控执行 v2 §2.7.3） ---------------------------------
-
-    def _exec_snapshot(self, snapshot) -> None:
-        """收到一条执行快照：登记到本节对话的卡片，按 100ms 节流渲染。"""
-        from .exec_card import ExecCardDeck
-
-        owner = str(getattr(snapshot, "session_id", "") or "")
-        current = str(getattr(getattr(self, "session", None), "session_id", "") or "")
-        if owner and owner != current:
-            return  # 别的窗口的会话：卡片不串窗
-        if self._exec_deck is None:
-            self._exec_deck = ExecCardDeck()
-        ready = self._exec_deck.apply(snapshot)
-        if ready is not None:
-            self._render_exec_card(*ready)
-        if not self._exec_timer.isActive():
-            self._exec_timer.start()
-
-    def _drain_exec_cards(self) -> None:
-        if self._exec_deck is None:
-            self._exec_timer.stop()
-            return
-        ready = self._exec_deck.drain()
-        if ready is None:
-            self._exec_timer.stop()
-            return
-        self._render_exec_card(*ready)
-
-    def _render_exec_card(self, key: str, snapshot) -> None:
-        from .exec_card import ExecTaskCard
-
-        card = self._exec_cards.get(key)
-        if card is None:
-            bubble = self._bubble
-            if bubble is None:
-                return  # 没有在途气泡：这一格没有落点（结果仍会进工具结果）
-            card = ExecTaskCard()
-            self._exec_cards[key] = card
-            bubble.add_exec_card(card.widget)
-        card.apply(snapshot)
-        self._update_conversation_height()
+    def _current_session_id(self) -> str:
+        return str(getattr(getattr(self, "session", None), "session_id", "") or "")
 
     def toggle_sidebar(self) -> None:
         if self._compact_layout:
