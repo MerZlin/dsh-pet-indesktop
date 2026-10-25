@@ -24,7 +24,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QFontMetrics, QGuiApplication  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 import shiboken6  # noqa: E402
@@ -33,6 +35,7 @@ from pet.agent_exec import confirm as confirm_module  # noqa: E402
 from pet.agent_exec import coordinator as coordinator_module  # noqa: E402
 from pet.agent_exec import job  # noqa: E402
 from pet.assistant import cards as asst_cards  # noqa: E402
+from pet.assistant import chrome as asst_chrome  # noqa: E402
 from pet.assistant import live_panels  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.assistant import session as asst_session  # noqa: E402
@@ -2642,6 +2645,483 @@ def test_p1_3_saving_clears_the_rail_flag(tmp_path):
 
         assert drawer.save() is True
         assert panel.settings_button.text() == "设置", "保存成功之后侧轨还在喊未保存"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------------------------ 会话管理
+# 参照 Kimi Code 的会话列表：行内改名、真删（二次确认、默认取消）、搜索、复制路径。
+# 这里钉的是**产品行为**：编辑器从 `session_rename_editor()` 拿、菜单从
+# `build_session_menu()` 拿，改名/删除都走公开入口，不戳控件内部实现。
+
+
+def _row_of_session(panel, session_id: str) -> int:
+    for row in range(panel.session_list.count()):
+        item = panel.session_list.item(row)
+        if item is not None and item.data(Qt.ItemDataRole.UserRole) == session_id:
+            return row
+    return -1
+
+
+def _session_labels(panel) -> list[str]:
+    return [panel.session_list.item(row).text() for row in range(panel.session_list.count())]
+
+
+def _seed_sessions(cfg, rows) -> list[str]:
+    """按 (自定义标题, 首条用户消息) 造会话并落盘；返回 id（按造的顺序）。"""
+    store = asst_session.store(cfg)
+    ids = []
+    for title, message in rows:
+        session = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
+        session.custom_title = title
+        session.messages = [ChatMessage("user", message, message_id=f"m-{session.session_id}")]
+        store.save(session)
+        ids.append(session.session_id)
+    store.flush()
+    return ids
+
+
+def _menu_action(menu, text: str):
+    for action in menu.actions():
+        if action.text() == text:
+            return action
+    return None
+
+
+def _open_rename(panel, session_id: str):
+    """把面板显示出来、排好版，再开那一条的就地改名编辑器。"""
+    panel.show()
+    _pump_deferred()
+    panel.refresh_sessions()
+    _pump_deferred()
+    assert panel.begin_session_rename(session_id) is True, "没能进入就地改名"
+    editor = panel.session_rename_editor()
+    assert editor is not None, "没有出现就地改名的编辑器"
+    return editor
+
+
+def test_session_rename_commits_in_place_and_survives_a_restart(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (session_id,) = _seed_sessions(cfg, [("", "把下载里的截图归档")])
+        editor = _open_rename(panel, session_id)
+        editor.setText("每周归档")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        _pump_deferred()
+
+        assert panel.session_rename_editor() is None, "回车之后编辑器要收掉"
+        assert _session_labels(panel) == ["每周归档"]
+        asst_session.store(cfg).flush()
+        stored = asst_session.store(cfg).load(session_id, asst_session.character_id())
+        assert stored is not None and stored.custom_title == "每周归档"
+
+        second, _s2, _c2 = _panel(tmp_path)
+        try:
+            second.show()
+            _pump_deferred()
+            assert _session_labels(second) == ["每周归档"], "重启后仍要读到新名字"
+        finally:
+            second.close()
+            if shiboken6.isValid(second):
+                second.deleteLater()
+            _pump_deferred()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_rename_escape_keeps_the_stored_title(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (session_id,) = _seed_sessions(cfg, [("", "整理报价单")])
+        editor = _open_rename(panel, session_id)
+        editor.setText("改了一半就跑")
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
+        _pump_deferred()
+
+        assert panel.session_rename_editor() is None
+        assert _session_labels(panel) == ["整理报价单"]
+        asst_session.store(cfg).flush()
+        stored = asst_session.store(cfg).load(session_id, asst_session.character_id())
+        assert stored is not None and stored.custom_title == ""
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_rename_with_a_blank_title_falls_back_to_the_default(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (session_id,) = _seed_sessions(cfg, [("自定的名字", "整理桌面上的报价单")])
+        editor = _open_rename(panel, session_id)
+        editor.setText("   ")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        _pump_deferred()
+
+        labels = _session_labels(panel)
+        assert labels == ["整理桌面上的报价单"], "空标题退回默认标题（首条用户消息）"
+        assert all(label.strip() for label in labels), "不许出现空行"
+        asst_session.store(cfg).flush()
+        stored = asst_session.store(cfg).load(session_id, asst_session.character_id())
+        assert stored is not None and stored.custom_title == ""
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_delete_confirm_defaults_to_cancel_and_cancel_keeps_the_file(
+        tmp_path, monkeypatch):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (session_id,) = _seed_sessions(cfg, [("归档", "归档截图")])
+        panel.refresh_sessions()
+
+        box = panel._build_delete_dialog("归档")
+        try:
+            assert box.defaultButton() is not None
+            assert box.defaultButton().text() == "取消", "确认框的默认按钮必须是取消"
+            assert box.escapeButton() is box.defaultButton(), "Esc 也要落到取消"
+            assert box.defaultButton() is not box._delete_button
+        finally:
+            box.deleteLater()
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: False)
+        assert panel.delete_session(session_id) is False
+        assert _row_of_session(panel, session_id) >= 0
+        asst_session.store(cfg).flush()
+        assert asst_session.has_session_file(cfg, session_id), "取消不能删掉文件"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_delete_removes_the_file_and_moves_to_the_next_row(tmp_path, monkeypatch):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        ids = _seed_sessions(cfg, [
+            ("第一条", "第一条消息"),
+            ("第二条", "第二条消息"),
+            ("第三条", "第三条消息"),
+        ])
+        panel.show()
+        _pump_deferred()
+        panel.refresh_sessions()
+        order = [
+            panel.session_list.item(row).data(Qt.ItemDataRole.UserRole)
+            for row in range(panel.session_list.count())
+        ]
+        assert sorted(order) == sorted(ids)
+        middle = order[1]
+        panel.select_session(middle)
+        assert panel._current_session_id() == middle
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
+        assert panel.delete_session(middle) is True
+        _pump_deferred()
+
+        assert _row_of_session(panel, middle) == -1, "列表里不许还留着"
+        asst_session.store(cfg).flush()
+        assert not asst_session.has_session_file(cfg, middle)
+        assert not asst_session.session_path(cfg, middle).with_suffix(".meta").exists()
+        assert panel._current_session_id() == order[2], "删掉当前这条要切到列表里的下一条"
+        assert panel.session_list.currentRow() == 1
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_deleting_the_only_session_falls_back_to_the_empty_state(tmp_path, monkeypatch):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (only,) = _seed_sessions(cfg, [("唯一一条", "唯一一条消息")])
+        panel.refresh_sessions()
+        panel.select_session(only)
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
+        assert panel.delete_session(only) is True
+        _pump_deferred()
+
+        assert panel.session_list.count() == 0
+        assert not panel.rail_empty.isHidden()
+        assert panel.rail_empty.text() == "还没有会话"
+        assert panel._current_session_id() != only
+        assert panel.empty_state_visible(), "没有下一条就回到空态"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_a_running_session_cannot_be_deleted(tmp_path, monkeypatch):
+    panel, service, cfg = _panel(tmp_path)
+    try:
+        _send(panel, service, "长任务")
+        session_id = panel.session.session_id
+        assert panel._busy is True
+        row = _row_of_session(panel, session_id)
+        assert row >= 0, "开跑就落盘了，列表里应该能看到这一条"
+
+        item = panel.session_list.item(row)
+        assert bool(item.data(asst_chrome.BUSY_ROLE)) is True, "在跑的那行要有活动标记"
+        kinds = [
+            kind
+            for kind, _rect in asst_chrome.rail_row_actions(
+                panel.session_list.visualItemRect(item), busy=True)
+        ]
+        assert asst_chrome.ACTION_DELETE not in kinds, "在跑的会话不给删除键"
+        assert asst_chrome.ACTION_RUNNING in kinds
+
+        menu = panel.build_session_menu(session_id)
+        try:
+            action = _menu_action(menu, "删除会话")
+            assert action is not None
+            assert action.isEnabled() is False, "菜单里要置灰"
+            assert action.toolTip(), "置灰要说明原因"
+        finally:
+            menu.deleteLater()
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
+        assert panel.delete_session(session_id) is False, "直调 API 也必须拒绝"
+        asst_session.store(cfg).flush()
+        assert asst_session.has_session_file(cfg, session_id)
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_search_matches_title_and_first_message_ignoring_case(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        ids = _seed_sessions(cfg, [
+            ("Weekly Report", "随便看看"),
+            ("归档", "把 Quarterly-REPORT.pdf 归到文档"),
+            ("读一份资料", "读一下设计稿"),
+        ])
+        panel.refresh_sessions()
+        assert len(_session_labels(panel)) == 3
+
+        panel.session_search.setText("weekly")
+        assert _session_labels(panel) == ["Weekly Report"], "标题命中且大小写无关"
+
+        panel.session_search.setText("report")
+        assert set(_session_labels(panel)) == {"Weekly Report", "归档"}, "首条用户消息也算"
+
+        panel.session_search.setText("REPORT")
+        assert set(_session_labels(panel)) == {"Weekly Report", "归档"}, "大小写无关"
+
+        asst_session.store(cfg).flush()
+        for session_id in ids:
+            assert asst_session.has_session_file(cfg, session_id), "搜索不许动数据"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_search_empty_state_and_clearing_restores(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        _seed_sessions(cfg, [("归档", "归档截图"), ("读一份资料", "读一下设计稿")])
+        panel.refresh_sessions()
+
+        panel.session_search.setText("没有这条")
+        assert panel.session_list.count() == 0
+        assert not panel.rail_empty.isHidden()
+        assert panel.rail_empty.text() == "没有找到会话"
+
+        panel.session_search.clear()
+        assert len(_session_labels(panel)) == 2
+        assert panel.rail_empty.isHidden()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_session_menu_copies_the_path_only_for_sessions_on_disk(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (saved,) = _seed_sessions(cfg, [("归档", "归档截图")])
+        panel.refresh_sessions()
+
+        menu = panel.build_session_menu(saved)
+        try:
+            action = _menu_action(menu, "复制路径")
+            assert action is not None
+            action.trigger()
+            assert QGuiApplication.clipboard().text() == str(
+                asst_session.session_path(cfg, saved))
+        finally:
+            menu.deleteLater()
+
+        # 还没落盘的会话：不许给它造一个假路径
+        panel.new_session()
+        unsaved = panel.session.session_id
+        assert asst_session.has_session_file(cfg, unsaved) is False
+        menu = panel.build_session_menu(unsaved)
+        try:
+            assert _menu_action(menu, "复制路径") is None
+            assert _menu_action(menu, "重命名") is not None
+            assert _menu_action(menu, "删除会话") is not None
+        finally:
+            menu.deleteLater()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_rail_actions_keep_the_title_elided_at_860(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        long_title = "把下载文件夹里的截图按月份归档并生成一份清单备用"
+        _seed_sessions(cfg, [(long_title, long_title)])
+        panel.resize(860, 580)
+        panel.show()
+        _pump_deferred()
+        panel.refresh_sessions()
+        _pump_deferred()
+        panel.session_list.setCurrentRow(0)
+        _pump_deferred()
+
+        delegate = panel.session_list.itemDelegate()
+        item = panel.session_list.item(0)
+        rect = panel.session_list.visualItemRect(item)
+        assert rect.width() > 100 and rect.height() > 10, "行要先被真正排版"
+
+        kinds = [kind for kind, _r in asst_chrome.rail_row_actions(rect, busy=False)]
+        assert kinds == [asst_chrome.ACTION_MENU, asst_chrome.ACTION_DELETE]
+
+        base_font = panel.session_list.font()
+        area = delegate.title_rect(rect, actions_visible=True)
+        assert area.width() >= 40, "让位给按钮之后标题仍要放得下几个字"
+        shown = delegate.elided_title(
+            long_title[:asst_panel.TITLE_CHARS], rect, base_font, actions_visible=True)
+        assert shown.endswith("…"), "长标题必须被省略号截断"
+        advance = QFontMetrics(delegate.title_font(base_font)).horizontalAdvance(shown)
+        assert advance <= area.width() + 1
+        assert panel.session_list.horizontalScrollBar().maximum() == 0, "不许横向溢出"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_hover_buttons_only_show_on_the_hovered_or_selected_row(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        _seed_sessions(cfg, [("第一条", "第一条消息"), ("第二条", "第二条消息")])
+        panel.resize(940, 680)
+        panel.show()
+        _pump_deferred()
+        panel.refresh_sessions()
+        _pump_deferred()
+
+        viewport = panel.session_list.viewport()
+        assert panel.rail_hover_row() == -1, "鼠标没进来之前不该有行内按钮"
+
+        rect = panel.session_list.visualItemRect(panel.session_list.item(0))
+        QTest.mouseMove(viewport, rect.center())
+        _pump_deferred()
+        assert panel.rail_hover_row() == 0
+        assert panel.session_list.property(asst_chrome.HOVER_ROW_PROPERTY) == 0, (
+            "委托画按钮与命中判定必须读同一处悬停行")
+
+        QTest.mouseMove(viewport, QPoint(rect.center().x(), rect.bottom() + 40))
+        _pump_deferred()
+        assert panel.rail_hover_row() == -1, "移开之后按钮要收回去"
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_row_delete_button_deletes_that_row_without_changing_the_selected_one(
+        tmp_path, monkeypatch):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        ids = _seed_sessions(cfg, [("第一条", "第一条消息"), ("第二条", "第二条消息")])
+        panel.resize(940, 680)
+        panel.show()
+        _pump_deferred()
+        panel.refresh_sessions()
+        _pump_deferred()
+        current_before = panel.session_list.currentRow()
+        target = panel.session_list.item(0).data(Qt.ItemDataRole.UserRole)
+        rect = panel.session_list.visualItemRect(panel.session_list.item(0))
+        viewport = panel.session_list.viewport()
+        delete_box = [
+            box for kind, box in asst_chrome.rail_row_actions(rect, busy=False)
+            if kind == asst_chrome.ACTION_DELETE
+        ][0]
+
+        monkeypatch.setattr(panel, "_confirm_delete_session", lambda title: True)
+        QTest.mouseMove(viewport, rect.center())
+        _pump_deferred()
+        QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=delete_box.center().toPoint())
+        _pump_deferred()
+
+        assert _row_of_session(panel, target) == -1, "点了哪一行的删除键就删哪一条"
+        assert panel.session_list.count() == 1
+        assert panel.session_list.currentRow() == current_before, "删别人不该顺带切走当前会话"
+        asst_session.store(cfg).flush()
+        assert not asst_session.has_session_file(cfg, target)
+        assert asst_session.has_session_file(cfg, ids[0] if target == ids[1] else ids[1])
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_double_click_on_a_row_starts_the_inline_rename(tmp_path):
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        (session_id,) = _seed_sessions(cfg, [("老名字", "老名字的消息")])
+        panel.resize(940, 680)
+        panel.show()
+        _pump_deferred()
+        panel.refresh_sessions()
+        _pump_deferred()
+
+        viewport = panel.session_list.viewport()
+        rect = panel.session_list.visualItemRect(panel.session_list.item(0))
+        QTest.mouseMove(viewport, rect.center())
+        _pump_deferred()
+        QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=rect.center())
+        _pump_deferred()
+
+        editor = panel.session_rename_editor()
+        assert editor is not None, "双击一条会话要能就地改名"
+        assert editor.text() == "老名字"
+        editor.setText("新名字")
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        _pump_deferred()
+        assert _session_labels(panel) == ["新名字"]
+        asst_session.store(cfg).flush()
+        assert asst_session.store(cfg).load(
+            session_id, asst_session.character_id()).custom_title == "新名字"
     finally:
         panel.close()
         if shiboken6.isValid(panel):

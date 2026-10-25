@@ -36,18 +36,22 @@
 from __future__ import annotations
 
 import logging
+import sys
 import uuid
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -77,12 +81,18 @@ from .cards import (
     AssistantEmptyState,
 )
 from .chrome import (
+    ACTION_DELETE,
+    ACTION_MENU,
+    BUSY_ROLE,
+    HOVER_ROW_PROPERTY,
     TIME_ROLE,
     PetAvatar,
     RailItemDelegate,
+    RailRenameEdit,
     ResizeGrip,
     StatusDot,
     format_relative_time,
+    rail_row_actions,
     tinted_icon,
 )
 from .persona import resolve_persona
@@ -100,6 +110,8 @@ COMPACT_BREAKPOINT = 900
 
 #: 会话列表里一条的标题长度上限（长标题会把侧轨挤宽）。
 TITLE_CHARS = 28
+#: 就地改名能接受的最长标题（存储侧只裁剪首尾空白，超长在这里收口）。
+SESSION_TITLE_MAX_CHARS = 80
 
 #: 失败/停止终态的**正文标记**：一屏与落盘同源，重开会话一眼看出这轮没做完。
 TERMINAL_FAILED_MARK = "（本轮失败，未完成）"
@@ -373,6 +385,19 @@ class AssistantPanel(QDialog):
         self._busy = False
         #: 视图是否"贴在底部"（用户往上翻就停跟；有新内容/自己滚到底就恢复）
         self._stick_to_bottom = True
+        #: 会话列表：最近一次读到的元信息（搜索只过滤这份快照，不再读盘）
+        self._session_metas: list = []
+        #: 鼠标停在会话列表的第几行（-1 = 没停在任何一行）；行内按钮据此显示
+        self._rail_hover_row = -1
+        #: 就地改名的编辑器与它正在改的那条会话
+        self._rename_editor = None
+        self._rename_session_id = ""
+        #: 在跑那一行的活动标记转角（只有一行，90ms 推进一次）
+        self._spin_angle = 0
+        self._spin_timer = QTimer(self)
+        self._spin_timer.setInterval(90)
+        #: 当前打开着的会话菜单（没有它就被 Python 回收掉了）
+        self._session_menu: QMenu | None = None
 
         self._build()
         self._style()
@@ -577,6 +602,18 @@ class AssistantPanel(QDialog):
         self.new_session_button.setAccessibleName("新对话")
         layout.addWidget(self.new_session_button)
 
+        # 会话搜索：一行输入，只过滤**显示**（标题 + 首条用户消息），不碰任何数据
+        self.session_search = QLineEdit(rail)
+        self.session_search.setObjectName("assistant-session-search")
+        self.session_search.setPlaceholderText("搜索会话")
+        self.session_search.setClearButtonEnabled(True)
+        self.session_search.setMaxLength(64)
+        self.session_search.addAction(
+            tinted_icon(self.session_search, "search", theme.INK_MUTED, 14),
+            QLineEdit.ActionPosition.LeadingPosition)
+        self.session_search.setAccessibleName("搜索会话")
+        layout.addWidget(self.session_search)
+
         self.recent_label = QLabel("最近", rail)
         self.recent_label.setObjectName("assistant-rail-label")
         self.recent_label.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
@@ -594,6 +631,7 @@ class AssistantPanel(QDialog):
         self.session_list.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.session_list.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.session_list.setMouseTracking(True)
+        self.session_list.setProperty(HOVER_ROW_PROPERTY, -1)
         layout.addWidget(self.session_list, 1)
         # 没有会话时给一句安静的提示（不是一片黑）
         self.rail_empty = QLabel("还没有会话", self.session_list.viewport())
@@ -812,6 +850,11 @@ class AssistantPanel(QDialog):
         self.stop_button.clicked.connect(self.stop_message)
         self.new_session_button.clicked.connect(self.new_session)
         self.session_list.currentRowChanged.connect(self._on_session_row_changed)
+        # 会话列表的悬停/点按/双击自己接：行内按钮的命中框由 `rail_row_actions`
+        # 算，和委托画出来的那一份是同一处几何。
+        self.session_list.viewport().installEventFilter(self)
+        self.session_search.textChanged.connect(self._on_session_query_changed)
+        self._spin_timer.timeout.connect(self._advance_spin)
         self.settings_button.clicked.connect(self.open_settings)
         self.task_log_button.clicked.connect(self.open_task_log)
         self.minimize_button.clicked.connect(self.showMinimized)
@@ -874,6 +917,9 @@ class AssistantPanel(QDialog):
             self._sync_bubble_widths()
         elif obj is self.main_frame and event.type() == QEvent.Type.Resize:
             self._layout_overlay()
+        elif obj is self.session_list.viewport():
+            if self._handle_rail_event(event):
+                return True
         elif obj in self._move_zones:
             if (event.type() == QEvent.Type.MouseButtonPress
                     and event.button() == Qt.MouseButton.LeftButton):
@@ -1256,11 +1302,15 @@ class AssistantPanel(QDialog):
             and (bool(self.input_text().strip()) or bool(self.attachment_paths)))
 
     def _set_busy(self, busy: bool) -> None:
+        changed = self._busy != bool(busy)
         self._busy = bool(busy)
         # 原位互换：运行态露红色圆形停止键、藏发送键；空闲反过来
         self.stop_button.setVisible(self._busy)
         self.send_button.setVisible(not self._busy)
         self._sync_send_enabled()
+        # 在跑的那一行要立刻出现/收掉活动标记（删除键同时消失/回来）
+        if changed:
+            self.refresh_sessions()
 
     # ------------------------------------------------------------ 空态
     def empty_state_visible(self) -> bool:
@@ -1310,25 +1360,87 @@ class AssistantPanel(QDialog):
                     return first[0].strip()[:TITLE_CHARS]
         return "新对话"
 
+    # ---- 列表：读盘 / 过滤 / 空态 ----------------------------------------
+    def _session_title(self, meta) -> str:
+        return (meta.custom_title or meta.preview or "新对话")[:TITLE_CHARS]
+
+    def session_query(self) -> str:
+        """搜索框里的原始文本（空 = 不过滤）。"""
+        return self.session_search.text() if hasattr(self, "session_search") else ""
+
+    def _query_key(self) -> str:
+        return self.session_query().strip().casefold()
+
+    @staticmethod
+    def _session_haystack(meta) -> str:
+        """一条会话能被我搜到的文本：标题 + 首条用户消息（sidecar 的 `preview`）。
+
+        `preview` 就是「第一条非空 user 消息」的原文（`_meta_from_session`），所以
+        搜索不必为了首条消息去反序列化任何消息体。
+        """
+        return "\n".join(part for part in (
+            str(meta.custom_title or ""), str(meta.preview or ""), "新对话") if part)
+
+    def _visible_session_metas(self) -> list:
+        key = self._query_key()
+        if not key:
+            return list(self._session_metas)
+        return [meta for meta in self._session_metas if key in self._session_haystack(meta).casefold()]
+
     def refresh_sessions(self) -> None:
+        """重新读盘并重建列表（改名/删除/落盘之后都走这里）。"""
+        self._close_session_rename()
+        self._session_metas = list(self.store.list_meta(session_view.character_id()))
+        self._rebuild_session_rows()
+
+    def _rebuild_session_rows(self) -> None:
+        """只用内存里的元信息快照重建行（搜索输入走这条，不重复读盘）。"""
+        metas = self._visible_session_metas()
+        current = self._current_session_id()
+        running = self._running_session_id()
         self.session_list.blockSignals(True)
         try:
             self.session_list.clear()
-            metas = self.store.list_meta(session_view.character_id())
-            current = self._current_session_id()
             for index, meta in enumerate(metas):
-                title = (meta.custom_title or meta.preview or "新对话")[:TITLE_CHARS]
-                item = QListWidgetItem(title)
+                item = QListWidgetItem(self._session_title(meta))
                 item.setData(Qt.ItemDataRole.UserRole, meta.session_id)
                 item.setData(TIME_ROLE, format_relative_time(meta.updated_at))
+                item.setData(BUSY_ROLE, meta.session_id == running)
                 self.session_list.addItem(item)
                 if meta.session_id == current:
                     self.session_list.setCurrentRow(index)
         finally:
             self.session_list.blockSignals(False)
-        if hasattr(self, "rail_empty"):
-            self.rail_empty.setVisible(self.session_list.count() == 0)
+        self._track_rail_hover(None)
+        self._sync_rail_empty(bool(metas))
+        self._sync_spin_timer()
         self._sync_header_title()
+
+    def _sync_rail_empty(self, has_rows: bool) -> None:
+        if not hasattr(self, "rail_empty"):
+            return
+        if has_rows:
+            self.rail_empty.hide()
+            return
+        self.rail_empty.setText("没有找到会话" if self._query_key() else "还没有会话")
+        self.rail_empty.show()
+
+    def _running_session_id(self) -> str:
+        """正在跑的那条会话（只有当前会话会跑回合；空闲时为空的）。"""
+        return self._current_session_id() if self._busy else ""
+
+    def _row_of_session(self, session_id: str) -> int:
+        for row in range(self.session_list.count()):
+            item = self.session_list.item(row)
+            if item is not None and str(item.data(Qt.ItemDataRole.UserRole) or "") == session_id:
+                return row
+        return -1
+
+    def _row_rect(self, row: int) -> QRect:
+        item = self.session_list.item(row)
+        if item is None:
+            return QRect()
+        return self.session_list.visualItemRect(item)
 
     def _on_session_row_changed(self, row: int) -> None:
         if row < 0:
@@ -1361,6 +1473,323 @@ class AssistantPanel(QDialog):
         )
         self._load_session()
         self.refresh_sessions()
+
+    # ---- 搜索 ------------------------------------------------------------
+    def _on_session_query_changed(self, _text: str) -> None:
+        """搜索只过滤显示：不读盘、不改任何会话数据。"""
+        self._rebuild_session_rows()
+
+    # ---- 悬停 / 点按 / 双击 ----------------------------------------------
+    def rail_hover_row(self) -> int:
+        """鼠标当下停在会话列表的第几行（-1 = 没停在任何一行）。"""
+        return self._rail_hover_row
+
+    def _track_rail_hover(self, point: QPoint | None) -> None:
+        row = -1
+        if point is not None:
+            row = self.session_list.indexAt(point).row()
+        if row == self._rail_hover_row:
+            return
+        self._rail_hover_row = row
+        self.session_list.setProperty(HOVER_ROW_PROPERTY, row)
+        self.session_list.viewport().update()
+
+    def _handle_rail_event(self, event) -> bool:
+        """会话列表视口的鼠标事件：悬停追踪 + 行内按钮命中 + 右键菜单。
+
+        返回 True 表示这条事件已被消费（按钮上不改变选中行：点删除不该顺带切过去）。
+        """
+        kind = event.type()
+        if kind == QEvent.Type.MouseMove:
+            self._track_rail_hover(event.position().toPoint())
+            return False
+        if kind == QEvent.Type.Leave:
+            self._track_rail_hover(None)
+            return False
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            position = event.position().toPoint()
+            row = self.session_list.indexAt(position).row()
+            if row < 0:
+                return False
+            session_id = self._session_id_at(row)
+            if kind == QEvent.Type.MouseButtonDblClick:
+                return self._start_rename_at(position)
+            if event.button() == Qt.MouseButton.RightButton:
+                self._open_session_menu(session_id, self.session_list.viewport().mapToGlobal(position))
+                return True
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
+            return self._press_rail_action(row, position)
+        return False
+
+    def _session_id_at(self, row: int) -> str:
+        item = self.session_list.item(row)
+        return "" if item is None else str(item.data(Qt.ItemDataRole.UserRole) or "")
+
+    def _press_rail_action(self, row: int, position: QPoint) -> bool:
+        """点在行内按钮上吗？是 → 执行并吞掉事件（选中行不变）。"""
+        visible = row == self.session_list.currentRow() or row == self._rail_hover_row
+        if not visible:
+            return False
+        item = self.session_list.item(row)
+        busy = bool(item.data(BUSY_ROLE)) if item is not None else False
+        for kind, box in rail_row_actions(self._row_rect(row), busy=busy):
+            if not box.contains(QPointF(position)):
+                continue
+            if kind == ACTION_MENU:
+                self._open_session_menu(
+                    self._session_id_at(row),
+                    self.session_list.viewport().mapToGlobal(box.center().toPoint()))
+                return True
+            if kind == ACTION_DELETE:
+                self.delete_session(self._session_id_at(row))
+                return True
+            return True  # 活动标记：不接点击，但也不让事件漏给列表
+        return False
+
+    def _advance_spin(self) -> None:
+        """推进在跑那一行的活动标记（只重画那一行，代价可忽略）。"""
+        self._spin_angle = (self._spin_angle + 30) % 360
+        delegate = self.session_list.itemDelegate()
+        setter = getattr(delegate, "set_spin_angle", None)
+        if callable(setter):
+            setter(self._spin_angle)
+        viewport = self.session_list.viewport()
+        rect = self._row_rect(self._row_of_session(self._running_session_id()))
+        if rect.isValid() and not rect.isEmpty():
+            viewport.update(rect)
+        else:
+            viewport.update()
+
+    def _sync_spin_timer(self) -> None:
+        """只有在跑的那一行存在时才转圈（空闲时停表，不做无意义的重画）。"""
+        visible = self.session_list.count() > 0 and bool(self._running_session_id())
+        if visible and not self._spin_timer.isActive():
+            self._spin_timer.start()
+        elif not visible and self._spin_timer.isActive():
+            self._spin_timer.stop()
+
+    # ---- 重命名 ----------------------------------------------------------
+    def session_rename_editor(self):
+        """正在用的就地改名编辑器（没有 → None）。"""
+        return self._rename_editor
+
+    def _start_rename_at(self, position: QPoint) -> bool:
+        """双击落在某一行上 → 就地改名（落在按钮上则不抢）。"""
+        row = self.session_list.indexAt(position).row()
+        if row < 0:
+            return False
+        item = self.session_list.item(row)
+        busy = bool(item.data(BUSY_ROLE)) if item is not None else False
+        for _kind, box in rail_row_actions(self._row_rect(row), busy=busy):
+            if box.contains(QPointF(position)):
+                return False  # 双击落在按钮上：交给按钮自己
+        return self.begin_session_rename(self._session_id_at(row))
+
+    def begin_session_rename(self, session_id: str) -> bool:
+        """在那一行上就地改名：回车确认、Esc 取消。"""
+        row = self._row_of_session(session_id)
+        if row < 0 or not session_id:
+            return False
+        self._close_session_rename()
+        rect = self._row_rect(row)
+        viewport = self.session_list.viewport()
+        editor = RailRenameEdit(viewport)
+        editor.setObjectName("assistant-session-rename")
+        editor.setMaxLength(SESSION_TITLE_MAX_CHARS)
+        editor.setFont(QFont(self.session_list.font()))
+        item = self.session_list.item(row)
+        editor.setText("" if item is None else item.text())
+        editor.selectAll()
+        area = rect.adjusted(4, 3, -6, -3)
+        if area.width() <= 0 or area.height() <= 0:
+            area = QRect(4, 3, max(0, viewport.width() - 10), max(0, viewport.height() - 6))
+        editor.setGeometry(area)
+        editor.returnPressed.connect(self._commit_session_rename)
+        editor.escapePressed.connect(self._close_session_rename)
+        editor.editingFinished.connect(self._commit_session_rename)
+        editor.show()
+        editor.raise_()
+        editor.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._rename_editor = editor
+        self._rename_session_id = session_id
+        return True
+
+    def _commit_session_rename(self) -> None:
+        editor = self._rename_editor
+        if editor is None:
+            return
+        session_id = self._rename_session_id
+        text = editor.text()
+        self._close_session_rename()
+        self.rename_session(session_id, text)
+
+    def _close_session_rename(self) -> None:
+        """收掉编辑器（不落盘）。信号先断掉：收控件本身会触发 focus-out。"""
+        editor = self._rename_editor
+        self._rename_editor = None
+        self._rename_session_id = ""
+        if editor is None:
+            return
+        try:
+            editor.blockSignals(True)
+            editor.hide()
+            editor.setParent(None)
+            editor.deleteLater()
+        except RuntimeError:  # 控件已经被 Qt 销毁（关窗顺序）
+            log.debug("改名编辑器已不存在", exc_info=True)
+
+    def rename_session(self, session_id: str, title: str) -> bool:
+        """改一条会话的标题。
+
+        空标题（或只有空白）**清掉自定义标题**，行上退回默认标题（首条用户消息 →
+        「新对话」）——绝不落一条空标题，也不许出现空行。重名允许：行按 id 区分。
+        """
+        text = str(title or "").strip()[:SESSION_TITLE_MAX_CHARS]
+        if not session_id:
+            return False
+        if session_id == self._current_session_id():
+            session = self.session
+        else:
+            session = self.store.load(session_id, session_view.character_id())
+        if session is None:
+            return False
+        session.custom_title = text
+        if not self.store.save(session):
+            return False
+        self.refresh_sessions()
+        return True
+
+    # ---- 删除 ------------------------------------------------------------
+    def delete_session(self, session_id: str) -> bool:
+        """删一条会话（真删：会话文件与 sidecar 一起删，不做回收站）。
+
+        正在跑的那一条**不给删**——菜单里已置灰，直调这里也一律拒绝（别硬抢）。
+        删掉当前正在看的那条会切到列表里的下一条，没有下一条就回到空态。
+        """
+        if not session_id or session_id == self._running_session_id():
+            return False
+        # 先确认这条会话还在：不存在的 id 不该先弹一个确认框再报失败
+        session = self.store.load(session_id, session_view.character_id())
+        if session is None:
+            self.refresh_sessions()
+            return False
+        if not self._confirm_delete_session(self._title_of_session(session_id)):
+            return False
+        was_current = session_id == self._current_session_id()
+        row = self._row_of_session(session_id)
+        if not self.store.delete(session):
+            return False
+        if was_current:
+            self._select_after_delete(row, session_id)
+        else:
+            self.refresh_sessions()
+        return True
+
+    def _title_of_session(self, session_id: str) -> str:
+        for meta in self._session_metas:
+            if meta.session_id == session_id:
+                return self._session_title(meta)
+        return ""
+
+    def _select_after_delete(self, row: int, deleted_id: str) -> None:
+        """删掉当前会话之后选中列表里的下一条（没有 → 空态）。"""
+        self.refresh_sessions()
+        count = self.session_list.count()
+        target = ""
+        if count:
+            index = row if 0 <= row < count else count - 1
+            target = self._session_id_at(index)
+        if target and target != deleted_id:
+            self.select_session(target)
+            return
+        self.new_session()
+
+    def _build_delete_dialog(self, title: str) -> QMessageBox:
+        """删除确认框：**默认按钮是取消**，Esc 也落到取消。"""
+        box = QMessageBox(self)
+        box.setObjectName("assistant-delete-confirm")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("删除会话")
+        box.setText(f"删除会话「{title or '新对话'}」？")
+        box.setInformativeText("会话文件会从磁盘删掉，\n删了不能恢复。")
+        delete_button = box.addButton("删除", QMessageBox.ButtonRole.DestructiveRole)
+        delete_button.setObjectName("assistant-delete-confirm-yes")
+        cancel_button = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        cancel_button.setObjectName("assistant-delete-confirm-cancel")
+        box.setDefaultButton(cancel_button)
+        box.setEscapeButton(cancel_button)
+        # `addButton()` 建出来的按钮，样式在**创建那一刻**就按当时的（空）objectName 定下了：
+        # 之后改名不会重新匹配 `#assistant-delete-confirm-yes` 这类 ID 规则（实测：同一条
+        # 规则写在面板样式表里完全不生效，写在确认框自己的样式表里就生效）。把同一份样式
+        # 表再挂到这个框上，强制整棵子树重新 polish 一次——颜色仍然只有一个来源（.qss）。
+        box.setStyleSheet(self.styleSheet())
+        box._delete_button = delete_button
+        return box
+
+    def _confirm_delete_session(self, title: str) -> bool:
+        box = self._build_delete_dialog(title)
+        try:
+            box.exec()
+            clicked = box.clickedButton()
+        finally:
+            box.deleteLater()
+        return clicked is not None and clicked is box._delete_button
+
+    # ---- 菜单 ------------------------------------------------------------
+    def build_session_menu(self, session_id: str) -> QMenu:
+        """会话行的操作菜单：复制路径（有文件才有）/ 重命名 / 删除会话。"""
+        menu = QMenu(self)
+        menu.setObjectName("assistant-session-menu")
+        menu.setToolTipsVisible(True)
+        # 圆角菜单要靠逐像素 alpha：Windows QPA 只在"没有原生边框"时才给带 alpha 的
+        # 表面挂 WS_EX_LAYERED，少了这两行，圆角外那几像素会被画成不透明白角。
+        menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if sys.platform == "win32":
+            menu.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        if session_view.has_session_file(self.config, session_id):
+            copy_action = menu.addAction(
+                tinted_icon(menu, "copy", theme.INK_MUTED, 15), "复制路径")
+            copy_action.triggered.connect(
+                lambda _checked=False, sid=session_id: self.copy_session_path(sid))
+        rename_action = menu.addAction(
+            tinted_icon(menu, "rename", theme.INK_MUTED, 15), "重命名")
+        rename_action.setEnabled(self._row_of_session(session_id) >= 0)
+        rename_action.triggered.connect(
+            lambda _checked=False, sid=session_id: self.begin_session_rename(sid))
+        menu.addSeparator()
+        delete_action = menu.addAction(
+            tinted_icon(menu, "remove", theme.FAIL, 15, disabled_color=theme.INK_MUTED),
+            "删除会话")
+        delete_action.triggered.connect(
+            lambda _checked=False, sid=session_id: self.delete_session(sid))
+        if session_id == self._running_session_id():
+            delete_action.setEnabled(False)
+            delete_action.setToolTip("这一轮还在跑，等它停下才能删除。")
+        return menu
+
+    def _open_session_menu(self, session_id: str, global_pos: QPoint) -> None:
+        if not session_id:
+            return
+        menu = self.build_session_menu(session_id)
+        self._session_menu = menu
+        menu.aboutToHide.connect(lambda m=menu: self._release_session_menu(m))
+        menu.exec(global_pos)
+
+    def _release_session_menu(self, menu: QMenu) -> None:
+        if self._session_menu is menu:
+            self._session_menu = None
+        menu.deleteLater()
+
+    def copy_session_path(self, session_id: str) -> bool:
+        """把会话文件路径写进剪贴板（没有文件时什么都不做，不编假路径）。"""
+        if not session_view.has_session_file(self.config, session_id):
+            return False
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(str(session_view.session_path(self.config, session_id)))
+        return True
 
     # ------------------------------------------------------------ 消息格
     def _active_bubble(self):

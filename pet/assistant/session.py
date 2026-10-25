@@ -59,6 +59,17 @@ def session_dir(config) -> Path:
     return store(config).root / ASSISTANT_NAMESPACE
 
 
+def has_session_file(config, session_id: str) -> bool:
+    """这条会话在磁盘上有没有文件（「复制路径」给不给这一项只看它）。
+
+    还没有落盘的新会话没有路径可复制：菜单里不出现这一项，也不许临时编一个
+    「将来会写到这里」的路径给用户。
+    """
+    if not str(session_id or ""):
+        return False
+    return session_path(config, session_id).is_file()
+
+
 def new_session(config, *, provider_id: str = "", system_prompt: str = "") -> ChatSession:
     """新建一条**未落盘**的助手会话（`character_id` 固定为命名空间）。"""
     return ChatSession.create(ASSISTANT_NAMESPACE, str(provider_id or ""), str(system_prompt or ""))

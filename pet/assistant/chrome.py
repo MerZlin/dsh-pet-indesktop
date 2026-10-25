@@ -17,9 +17,10 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QColor,
+    QFont,
     QFontMetrics,
     QIcon,
     QImage,
@@ -28,7 +29,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QLineEdit, QStyle, QStyledItemDelegate, QWidget
 
 from ..context_menus.icons import vector_widget_icon
 from . import theme
@@ -40,6 +41,73 @@ RAIL_ROW_HEIGHT = 34
 
 #: 会话条目右侧相对时间的数据角色（`QListWidgetItem.setData`）。
 TIME_ROLE = Qt.ItemDataRole.UserRole + 1
+
+#: 这一行是不是**正在跑**的那条会话（布尔）：在跑的行画活动标记、没有删除键。
+BUSY_ROLE = Qt.ItemDataRole.UserRole + 2
+
+#: 行内操作按钮的种类（`rail_row_actions` 的返回值）。
+ACTION_MENU = "menu"
+ACTION_DELETE = "delete"
+ACTION_RUNNING = "running"
+
+#: 行内操作按钮的边长、间距、离行右缘的留白（悬停/选中时才出现）。
+RAIL_ACTION_SIZE = 20
+RAIL_ACTION_GAP = 2
+RAIL_ACTION_INSET = 4
+#: 标题左侧内缩与右侧让位后的间隙（与旧版单行标题的留白同值）。
+RAIL_TITLE_INSET = 12.0
+RAIL_TITLE_GAP = 6.0
+
+#: 侧栏视图上「鼠标停在第几行」的属性名：委托画按钮与面板判命中用**同一处**真值，
+#: 否则会出现"画了按钮却点不动"或反过来的错位。
+HOVER_ROW_PROPERTY = "railHoverRow"
+
+
+def rail_row_actions(row_rect, *, busy: bool = False) -> list[tuple[str, QRectF]]:
+    """行内操作按钮的命中框（自右向左：`菜单` + `删除`）。
+
+    `busy` 的行没有删除键——正在跑的会话不给删，按钮干脆不画，免得点下去才发现被拒；
+    那个位置换成活动标记（`ACTION_RUNNING`，同样不接点击）。几何只由行矩形决定，
+    因此"画在哪"与"点在哪"用的是同一份返回值。
+    """
+    rect = QRectF(row_rect)
+    size = float(RAIL_ACTION_SIZE)
+    top = rect.center().y() - size / 2.0
+    right = rect.right() - RAIL_ACTION_INSET - size
+    actions = [(ACTION_MENU, QRectF(right, top, size, size))]
+    right -= size + RAIL_ACTION_GAP
+    actions.append((ACTION_RUNNING if busy else ACTION_DELETE, QRectF(right, top, size, size)))
+    return actions
+
+
+def rail_hover_row(view) -> int:
+    """视图上「鼠标停在第几行」（没有 → -1）；委托与命中判定共用这一个读法。"""
+    if view is None:
+        return -1
+    value = view.property(HOVER_ROW_PROPERTY)
+    if value is None:
+        return -1
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+
+class RailRenameEdit(QLineEdit):
+    """侧栏行内的改名编辑器：回车确认、Esc 取消（Esc 单独发信号，不靠焦点变化猜）。
+
+    改名是个短命的覆盖控件：它只贴在某一行的位置上，回车/Esc 任一发生就收掉。
+    焦点自然离开（点到别处）按"确认"处理——用户已经把字打完了，丢掉比留下更糟。
+    """
+
+    escapePressed = Signal()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.key() == Qt.Key.Key_Escape:
+            event.accept()
+            self.escapePressed.emit()
+            return
+        super().keyPressEvent(event)
 
 #: 软件图标缓存：键是目标边长。三处头像共用同一份 QPixmap，不重复解码。
 _ICON_CACHE: dict[int, QPixmap] = {}
@@ -333,10 +401,19 @@ class StatusDot(QWidget):
 
 
 class RailItemDelegate(QStyledItemDelegate):
-    """侧栏会话条目：选中 = 浅主蓝底 + 主蓝字，右侧一枚相对时间。
+    """侧栏会话条目：选中/悬停 = 浅主蓝底，右侧一枚相对时间或两个行内操作按钮。
 
-    浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 右侧小字时间"，所以这一格交给委托自绘；
-    列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged` 照旧）。
+    浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 右侧小字时间 + 行内按钮"，所以这一格
+    交给委托自绘；列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged`
+    照旧）。
+
+    三条纪律：
+
+    1. **按钮只在悬停或选中时出现**，出现时占用相对时间的位置（时间不挤标题：行宽
+       200px 里再塞两个按钮和一串时间，标题就只剩三四个字）；
+    2. 画与点共用 `rail_row_actions()`：按钮矩形只有一份来源，不会错位；
+    3. 在跑的那一行用活动标记代替删除键（`BUSY_ROLE`），转角由面板的定时器推进
+       （`set_spin_angle`），本类不自带计时器。
     """
 
     def __init__(self, parent=None) -> None:
@@ -346,48 +423,140 @@ class RailItemDelegate(QStyledItemDelegate):
         self._time = QColor(theme.INK_MUTED)
         self._selected_bg = QColor(theme.PRIMARY_SOFT)
         self._hover_bg = _rgba(theme.PRIMARY, 18)
+        self._spin = 0
+        self._action_icons: dict[tuple[str, str], QIcon] = {}
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt API
         return QSize(option.rect.width(), RAIL_ROW_HEIGHT)
 
+    def set_spin_angle(self, degrees: int) -> None:
+        """活动标记的转角（面板推进它；同时在跑的只有一行，重画代价可忽略）。"""
+        self._spin = int(degrees) % 360
+
+    # ---- 几何：画与点共用 -------------------------------------------------
+    def title_font(self, base: QFont) -> QFont:
+        """行标题用的字体（与 `paint` 里同一份：基字体 + 辅助字号）。"""
+        font = QFont(base)
+        font.setPixelSize(theme.AUX_PX)
+        return font
+
+    def title_rect(self, row_rect, *, actions_visible: bool, time_width: float = 0.0) -> QRectF:
+        """标题的可画区域：左侧固定内缩，右侧让给相对时间或行内按钮。"""
+        rect = QRectF(row_rect)
+        if actions_visible:
+            reserve = (
+                RAIL_ACTION_INSET + RAIL_ACTION_SIZE * 2 + RAIL_ACTION_GAP + RAIL_TITLE_GAP
+            )
+        else:
+            reserve = 10.0 + time_width + RAIL_TITLE_GAP
+        width = max(0.0, rect.width() - RAIL_TITLE_INSET - reserve)
+        return QRectF(rect.left() + RAIL_TITLE_INSET, rect.top(), width, rect.height())
+
+    def elided_title(
+        self,
+        text,
+        row_rect,
+        base_font: QFont,
+        *,
+        actions_visible: bool,
+        time_width: float = 0.0,
+    ) -> str:
+        """标题按可画区域省略（超宽 → 省略号，绝不横向溢出侧轨）。"""
+        area = self.title_rect(
+            row_rect, actions_visible=actions_visible, time_width=time_width)
+        metrics = QFontMetrics(self.title_font(base_font))
+        return metrics.elidedText(
+            str(text or ""), Qt.TextElideMode.ElideRight, max(0, int(area.width())))
+
+    # ---- 画 ---------------------------------------------------------------
     def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802 - Qt API
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(option.rect).adjusted(0.0, 2.0, 0.0, -2.0)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        hovered = index.row() == rail_hover_row(self.parent())
         if selected or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self._selected_bg if selected else self._hover_bg)
             painter.drawRoundedRect(rect, 9.0, 9.0)
 
-        stamp = str(index.data(TIME_ROLE) or "")
+        busy = bool(index.data(BUSY_ROLE))
+        actions_visible = selected or hovered
+        ink = theme.PRIMARY_DEEP if selected else theme.INK_MUTED
         time_width = 0.0
-        if stamp:
-            time_font = option.font
-            time_font.setPixelSize(theme.AUX_PX)
-            metrics = QFontMetrics(time_font)
-            time_width = float(metrics.horizontalAdvance(stamp)) + 2.0
-            painter.setPen(self._time)
-            painter.setFont(time_font)
-            painter.drawText(
-                QRectF(rect.right() - time_width - 10.0, rect.top(),
-                       time_width, rect.height()),
-                int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), stamp)
+        if actions_visible:
+            self._paint_actions(painter, rect, busy=busy, color=ink)
+        else:
+            stamp = str(index.data(TIME_ROLE) or "")
+            if stamp:
+                time_font = self.title_font(option.font)
+                metrics = QFontMetrics(time_font)
+                time_width = float(metrics.horizontalAdvance(stamp)) + 2.0
+                painter.setPen(self._time)
+                painter.setFont(time_font)
+                painter.drawText(
+                    QRectF(rect.right() - time_width - 10.0, rect.top(),
+                           time_width, rect.height()),
+                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), stamp)
 
         painter.setPen(self._text_on if selected else self._text)
-        font = option.font
-        font.setPixelSize(theme.AUX_PX)
+        font = self.title_font(option.font)
         painter.setFont(font)
-        metrics = QFontMetrics(font)
-        inset = 12.0
-        width = max(0, int(rect.width() - inset - 10.0 - time_width - 6.0))
-        text = metrics.elidedText(str(index.data(Qt.ItemDataRole.DisplayRole) or ""),
-                                  Qt.TextElideMode.ElideRight, width)
+        area = self.title_rect(rect, actions_visible=actions_visible, time_width=time_width)
+        text = self.elided_title(
+            index.data(Qt.ItemDataRole.DisplayRole), rect, option.font,
+            actions_visible=actions_visible, time_width=time_width)
         painter.drawText(
-            QRectF(rect.left() + inset, rect.top(), max(0.0, width), rect.height()),
-            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
         painter.restore()
+
+    def _paint_actions(self, painter: QPainter, rect: QRectF, *, busy: bool, color: str) -> None:
+        for kind, box in rail_row_actions(rect, busy=busy):
+            if kind == ACTION_RUNNING:
+                # 活动标记是**状态**不是按钮：不画底、不描边，免得看起来能点
+                self._paint_running(painter, box, QColor(color))
+                continue
+            # 可点的两个是按钮：圆角 + 1px 描边 + SURFACE 底（与面板其它字段同一套语言）
+            painter.setPen(QPen(QColor(theme.BORDER), 1.0))
+            painter.setBrush(QColor(theme.SURFACE))
+            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+            self._paint_icon(painter, box, "remove" if kind == ACTION_DELETE else "more", color)
+
+    def _paint_icon(self, painter: QPainter, box: QRectF, name: str, color: str) -> None:
+        icon = self._action_icon(name, color)
+        if icon.isNull():
+            return
+        side = int(RAIL_ACTION_SIZE - 8)
+        pixmap = icon.pixmap(QSize(side, side))
+        if pixmap is None or pixmap.isNull():
+            return
+        painter.drawPixmap(
+            QRectF(box.center().x() - side / 2.0, box.center().y() - side / 2.0,
+                   float(side), float(side)).toRect(),
+            pixmap)
+
+    def _paint_running(self, painter: QPainter, box: QRectF, color: QColor) -> None:
+        """活动标记：一段开口的圆弧（面板的定时器推着它转）。"""
+        painter.save()
+        pen = QPen(color, 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        inner = box.adjusted(4.5, 4.5, -4.5, -4.5)
+        painter.drawArc(inner, int((90 - self._spin) * 16), int(260 * 16))
+        painter.restore()
+
+    def _action_icon(self, name: str, color: str) -> QIcon:
+        key = (name, color)
+        cached = self._action_icons.get(key)
+        if cached is not None:
+            return cached
+        host = self.parent()
+        if host is None:
+            return QIcon()
+        icon = tinted_icon(host, name, color, 14)
+        self._action_icons[key] = icon
+        return icon
 
 
 class ResizeGrip(QWidget):

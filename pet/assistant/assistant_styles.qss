@@ -85,6 +85,117 @@ QPushButton#assistant-new-session:focus {
     border: 1px solid __PRIMARY_DEEP__;
 }
 
+/* 会话搜索：一行输入，与「新对话」同一档高度、圆角与描边语言。
+ * 搜索只过滤显示，所以它长得像输入框而不是按钮——不做常驻的大搜索面板。 */
+QLineEdit#assistant-session-search {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 10px;
+    color: __INK__;
+    font-size: 12px;
+    padding: 7px 8px;
+    selection-background-color: __PRIMARY__;
+    selection-color: #FFFFFF;
+}
+
+QLineEdit#assistant-session-search:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QLineEdit#assistant-session-search:hover {
+    border: 1px solid __BORDER_STRONG__;
+}
+
+/* 就地改名：贴在那一行上的输入框（描边用主蓝，一眼看出"正在改这一行"） */
+QLineEdit#assistant-session-rename {
+    background: __SURFACE__;
+    border: 1px solid __PRIMARY__;
+    border-radius: 8px;
+    color: __INK__;
+    font-size: 12px;
+    padding: 2px 6px;
+    selection-background-color: __PRIMARY__;
+    selection-color: #FFFFFF;
+}
+
+/* 会话行的「⋯」菜单：白底、圆角、发丝描边（与面板同一套表面语言） */
+QMenu#assistant-session-menu {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 10px;
+    padding: 5px;
+    font-size: 12px;
+    color: __INK__;
+}
+
+QMenu#assistant-session-menu::item {
+    min-height: 18px;
+    padding: 6px 22px 6px 10px;
+    border: none;
+    border-radius: 7px;
+}
+
+QMenu#assistant-session-menu::item:selected {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+}
+
+QMenu#assistant-session-menu::item:disabled {
+    color: __INK_MUTED__;
+}
+
+QMenu#assistant-session-menu::icon {
+    left: 9px;
+}
+
+QMenu#assistant-session-menu::separator {
+    height: 1px;
+    background: __BORDER_SOFT__;
+    margin: 4px 6px;
+}
+
+/* 删除确认框：默认按钮是取消（描边不动、含主蓝重点），删除键才是红字。
+ * 正文里的换行是**写死的**：QMessageBox 会自己定宽，中文按字断行，不写死就会把
+ * 「不能恢复」的末字单独顶到一行。 */
+QMessageBox#assistant-delete-confirm {
+    background: __SURFACE__;
+}
+
+QMessageBox#assistant-delete-confirm QLabel {
+    color: __INK__;
+    font-size: 13px;
+}
+
+QMessageBox#assistant-delete-confirm QPushButton {
+    min-width: 64px;
+    padding: 6px 14px;
+    border: 1px solid __BORDER__;
+    border-radius: 8px;
+    background: __SURFACE__;
+    color: __INK__;
+    font-size: 13px;
+}
+
+QMessageBox#assistant-delete-confirm QPushButton:hover {
+    background: __HOVER__;
+}
+
+QMessageBox#assistant-delete-confirm QPushButton:default {
+    border: 1px solid __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+/* 删除键的红字要盖过上面那条 `QMessageBox … QPushButton`（按 Qt 的优先级，多一个 ID
+ * 才压得住），并靠 `_build_delete_dialog` 里重新挂样式表让改名生效（见那里的注释）。 */
+QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes {
+    color: __FAIL__;
+}
+
+QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes:hover {
+    background: __FAIL_BG__;
+    border: 1px solid __FAIL__;
+}
+
 QLabel#assistant-rail-label {
     color: __INK_MUTED__;
     font-size: 12px;

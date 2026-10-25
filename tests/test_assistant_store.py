@@ -159,3 +159,23 @@ def test_role_memory_is_not_migrated_into_the_assistant(tmp_path):
 
     assert asst.memory(cfg).load() == []
     assert asst.memory_path_for(cfg).is_file() is False
+
+
+# ------------------------------------------------------------------ 会话文件
+def test_has_session_file_follows_the_disk(tmp_path):
+    """「有没有文件」只认磁盘：没落盘的新会话不许被当成有路径（复制路径要靠它）。"""
+    cfg = _cfg(tmp_path)
+    store = asst.store(cfg)
+    session = asst.new_session(cfg, provider_id="p", system_prompt="s")
+
+    assert asst.has_session_file(cfg, session.session_id) is False
+    assert asst.has_session_file(cfg, "") is False
+
+    store.save(session)
+    store.flush()
+    assert asst.has_session_file(cfg, session.session_id) is True
+    assert asst.session_path(cfg, session.session_id).name == f"{session.session_id}.json"
+
+    store.delete(session)
+    store.flush()
+    assert asst.has_session_file(cfg, session.session_id) is False
