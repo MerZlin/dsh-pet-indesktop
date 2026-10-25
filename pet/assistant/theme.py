@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """助手面板的视觉令牌（蓝白工作台 / 带桌宠本人，第三版）。
 
-方向：**清爽蓝白**。画布是极浅的冰蓝，侧栏与表面是白，主色是一支明快的蓝，深一档
-只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和的红。**只有两种
-蓝 + 一种红**，不再有海军蓝侧轨、暖纸底、宋体标题、编号导语与弧线装饰。
+方向：**清爽蓝白**。主区与卡片是白，侧栏退一档到极浅的冰蓝（左右两块一眼分得开），
+主色是一支明快的蓝，深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败
+是一支低饱和的红。**只有两种蓝 + 一种红**，不再有海军蓝侧轨、暖纸底、宋体标题、
+编号导语与弧线装饰。
 
 一份真值落在两处，但只有一处是源：控件颜色写在 `assistant_styles.qss` 的 `__TOKEN__`
 占位符里，由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；自绘零件
@@ -26,7 +27,8 @@ from PySide6.QtGui import QFont, QFontDatabase
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 色板
-#: 画布（主区的冰蓝底）
+#: 画布（冰蓝）：**侧栏底色**。主区是纯白，左右两块之间还有一条 1px `BORDER`，
+#: 所以"哪边是侧栏"不靠一条几乎看不见的发丝线去猜。
 CANVAS = "#F4F8FF"
 #: 侧栏 / 表面
 SIDEBAR = "#FFFFFF"
@@ -87,6 +89,27 @@ RADIUS_DIALOG = 14
 RADIUS_FIELD = 8
 #: 抽屉浮起来之后四边留的呼吸间隙（右侧也不贴窗口边）
 DRAWER_INSET = 10
+
+# ---------------------------------------------------------------- 外框（窗口）
+#: 窗口本体透明（`WA_TranslucentBackground`），真正的外框是里面那层
+#: `QFrame#assistant-shell`：14px 圆角 + 1px 描边 + 外侧中性阴影。窗口因此是
+#: "一张浮起来的圆角卡片"，而不是一块贴死窗口矩形的直角面板。阴影由
+#: `panel._shell_shadow_pixmap()` 离屏渲染一次后缓存贴图（不挂在外壳上：挂外壳会让
+#: 子控件每次重绘都重渲染整棵子树，实测 0.26 ms → 7.2 ms）。
+RADIUS_WINDOW = RADIUS_DIALOG
+#: 外框描边宽度（QSS 的 1px 由 `assistant-shell` 画）
+WINDOW_FRAME = 1
+#: 内圆角 = 外圆角 − 描边宽度：侧栏与主区的圆角与外壳同心，不会在角上露出
+#: 一圈方背景（"圆角套圆角露白"）。
+RADIUS_WINDOW_INNER = RADIUS_WINDOW - WINDOW_FRAME
+#: 四边留给外壳阴影的透明边距（窗口透明，这一段只有阴影落下去）。
+#: 12 恰好装得下下面这组参数的尾巴（第 12px 处 alpha 已降到 2-3，窗口边界上看不出裁切）。
+SHELL_MARGIN = 12
+#: 外壳阴影：中性深墨扩散，不用饱和蓝（第二版蓝光晕被否过）。
+#: 实测贴边 1px 处 alpha≈31、到 12px 处降到 3（见 `_shell_shadow_pixmap`）。
+SHELL_SHADOW_BLUR = 24.0
+SHELL_SHADOW_DY = 3.0
+SHELL_SHADOW_RGBA = (20, 40, 90, 70)
 
 # ---------------------------------------------------------------- 几何
 WINDOW_SIZE = (940, 680)
@@ -225,6 +248,8 @@ TOKENS = {
     "RADIUS_DRAWER": str(RADIUS_DRAWER),
     "RADIUS_DIALOG": str(RADIUS_DIALOG),
     "RADIUS_FIELD": str(RADIUS_FIELD),
+    "RADIUS_WINDOW": str(RADIUS_WINDOW),
+    "RADIUS_WINDOW_INNER": str(RADIUS_WINDOW_INNER),
     "CODE_BG": CODE_BG,
     "CODE_BORDER": CODE_BORDER,
     "WARN": WARN,

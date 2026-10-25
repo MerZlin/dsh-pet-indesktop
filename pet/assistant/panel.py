@@ -26,8 +26,10 @@
 
 生命周期（与聊天窗同一条）：每窗一个 `ChatService`；关窗走
 `release_window_when_idle`——**在飞 worker 未退出前不销毁**（QThread 运行中被销毁
-会让进程直接崩），退出后再删。窗口是无边框的（自定义拖动区 + 右上最小化/关闭 +
-右下 QSizeGrip），所以**关闭按钮也走同一条 `closeEvent → release_window_when_idle`**，
+会让进程直接崩），退出后再删。窗口是无边框的，外面是一张浮起来的圆角卡片
+（`QFrame#assistant-shell`：14px 圆角 + 1px 描边 + 外侧阴影，窗口本体透明，四边留
+`theme.SHELL_MARGIN` 给阴影），拖动区在侧轨与细头上，右上是最小化/关闭，右下是自绘
+的 resize 提示，所以**关闭按钮也走同一条 `closeEvent → release_window_when_idle`**，
 不另开一条收口路径。
 """
 
@@ -36,8 +38,8 @@ from __future__ import annotations
 import logging
 import uuid
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -161,6 +163,89 @@ class _TrustBadge(QLabel):
         super().mouseReleaseEvent(event)
 
 
+def _right_rounded_rect(rect, radius: float):
+    """右侧两角圆角、左侧两角直角的裁剪路径。
+
+    主区贴着外框的右缘，右上的两个角就是外壳的圆弧；左侧与侧轨相接，是卡片内部的
+    直边。用它给覆盖层（遮罩）做裁剪，方角才不会盖到外框圆角外面去。
+    """
+    from PySide6.QtGui import QPainterPath
+
+    span = max(0.0, min(radius, rect.width() / 2.0, rect.height() / 2.0))
+    path = QPainterPath()
+    left, top = rect.left(), rect.top()
+    right, bottom = rect.right(), rect.bottom()
+    path.moveTo(left, top)
+    path.lineTo(right - span, top)
+    path.quadTo(right, top, right, top + span)
+    path.lineTo(right, bottom - span)
+    path.quadTo(right, bottom, right - span, bottom)
+    path.lineTo(left, bottom)
+    path.closeSubpath()
+    return path
+
+
+def _shell_shadow_pixmap(size, ratio: float = 1.0) -> QPixmap:
+    """离屏渲染一张「圆角卡片 + 中性外侧阴影」，供面板 `paintEvent` 贴到卡片四周。
+
+    为什么阴影不是挂在外壳上的 `QGraphicsDropShadowEffect`：那会让**任何子控件重绘**
+    （输入框光标闪一下、一次 hover）都把整棵子树重新渲染进离屏图再模糊——实测 940×680
+    面板上"输入区外壳 repaint() 一次"从 0.26 ms 涨到 7.2 ms（28 倍），滚动/悬停全压
+    在这条路径上。垫一层和卡片等大的空面片去投影也救不了（重绘区域里每一层都要重画，
+    5.6 ms）。所以只在尺寸变化时渲染一次，之后子控件重绘只多一次按裁剪区域的贴图。
+
+    ``ratio`` 是屏幕缩放比：高分屏上按物理像素渲染再把 dpr 记回图里，阴影不会被放大成
+    一团糊边（这一条与跨屏/混合 DPI 的项目约束同向）。
+    """
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
+    from PySide6.QtWidgets import (
+        QGraphicsDropShadowEffect,
+        QGraphicsPixmapItem,
+        QGraphicsScene,
+    )
+
+    scale = max(1.0, float(ratio))
+    width = max(1, int(round(size.width() * scale)))
+    height = max(1, int(round(size.height() * scale)))
+    pad = max(1, int(round(theme.SHELL_MARGIN * scale)))
+    radius = float(theme.RADIUS_WINDOW) * scale
+
+    card = QPixmap(width, height)
+    card.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(card)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(theme.SURFACE))
+    shape = QPainterPath()
+    shape.addRoundedRect(QRectF(0.0, 0.0, float(width), float(height)), radius, radius)
+    painter.drawPath(shape)
+    painter.end()
+
+    item = QGraphicsPixmapItem(card)
+    effect = QGraphicsDropShadowEffect()
+    effect.setBlurRadius(theme.SHELL_SHADOW_BLUR * scale)
+    effect.setOffset(0.0, theme.SHELL_SHADOW_DY * scale)
+    red, green, blue, alpha = theme.SHELL_SHADOW_RGBA
+    effect.setColor(QColor(red, green, blue, alpha))
+    item.setGraphicsEffect(effect)
+    scene = QGraphicsScene()
+    scene.addItem(item)
+
+    image = QImage(width + pad * 2, height + pad * 2,
+                   QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    scene.render(
+        painter,
+        QRectF(0.0, 0.0, float(width + pad * 2), float(height + pad * 2)),
+        QRectF(float(-pad), float(-pad), float(width + pad * 2), float(height + pad * 2)))
+    painter.end()
+    pixmap = QPixmap.fromImage(image)
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
+
+
 class _Scrim(QWidget):
     """抽屉的遮罩：盖住主区，8% 深蓝，点一下就收起抽屉。
 
@@ -194,22 +279,26 @@ class _Scrim(QWidget):
         from PySide6.QtGui import QLinearGradient, QPainter
 
         painter = QPainter(self)
+        # 遮罩盖的是主区：主区右上的角就是外框的圆弧，遮罩自己的方角必须跟着收进去，
+        # 否则抽屉打开时卡片圆角外面会露出一块方形深色。
+        painter.setClipPath(_right_rounded_rect(
+            QRectF(self.rect()), float(theme.RADIUS_WINDOW_INNER)))
         # 用正文墨色而不是主蓝：蓝色 40% 会把整块画面染成紫蓝，中性深色才读作"压暗"
         color = _QColor(theme.INK)
         # 复审 P1-1：8% 太浅——抽屉左缘被切开的副标题仍然清晰可读，像布局坏了。
         # 加深到约 40%，被抽屉压住的主区整体退成背景，不再和被切断的文字抢注意力。
         color.setAlpha(102)  # ≈40%
         painter.fillRect(self.rect(), color)
-        # 抽屉左缘再补一段"淡出到画布色"的渐变：只压暗的话，被抽屉切开的半行文字
-        # 依旧是深墨色（对比度不降反升，实测 6:1 仍清晰可读）；这里让那一段真正溶进底色。
+        # 抽屉左缘再补一段"淡出到主区底色（纯白）"的渐变：只压暗的话，被抽屉切开的半行
+        # 文字依旧是深墨色（对比度不降反升，实测 6:1 仍清晰可读）；这里让那一段真正溶进底色。
         edge = int(self._fade_edge)
         if 0 < edge <= self.width():
             start = max(0, edge - self.FADE_WIDTH)
             gradient = QLinearGradient(float(start), 0.0, float(edge), 0.0)
-            canvas = _QColor(theme.CANVAS)
+            canvas = _QColor(theme.SURFACE)
             canvas.setAlpha(0)
             gradient.setColorAt(0.0, canvas)
-            canvas_end = _QColor(theme.CANVAS)
+            canvas_end = _QColor(theme.SURFACE)
             canvas_end.setAlpha(235)
             gradient.setColorAt(1.0, canvas_end)
             painter.fillRect(QRectF(start, 0.0, edge - start, float(self.height())), gradient)
@@ -235,11 +324,22 @@ class AssistantPanel(QDialog):
         self.pet_window = pet_window
         self.setObjectName("assistant-window")
         self.setWindowTitle("肥鱼助手")
+        #: 卡片阴影图的缓存：(外壳尺寸, 屏幕缩放比, QPixmap)。
+        self._shadow_cache: tuple[QSize, float, QPixmap] | None = None
+        #: 拖拽改尺寸时先拉伸旧阴影顶着，停手后再重算（一次重算在高分屏上 39 ms）。
+        self._shadow_settle = QTimer(self)
+        self._shadow_settle.setSingleShot(True)
+        self._shadow_settle.setInterval(120)
+        self._shadow_settle.timeout.connect(self._settle_shadow)
         # 与托盘/任务栏/安装包同一个软件图标；无边框后任务栏仍读这一份。
         self.setWindowIcon(load_application_icon())
         # 无边框：顶部自定义拖动区 + 右上最小化/关闭 + 右下 QSizeGrip。关窗仍然走
         # `closeEvent → release_window_when_idle`（见模块 docstring），不另开收口路径。
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        # 窗口本体**透明**：外框是里面那层浮起来的圆角卡片（`QFrame#assistant-shell`，
+        # 圆角 + 1px 描边 + 外侧阴影），四边各留 `theme.SHELL_MARGIN` 让阴影落下去。
+        # 之前整窗是一块不透明直角矩形贴死窗口边界，所以看起来"板直"。
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(*theme.WINDOW_MINIMUM)
         self.resize(*theme.WINDOW_SIZE)
         # 关闭即销毁（与聊天窗同一条）：销毁时机由 lifecycle 判定，不挂 WA_DeleteOnClose
@@ -301,14 +401,27 @@ class AssistantPanel(QDialog):
 
     # ------------------------------------------------------------ 构建
     def _build(self) -> None:
+        # 窗口四边留出外壳阴影的透明边距：外层布局的边距 = SHELL_MARGIN，里面那张
+        # `assistant-shell` 才是看得见的外框（圆角 + 1px 描边 + 外侧阴影）。
+        margin = theme.SHELL_MARGIN
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(margin, margin, margin, margin)
         outer.setSpacing(0)
+
+        self.shell = QFrame(self)
+        self.shell.setObjectName("assistant-shell")
+        outer.addWidget(self.shell)
+        shell_layout = QVBoxLayout(self.shell)
+        # 内容贴着描边内侧排：`assistant-shell` 的 QSS 1px 描边本身就占掉一层
+        # （Qt 把样式表的 border 记进布局的内容矩形），这里再给边距就会变成 2px，
+        # 与"内圆角 = 外圆角 − 描边宽"的算术对不上。
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        outer.addLayout(body, 1)
+        shell_layout.addLayout(body, 1)
         self._body_layout = body
 
         # 状态点是细头与底部状态行共用的同一枚（同一份"这轮在干嘛"的真值）
@@ -316,8 +429,8 @@ class AssistantPanel(QDialog):
         self.rail = self._build_rail()
         body.addWidget(self.rail)
 
-        # 主区是一整块暖纸：细头 + 消息/空态 + 状态行 + 工作台输入区。层级靠色温与
-        # 1px 发丝线，不靠阴影与圆角卡片阵。
+        # 主区是外框里最亮的一块（纯白）：细头 + 消息/空态 + 状态行 + 工作台输入区。
+        # 层级靠"侧栏冰蓝 / 主区纯白"的底色差 + 1px 结构线，不靠阴影与圆角卡片阵。
         self.main_frame = QFrame(self)
         self.main_frame.setObjectName("assistant-main")
         self.main_frame.setMinimumWidth(theme.MAIN_MIN_WIDTH)
@@ -397,10 +510,10 @@ class AssistantPanel(QDialog):
         self.scrim.hide()
         self.scrim.clicked.connect(self.close_drawer)
 
-        # 窗口控件（最小化 / 关闭）是**面板层**的浮层：抽屉覆盖主区时它们仍然在右上角，
-        # 不会被盖住（复审 P0-1 的"窗口按钮固定在右上角不动"）。
+        # 窗口控件（最小化 / 关闭）与 resize 提示是**外壳层**的浮层：抽屉覆盖主区时它们
+        # 仍然在右上角，不会被盖住（复审 P0-1 的"窗口按钮固定在右上角不动"）。
         self._build_window_controls()
-        self.resize_grip = ResizeGrip(self)
+        self.resize_grip = ResizeGrip(self.shell)
         self.resize_grip.raise_()
         self._sync_empty_state()
         self._layout_overlay()
@@ -526,8 +639,8 @@ class AssistantPanel(QDialog):
         return header
 
     def _build_window_controls(self) -> None:
-        """右上角的窗口控件浮层（最小化 / 关闭）：父控件是面板本身，永远压在最上面。"""
-        controls = QWidget(self)
+        """右上角的窗口控件浮层（最小化 / 关闭）：装在外壳里，永远压在最上面。"""
+        controls = QWidget(self.shell)
         controls.setObjectName("assistant-window-controls")
         layout = QHBoxLayout(controls)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -601,6 +714,56 @@ class AssistantPanel(QDialog):
         self.setStyleSheet(load_stylesheet(self.config))
         for zone in (self.rail, self.header):
             self._install_move_zone(zone)
+
+    def _shell_shadow(self) -> QPixmap | None:
+        """当前可用的阴影图；尺寸/缩放比刚变过时返回拉伸后的旧图（见 `_ensure_shadow`）。"""
+        cached = self._shadow_cache
+        return None if cached is None else cached[2]
+
+    def _refresh_shadow(self) -> QPixmap:
+        size = self.shell.size()
+        ratio = max(1.0, float(self.devicePixelRatioF()))
+        pixmap = _shell_shadow_pixmap(size, ratio)
+        self._shadow_cache = (QSize(size), ratio, pixmap)
+        return pixmap
+
+    def _settle_shadow(self) -> None:
+        """尺寸停手后重算一张精确的阴影图（拖拽过程中先用旧图拉伸顶着）。"""
+        self._shadow_cache = None
+        self.update()
+
+    def _ensure_shadow(self) -> None:
+        size = self.shell.size()
+        ratio = max(1.0, float(self.devicePixelRatioF()))
+        cached = self._shadow_cache
+        if cached is None:
+            self._refresh_shadow()
+            return
+        if cached[0] != size or cached[1] != ratio:
+            # 一次重算实测 8.6 ms（dpr 1）/ 39 ms（dpr 2），不能挂在每一个 resize 事件上：
+            # 拖拽时先用旧图拉伸，停手 120 ms 后再出一张精确的。
+            self._shadow_settle.start()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """窗口是透明的：这里只贴一层卡片阴影，卡片本身由 `assistant-shell` 画。"""
+        super().paintEvent(event)
+        shell = getattr(self, "shell", None)
+        if shell is None:
+            return
+        from PySide6.QtGui import QPainter
+
+        self._ensure_shadow()
+        pixmap = self._shell_shadow()
+        if pixmap is None:
+            return
+        pad = theme.SHELL_MARGIN
+        area = shell.geometry()
+        painter = QPainter(self)
+        painter.drawPixmap(
+            QRect(area.left() - pad, area.top() - pad,
+                  area.width() + pad * 2, area.height() + pad * 2),
+            pixmap)
+        painter.end()
 
     # ------------------------------------------------------------ 无边框窗
     def _install_move_zone(self, widget: QWidget) -> None:
@@ -883,13 +1046,17 @@ class AssistantPanel(QDialog):
         super().resizeEvent(event)
         compact = self.width() < COMPACT_BREAKPOINT
         self.rail.setFixedWidth(COMPACT_RAIL_WIDTH if compact else SIDEBAR_WIDTH)
-        if hasattr(self, "window_controls"):
-            controls = self.window_controls
-            controls.move(self.width() - controls.width() - 14,
-                          max(4, (HEADER_HEIGHT - controls.height()) // 2))
-        if hasattr(self, "resize_grip"):
-            self.resize_grip.move(self.width() - self.resize_grip.width() - 6,
-                                  self.height() - self.resize_grip.height() - 6)
+        # 两个浮层现在装在外壳里（坐标相对外壳，不含窗口四边的阴影边距）。
+        shell = getattr(self, "shell", None)
+        if shell is not None:
+            if hasattr(self, "window_controls"):
+                controls = self.window_controls
+                controls.move(shell.width() - controls.width() - 14,
+                              max(4, (HEADER_HEIGHT - controls.height()) // 2))
+            if hasattr(self, "resize_grip"):
+                grip = self.resize_grip
+                grip.move(shell.width() - grip.width() - 8,
+                          shell.height() - grip.height() - 8)
         self._layout_overlay()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API

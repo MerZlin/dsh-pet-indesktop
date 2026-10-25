@@ -2174,8 +2174,11 @@ def test_drawer_floats_with_breathing_room_on_all_four_sides(tmp_path):
             assert drawer.geometry().right() <= frame.width() - inset
             assert drawer.y() >= inset
             assert drawer.geometry().bottom() <= frame.height() - inset
-            # 主区没有被抽屉挤窄（覆盖层语义不变）
-            assert frame.width() == panel.width() - panel.rail.width()
+            # 主区没有被抽屉挤窄（覆盖层语义不变）：主区宽度 = 窗口去掉外框的透明
+            # 边距与 1px 描边之后，再减掉侧轨。
+            assert frame.width() == (
+                panel.width() - theme.SHELL_MARGIN * 2 - theme.WINDOW_FRAME * 2
+                - panel.rail.width())
             panel.close_drawer()
             app.processEvents()
     finally:
