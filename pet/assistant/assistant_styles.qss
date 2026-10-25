@@ -509,6 +509,59 @@ QLabel#assistant-state[state="stopped"] {
     color: __INK_MUTED__;
 }
 
+/* ---- 附件（2026-10 实机反馈第三条：拖文件进来 / 输入栏粘图） ----------------
+ * 控件与聊天窗是同一份（`pet/chat/attachment_tray.py` 的 AttachmentTray/Chip），
+ * 这里只把它的三处表面按面板令牌重新上色：浅底 chip + 白预览块 + 悬停出现的移除键。
+ * 字号下限照规矩不破：名称/元信息都用 12px（聊天窗的 10/8px 不搬过来）。 */
+QFrame#assistant-attachments QFrame#attachment-chip {
+    min-height: 40px;
+    max-height: 44px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    background: __SIDEBAR_SOFT__;
+}
+
+QFrame#assistant-attachments QFrame#attachment-chip:hover {
+    background: __PRIMARY_SOFT__;
+    border-color: __BORDER_STRONG__;
+}
+
+QFrame#assistant-attachments QLabel#attachment-preview {
+    background: __SURFACE__;
+    border: 1px solid __BORDER_SOFT__;
+    border-radius: 7px;
+}
+
+QFrame#assistant-attachments QLabel#attachment-name {
+    color: __INK__;
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}
+
+QFrame#assistant-attachments QLabel#attachment-meta {
+    color: __INK_MUTED__;
+    font-size: 12px;
+    background: transparent;
+}
+
+QFrame#assistant-attachments QToolButton#attachment-remove-button {
+    border: none;
+    border-radius: 10px;
+    background: __INK_MUTED__;
+    color: __SURFACE__;
+}
+
+QFrame#assistant-attachments QToolButton#attachment-remove-button:hover {
+    background: __FAIL__;
+}
+
+/* 被拒/超限的原因：红字一行，5 秒后自己消失（失败要看得见，但不是模态打扰） */
+QLabel#assistant-attachment-notice {
+    font-size: 12px;
+    color: __FAIL__;
+}
+
 QFrame#assistant-composer {
     background: __SURFACE__;
     border: 1px solid __BORDER__;

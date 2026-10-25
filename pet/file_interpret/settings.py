@@ -70,7 +70,8 @@ def build_file_interpret_rows(dialog) -> list[SettingRow]:
         SettingRow(
             "file_interpret_enabled",
             "拖文件后询问解读",
-            "桌宠吃掉文件后弹气泡询问是否交给 AI 解读；关闭则只播吃动画，不询问。",
+            "桌宠吃掉文件后弹气泡询问是否交给 AI 解读；关闭则只播吃动画，不询问。"
+            "目前只认文本类文件；这个模块在设置「功能」页被停用时，拖文件同样只会播吃动画。",
             dialog.file_interpret_enabled_check,
         ),
         SettingRow(

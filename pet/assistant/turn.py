@@ -180,11 +180,25 @@ def _latest_or_new(config, provider_id: str) -> ChatSession:
 
 
 # ---------------------------------------------------------------- 装配
-def prepare_turn(config, *, user_text, session=None, memory=None, now=None) -> TurnPlan:
+def prepare_turn(
+    config,
+    *,
+    user_text,
+    session=None,
+    memory=None,
+    now=None,
+    display_text=None,
+    image_payloads=None,
+) -> TurnPlan:
     """把一次用户输入装成可发送的回合。
 
     - `session` 省略时取命名空间里最近的会话，没有就新建（**不落盘**）；
     - `memory` 省略时用助手自己的 `ChatMemory`；
+    - `display_text` 省略时与 `user_text` 相同：**喂给模型的那段**可以带附件内容
+      （读文件、贴图），落盘/上屏那句只写用户看得懂的话（附件名 + 原话）；
+    - `image_payloads`（既有 `image_url` 段，见 `pet/chat/attachments.py`）挂到
+      本轮 user 消息上，与 AI 对话**同一段形状**（`{"type": "text"}` + 若干
+      `{"type": "image_url"}`），走同一条 vision 通道；
     - 落盘与发送都不在这里（面板在 send 前后各做一次，失败可观测）。
     """
     text = str(user_text or "").strip()
@@ -196,7 +210,8 @@ def prepare_turn(config, *, user_text, session=None, memory=None, now=None) -> T
     # 会话里存"本轮实际生效的那份人设"，重开会话时能看出当时是谁在说话。
     current.system_prompt = persona
 
-    user_message = ChatMessage("user", text)
+    shown = text if display_text is None else str(display_text or "")
+    user_message = ChatMessage("user", shown or text)
     history = list(current.messages)
 
     enabled = bool(config.get("chat_memory_enabled", True))
@@ -222,6 +237,10 @@ def prepare_turn(config, *, user_text, session=None, memory=None, now=None) -> T
         now=now,
         settings=settings,
     )
+    if image_payloads:
+        # 与 AI 对话同一条形状（`pet/chat/widgets.py::_begin_generation`）：文本段 +
+        # 若干 image_url 段。最后一条一定是本轮 user 消息，正文换成多段。
+        messages[-1]["content"] = [{"type": "text", "text": text}, *image_payloads]
 
     runtime = build_agent_runtime(
         config,

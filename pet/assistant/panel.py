@@ -48,7 +48,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QStackedWidget,
@@ -59,6 +58,7 @@ from PySide6.QtWidgets import (
 from ..application_icon import load_application_icon
 from ..chat import agent_progress
 from ..chat.activity_view import ExecCardPresenter
+from ..chat.attachment_tray import AttachmentTextEdit, AttachmentTray
 from ..chat.lifecycle import release_window_when_idle
 from ..chat.models import ChatMessage
 from ..chat.service import ChatService
@@ -342,6 +342,9 @@ class AssistantPanel(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMinimumSize(*theme.WINDOW_MINIMUM)
         self.resize(*theme.WINDOW_SIZE)
+        # 整个面板区域都算投放区（用户原话：「不能拖文件进来」）：指针下的子控件
+        # 不接 drops 时，Qt 沿父链上溯到**窗口**，由下面的 dragEnter/dropEvent 接住。
+        self.setAcceptDrops(True)
         # 关闭即销毁（与聊天窗同一条）：销毁时机由 lifecycle 判定，不挂 WA_DeleteOnClose
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self._release_scheduled = False
@@ -495,6 +498,18 @@ class AssistantPanel(QDialog):
         state_row.addWidget(self.status_dot, 0, Qt.AlignmentFlag.AlignVCenter)
         state_row.addWidget(self.state_label, 1)
         bottom_layout.addLayout(state_row)
+
+        # 附件（2026-10 实机反馈第三条）：拖进来的文件 / 粘进来的图挂在状态行与输入区
+        # 之间——空的时候整条不占位。托盘是**聊天窗同一份**实现
+        # （`pet/chat/attachment_tray.py`），上限/校验/取材口径不会两处漂移。
+        self.attachment_notice = QLabel("", bottom)
+        self.attachment_notice.setObjectName("assistant-attachment-notice")
+        self.attachment_notice.setWordWrap(True)
+        self.attachment_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.attachment_notice.hide()
+        bottom_layout.addWidget(self.attachment_notice)
+        self.attachments = AttachmentTray(bottom, object_name="assistant-attachments")
+        bottom_layout.addWidget(self.attachments)
 
         bottom_layout.addWidget(self._build_composer(bottom))
 
@@ -669,14 +684,18 @@ class AssistantPanel(QDialog):
         controls.raise_()
 
     def _build_composer(self, parent) -> QFrame:
-        """工作台命令行：56px 外壳 + 左侧「指令」小字 + 36px 深色圆形发送键。"""
+        """工作台命令行：56px 外壳 + 左侧「指令」小字 + 36px 深色圆形发送键。
+
+        输入框用**聊天窗同一个** `AttachmentTextEdit`（`pet/chat/attachment_tray.py`）：
+        拖本地文件、Ctrl+V 粘图/粘文件的两条入口与 AI 对话逐字一致，不是另写一套。
+        """
         composer = QFrame(parent)
         composer.setObjectName("assistant-composer")
         composer.setFixedHeight(theme.COMPOSER_HEIGHT)
         layout = QHBoxLayout(composer)
         layout.setContentsMargins(16, 6, 8, 6)
         layout.setSpacing(10)
-        self.input = QPlainTextEdit(composer)
+        self.input = AttachmentTextEdit(composer)
         self.input.setObjectName("assistant-input")
         self.input.setPlaceholderText("要肥鱼帮你做什么？Enter 发送 / Shift+Enter 换行")
         self.input.setFrameShape(QFrame.Shape.NoFrame)
@@ -800,6 +819,10 @@ class AssistantPanel(QDialog):
         self.compaction_applied.connect(self._on_compaction_applied)
         self.input.installEventFilter(self)
         self.input.textChanged.connect(self._sync_send_enabled)
+        # 附件：输入框的拖放/粘贴入口 → 托盘；被拒的原因与"能不能发"都回到本窗。
+        self.attachments.bind_input(self.input)
+        self.attachments.notice.connect(self._flash_attachment_notice)
+        self.attachments.changed.connect(self._sync_send_enabled)
         # 输入焦点用属性驱动（QSS 的容器 :focus-within 在 Qt 上不可靠）
         self.composer.setProperty("focused", False)
         # 消息区的可用宽度会随窗口与抽屉变化：视口一变就把气泡的宽度上限重算一遍。
@@ -1173,6 +1196,51 @@ class AssistantPanel(QDialog):
     def input_text(self) -> str:
         return self.input.toPlainText()
 
+    # ------------------------------------------------------------ 附件
+    @property
+    def attachment_paths(self) -> list:
+        """输入区现在挂着的附件路径（真值在托盘里，这里只读）。"""
+        return self.attachments.attachment_paths
+
+    def add_attachments(self, paths) -> list:
+        """加附件（与聊天窗同名同义）：返回真正被接收的路径。"""
+        return self.attachments.add_attachments(paths)
+
+    def attachment_notice_text(self) -> str:
+        """最近一次"被拒/超限"的可见原因（空串 = 没有提示）。"""
+        return self.attachment_notice.text()
+
+    def _flash_attachment_notice(self, message: str) -> None:
+        """被拒/超限的原因贴 5 秒：失败要看得见（不静默吞掉，也不弹模态框）。"""
+        text = str(message or "").strip()
+        if not text:
+            return
+        self.attachment_notice.setText(text)
+        self.attachment_notice.show()
+        # 带上下文对象：面板销毁时定时器自动取消，不回调到已删控件
+        QTimer.singleShot(5000, self.attachment_notice, self._clear_attachment_notice)
+
+    def _clear_attachment_notice(self) -> None:
+        self.attachment_notice.setText("")
+        self.attachment_notice.hide()
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """面板级投放：本地文件或位图才算我们接得住的东西。"""
+        if self.attachments.accepts_mime(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.dragEnterEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if self.attachments.drop_mime(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        # 网页链接/纯文本：不硬造成附件，交回 Qt（与聊天窗既有的落空口径一致）
+        super().dropEvent(event)
+
     def input_enabled(self) -> bool:
         """现在还能不能发下一句（忙的时候不能）。"""
         return not self._busy and self.input.isEnabled()
@@ -1182,8 +1250,10 @@ class AssistantPanel(QDialog):
         return self.send_button.isEnabled()
 
     def _sync_send_enabled(self) -> None:
+        # 只有附件没有文字也能发（与聊天窗同一条口径）
         self.send_button.setEnabled(
-            not self._busy and bool(self.input_text().strip()))
+            not self._busy
+            and (bool(self.input_text().strip()) or bool(self.attachment_paths)))
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
@@ -1402,21 +1472,39 @@ class AssistantPanel(QDialog):
         if self._busy:
             return
         text = self.input_text().strip()
-        if not text:
+        if not text and not self.attachment_paths:
             return
         self._send_text(text, clear_input=True)
 
     def _send_text(self, text: str, *, clear_input: bool = False) -> None:
-        """一条回合的发送主体（手打与「重试」共用）。"""
+        """一条回合的发送主体（手打与「重试」共用）。
+
+        附件是**本条消息的一部分**（与 AI 对话同一条口径，`pet/chat/widgets.py:2057`）：
+
+        - 喂给模型的那段（`request_text`）带文本附件内容；图片走既有的 image_url 段；
+        - 落盘/上屏那句（`display_text`）只写用户看得懂的话 + 附件名，所以消息里
+          永远看得出这条发过什么文件；
+        - 发送后托盘清空（只回收我们自己的剪贴板临时文件，原文件一个字节都不动）。
+        """
         text = str(text or "").strip()
-        if not text:
+        attachment_names = [path.name for path in self.attachment_paths]
+        if not text and not attachment_names:
             return
         self.refresh_status()
         if self._handle_remember(text):
             return
+        attachment_context = self.attachments.attachment_prompt()
+        image_payloads = self.attachments.image_payloads()
+        display_text = text or "请查看附件"
+        if attachment_names:
+            display_text += "\n\n附件：" + "、".join(attachment_names)
+        request_text = text or "请分析这些附件。"
+        if attachment_context:
+            request_text += "\n\n" + attachment_context
         try:
             plan = turn_mod.prepare_turn(
-                self.config, user_text=text, session=self.session,
+                self.config, user_text=request_text, session=self.session,
+                display_text=display_text, image_payloads=image_payloads,
             )
         except Exception as exc:  # noqa: BLE001 - 装配失败要如实显示，不能静默
             log.exception("助手回合装配失败")
@@ -1437,6 +1525,7 @@ class AssistantPanel(QDialog):
         self._add_bubble(ROLE_ASSISTANT).set_state(STATE_STREAMING)
         if clear_input:
             self.set_input_text("")
+        self.attachments.clear_attachments()
         self._set_state("正在处理…", kind="busy")
         self._set_busy(True)
         self._sync_header_title()
@@ -1471,6 +1560,8 @@ class AssistantPanel(QDialog):
         self._append_turn_to_session(text, reply)
         self._set_state("已记下" if "记住" in reply else "没记下")
         self.set_input_text("")
+        # 指令是本地操作、不发给模型：挂着的附件随之清空（与聊天窗同一口径）
+        self.attachments.clear_attachments()
         return True
 
     def _append_turn_to_session(self, user_text: str, reply: str) -> None:

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import base64
 import logging
-import mimetypes
 import re
 import time
 import uuid
@@ -10,7 +8,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal, QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QImageReader, QMouseEvent, QPainter, QPainterPath, QPalette, QPixmap
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter, QPainterPath, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -23,7 +21,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizeGrip,
@@ -37,15 +34,11 @@ from PySide6.QtWidgets import (
 )
 
 from .activity_view import ExecCardPresenter, ThinkingPanel
-from .attachments import (
-    MAX_IMAGE_BYTES,
-    MAX_TEXT_TOTAL_CHARS,
-    attachment_is_text,
-    discard_clipboard_cache,
-    looks_like_real_text,
-    mime_to_image,
-    save_clipboard_image,
-    validate_attachment_additions,
+from .attachment_tray import (
+    AttachmentChip,  # noqa: F401 - 向后兼容再导出（tests 从 pet.chat.widgets 取它）
+    AttachmentTextEdit,
+    AttachmentTray,
+    tool_button,
 )
 from .compaction import previous_summary, render_summary_block, schedule_compaction, uncovered_messages
 from .geometry import best_position_near_pet
@@ -110,15 +103,7 @@ def _session_group(session, now: datetime | None = None) -> str:
     return "更早"
 
 
-def _chat_tool_button(parent, object_name: str, icon_name: str, tooltip: str, dark: bool = False) -> QToolButton:
-    button = QToolButton(parent)
-    button.setObjectName(object_name)
-    if dark:
-        button.setProperty("modernDark", True)  # 深色/强调色底 → 浅色图标
-    button.setIcon(vector_widget_icon(button, icon_name, 16))
-    button.setToolTip(tooltip)
-    button.setAccessibleName(tooltip)
-    return button
+_chat_tool_button = tool_button
 
 
 class SessionListRow(QFrame):
@@ -516,136 +501,6 @@ class MessageBubble(QFrame):
         self.update()
 
 
-class AttachmentTextEdit(QPlainTextEdit):
-    """输入框：文本编辑 + 附件入口。
-
-    三条进附件的路（2026-10-14 实机反馈补齐后两条）：
-
-    - 拖拽本地文件（一直以来的）；
-    - **Ctrl+V 粘贴**：剪贴板里的图（截图工具/复制图片）优先于文本——截图工具
-      常同时塞一段占位文本，按文本粘就把图丢了；复制的本地文件同样进附件；
-    - **拖拽内存图**（浏览器里直接拖图，没有本地 URL）：与粘贴同一条落盘路。
-
-    内存图没有路径，先落成临时 PNG 再走统一的附件校验——"附件链只认路径"
-    这一件事不变。
-    """
-
-    files_dropped = Signal(list)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-
-    def insertFromMimeData(self, source) -> None:  # noqa: N802 (Qt 命名)
-        if source.hasImage():
-            # 有图不一定取图：Office 复制单元格/段落时剪贴板同时带真文本+位图渲染，
-            # 一律取图会把"粘文字"变成"粘截图"（盲审 M4）。只在文本是空或
-            # 文件名占位（截图工具常附带的 "xxx.png" 这类）时才让图赢。
-            text = source.text().strip() if source.hasText() else ""
-            if not looks_like_real_text(text):
-                path = save_clipboard_image(mime_to_image(source))
-                if path is not None:
-                    self.files_dropped.emit([str(path)])
-                    return
-        if source.hasUrls():
-            paths = [url.toLocalFile() for url in source.urls() if url.isLocalFile()]
-            if paths:
-                self.files_dropped.emit(paths)
-                return
-        super().insertFromMimeData(source)
-
-    def dragEnterEvent(self, event) -> None:  # noqa: N802
-        mime = event.mimeData()
-        if mime.hasImage() or (mime.hasUrls() and any(url.isLocalFile() for url in mime.urls())):
-            event.acceptProposedAction()
-            return
-        super().dragEnterEvent(event)
-
-    def dropEvent(self, event) -> None:  # noqa: N802
-        mime = event.mimeData()
-        if mime.hasUrls():
-            paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
-            if paths:
-                self.files_dropped.emit(paths)
-                event.acceptProposedAction()
-                return
-        if mime.hasImage():
-            path = save_clipboard_image(mime_to_image(mime))
-            if path is not None:
-                self.files_dropped.emit([str(path)])
-                event.acceptProposedAction()
-                return
-        super().dropEvent(event)
-
-
-class AttachmentChip(QFrame):
-    remove_requested = Signal(str)
-
-    def __init__(self, path: Path, parent=None):
-        super().__init__(parent)
-        self.path = Path(path).resolve()
-        self.setObjectName("attachment-chip")
-        self.setToolTip(str(self.path))
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 4, 5, 4)
-        layout.setSpacing(6)
-
-        self.preview = QLabel(self)
-        self.preview.setObjectName("attachment-preview")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setFixedSize(34, 34)
-        # 用 QImageReader 限定解码尺寸（34px 预览），避免 10MB 级大图
-        # 整图解码进内存只为显示 34×34 缩略图
-        reader = QImageReader(str(self.path))
-        reader.setAutoTransform(True)
-        reader.setScaledSize(self.preview.size())
-        image = reader.read()
-        if not image.isNull():
-            self.preview.setPixmap(
-                QPixmap.fromImage(image).scaled(
-                    self.preview.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            )
-        else:
-            self.preview.setPixmap(vector_widget_icon(self.preview, "attach", 18).pixmap(22, 22))
-        layout.addWidget(self.preview)
-
-        labels = QVBoxLayout()
-        labels.setContentsMargins(0, 0, 0, 0)
-        labels.setSpacing(0)
-        self.name_label = QLabel(self.path.name, self)
-        self.name_label.setObjectName("attachment-name")
-        self.name_label.setMaximumWidth(150)
-        labels.addWidget(self.name_label)
-        suffix = self.path.suffix.lstrip(".").upper() or "文件"
-        try:
-            size = self.path.stat().st_size
-        except OSError:
-            size = 0
-        self.meta_label = QLabel(f"{suffix} · {size} B", self)
-        self.meta_label.setObjectName("attachment-meta")
-        labels.addWidget(self.meta_label)
-        layout.addLayout(labels)
-
-        self.remove_button = _chat_tool_button(self, "attachment-remove-button", "exit", "移除附件", dark=True)
-        self.remove_button.setFixedSize(20, 20)
-        self.remove_button.clicked.connect(lambda: self.remove_requested.emit(str(self.path)))
-        self.remove_button.hide()
-        layout.addWidget(self.remove_button, 0, Qt.AlignmentFlag.AlignTop)
-
-    def enterEvent(self, event) -> None:  # noqa: N802
-        self.remove_button.show()
-        if event is not None:
-            super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802
-        self.remove_button.hide()
-        if event is not None:
-            super().leaveEvent(event)
-
-
 class ChatComposer(QFrame):
     send_requested = Signal()
     notice = Signal(str)  # 附件超限等需要明确提示用户的事件
@@ -656,17 +511,17 @@ class ChatComposer(QFrame):
         self.setAcceptDrops(True)
         self._busy = False
         self._ime_composing = False  # 输入法组合中（防止回车误发送）
-        self.attachment_paths: list[Path] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 7, 9, 7)
         root.setSpacing(3)
 
-        self.attachment_strip = QFrame(self)
-        self.attachment_strip.setObjectName("attachment-strip")
-        self.attachment_layout = QHBoxLayout(self.attachment_strip)
-        self.attachment_layout.setContentsMargins(0, 0, 0, 2)
-        self.attachment_layout.setSpacing(5)
-        self.attachment_strip.hide()
+        # 附件托盘与助手面板共用同一份（pet/chat/attachment_tray.py）：路径列表是唯一
+        # 真值，芯片只是它的投影。
+        self.attachment_strip = AttachmentTray(self)
+        self.attachments = self.attachment_strip
+        self.attachment_layout = self.attachments.attachment_layout
+        self.attachments.notice.connect(self._flash_notice)
+        self.attachments.changed.connect(self._update_enabled)
         root.addWidget(self.attachment_strip)
 
         self.input = AttachmentTextEdit(self)
@@ -675,7 +530,7 @@ class ChatComposer(QFrame):
         self.input.setMinimumHeight(38)
         self.input.setMaximumHeight(68)
         self.input.installEventFilter(self)
-        self.input.files_dropped.connect(self.add_attachments)
+        self.attachments.bind_input(self.input)
         root.addWidget(self.input)
 
         self.toolbar = QFrame(self)
@@ -703,6 +558,16 @@ class ChatComposer(QFrame):
         self.input.textChanged.connect(self._update_enabled)
         self._update_enabled()
 
+    # ---- 附件集合：真值在托盘里，这里只做转发（外部老调用点不必改） -----------
+    @property
+    def attachment_paths(self) -> list[Path]:
+        return self.attachments.attachment_paths
+
+    @attachment_paths.setter
+    def attachment_paths(self, paths) -> None:
+        self.attachments.attachment_paths = list(paths or [])
+        self.attachments.refresh()
+
     def choose_attachments(self) -> None:
         paths, _selected = QFileDialog.getOpenFileNames(
             self,
@@ -715,13 +580,7 @@ class ChatComposer(QFrame):
         self.add_attachments(paths)
 
     def add_attachments(self, paths) -> None:
-        new_paths, warnings = validate_attachment_additions(self.attachment_paths, paths)
-        if new_paths:
-            self.attachment_paths.extend(new_paths)
-            self._refresh_attachments()
-            self._update_enabled()
-        if warnings:
-            self._flash_notice("；".join(warnings))
+        self.attachments.add_attachments(paths)
 
     def _flash_notice(self, message: str) -> None:
         """超限提示：发出信号并在输入区底部提示栏短暂显示。"""
@@ -732,70 +591,17 @@ class ChatComposer(QFrame):
             # 不再回调到已删控件（关闭即销毁前窗口永不销毁，此隐患是潜伏态）
             QTimer.singleShot(5000, self.hint, lambda: self.hint.setText("内容会保存到当前角色的本地会话"))
 
-    def _refresh_attachments(self) -> None:
-        while self.attachment_layout.count():
-            item = self.attachment_layout.takeAt(0)
-            widget = item.widget()
-            if widget is not None:
-                widget.deleteLater()
-        for path in self.attachment_paths:
-            chip = AttachmentChip(path, self.attachment_strip)
-            chip.remove_requested.connect(lambda value: self.remove_attachment(Path(value)))
-            self.attachment_layout.addWidget(chip)
-        self.attachment_layout.addStretch(1)
-        self.attachment_strip.setVisible(bool(self.attachment_paths))
-
     def remove_attachment(self, path: Path) -> None:
-        self.attachment_paths = [item for item in self.attachment_paths if item != path]
-        discard_clipboard_cache(path)
-        self._refresh_attachments()
-        self._update_enabled()
+        self.attachments.remove_attachment(path)
 
     def clear_attachments(self) -> None:
-        for path in self.attachment_paths:
-            discard_clipboard_cache(path)
-        self.attachment_paths.clear()
-        self._refresh_attachments()
-        self._update_enabled()
+        self.attachments.clear_attachments()
 
     def attachment_prompt(self) -> str:
-        blocks = []
-        text_budget = MAX_TEXT_TOTAL_CHARS
-        for path in self.attachment_paths:
-            header = f"附件：{path.name}（{mimetypes.guess_type(path.name)[0] or 'application/octet-stream'}）"
-            if attachment_is_text(path):
-                try:
-                    content = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    content = "[读取失败]"
-                if len(content) > text_budget:
-                    content = content[:text_budget]
-                text_budget = max(0, text_budget - len(content))
-                blocks.append(f"{header}\n```\n{content}\n```")
-            else:
-                blocks.append(header)
-        return "\n\n".join(blocks)
+        return self.attachments.attachment_prompt()
 
     def image_payloads(self) -> list[dict]:
-        payloads = []
-        for path in self.attachment_paths:
-            mime = mimetypes.guess_type(path.name)[0] or ""
-            if not mime.startswith("image/"):
-                continue
-            try:
-                size = path.stat().st_size
-            except OSError:
-                continue  # 附件已删除
-            if size > MAX_IMAGE_BYTES:
-                # 不再静默跳过：明确提示用户该图超限
-                self._flash_notice(f"图片 {path.name} 超过 10MB，未包含在消息中")
-                continue
-            try:
-                encoded = base64.b64encode(path.read_bytes()).decode("ascii")
-            except OSError:
-                continue
-            payloads.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}})
-        return payloads
+        return self.attachments.image_payloads()
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802
         if event.mimeData().hasUrls() and any(url.isLocalFile() for url in event.mimeData().urls()):

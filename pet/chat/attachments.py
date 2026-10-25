@@ -3,8 +3,9 @@
 
 从 `pet/chat/widgets.py` 拆出的唯一归属地（4.5.0 C 线）：
 
-- 预算常量（`MAX_*`）是附件链的**单一**口径——发送侧（`ChatComposer.attachment_prompt`
-  / `image_payloads`）与校验侧共用，不允许各留一份；
+- 预算常量（`MAX_*`）是附件链的**单一**口径——发送侧（`pet/chat/attachment_tray.py`
+  的 `AttachmentTray.attachment_prompt` / `image_payloads`，聊天窗与助手面板共用）
+  与校验侧共用，不允许各留一份；
 - `validate_attachment_additions` 及其判定助手是**纯函数**：只读磁盘元信息，
   不碰任何控件、不弹任何提示（警告文案由调用方决定怎么呈现）；
 - 剪贴板缓存（`paste-*.png`）是"附件链只认路径"这条不变量在粘贴入口的落地：

@@ -139,6 +139,34 @@ def test_user_message_is_appended_with_a_turn_id(tmp_path):
     assert plan.messages[-1] == {"role": "user", "content": "帮我把截图删掉"}
 
 
+def test_display_text_keeps_attachment_names_out_of_the_model_prompt(tmp_path):
+    """落盘/上屏那句与喂给模型那段可以是两句话（附件就是这么分工的）。"""
+    cfg = _config(tmp_path)
+    plan = asst_turn.prepare_turn(
+        cfg,
+        user_text="看下这个\n\n附件：a.txt（text/plain）\n```\nAAA\n```",
+        display_text="看下这个\n\n附件：a.txt",
+    )
+    assert plan.user_message.content == "看下这个\n\n附件：a.txt"
+    assert "AAA" in plan.messages[-1]["content"]
+    # 没有图时仍是纯字符串（不把 content 变成段列表）
+    assert isinstance(plan.messages[-1]["content"], str)
+
+
+def test_image_payloads_become_the_existing_multi_part_content(tmp_path):
+    """图片走 AI 对话同一条形状：文本段 + image_url 段（vision 既有通道）。"""
+    cfg = _config(tmp_path)
+    payload = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+    plan = asst_turn.prepare_turn(
+        cfg, user_text="这张图里是什么", image_payloads=[payload])
+    content = plan.messages[-1]["content"]
+    assert isinstance(content, list)
+    assert content[0] == {"type": "text", "text": "这张图里是什么"}
+    assert content[1] is payload
+    # 上屏那句不带 base64（不把图塞进会话气泡/落盘会话）
+    assert plan.user_message.content == "这张图里是什么"
+
+
 def test_existing_history_is_sent_with_time_stamps(tmp_path):
     cfg = _config(tmp_path)
     session = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
