@@ -3,12 +3,15 @@
 
 方向：**清爽蓝白**。主区与卡片是白，侧栏退一档到极浅的冰蓝（左右两块一眼分得开），
 主色是一支明快的蓝，深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败
-是一支低饱和的红。**只有两种蓝 + 一种红**，不再有海军蓝侧轨、暖纸底、宋体标题、
-编号导语与弧线装饰。
+是一支低饱和的红，完成是一支低饱和的绿。**两种蓝 + 一支语义红 + 一支语义绿**，不再有
+海军蓝侧轨、暖纸底、宋体标题、编号导语与弧线装饰。
+
+**图形色与文字色分家**（规格 §1.1）：`FAIL` / `WARN` 只画图形（水线、×、描边签），
+压在白/淡底上的文字一律用 `FAIL_TEXT` / `WARN_TEXT`（`FAIL` 只有 4.08:1，不够正文）。
 
 一份真值落在两处，但只有一处是源：控件颜色写在 `assistant_styles.qss` 的 `__TOKEN__`
 占位符里，由 :func:`stylesheet` 在打开面板时用本模块的 ``TOKENS`` 替换；自绘零件
-（桌宠缩略图、意图卡图标、步骤时间线、状态点）直接读本模块常量。
+（桌宠缩略图、意图卡图标、步骤时间线、状态点、水线）直接读本模块常量。
 
 字体：**全部系统黑体**，禁止中文衬线（上一版的衬线大字导语被用户否掉了）。
 字号下限 12px（正文 13、辅助 12、标题 15、页面标题 20、H1 28）。
@@ -54,17 +57,28 @@ BORDER_STRONG = "#C9D5E9"
 #: 内部分隔线与卡片描边沿用同一族（旧名字保留，值已统一）
 LINE = BORDER_SOFT
 CARD_BORDER = BORDER
-#: 失败（唯一的红）：淡底 + 主色
+#: 失败（唯一的红）：淡底 + 图形色。**文字不用它**（4.08:1，只够图形/水线/×），
+#: 文字用 `FAIL_TEXT`（6.00:1）。
 FAIL = "#D2554E"
 FAIL_BG = "#FDECEA"
+#: 失败**文字**（原因行、失败签字）：比图形红更深一档，白底/淡红底上都 ≥5.25:1。
+FAIL_TEXT = "#B03A33"
+#: 失败签描边（只用于签，不参与卡片外轮廓）
+FAIL_EDGE = "#F2C7C3"
+#: 完成（步骤 ✓、交付行、完成签）：一支低饱和的深绿，白底 5.25:1，不做大面积填充。
+SUCCESS = "#1F7A5C"
+SUCCESS_BG = "#E7F6EF"
 #: 时间线竖线与圆点（同族深一档，不再是另一种蓝）
 TIMELINE = BORDER_STRONG
 #: 代码块（整块底色 + 1px 边）
 CODE_BG = "#EEF2F8"
 CODE_BORDER = BORDER
-#: 琥珀（"中风险"标签；用户主动拒绝的执行也用它，不当故障色）
+#: 琥珀（"中风险"标签；用户主动拒绝的执行也用它，不当故障色）。图形用 `WARN`，
+#: 文字用 `WARN_TEXT`（5.16:1，`WARN` 在白底只有 4.70、在淡琥珀底上 4.23）。
 WARN = "#9A6A28"
 WARN_BG = "#FCF2DF"
+WARN_TEXT = "#8A5D1E"
+WARN_EDGE = "#F0DFBE"
 
 # ---------------------------------------------------------------- 字号（px）
 H1_PX = 28
@@ -123,6 +137,11 @@ COMPOSER_HEIGHT = 52
 MAIN_MIN_WIDTH = 360
 USER_MAX_WIDTH = 500
 ASSISTANT_MAX_WIDTH = 600
+#: **内容轴**：主区左右内边距（消息区、状态行、输入区、细头共用同一条轴，32 = 4 的倍数）。
+CONTENT_AXIS = 32
+#: 交付单（动了什么 / 没动什么 / 下一步）的标签列宽；860 档收窄到 48。
+FACT_LABEL_WIDTH = 56
+FACT_LABEL_WIDTH_COMPACT = 48
 #: 代码块排版：12.5px 等宽、行高 1.5、内边距 10/12（复审 P0-3 的指定值）
 CODE_PX = 12.5
 CODE_LINE_HEIGHT = 1.5
@@ -133,6 +152,18 @@ CODE_PAD_Y = 10
 AVATAR_BRAND = 36
 AVATAR_MESSAGE = 28
 AVATAR_HERO = 88
+
+# ---------------------------------------------------------------- 动效
+#: 唯一的动效时长入口（QSS 没有 transition，全部靠 `QPropertyAnimation`）。
+#: **坏消息不做动画**：失败 / 停止 / 侧轨 hover / 抽屉开合一律 0ms；只有水线上涨、
+#: 这种"好消息"才走 220ms OutCubic。
+MOTION_MS = 220
+
+
+def motion_ms(default: int = MOTION_MS) -> int:
+    """统一取一个动效时长（唯一单点；将来接系统"减少动态效果"也只改这里）。"""
+    return max(0, int(default))
+
 
 # ---------------------------------------------------------------- 字体
 _SANS_CANDIDATES = (
@@ -240,6 +271,10 @@ TOKENS = {
     "CARD_BORDER": CARD_BORDER,
     "FAIL": FAIL,
     "FAIL_BG": FAIL_BG,
+    "FAIL_TEXT": FAIL_TEXT,
+    "FAIL_EDGE": FAIL_EDGE,
+    "SUCCESS": SUCCESS,
+    "SUCCESS_BG": SUCCESS_BG,
     "TIMELINE": TIMELINE,
     "BORDER": BORDER,
     "BORDER_SOFT": BORDER_SOFT,
@@ -254,6 +289,8 @@ TOKENS = {
     "CODE_BORDER": CODE_BORDER,
     "WARN": WARN,
     "WARN_BG": WARN_BG,
+    "WARN_TEXT": WARN_TEXT,
+    "WARN_EDGE": WARN_EDGE,
     "HOVER": "rgba(79, 123, 255, 0.08)",
     "PRESSED": "rgba(79, 123, 255, 0.14)",
     "HALO": "rgba(79, 123, 255, 0.16)",

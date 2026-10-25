@@ -2,8 +2,9 @@
  *
  * 用户第三轮的原话：「配色走桌宠形象那样」「太文艺」「左上角字印算了，用桌宠缩略图」
  * 「设置页太丑太违和」。所以这一版是**清爽蓝白**：白主区/白卡 + 冰蓝侧栏 + 一支明快的
- * 蓝；深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和红。
- * **只有两种蓝 + 一种红**：没有深色侧轨、没有暖纸底、没有中文衬线标题、没有编号导语与弧线。
+ * 蓝；深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和红，
+ * 完成是一支低饱和绿。**两种蓝 + 一支语义红 + 一支语义绿**：没有深色侧轨、没有暖纸底、
+ * 没有中文衬线标题、没有编号导语与弧线。
  *
  * 本文件里**没有色号**：全部是 `__TOKEN__` 占位符，由 `pet/assistant/theme.py` 的
  * `stylesheet()` 在打开面板时替换。要改颜色改 `theme.py` 的 TOKENS。
@@ -19,11 +20,17 @@
  *   卡片（意图卡 / 设置分组 / 任务记录行 / 消息气泡）  __RADIUS_CARD__px
  *   抽屉（浮层）                                    __RADIUS_DRAWER__px
  *   对话框（执行确认）                               __RADIUS_DIALOG__px
- *   字段级表面（输入框 / 代码块 / 小按钮）             __RADIUS_FIELD__px
- *   输入外壳（胶囊状）22px、发送/停止键正圆、图标块 10px
- * 描边只有一档色 + 两级变体：__BORDER__（外轮廓 / 结构分界）/ __BORDER_SOFT__（内部分隔线）/
- * __BORDER_STRONG__（时间线这类需要更硬的内部线）。**不许**再出现其它蓝色描边，
+ *   字段级表面（输入框 / 代码块 / 小按钮 / 输入外壳）  __RADIUS_FIELD__px
+ *   签 / 开关 / 正圆按钮（发送、停止、取消、卡头签）   **半高实算值**（11 / 18）
+ * 没有第五档圆角，也不许出现 7/10/20/22 这种散值（`tests/test_assistant_visual_tokens.py`
+ * 第 5 条会红）。**注意**：Qt 的 QSS 不会把 `999px` 裁剪成圆——实测 999 画出来是方块、
+ * 18 才是正圆——所以药丸一律写成"半高的那个数"，别写 999。描边只有一档色 + 两级变体：__BORDER__（外轮廓 / 结构分界）/
+ * __BORDER_SOFT__（内部分隔线）/ __BORDER_STRONG__（时间线这类需要更硬的内部线），
+ * 外加两个只用于签的语义边 __FAIL_EDGE__ / __WARN_EDGE__。**不许**再出现其它蓝色描边，
  * 也不许再出现"大面积纯白 + 直角 + 贴窗口边"的面。
+ *
+ * 文字色跟着底走：`__FAIL__` / `__WARN__` 是**图形色**（4.08 / 4.70，不够正文），
+ * 写字一律用 `__FAIL_TEXT__` / `__WARN_TEXT__`；完成用 `__SUCCESS__`。
  */
 
 /* 外框：窗口本体透明，真正的外框是这一层浮起来的圆角卡片。
@@ -69,7 +76,7 @@ QLabel#assistant-brand-subtitle {
 QPushButton#assistant-new-session {
     background: __PRIMARY__;
     border: none;
-    border-radius: 10px;
+    border-radius: 8px;
     color: #FFFFFF;
     font-size: 13px;
     font-weight: 500;
@@ -90,7 +97,7 @@ QPushButton#assistant-new-session:focus {
 QLineEdit#assistant-session-search {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
-    border-radius: 10px;
+    border-radius: 8px;
     color: __INK__;
     font-size: 12px;
     padding: 7px 8px;
@@ -122,7 +129,7 @@ QLineEdit#assistant-session-rename {
 QMenu#assistant-session-menu {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 5px;
     font-size: 12px;
     color: __INK__;
@@ -132,7 +139,7 @@ QMenu#assistant-session-menu::item {
     min-height: 18px;
     padding: 6px 22px 6px 10px;
     border: none;
-    border-radius: 7px;
+    border-radius: 8px;
 }
 
 QMenu#assistant-session-menu::item:selected {
@@ -188,12 +195,12 @@ QMessageBox#assistant-delete-confirm QPushButton:default {
 /* 删除键的红字要盖过上面那条 `QMessageBox … QPushButton`（按 Qt 的优先级，多一个 ID
  * 才压得住），并靠 `_build_delete_dialog` 里重新挂样式表让改名生效（见那里的注释）。 */
 QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes:hover {
     background: __FAIL_BG__;
-    border: 1px solid __FAIL__;
+    border: 1px solid __FAIL_EDGE__;
 }
 
 QLabel#assistant-rail-label {
@@ -298,12 +305,12 @@ QLabel#assistant-status {
 /* 免确认执行徽标（完全授权）：红色小圆角块，只在用户自己打开档位时出现。
    它不是安全警句墙，所以只用一种红 + 小字，不抢标题与模型名的位置。 */
 QLabel#assistantExecTrustBadge {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
     background: __FAIL_BG__;
-    border: 1px solid __FAIL__;
-    border-radius: 8px;
-    padding: 1px 7px;
-    font-size: 11px;
+    border: 1px solid __FAIL_EDGE__;
+    border-radius: 11px;
+    padding: 1px 8px;
+    font-size: 12px;
 }
 
 QWidget#assistant-window-controls {
@@ -377,12 +384,12 @@ QPushButton#assistant-intent-card {
 QPushButton#assistant-intent-card:hover,
 QPushButton#assistant-intent-card[hovered="true"] {
     border: 1px solid __PRIMARY__;
-    background: #F7FAFF;
+    background: __SIDEBAR_SOFT__;
 }
 
 QPushButton#assistant-intent-card:focus {
     border: 2px solid __PRIMARY__;
-    background: #F0F5FF;
+    background: __PRIMARY_SOFT__;
 }
 
 QPushButton#assistant-intent-card:pressed {
@@ -391,7 +398,7 @@ QPushButton#assistant-intent-card:pressed {
 
 QLabel#assistant-intent-icon {
     background: __PRIMARY_SOFT__;
-    border-radius: 10px;
+    border-radius: 8px;
 }
 
 QLabel#assistant-intent-title {
@@ -433,9 +440,11 @@ QFrame#assistant-bubble[role="assistant"][state="streaming"] {
     border: 1px solid __PRIMARY__;
 }
 
+/* 失败卡与成功卡**同一张白底**（D2）：错误不该比成功更响。差别全交给卡左那道
+ * 水线（自绘，见 `cards.WaterLine`）、卡头签「没做成」与原因行的 FAIL_TEXT 字。 */
 QFrame#assistant-bubble[role="assistant"][state="failed"] {
-    background: __FAIL_BG__;
-    border: 1px solid #F2C7C3;
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="stopped"] {
@@ -443,18 +452,25 @@ QFrame#assistant-bubble[role="assistant"][state="stopped"] {
     border: 1px solid __BORDER__;
 }
 
+/* 卡头：头像 28 + 名称 13/600 + 状态签（签是**药丸**，语义色只做签不做大色块） */
 QLabel#assistant-role {
-    color: __INK_MUTED__;
-    font-size: 12px;
+    color: __INK__;
+    font-size: 13px;
+    font-weight: 600;
 }
 
 QLabel#assistant-bubble-state {
     color: __INK_MUTED__;
     font-size: 12px;
+    padding: 1px 8px;
+    border: 1px solid transparent;
+    border-radius: 11px;
 }
 
 QLabel#assistant-bubble-state[state="failed"] {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
+    background: __FAIL_BG__;
+    border: 1px solid __FAIL_EDGE__;
 }
 
 QLabel#assistant-bubble-state[state="stopped"] {
@@ -462,7 +478,13 @@ QLabel#assistant-bubble-state[state="stopped"] {
 }
 
 QLabel#assistant-bubble-state[state="streaming"] {
-    color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+    background: __PRIMARY_SOFT__;
+}
+
+QLabel#assistant-bubble-state[state="done"] {
+    color: __SUCCESS__;
+    background: __SUCCESS_BG__;
 }
 
 /* 失败：先结论、后细节（细节降级为灰字但仍原文照留） */
@@ -470,6 +492,22 @@ QLabel#assistant-conclusion {
     color: __INK__;
     font-size: 13px;
     font-weight: 600;
+}
+
+/* 原因行：失败态才转 FAIL_TEXT（停下的那一句不是故障，保持正文色） */
+QFrame#assistant-bubble[role="assistant"][state="failed"] QLabel#assistant-conclusion {
+    color: __FAIL_TEXT__;
+}
+
+/* 交付单三行（动了什么 / 没动什么 / 下一步）：标签列固定宽，值是正文 */
+QLabel#assistant-fact-name {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QLabel#assistant-fact-value {
+    color: __INK__;
+    font-size: 13px;
 }
 
 QLabel#assistant-detail {
@@ -573,7 +611,7 @@ QWidget#assistant-steps-rows {
 QLabel#assistant-step-text {
     font-size: 12px;
     color: __INK_MUTED__;
-    padding: 3px 0;
+    padding: 5px 0;
 }
 
 QLabel#assistant-step-text[kind="ok"] {
@@ -581,11 +619,36 @@ QLabel#assistant-step-text[kind="ok"] {
 }
 
 QLabel#assistant-step-text[kind="running"] {
-    color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
 }
 
 QLabel#assistant-step-text[kind="failed"] {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
+}
+
+/* 行首 glyph 的同语义矢量图标（emoji 只做分类，不上屏） */
+QLabel#assistant-step-icon {
+    background: transparent;
+    border: none;
+}
+
+/* 当前步右侧的「取消」：接面板的停止入口，不是第二个停止键 */
+QPushButton#assistant-step-cancel {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 11px;
+    padding: 0 10px;
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QPushButton#assistant-step-cancel:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-step-cancel:focus {
+    border: 2px solid __PRIMARY__;
 }
 
 QPushButton#assistant-steps-toggle {
@@ -613,7 +676,7 @@ QLabel#assistant-state {
 }
 
 QLabel#assistant-state[state="failed"] {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 QLabel#assistant-state[state="stopped"] {
@@ -640,7 +703,7 @@ QFrame#assistant-attachments QFrame#attachment-chip:hover {
 QFrame#assistant-attachments QLabel#attachment-preview {
     background: __SURFACE__;
     border: 1px solid __BORDER_SOFT__;
-    border-radius: 7px;
+    border-radius: 8px;
 }
 
 QFrame#assistant-attachments QLabel#attachment-name {
@@ -658,25 +721,25 @@ QFrame#assistant-attachments QLabel#attachment-meta {
 
 QFrame#assistant-attachments QToolButton#attachment-remove-button {
     border: none;
-    border-radius: 10px;
+    border-radius: 8px;
     background: __INK_MUTED__;
     color: __SURFACE__;
 }
 
 QFrame#assistant-attachments QToolButton#attachment-remove-button:hover {
-    background: __FAIL__;
+    background: __FAIL_TEXT__;
 }
 
 /* 被拒/超限的原因：红字一行，5 秒后自己消失（失败要看得见，但不是模态打扰） */
 QLabel#assistant-attachment-notice {
     font-size: 12px;
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 QFrame#assistant-composer {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
-    border-radius: 22px;
+    border-radius: 8px;
 }
 
 QFrame#assistant-composer[focused="true"] {
@@ -850,7 +913,7 @@ QLabel#settingHint:disabled {
 
 QLabel#assistantSettingsSaveStatus {
     font-size: 12px;
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 QLineEdit#assistantChatAgentWriteRoot,
@@ -872,14 +935,14 @@ QSpinBox#assistantChatAgentRounds::up-button {
     border: none;
     border-left: 1px solid __BORDER_SOFT__;
     border-bottom: 1px solid __BORDER_SOFT__;
-    border-top-right-radius: 7px;
+    border-top-right-radius: 8px;
 }
 
 QSpinBox#assistantChatAgentRounds::down-button {
     width: 18px;
     border: none;
     border-left: 1px solid __BORDER_SOFT__;
-    border-bottom-right-radius: 7px;
+    border-bottom-right-radius: 8px;
 }
 
 QLineEdit#assistantChatAgentWriteRoot:focus,
@@ -925,7 +988,7 @@ QPushButton#assistant-rounds-seg:focus {
 QPushButton#assistantSettingsSave {
     background: __PRIMARY__;
     border: none;
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 8px 22px;
     font-size: 13px;
     font-weight: 500;
@@ -944,7 +1007,7 @@ QPushButton[variant="ghost"],
 QPushButton#assistantSettingsRevert {
     background: transparent;
     border: 1px solid __BORDER__;
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 7px 14px;
     font-size: 13px;
     color: __INK__;
@@ -1028,12 +1091,12 @@ QLabel#assistantTaskLogDetail {
 }
 
 QLabel#assistantTaskLogDetail[ok="false"] {
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 /* 用户主动拒绝不是故障：用琥珀 + "已拒绝"，不用红 */
 QLabel#assistantTaskLogDetail[denied="true"] {
-    color: __WARN__;
+    color: __WARN_TEXT__;
 }
 
 QLabel#assistantTaskLogEmpty {
@@ -1046,7 +1109,7 @@ QLabel#assistantTaskLogEmpty {
 
 QLabel#assistantTaskLogError {
     font-size: 12px;
-    color: __FAIL__;
+    color: __FAIL_TEXT__;
 }
 
 /* ---------------------------------------------------------------- 滚动条 */
@@ -1063,7 +1126,7 @@ QScrollBar::handle:vertical {
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #C3D2EE;
+    background: __BORDER_STRONG__;
 }
 
 QScrollBar::add-line:vertical,
@@ -1078,7 +1141,7 @@ QScrollBar::sub-page:vertical {
 QFrame#execTaskCard {
     background: __SIDEBAR_SOFT__;
     border: 1px solid __BORDER__;
-    border-radius: 10px;
+    border-radius: 8px;
 }
 
 QLabel#execTaskSummary {

@@ -5,9 +5,12 @@
 "左上角字印算了，沿用之前做法用桌宠缩略图""设置页太丑太违和"，所以这一版：
 
 - 助手头像、侧栏品牌、空态大图三处都是**同一张桌宠缩略图**（`chrome.PetAvatar`）；
-- 消息：用户蓝底白字右对齐；助手是**白色圆角卡**（边 `#E4EBF7`、radius 14）+ 28px 头像；
-- 步骤：浅蓝竖线 + 圆点/勾的时间线，整轮结束可折叠（数据一条不丢）；
-- 失败：淡红底卡 + 首行人话结论 + 12px 灰字技术细节（原文照留）+「复制详情」；
+- 消息：用户蓝底白字右对齐；助手是**白色圆角卡**（边 `BORDER`、radius 12），
+  **头像 28 在卡头左端**（一轮一张卡，卡贴内容轴，D1）；
+- 卡左内缘一条 **3px 水线**（`WaterLine`）：轨道 + 按完成度上涨的填充；
+- 交付单三行（`DeliveryFacts`）：动了什么 / 没动什么 / 下一步，取不到的行整行不显示；
+- 步骤：浅蓝竖线 + 圆点/勾的时间线（行首 glyph 换成同语义矢量图标），终态折叠成「N 步 ›」；
+- 失败：**白底卡**（D2）+ 红水线 + 卡头签「没做成」+ FAIL_TEXT 原因行 + 折叠技术详情；
 - 空态：88px 桌宠大图（淡蓝光环）+「今天想让我做什么？」+ 三张**横向意图卡**，
   窄窗自动改竖排；点卡仍然**只填输入框、不替用户发送**。
 
@@ -21,7 +24,17 @@ from __future__ import annotations
 import re
 from html import escape
 
-from PySide6.QtCore import QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    Property,
+    QEasingCurve,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -44,6 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat.activity_view import ThinkingPanel
+from ..chat.agent_progress import TOOL_SPECS
 from ..chat.markdown_view import markdown_to_html
 from . import theme
 from .chrome import Chevron, PetAvatar, tinted_icon
@@ -78,10 +92,12 @@ CODE_MAX_ROWS = 16
 #: 围栏代码块的开头/结尾（``` 或 ~~~，可带语言标记）
 _FENCE = re.compile(r"^\s{0,3}(?:```|~~~)([\w+.#-]*)\s*$")
 
-#: 状态的**文字**说明（不单靠颜色区分终态）。
+#: 状态的**文字**说明。终态签是**卡头**那枚小药丸：失败签「没做成」是承重决定 D2
+#: 的一半（另一半是白底 + 左水线），完成签「做完了」用 `SUCCESS` / `SUCCESS_BG`。
 STATE_TAGS = {
     STATE_STREAMING: "进行中",
-    STATE_FAILED: "未完成",
+    STATE_DONE: "做完了",
+    STATE_FAILED: "没做成",
     STATE_STOPPED: "已停下",
 }
 
@@ -108,6 +124,62 @@ _STEP_GLYPHS = frozenset({
     "👀", "🖥", "🖥️", "⏰", "🛠", "❗", "🚫", "✓", "✔", "✗", "✕", "×",
     "⚠", "·", "…", "→",
 })
+
+#: 播报 glyph 的读写分类：只读的一类才敢说"没改过文件"。`⏰`（定时任务）有列表也有
+#: 新建，归到"看不出"，不确定就不说。
+_READ_ONLY_GLYPHS = frozenset({"📁", "🔍", "📄", "👀"})
+_WRITE_GLYPHS = frozenset({"✍", "✍️", "✂", "✂️", "📦", "🖥", "🖥️", "🧠", "↩", "↩️"})
+
+#: 步骤行首 glyph → **同语义矢量图标名**（`pet/context_menus/icons.py` 的既有语义名）。
+#: 这张表由上面两个分组派生：键必须恰好等于 `_READ_ONLY_GLYPHS | _WRITE_GLYPHS`
+#: （`tests/test_assistant_visual_tokens.py` 钉住），加一个 glyph 就得同时给它图标。
+#: 图标只做分类，**不上屏文字**：emoji 不许出现在任何 QLabel 里（同一条守卫）。
+STEP_ICON_NAMES = {
+    # 只读：看目录 / 搜 / 读文件 / 看屏幕
+    "📁": "file",
+    "🔍": "search",
+    "📄": "file",
+    "👀": "screen",
+    # 写类：写 / 改 / 撤销 / 搬 / 记一条 / 跑命令
+    "✍": "edit",
+    "✍️": "edit",
+    "✂": "edit",
+    "✂️": "edit",
+    "↩": "back",
+    "↩️": "back",
+    "📦": "download",
+    "🧠": "pin",
+    "🖥": "tools",
+    "🖥️": "tools",
+}
+
+#: 步骤节点与图标的颜色（`✓` 完成是一支低饱和绿，`×` 失败是图形红）。
+_STEP_COLORS = {
+    STEP_OK: theme.SUCCESS,
+    STEP_RUNNING: theme.PRIMARY_DEEP,
+    STEP_NOTE: theme.INK_MUTED,
+    STEP_FAILED: theme.FAIL,
+    STEP_STOPPED: theme.INK_MUTED,
+}
+
+#: 步骤行高下界（§1.3/§3：行高 ≥28）
+STEP_ROW_MIN_HEIGHT = 28
+#: 行首语义图标的边长（16 单位图标画在 13px 上，与 12px 步骤文字同高）
+STEP_ICON_SIZE = 13
+#: 「取消」药丸的高度（圆角 11 = 半高；Qt 不把 999 裁剪成圆）
+STEP_CANCEL_HEIGHT = 22
+#: 「取消」药丸的宽度与步骤行内的间距（量首选宽度时要一起算进去）
+STEP_CANCEL_WIDTH = 46
+STEP_ROW_SPACING = 7
+
+#: 水线填充动画时长（§1.6：只有"好消息"做动画；失败/停下是 0ms）
+WATERLINE_MS = 220
+
+
+def step_icon_name(line: str) -> str:
+    """一行播报对应的语义图标名（认不出的前缀落到通用工具箱图标）。"""
+    glyph, _body = split_step_glyph(line)
+    return STEP_ICON_NAMES.get(glyph, "tools")
 
 
 def split_step_glyph(line: str) -> tuple[str, str]:
@@ -162,9 +234,10 @@ class _StepNode(QWidget):
     首行不画上半、末行不画下半，行紧贴就是一条连续的线。
     """
 
-    WIDTH = 12
-    #: 节点圆心距行顶的距离（与步骤文字的 padding + 行高对齐）
-    CENTER_Y = 10.0
+    #: 节点列宽（规格 §3 步骤区：16px 节点）
+    WIDTH = 16
+    #: 节点圆心距行顶的距离（行高 ≥28，圆心落在行中线）
+    CENTER_Y = 14.0
 
     def __init__(self, kind: str, parent=None, *, first: bool = False,
                  last: bool = False) -> None:
@@ -177,13 +250,7 @@ class _StepNode(QWidget):
         self._kind = str(kind)
         #: 进行中节点的脉冲相位（0..1）：StepBar 的定时器推进，节点自己重绘
         self._pulse = 0.0
-        self._colors = {
-            STEP_OK: QColor(theme.PRIMARY),
-            STEP_RUNNING: QColor(theme.PRIMARY_DEEP),
-            STEP_NOTE: QColor(theme.INK_MUTED),
-            STEP_FAILED: QColor(theme.FAIL),
-            STEP_STOPPED: QColor(theme.INK_MUTED),
-        }
+        self._colors = {kind: QColor(value) for kind, value in _STEP_COLORS.items()}
 
     def set_pulse(self, value: float) -> None:
         value = max(0.0, min(1.0, float(value)))
@@ -230,7 +297,10 @@ class _StepNode(QWidget):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(QPointF(center_x, center_y), 2.4, 2.4)
         else:
-            painter.drawEllipse(QPointF(center_x, center_y), 2.2, 2.2)
+            # 记录/未开始：**空环**（不是实心点——它没有"做完了"的意思）
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(theme.BORDER_STRONG), 1.2))
+            painter.drawEllipse(QPointF(center_x, center_y), 2.8, 2.8)
         painter.end()
 
 
@@ -248,7 +318,7 @@ class StepBar(QWidget):
        折叠与合并只发生在显示层。
     """
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, *, on_cancel=None) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-steps")
         self._lines: list[str] = []
@@ -256,6 +326,8 @@ class StepBar(QWidget):
         self._rows: list[QWidget] = []
         self._collapsed = False
         self._finalized = False
+        self._on_cancel = on_cancel
+        self._icon_icons: dict[tuple[str, str], object] = {}
         self._rows_host = QWidget(self)
         self._rows_host.setObjectName("assistant-steps-rows")
         self._layout = QVBoxLayout(self)
@@ -366,23 +438,21 @@ class StepBar(QWidget):
         """进行中节点的脉冲定时器在跑吗（自审/测试读）。"""
         return self._pulse_timer.isActive()
 
+    def cancel_extra(self) -> int:
+        """进行中那一行右侧「取消」占掉的宽度（`natural_width` 要一起算，否则会折行）。"""
+        if not callable(self._on_cancel):
+            return 0
+        if not any(step["kind"] == STEP_RUNNING for step in self._steps):
+            return 0
+        return STEP_CANCEL_WIDTH + STEP_ROW_SPACING
+
     # ---- 折叠 ------------------------------------------------------------
     def collapsed(self) -> bool:
         return self._collapsed
 
     def summary_text(self) -> str:
-        total = len(self._steps)
-        kinds = {self._display_kind(step) for step in self._steps}
-        if STEP_FAILED in kinds:
-            state = "有失败"
-        elif STEP_RUNNING in kinds:
-            state = "进行中"
-        elif total:
-            state = "全部完成"
-        else:
-            state = ""
-        head = f"{total} 步"
-        return f"{head} · {state} ›" if state else f"{head} ›"
+        """终态折叠后的那一句：只有「N 步 ›」（状态由卡头签说，不在这里重复）。"""
+        return f"{len(self._steps)} 步 ›"
 
     def collapse(self, *, final: bool = True) -> None:
         """整轮结束：收成一行摘要（节点与正文仍然在，点一下就展开）。"""
@@ -429,11 +499,21 @@ class StepBar(QWidget):
             row = QWidget(self._rows_host)
             row.setObjectName("assistant-step-row")
             row.setProperty("kind", kind)
+            row.setMinimumHeight(STEP_ROW_MIN_HEIGHT)
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
             row_layout.setSpacing(7)
             node = _StepNode(kind, row, first=index == 0, last=index == total - 1)
             row_layout.addWidget(node, 0)
+            # 行首 glyph 的**同语义矢量图标**：emoji 只做分类，不上屏
+            icon_name = step_icon_name(step.get("glyph") or step["text"])
+            row.setProperty("icon-name", icon_name)
+            icon = QLabel(row)
+            icon.setObjectName("assistant-step-icon")
+            icon.setFixedSize(STEP_ICON_SIZE, STEP_ICON_SIZE)
+            icon.setPixmap(self._step_icon(icon_name, kind, icon))
+            icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            row_layout.addWidget(icon, 0, Qt.AlignmentFlag.AlignVCenter)
             text = QLabel(step["text"], row)
             text.setObjectName("assistant-step-text")
             text.setProperty("kind", kind)
@@ -441,9 +521,31 @@ class StepBar(QWidget):
             text.setTextFormat(Qt.TextFormat.PlainText)
             text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             row_layout.addWidget(text, 1)
+            if kind == STEP_RUNNING and callable(self._on_cancel):
+                # 当前步右侧的「取消」：这一轮就这一个入口，不另开第二个停止键
+                cancel = QPushButton("取消", row)
+                cancel.setObjectName("assistant-step-cancel")
+                cancel.setFixedHeight(STEP_CANCEL_HEIGHT)
+                cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+                cancel.setAutoDefault(False)
+                cancel.setAccessibleName("取消这一步（停止这一轮）")
+                cancel.clicked.connect(self._on_cancel)
+                row_layout.addWidget(cancel, 0, Qt.AlignmentFlag.AlignVCenter)
             self._rows_layout.addWidget(row)
             self._rows.append(row)
         self.update()
+
+    def _step_icon(self, name: str, kind: str, host: QWidget):
+        """按当前色覆色一枚语义图标（同色同名的图标复用一份 QPixmap）。"""
+        key = (name, kind)
+        cached = self._icon_icons.get(key)
+        if cached is not None:
+            return cached
+        color = _STEP_COLORS.get(kind, theme.INK_MUTED)
+        pixmap = tinted_icon(host, name, color, STEP_ICON_SIZE).pixmap(
+            QSize(STEP_ICON_SIZE, STEP_ICON_SIZE))
+        self._icon_icons[key] = pixmap
+        return pixmap
 
 
 class CodeBlock(QFrame):
@@ -570,19 +672,195 @@ def _split_fences(text: str) -> list[tuple[str, str]]:
     return out
 
 
+class WaterLine(QWidget):
+    """卡片左内缘 3px 的**水线**：轨道 + 随完成度上涨的填充。
+
+    这是规格里"水面"的那一笔（§0 独特性 2）：不读文字也能看出这一轮做到哪儿了。
+    三条纪律：
+
+    1. **只重绘 3px**：控件自身只有 3px 宽，任何 `update()` 都碰不到卡片其它区域；
+    2. **坏消息不做动画**：完成/进行中 220ms OutCubic，失败与停下 0ms（§1.6）；
+    3. 颜色同源：轨道恒为 `PRIMARY_SOFT`；进行中 `PRIMARY`、完成 `SUCCESS`、
+       失败 `FAIL`、被停下是 `BORDER_STRONG` 虚线（"停了"既不是完成也不是故障）。
+    """
+
+    WIDTH = 3
+    #: 上下各让 10px：卡片圆角 12，水线要整段落在那段圆弧以内（不啃到圆角）
+    INSET = 10
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-waterline")
+        self.setFixedWidth(self.WIDTH)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._ratio = 0.0
+        self._target = 0.0
+        self._mode = STATE_STREAMING
+        self._animation = QPropertyAnimation(self, b"fill", self)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.setDuration(theme.motion_ms(WATERLINE_MS))
+
+    # ---- 动画接缝（QPropertyAnimation 只认 Qt 属性） ----------------------
+    def _get_fill(self) -> float:
+        return self._ratio
+
+    def _set_fill(self, value: float) -> None:
+        clamped = max(0.0, min(1.0, float(value)))
+        if abs(clamped - self._ratio) < 1e-4:
+            return
+        self._ratio = clamped
+        self.update()
+
+    fill = Property(float, _get_fill, _set_fill)
+
+    # ---- 状态 ------------------------------------------------------------
+    def set_progress(self, ratio: float, mode: str = STATE_STREAMING) -> None:
+        """设定目标比例与终态（同一个调用里换色 + 决定要不要动画）。"""
+        self._target = max(0.0, min(1.0, float(ratio)))
+        self._mode = str(mode or STATE_STREAMING)
+        duration = self.duration_ms(self._mode)
+        self._animation.stop()
+        if duration <= 0:
+            self._set_fill(self._target)
+            self.update()
+            return
+        self._animation.setDuration(duration)
+        self._animation.setStartValue(self._ratio)
+        self._animation.setEndValue(self._target)
+        self._animation.start()
+
+    def progress_ratio(self) -> float:
+        """**目标**比例（判据读它：不受动画帧影响）。"""
+        return self._target
+
+    def mode(self) -> str:
+        return self._mode
+
+    def duration_ms(self, mode: str | None = None) -> int:
+        state = self._mode if mode is None else str(mode)
+        if state in (STATE_FAILED, STATE_STOPPED):
+            return 0
+        return theme.motion_ms(WATERLINE_MS)
+
+    def easing_name(self) -> str:
+        return self._animation.easingCurve().type().name
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(0.0, 0.0, float(self.WIDTH), float(self.height()))
+        radius = float(self.WIDTH) / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.PRIMARY_SOFT))
+        painter.drawRoundedRect(rect, radius, radius)
+        if self._mode in (STATE_FAILED, STATE_STOPPED):
+            # 终态是"这一轮到此为止"：整条上色（比例只在进行中表示"做到哪儿"）
+            covered = rect.height()
+        else:
+            covered = rect.height() * self._ratio
+        if covered > 0.5:
+            filled = QRectF(0.0, rect.height() - covered, float(self.WIDTH), covered)
+            if self._mode == STATE_STOPPED:
+                # 被停下：虚线（不是完成，也不是失败）
+                pen = QPen(QColor(theme.BORDER_STRONG), 1.0, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawLine(QPointF(rect.center().x(), rect.top()),
+                                 QPointF(rect.center().x(), rect.bottom()))
+            else:
+                color = QColor(theme.SUCCESS if self._mode == STATE_DONE else theme.PRIMARY)
+                if self._mode == STATE_FAILED:
+                    color = QColor(theme.FAIL)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawRoundedRect(filled, radius, radius)
+        painter.end()
+
+
+#: 交付单三行的键与标签（顺序即上屏顺序）。
+FACT_ROWS = (
+    ("changed", "动了什么"),
+    ("unchanged", "没动什么"),
+    ("next", "下一步"),
+)
+
+
+class DeliveryFacts(QWidget):
+    """工作单的三行交付语：动了什么 / 没动什么 / 下一步。
+
+    规格 §0 把这三行列为"独特性只放在这里"的第一条：读不懂 diff 的人靠它知道这一轮
+    到底动了没动。纪律是**只放能可靠拿到的事实**——取不到的那一行整行不显示，
+    不猜、不编、不写"一切安全"。
+    """
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("assistant-facts")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self._label_width = theme.FACT_LABEL_WIDTH
+        self._rows: dict[str, tuple[QWidget, QLabel, QLabel]] = {}
+        for key, title in FACT_ROWS:
+            row = QWidget(self)
+            row.setObjectName("assistant-fact-row")
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.setSpacing(8)
+            name = QLabel(title, row)
+            name.setObjectName("assistant-fact-name")
+            name.setFixedWidth(self._label_width)
+            value = QLabel("", row)
+            value.setObjectName("assistant-fact-value")
+            value.setWordWrap(True)
+            value.setTextFormat(Qt.TextFormat.PlainText)
+            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row_layout.addWidget(name, 0)
+            row_layout.addWidget(value, 1)
+            layout.addWidget(row)
+            row.hide()
+            self._rows[key] = (row, name, value)
+        self.hide()
+
+    def set_facts(self, values, *, label_width: int | None = None) -> None:
+        """按 (键 → 内容) 刷新；内容为空的行整行收掉。"""
+        if label_width:
+            self._label_width = int(label_width)
+        shown = 0
+        for key, _title in FACT_ROWS:
+            row, name, value = self._rows[key]
+            text = str((values or {}).get(key, "") or "").strip()
+            name.setFixedWidth(self._label_width)
+            value.setText(text)
+            row.setVisible(bool(text))
+            shown += 1 if text else 0
+        self.setVisible(bool(shown))
+
+    def rows(self) -> list[tuple[str, str]]:
+        """当前**可见**的行（按上屏顺序）：`[(标签, 内容), ...]`。"""
+        out: list[tuple[str, str]] = []
+        for key, title in FACT_ROWS:
+            row, _name, value = self._rows[key]
+            if not row.isHidden() and value.text().strip():
+                out.append((title, value.text().strip()))
+        return out
+
+
 class AssistantBubble(QWidget):
     """助手面板里的一格消息：用户是蓝底右对齐，助手是白卡+桌宠头像左对齐。
 
-    用户：`PRIMARY_DEEP` 块面 + 白字、无重边、上限 500。
-    助手：白卡（边 `CARD_BORDER`、radius 14）+ 28px 桌宠头像；卡内依次是：
-    结论/细节（仅失败/停下）→ 复制详情 → 思考折叠 → 步骤时间线 → 正文 → 执行卡。
+    用户：`PRIMARY_DEEP` 块面 + 白字、无重边、上限 500，右缘贴内容轴。
+    助手（承重决定 D1：**一轮一张卡，头像在卡头左端**）：白卡（边 `BORDER`、
+    radius 12）贴内容轴；卡头是 28px 桌宠头像 + 名称 + 状态签；卡左内缘一条 3px
+    水线；卡内依次是：结论/细节（仅失败/停下）→ 交付单三行 → 技术详情 → 重试/复制
+    → 思考折叠 → 步骤时间线 → 正文 → 执行卡。
     """
 
     #: 用户点了「重试」：面板据此把上一条用户消息重发一遍（不新增网络层）
     retry_requested = Signal()
 
     def __init__(self, role: str, text: str = "", parent=None, *, pet_window=None,
-                 config=None) -> None:
+                 config=None, on_cancel=None) -> None:
         super().__init__(parent)
         self.role = str(role)
         self._state = STATE_DONE
@@ -590,6 +868,11 @@ class AssistantBubble(QWidget):
         self._conclusion = ""
         self._detail = ""
         self._file_fact = ""
+        self._on_cancel = on_cancel
+        self._label_width = theme.FACT_LABEL_WIDTH
+        #: 是否已经**落到终态**（`set_state` 收到 done/failed/stopped）。构造时的默认
+        #: `_state` 也是 done，但那不是"做完了"，所以水线不能因此满格。
+        self._settled = False
         self.setObjectName("assistant-row")
         self.setProperty("role", self.role)
 
@@ -607,14 +890,14 @@ class AssistantBubble(QWidget):
         self._natural = 0
         self.surface.setMaximumWidth(self._max_width)
 
+        # 头像**在卡里**（D1）：整张卡贴内容轴，左缘因此永远齐；用户那侧没有头像。
         self.avatar = None
         if self.role == ROLE_USER:
             self._row.addStretch(1)
             self._row.addWidget(self.surface, 0, Qt.AlignmentFlag.AlignTop)
         else:
             self.avatar = PetAvatar(
-                AVATAR_MESSAGE, self, pet_window=pet_window, config=config)
-            self._row.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignTop)
+                AVATAR_MESSAGE, self.surface, pet_window=pet_window, config=config)
             self._row.addWidget(self.surface, 0, Qt.AlignmentFlag.AlignTop)
             self._row.addStretch(1)
 
@@ -626,6 +909,13 @@ class AssistantBubble(QWidget):
             self._layout.setContentsMargins(14, 14, 14, 14)
         self._layout.setSpacing(7)
 
+        # 卡左内缘的水线：不进布局，按卡片尺寸贴边（见 `_place_waterline`）
+        self.waterline = None
+        if self.role == ROLE_ASSISTANT:
+            self.waterline = WaterLine(self.surface)
+            self.waterline.set_progress(0.0, STATE_STREAMING)
+            self.surface.installEventFilter(self)
+
         self.role_label = None
         self.state_tag = None
         self.thinking = None
@@ -633,10 +923,12 @@ class AssistantBubble(QWidget):
         self.conclusion_label = None
         self.detail_label = None
         self.copy_button = None
+        self.facts = None
         if self.role == ROLE_ASSISTANT:
             head = QHBoxLayout()
             head.setContentsMargins(0, 0, 0, 0)
             head.setSpacing(8)
+            head.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignVCenter)
             self.role_label = QLabel(ROLE_LABEL, self.surface)
             self.role_label.setObjectName("assistant-role")
             self.state_tag = QLabel("", self.surface)
@@ -667,6 +959,10 @@ class AssistantBubble(QWidget):
                 Qt.TextInteractionFlag.TextSelectableByMouse)
             self.file_fact_label.hide()
             self._layout.addWidget(self.file_fact_label)
+
+            # 工作单三行交付语（动了什么 / 没动什么 / 下一步）：只放拿得到的事实
+            self.facts = DeliveryFacts(self.surface)
+            self._layout.addWidget(self.facts)
 
             # 技术细节默认折叠：点「技术详情 ›」才展开
             self.detail_toggle = QPushButton("技术详情 ›", self.surface)
@@ -732,7 +1028,7 @@ class AssistantBubble(QWidget):
                 % (theme.AUX_PX, theme.INK_MUTED, theme.LINE))
 
             # 步骤时间线排在正文**前面**：先看它做了什么，再看结论。
-            self.steps = StepBar(self.surface)
+            self.steps = StepBar(self.surface, on_cancel=self._cancel_turn)
             self._layout.addWidget(self.steps)
 
         # 正文按「文本段 / 代码块」交替排：代码块是独立控件（整块底色、块内横向滚动），
@@ -920,10 +1216,11 @@ class AssistantBubble(QWidget):
             lines += [line for line in self._detail.splitlines() if line.strip()]
         step_extra = 0
         if self.steps is not None and self.steps.lines():
-            # 步骤行前面还有节点列 + 间距，量宽度时要一起算进去
+            # 步骤行前面还有节点列 + 语义图标 + 两段间距，量宽度时要一起算进去
             lines += [step_display_text(line) for line in self.steps.lines()
                       if line.strip()]
-            step_extra = _StepNode.WIDTH + 7 + 6
+            step_extra = (_StepNode.WIDTH + STEP_ICON_SIZE + STEP_ROW_SPACING * 2
+                          + self.steps.cancel_extra() + 6)
         lines = lines or [""]
         widest = max(metrics.horizontalAdvance(line) for line in lines)
         # 代码块按等宽字体量：块自己横向滚动，但气泡至少要让常用一行放得下
@@ -941,19 +1238,24 @@ class AssistantBubble(QWidget):
         available = getattr(self, "_available_width", 0)
         self.apply_available_width(available or self.natural_width())
 
-    def apply_available_width(self, available: int) -> None:
+    def apply_available_width(self, available: int, *, compact: bool = False) -> None:
         """按消息区的可用宽度夹一遍：上限取 `min(角色上限, 可用宽度)`。
 
         **内容宽度在这里重算**：`QLabel` 的字体来自 QSS，构造那一刻还没 polish，
         `QFontMetrics` 拿到的是应用默认字号——用那份量出来的宽度偏小，一句短消息会
-        被折成两行。
+        被折成两行。头像在卡里（D1），所以不再为头像列预留宽度。
+
+        `compact` 是 860 档：交付单的标签列从 56 收到 48（§2 的 860 档取舍）。
         """
         self._available_width = max(int(available), 0)
+        self._label_width = (
+            theme.FACT_LABEL_WIDTH_COMPACT if compact else theme.FACT_LABEL_WIDTH)
+        if self.facts is not None:
+            self.facts.set_facts(self._fact_values(), label_width=self._label_width)
         self._natural = self.natural_width()
         cap = self._max_width
         if self._available_width:
-            reserve = (AVATAR_MESSAGE + 10) if self.avatar is not None else 0
-            cap = min(cap, max(BUBBLE_MIN_WIDTH, self._available_width - reserve))
+            cap = min(cap, max(BUBBLE_MIN_WIDTH, self._available_width))
         self.surface.setMaximumWidth(cap)
         floor = max(BUBBLE_MIN_WIDTH, min(self._natural, cap))
         self.surface.setMinimumWidth(floor)
@@ -972,6 +1274,7 @@ class AssistantBubble(QWidget):
         if self.steps is None:
             return
         self.steps.add_line(line)
+        self._sync_waterline()
         self._refresh_width_floor()
 
     def steps_text(self) -> str:
@@ -986,6 +1289,8 @@ class AssistantBubble(QWidget):
     # ---- 终态 ------------------------------------------------------------
     def set_state(self, state: str) -> None:
         self._state = str(state)
+        if self._state in (STATE_DONE, STATE_FAILED, STATE_STOPPED):
+            self._settled = True
         for target in (self, self.surface):
             target.setProperty("state", self._state)
             style = target.style()
@@ -1001,6 +1306,7 @@ class AssistantBubble(QWidget):
             if style is not None:
                 style.unpolish(self.state_tag)
                 style.polish(self.state_tag)
+        self._sync_waterline()
 
     def state(self) -> str:
         return self._state
@@ -1013,6 +1319,63 @@ class AssistantBubble(QWidget):
         """这一格的角色宽度上限（用户 500 / 助手 600）；实际宽度还会被可用宽度夹低。"""
         return self._max_width
 
+    # ---- 水线 ------------------------------------------------------------
+    def _sync_waterline(self) -> None:
+        """把「完成步 / 总步」与终态交给水线（终态由 `set_state` 触发）。
+
+        比例按步骤算；**已经落到 done** 的卡片是满格（做完了就是做完了）。失败与停下
+        保留"做到哪儿"的比例——不假装做完，也不假装没做。
+        """
+        if self.waterline is None:
+            return
+        steps = self.steps.steps() if self.steps is not None else []
+        done = sum(1 for step in steps
+                   if self._display_step_kind(step) == STEP_OK)
+        if self._state == STATE_DONE and self._settled:
+            ratio = 1.0
+        else:
+            ratio = (done / len(steps)) if steps else 0.0
+        self.waterline.set_progress(ratio, self._state)
+        self._place_waterline()
+
+    def _display_step_kind(self, step: dict) -> str:
+        return self.steps._display_kind(step) if self.steps is not None else ""
+
+    def _place_waterline(self) -> None:
+        """水线贴卡片左内缘：1px 描边之内、上下各让 10px（不进布局）。"""
+        if self.waterline is None:
+            return
+        height = max(0, self.surface.height() - WaterLine.INSET * 2)
+        self.waterline.setGeometry(1, WaterLine.INSET, WaterLine.WIDTH, height)
+        self.waterline.raise_()
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        if obj is self.surface and event.type() == event.Type.Resize:
+            self._place_waterline()
+        return super().eventFilter(obj, event)
+
+    # ---- 交付单三行 ------------------------------------------------------
+    def _fact_values(self) -> dict[str, str]:
+        """三行的当前内容（取不到的键是空串，`DeliveryFacts` 会把整行收掉）。
+
+        - `changed`：步骤里**已经完成**的写类动作计数（"正在写"不算完成）；
+        - `unchanged`：既有的 `file_fact()`，但上面那行已经说过就不再重复；
+        - `next`：结论（没有结论时用正文）的最后一句是问句时原样给出。
+        """
+        steps = self.steps.steps() if self.steps is not None else []
+        unchanged = self._file_fact
+        if self.file_fact_label is not None and not self.file_fact_label.isHidden():
+            unchanged = ""       # 独立的「未改动说明」已经在上面显示过一遍
+        return {
+            "changed": changed_fact(steps),
+            "unchanged": unchanged if "没有被改动" in unchanged else "",
+            "next": next_step_fact(self._conclusion or self._raw),
+        }
+
+    def _sync_facts(self) -> None:
+        if self.facts is not None:
+            self.facts.set_facts(self._fact_values(), label_width=self._label_width)
+
     def finish(self, text: str = "") -> None:
         if text:
             self.set_content(text)
@@ -1021,6 +1384,11 @@ class AssistantBubble(QWidget):
         if self.steps is not None:
             self.steps.collapse()
         self.set_state(STATE_DONE)
+        if not self._file_fact and self.steps is not None:
+            # 成功的一轮也要能说"没动什么"：`file_fact` 只看真实播报过的步骤，
+            # 拿不到依据时它自己返回空串（那就整行不显示，不编）。
+            self._file_fact = file_fact(self.steps.lines())
+        self._sync_facts()
 
     def fail(self, reason: str) -> None:
         """失败/被拒：结论 + 未改动说明 + 折叠的技术细节（原文不美化、不截断）。"""
@@ -1028,7 +1396,7 @@ class AssistantBubble(QWidget):
             self.thinking.finish()
         self.set_state(STATE_FAILED)
         line = str(reason or "未提供原因").strip()
-        # 先记下"失败之前"的步骤：这一行本身不该算进"调没调用过工具"的判断里
+        # 先记下"失败之前"的步骤：这一行本身不该算进"调没调过工具"的判断里
         prior = self.steps.lines() if self.steps is not None else []
         self.add_step(f"失败：{line}")
         self.set_conclusion(failure_headline(line), line, file_fact(prior))
@@ -1042,6 +1410,8 @@ class AssistantBubble(QWidget):
                 self._move_steps_above_conclusion()
             else:
                 self.steps.hide()
+        self._sync_waterline()
+        self._sync_facts()
         self._refresh_width_floor()
 
     def _move_steps_above_conclusion(self) -> None:
@@ -1061,13 +1431,18 @@ class AssistantBubble(QWidget):
         self.set_conclusion("已按你的要求停下，这一轮没有做完。", "")
         if self.steps is not None:
             self.steps.collapse()
+        self._sync_waterline()
+        self._sync_facts()
         self._refresh_width_floor()
 
+    def _cancel_turn(self) -> None:
+        """当前步右侧的「取消」：只转交给面板的停止入口（不在这里猜状态）。"""
+        if callable(self._on_cancel):
+            self._on_cancel()
 
-#: 播报 glyph 的读写分类：只读的一类才敢说"没改过文件"。`⏰`（定时任务）有列表也有
-#: 新建，归到"看不出"，不确定就不说。
-_READ_ONLY_GLYPHS = frozenset({"📁", "🔍", "📄", "👀"})
-_WRITE_GLYPHS = frozenset({"✍", "✍️", "✂", "✂️", "📦", "🖥", "🖥️", "🧠", "↩", "↩️"})
+
+#: 播报 glyph 的读写分类见文件上方的 `_READ_ONLY_GLYPHS` / `_WRITE_GLYPHS`
+#: （与步骤图标表放在一处，守卫要求两张表同源）。
 
 
 def file_fact(step_lines) -> str:
@@ -1083,6 +1458,73 @@ def file_fact(step_lines) -> str:
         return ""
     if all(glyph in _READ_ONLY_GLYPHS for glyph in glyphs):
         return "只做了查看和读取，文件没有被改动。"
+    return ""
+
+
+def _glyph_action_labels() -> dict[str, str]:
+    """glyph → 动作名（从 `agent_progress.TOOL_SPECS` 派生，不另立第二张表）。
+
+    一个 glyph 对应多个动作名时（`📁` = 读取文件/查看目录，`🧠` = 记住/忘掉）认不出
+    究竟是哪个，于是**不给名字**——交付单宁可少说一句，也不替用户猜动作。
+    """
+    seen: dict[str, set[str]] = {}
+    for spec in TOOL_SPECS.values():
+        seen.setdefault(spec.glyph, set()).add(spec.label)
+    return {glyph: labels.pop() for glyph, labels in seen.items() if len(labels) == 1}
+
+
+_GLYPH_ACTION_LABELS = _glyph_action_labels()
+
+
+def changed_fact(steps) -> str:
+    """「动了什么」：只数**已经完成**的写类动作（读类不算、进行中的"正在写"不算）。
+
+    这是交付单里唯一能可靠拿到的"做了多少"：动作名来自 `_GLYPH_ACTION_LABELS`，
+    认不准的只计次数（"另有 1 步看不出具体动作"），不编动作名。
+    """
+    named: list[str] = []
+    unknown = 0
+    for step in steps or ():
+        if str(step.get("kind", "")) != STEP_OK:
+            continue
+        glyph = str(step.get("glyph") or "")
+        if glyph not in _WRITE_GLYPHS:
+            continue
+        label = _GLYPH_ACTION_LABELS.get(glyph, "")
+        if label:
+            named.append(label)
+        else:
+            unknown += 1
+    total = len(named) + unknown
+    if not total:
+        return ""
+    counts: dict[str, int] = {}
+    for label in named:
+        counts[label] = counts.get(label, 0) + 1
+    parts = [f"{label} {count} 次" for label, count in counts.items()]
+    tail = f"，另有 {unknown} 步看不出具体动作" if unknown else ""
+    if not parts:
+        return f"动了 {total} 次{tail}。"
+    return f"动了 {total} 次：{'、'.join(parts)}{tail}。"
+
+
+def next_step_fact(text: str) -> str:
+    """「下一步」：只在最后一句是**问句**（`？` / `吗?`）时显示。
+
+    问句原样给出（不改写、不补全"要不要"），不是问句就整行不显示——这一步之后该做
+    什么由用户决定，助手不替他写。
+    """
+    body = str(text or "").strip()
+    if not body:
+        return ""
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    last_line = lines[-1]
+    sentences = [part for part in re.split(r"(?<=[。！？?!])", last_line) if part.strip()]
+    last = (sentences[-1] if sentences else last_line).strip()
+    if last.endswith(("？", "?", "吗?")):
+        return last
     return ""
 
 

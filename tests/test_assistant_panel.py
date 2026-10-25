@@ -1484,7 +1484,8 @@ def test_steps_merge_one_row_per_step_and_collapse_after_the_turn(tmp_path):
         service.finished.emit(rid, "看完了")
         app.processEvents()
         assert bubble.steps.collapsed(), "整轮结束后步骤要收起来"
-        assert bubble.steps.summary_text() == "2 步 · 全部完成 ›", bubble.steps.summary_text()
+        # 折叠成那一句「N 步 ›」（状态由卡头签说，摘要不再重复它）
+        assert bubble.steps.summary_text() == "2 步 ›", bubble.steps.summary_text()
         assert not bubble.steps.pulse_active(), "折叠后不再脉冲"
 
         bubble.steps.toggle.click()

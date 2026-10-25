@@ -480,7 +480,9 @@ class AssistantPanel(QDialog):
         self.conversation_body = QWidget(self.conversation)
         self.conversation_body.setObjectName("assistant-conversation-body")
         self.conversation_layout = QVBoxLayout(self.conversation_body)
-        self.conversation_layout.setContentsMargins(34, 18, 34, 12)
+        # 内容轴（§1.3）：主区左右内边距统一 32，消息、状态行、输入区、细头共用同一条
+        self.conversation_layout.setContentsMargins(
+            theme.CONTENT_AXIS, 18, theme.CONTENT_AXIS, 12)
         self.conversation_layout.setSpacing(16)
         self.conversation_layout.addStretch(1)
         self.conversation.setWidget(self.conversation_body)
@@ -505,7 +507,8 @@ class AssistantPanel(QDialog):
         bottom = QWidget(self.main_frame)
         bottom.setObjectName("assistant-bottom")
         bottom_layout = QVBoxLayout(bottom)
-        bottom_layout.setContentsMargins(34, 4, 34, 16)
+        bottom_layout.setContentsMargins(
+            theme.CONTENT_AXIS, 4, theme.CONTENT_AXIS, 16)
         bottom_layout.setSpacing(6)
         main.addWidget(bottom)
 
@@ -671,8 +674,8 @@ class AssistantPanel(QDialog):
         header.setObjectName("assistant-header")
         header.setFixedHeight(HEADER_HEIGHT)
         row = QHBoxLayout(header)
-        # 右侧留出浮层窗口按钮的位置（24 + 28 + 28 + 间距）
-        row.setContentsMargins(34, 0, 108, 0)
+        # 右侧留出浮层窗口按钮的位置（24 + 28 + 28 + 间距）；左边贴内容轴
+        row.setContentsMargins(theme.CONTENT_AXIS, 0, 108, 0)
         row.setSpacing(12)
 
         self.title_label = QLabel("工作台", header)
@@ -1805,7 +1808,9 @@ class AssistantPanel(QDialog):
     def _add_bubble(self, role: str, text: str = "") -> AssistantBubble:
         bubble = AssistantBubble(
             role, text, self.conversation_body,
-            pet_window=self.pet_window, config=self.config)
+            pet_window=self.pet_window, config=self.config,
+            # 当前步右侧的「取消」就是这一轮的停止入口（同一个 stop_message）
+            on_cancel=self.stop_message)
         bubble.retry_requested.connect(self.retry_last_turn)
         self.conversation_layout.insertWidget(self.conversation_layout.count() - 1, bubble)
         self._bubbles.append(bubble)
@@ -1819,14 +1824,15 @@ class AssistantPanel(QDialog):
 
         这一步是必需的：富文本自动换行的 `QLabel` 自己报的首选宽度很小，不夹一遍的
         话气泡会被布局挤成一条窄柱（真机截图里正是这样）。可用宽度要扣掉消息区
-        自己的左右留白，否则最后一列会被视口裁掉。
+        自己的左右留白，否则最后一列会被视口裁掉；860 档同时把交付单标签列收到 48。
         """
         margins = self.conversation_layout.contentsMargins()
         available = max(
             0,
             self.conversation.viewport().width() - margins.left() - margins.right() - 8)
+        compact = self.width() < COMPACT_BREAKPOINT
         for bubble in self._bubbles:
-            bubble.apply_available_width(available)
+            bubble.apply_available_width(available, compact=compact)
 
     def _load_session(self) -> None:
         self._clear_bubbles()
