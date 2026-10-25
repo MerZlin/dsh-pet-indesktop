@@ -1204,6 +1204,9 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
                 self._create_host(extra)
         else:
             host = self._create_host(self._initial_screen)
+        # 混合 DPI 跨屏（试验开关、默认关）：全部宿主窗就位后补一次跨屏可站立域与
+        # 那条一次性说明。首张宿主建出来时别的窗还不存在，只能在这里收口。
+        self._settle_mixed_cross_screen()
         # 4.1c 音效：点击 + 碰撞（click_sound 默认包，静默降级）。门/音量/音源都按
         # **触发 sprite** 的身份配置取源（B7b）：碰撞事件带成员 id，由壳解析成
         # sprite；点击由壳在 _on_sprite_click(sprite) 里带身份调用。播放器进程级
@@ -4746,20 +4749,11 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
         基准不能混：``_window_frame`` 的物理基准（原生原点 + 窗 DPR）与逻辑基准
         （逻辑原点 + k=1）各自自洽，两端必须同源，否则域会缩放成半张桌面或两倍
         桌面（#354 的「副屏半边不可用」就是后者）。
+
+        算式只在宿主层写一份（``_host_rects_in_frame``，混合缩放跨屏的可站立域与
+        这里共用）：同一段换算写两遍必然漂。
         """
-        if not self._hosts or host is None:
-            return []
-        p_src, k_src = self._window_frame(host.overlay)
-        rects = []
-        for other in self._hosts:
-            origin, k_dst = self._window_frame(other.overlay)
-            geometry = other.overlay.geometry()
-            rects.append(QRectF(
-                (origin.x() - p_src.x()) / k_src,
-                (origin.y() - p_src.y()) / k_src,
-                geometry.width() * k_dst / k_src,
-                geometry.height() * k_dst / k_src))
-        return rects
+        return [rect for _screen, rect in self._host_rects_in_frame(host)]
 
     def _drag_domain_local(self, host) -> QRectF | None:
         """拖拽放宽域（源窗局部）：全部屏的外接范围换算到源窗局部。
@@ -4848,8 +4842,13 @@ class OverlayShell(ScreenHosts, ScreenGeometry, QObject):
             local = self._sprite_pos_in(sprite, own.overlay, other.overlay)
             own.overlay.remove_sprite(sprite, release_clip=False)
             other.overlay.add_sprite(sprite)
-            sprite.set_pos(local)
+            # 顺序不能反：**先**换目标窗的可站立域，**再**写落点。反过来的话，
+            # `set_pos` 仍在用源窗那套矩形钳制——身体正跨在缝上时落点被钳回源窗
+            # 边缘，看上去就是过缝瞬移（实测 1x+2x 双屏：物理 x 从 1780 跳到 1920，
+            # 整只右侧半身一起挪）。目标窗的域含（混合 DPI 跨屏生效时）邻屏那块，
+            # 于是缝上的位置本来就合法，不需要钳。
             other.apply_activity(sprite)
+            sprite.set_pos(local)
             sprite.home_screen = other.screen
             # ``remove_sprite`` 会删掉该 sprite 的**全部**位置监听，跟随器又缓存着
             # 旧窗原点：不补这两步，气泡会停在旧位置、以后也不再跟宠走（实机表现

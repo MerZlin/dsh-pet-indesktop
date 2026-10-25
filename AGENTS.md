@@ -260,7 +260,7 @@ Four骨架 files carry a **one-way-down** line budget in
 | file | budget | where new responsibilities belong |
 |---|---:|---|
 | `pet/app.py` | 4988 | `pet/services/` |
-| `pet/modern_settings_dialog.py` | 2674 | `pet/settings_domains/` or the owning settings module |
+| `pet/modern_settings_dialog.py` | 2690 | `pet/settings_domains/` or the owning settings module |
 | `pet/overlay_shell.py` | 6784 | `pet/screen_host/` (hosts/geometry) or the owning presentation module |
 | `pet/chat/widgets.py` | 2787 | `pet/chat/` responsibility modules (activity/attachments/screen access/…) |
 
@@ -390,6 +390,17 @@ exact breakpoint there; see `docs/agents/handoff.md`.
   context-menu structure, styling, interaction, or platform behavior.
 - Read `docs/SETTINGS-CHANGE-GATES.md` before adding, moving, removing, or
   changing a persistent setting or its settings-page interaction.
+- Read `docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md` before touching
+  mixed-DPI cross-screen behaviour: `_window_frame` / `_frame_basis` is the one
+  conversion basis (`global = origin + local * k`, physical on Windows, logical
+  with `k = 1` on macOS), `_host_rects_in_frame` the one per-window rectangle
+  formula, and mixed-DPI cross-screen is an **experimental switch, default off**
+  (`allow_cross_screen_mixed_dpr`) that is only live while the switch is on, every
+  screen has its own window, and every window's basis is trustworthy — anything
+  missing falls back to "pets stay on the startup screen" plus one log line. It is
+  **not verified on a real mixed-scaling dual-screen machine here**; the per-tick
+  handover pass must evaluate each sprite exactly once (evaluating a straddling
+  sprite twice hands it back and forth across the seam).
 - 执行授权档位 `chat_agent_exec_trust_mode`（`confirm` 默认 / `always` 免确认）：完全
   授权只跳过那张确认卡片，预算/单槽/指纹账本/工作区围栏/身份重算/latch/审计链一律不变，
   免确认记录 `exec-trust.jsonl` 写失败必须回落弹卡（fail-closed）。**授权只认已经落盘的

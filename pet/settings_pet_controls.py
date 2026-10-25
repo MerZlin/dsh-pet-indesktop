@@ -110,6 +110,17 @@ CROSS_SCREEN_HINT = (
     + GLOBAL_SCOPE_NOTE
 )
 
+#: 混合缩放跨屏（**试验**开关，默认关、重启级）的说明。必须写清三件事：
+#: 它只在"多块屏缩放不一致"时有用、它靠窗口的原生坐标换算、算不准就自动收回成
+#: 「只留在启动那块屏」。默认关与本机无法验证这两点都要让用户看见（契约 §8/§10）。
+MIXED_CROSS_SCREEN_HINT = (
+    "试验功能，默认关闭。多块屏的缩放不一致（例如一块 100%、一块 200%）时，"
+    "让桌宠也能被拖到、抛到别的显示器上。它靠窗口的原生坐标换算来实现；"
+    "拿不到可信坐标的机器会自动收回成「桌宠只留在启动那块屏」，不会把桌宠放到看不见的地方。"
+    "真实双屏混合缩放下是否可见可点尚未验证，请在自己的双屏上实测；重启后生效。"
+    + GLOBAL_SCOPE_NOTE
+)
+
 #: 作用域标注的接线表：``(行键, 说明末尾那句原文)``——同一句既是"从说明里削掉什么"，
 #: 也是"标注显示什么"。行本身照着这张表补标注（见 ``_apply_window_scope_rows``），
 #: 因此文案仍然只有说明表一份来源，这里一个字的文案都不新写。
@@ -122,6 +133,7 @@ GLOBAL_SCOPE_ROWS: tuple[tuple[str, str], ...] = (
     ("autostart", GLOBAL_SCOPE_NOTE),
     ("stream_capture", GLOBAL_SCOPE_NOTE),
     ("cross_screen", GLOBAL_SCOPE_NOTE),
+    ("mixed_cross_screen", GLOBAL_SCOPE_NOTE),
     ("harness_autostart", ALL_PETS_SCOPE_SENTENCE),
     ("harness_launch_target", ALL_PETS_SCOPE_SENTENCE),
 )
@@ -303,6 +315,16 @@ def build_pet_controls(host) -> None:
     if not _is_overlay_topology():
         host.cross_screen_check.setEnabled(False)
         host.cross_screen_check.setToolTip("仅单合成窗（overlay）拓扑生效")
+    # 混合缩放跨屏（**试验**、默认关、重启级）：多块屏缩放不一致时也允许宠离开
+    # 自己那块屏。默认关 = 与今天逐位相同；本机没有混合缩放的物理双屏，真实可见/
+    # 可点无法验证，所以它是显式试验开关而不是默认行为（契约见
+    # docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md）。
+    host.mixed_cross_screen_check = ToggleSwitch(host)
+    host.mixed_cross_screen_check.setChecked(
+        bool(host.config.get("allow_cross_screen_mixed_dpr", False)))
+    if not _is_overlay_topology():
+        host.mixed_cross_screen_check.setEnabled(False)
+        host.mixed_cross_screen_check.setToolTip("仅单合成窗（overlay）拓扑生效")
     host.no_move_check = ToggleSwitch(host)
     host.no_move_check.setChecked(bool(host.config.get("no_move", False)))
     host.mouse_through_check = ToggleSwitch(host)

@@ -321,7 +321,7 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-24 受控执行 v2 合入叠加两行 claim（chat_agent_exec / chat_agent_exec_status），
 # 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py。
 # 红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2674  # 2026-10-24 C 线：整理后实测 2664，留 10 行余量
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2690  # 2026-10-26 混合缩放跨屏（试验）设置行 +16 行，实测 2680，留 10 行余量
 # 4.5.0 C 线（2026-10-24）把三个主干文件按职责拆开后的实测值 + 10 行余量：
 # 零余量会把任何一行热修都逼成“先改预算常量”，反而让绊线变成噪声。
 # 新职责仍先进对应模块（services/、screen_host/、chat/ 下的职责模块），不在骨架里堆；

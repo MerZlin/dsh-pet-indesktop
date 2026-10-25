@@ -36,6 +36,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
     {
         "agent_cost_enabled",
         "allow_cross_screen",
+        "allow_cross_screen_mixed_dpr",
         "anim_menu_stay_open",
         "animation_gap_seconds",
         "action_sound_enabled",

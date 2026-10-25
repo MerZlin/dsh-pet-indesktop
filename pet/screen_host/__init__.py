@@ -25,13 +25,14 @@ import ScreenHost`` 照旧成立，``ScreenHost`` 仍是「一张合成窗 + 它
 """
 
 from .host import ScreenHost, screen_name
-from .hosts import ScreenHosts, mixed_dpr_notice
+from .hosts import ScreenHosts, mixed_cross_screen_notice, mixed_dpr_notice
 from .geometry import ScreenGeometry
 
 __all__ = [
     "ScreenGeometry",
     "ScreenHost",
     "ScreenHosts",
+    "mixed_cross_screen_notice",
     "mixed_dpr_notice",
     "screen_name",
 ]

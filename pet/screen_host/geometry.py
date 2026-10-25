@@ -13,15 +13,21 @@
 - 宿主窗矩形与活动区矩形集合（``_host_window_rect`` / ``_desktop_bounds`` /
   ``_screen_rect`` / ``_activity_rects`` / ``_host_activity`` / ``_virtual_work_area``），
   以及喂行为/抛掷/探头的单矩形（``_probe_bounds``）；
-- 跨窗坐标换算的唯一基准（``_window_physical_origin`` / ``_window_scale`` /
-  ``_window_frame`` / ``_sprite_pos_in``）与逐只屏归属/DPR 对齐
+- 跨窗坐标换算的唯一基准（``_frame_basis`` / ``_window_physical_origin`` /
+  ``_window_scale`` / ``_window_frame`` / ``_sprite_pos_in`` /
+  ``_host_rects_in_frame``）与逐只屏归属/DPR 对齐
   （``_screen_of_sprite`` / ``_screen_at_global`` / ``_advance_screen_sync`` /
   ``_sync_sprite_screens``）；
 - 精灵身体框 ↔ 宿主矩形比例（``_body_ratio`` / ``_place_body_ratio``）；
 - 屏在宿主窗坐标系里的「上次已应用」矩形（``_compute_screen_rect_in_host`` /
   ``_screen_rect_in_host`` / ``_remember_applied_screen_rect``）与拓扑翻转前的
   比例快照/回位（``_capture_screen_ratios`` / ``_restore_screen_ratios``）；
-- 几何应用（``_sync_host_geometry`` / ``_apply_geometry`` / ``_geometry_plan``）。
+- 几何应用（``_sync_host_geometry`` / ``_apply_geometry`` / ``_geometry_plan``）；
+- 混合 DPI 跨屏这条**试验**能力的判据（``_mixed_cross_screen_live`` /
+  ``_cross_screen_frames_trustworthy`` / ``_cross_screen_activity``）：开关打开
+  且换算可信才允许跨屏，否则回退成今天「只留启动那块屏」的行为。契约见
+  ``docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md``（本机无混合缩放双屏，
+  真实可见/可点未实机验证）。
 
 不归本层：宿主的存在与销毁（``hosts.py``）、精灵生灭与跨屏调度、以及窗口上
 呈现什么（``overlay_shell``）。跨层的两个调用口是壳的 ``_sync_bubble_origin`` /
@@ -173,6 +179,21 @@ class ScreenGeometry:
             return 1.0
         return ratio if ratio > 0 else 1.0
 
+    def _frame_basis(self, overlay) -> tuple[str, QPointF, float]:
+        """跨窗换算的**唯一**基准及其来源：``(basis, origin, k)``。
+
+        ``basis`` 是 ``"physical"``（拿得到原生窗口矩形）或 ``"logical"``（拿不到）。
+        :meth:`_window_frame` 只是它的两元组视图，两个读者不许各算一份——基准一
+        漂，跨屏坐标就是实机上的「瞬移」。
+
+        判据与取舍见 :meth:`_window_frame`：物理基准 = 原生左上角 + 该窗 DPR；
+        逻辑基准 = Qt 逻辑原点 + **k = 1**（macOS/无原生窗，多乘一次 DPR 就是 #354）。
+        """
+        origin = self._window_physical_origin(overlay)
+        if origin is not None:
+            return "physical", QPointF(origin), self._window_scale(overlay)
+        return "logical", QPointF(overlay.geometry().topLeft()), 1.0
+
     def _window_frame(self, overlay) -> tuple[QPointF, float]:
         """跨窗换算的**唯一基准**：``(origin, k)``，满足 ``global = origin + local*k``。
 
@@ -186,11 +207,37 @@ class ScreenGeometry:
           跨窗只是纯平移；再乘一次 DPR 会把原点放大一倍——双 2x 屏（主
           (0,0)、副 (-1920,0) 逻辑）上副屏局部 1500 会被算成主屏局部 540
           （应为 3420），落点吸附随即把宠判到主屏并瞬移（#354）。
+
+        算式在 :meth:`_frame_basis`（基准来源也在那儿），这里只取两个数。
         """
-        origin = self._window_physical_origin(overlay)
-        if origin is not None:
-            return QPointF(origin), self._window_scale(overlay)
-        return QPointF(overlay.geometry().topLeft()), 1.0
+        _basis, origin, k = self._frame_basis(overlay)
+        return origin, k
+
+    def _host_rects_in_frame(self, host) -> list[tuple]:
+        """每块屏的宿主窗在 ``host`` 窗局部坐标里的矩形 ``((screen, QRectF) ...)``。
+
+        唯一算式（同一套基准）：``x = (o_S - o_H) / k_H``、``宽 = w_S * k_S / k_H``，
+        其中 ``w_S`` 是该屏窗的**逻辑**宽。物理基准下这是同一个物理平面上的换算
+        （先乘目标窗的 DPR 换成物理宽，再除源窗的 DPR 换回源窗逻辑）；逻辑基准下
+        k 恒 1、退化为纯平移。
+
+        **负原点屏的 x 是负数**，原样保留（#310：把它当"无效屏"或钳零，那块屏就
+        永远接不到宠）。拖拽放宽域与混合缩放跨屏的可站立域共用这一份，不许各算
+        一份（同一段换算写两遍必然漂）。
+        """
+        if not self._hosts or host is None:
+            return []
+        p_src, k_src = self._window_frame(host.overlay)
+        rects = []
+        for other in self._hosts:
+            origin, k_dst = self._window_frame(other.overlay)
+            geometry = other.overlay.geometry()
+            rects.append((other.screen, QRectF(
+                (origin.x() - p_src.x()) / k_src,
+                (origin.y() - p_src.y()) / k_src,
+                geometry.width() * k_dst / k_src,
+                geometry.height() * k_dst / k_src)))
+        return rects
 
     def _sprite_pos_in(self, sprite, source_overlay, target_overlay) -> QPointF:
         """这只的左上角换算到 ``target_overlay`` 的局部逻辑坐标（跨 DPI 正确）。
@@ -240,11 +287,95 @@ class ScreenGeometry:
         return QRect(desktop.translated(-origin.x(), -origin.y()))
 
     def _host_activity(self, host) -> list:
-        """该宿主自己的活动区（多窗模式只有它那块屏，局部原点即本窗原点）。"""
+        """该宿主自己的活动区（多窗模式只有它那块屏，局部原点即本窗原点）。
+
+        混合 DPI 跨屏（试验开关）生效时改为"本屏 + 其它各屏换算到本窗"（见
+        :meth:`_cross_screen_activity`）：可站立域里没有邻屏那块矩形，抛掷物理
+        与拖拽放宽域就永远够不到缝的另一侧（甩过去只是画到窗外、看不见）。
+        """
         if self._active_multi():
+            if self._mixed_cross_screen_live():
+                return self._cross_screen_activity(host)
             bounds = host.bounds
             return [(host.screen, QRect(0, 0, bounds.width(), bounds.height()))]
         return self._activity_rects()
+
+    # ------------------------------------------------------------ 混合 DPI 跨屏（试验）
+    # 契约：docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md（issue #360/#361）。
+    # 一句话：开关打开 **且** 换算所需的量全都拿得到，才允许宠离开自己那块屏；
+    # 任何一项拿不到立刻回退成"只留启动那块屏"。本机没有混合缩放的物理双屏，
+    # 真实可见/可点由用户在自己的双屏上开试验开关实测。
+    def _mixed_cross_screen_live(self) -> bool:
+        """混合 DPI 跨屏此刻是否生效（试验开关 + 每屏一窗 + 换算可信）。
+
+        逐条对应契约 §6 的回退条件，顺序即判据：
+        ``_mixed_dpr()`` 为假 = 能力没有对象（全 1 倍多屏本来就同窗自由移动）；
+        ``_active_multi()`` 为假 = 没达成每屏一窗 —— 单窗跨混合 DPR 正是 #307/#310
+        的错渲染（一张窗只能一个 DPR），那条路上允许跨屏等于把宠放到看不见的地方；
+        最后才问换算所需的量（:meth:`_cross_screen_frames_trustworthy`）。
+
+        调用点都在几何事务里（建宿主、几何同步、活动区取值），不在每 tick 的路径上
+        ——`_cross_screen_frames_trustworthy` 会去问原生窗口矩形。
+        """
+        if not bool(getattr(self, "_mixed_cross_screen_experimental", False)):
+            return False
+        if not self._cross_screen_allowed:
+            return False
+        if not self._mixed_dpr():
+            return False
+        if not self._active_multi():
+            return False
+        return self._cross_screen_frames_trustworthy()
+
+    def _cross_screen_frames_trustworthy(self) -> bool:
+        """跨窗换算所需的量是否齐全可信（任何一项不成立就回退，见契约 §6）。
+
+        判据只有两类，都是"换算能不能算准"，不是"功能好不好用"：
+
+        - **窗与屏一一对上**：每块屏都有自己的宿主窗、窗矩形非空、``k > 0``——
+          缺窗或空窗时那张窗的原点与宽高没有意义，换算结果必然是错的；
+        - **基准可信**：非 macOS 平台必须是物理基准。Windows 的逻辑桌面是"屏的
+          孤岛"（负原点屏报的是原生 x + 逻辑宽高，#310），拿不到原生窗口矩形就
+          没有可信的跨窗换算；macOS 的逻辑桌面是连续平面，逻辑基准本身就是准的
+          （#354 的修法）。
+        """
+        screens = self._screens()
+        hosts = list(getattr(self, "_hosts", ()) or ())
+        if len(screens) < 2 or len(hosts) < 2:
+            return False
+        if any(host.screen is None or host.overlay is None for host in hosts):
+            return False
+        for screen in screens:
+            if not any(host.screen is screen for host in hosts):
+                return False
+        for host in hosts:
+            geometry = host.overlay.geometry()
+            if geometry.width() <= 0 or geometry.height() <= 0:
+                return False
+            basis, _origin, k = self._frame_basis(host.overlay)
+            if k <= 0.0:
+                return False
+            if basis != "physical" and not _is_macos():
+                return False
+        return True
+
+    def _cross_screen_activity(self, host) -> list:
+        """本宿主窗的可站立域：本屏 ``(0,0,bounds)`` + 其它各屏换算到本窗的矩形。
+
+        别的屏那几块只做"过缝通行"用：宠真的跨到缝的另一侧之后，
+        ``_place_sprite_in_physical_screen`` 会按同一套基准把它连同位置交给目标窗，
+        这里的矩形不会让宠停在窗外。取整用 ``toAlignedRect()``（向外取整），宁可
+        多半个像素也不把邻屏的边缘削掉——削掉的那一条又是一堵墙。
+        """
+        rects = [(host.screen, QRect(0, 0, host.bounds.width(), host.bounds.height()))]
+        for screen, rect in self._host_rects_in_frame(host):
+            if screen is host.screen:
+                continue
+            aligned = rect.toAlignedRect()
+            if aligned.width() <= 0 or aligned.height() <= 0:
+                continue
+            rects.append((screen, aligned))
+        return rects
 
     def _desktop_bounds(self, home=None) -> QRect:
         """窗口全局矩形 = 各屏**可用工作区**的并集包围矩形。
@@ -288,11 +419,13 @@ class ScreenGeometry:
         各屏可用工作区平移到窗口局部坐标后是**一组**矩形而不是并集：错位拼接
         的屏间空洞没有显示器，单矩形会让宠走进看不见的地方。关闭跨屏时只留家那
         块屏——窗仍铺满全桌面，但宠出不去；混合 DPR 时同样只留家那块（窗口本身
-        已退化为家屏，见 ``_desktop_bounds``）。
+        已退化为家屏，见 ``_desktop_bounds``），**除非**混合 DPI 跨屏（试验开关）
+        真的生效（``_mixed_cross_screen_live``）：那时这条过滤让位，可站立域由
+        ``_host_activity`` 按每张窗给出。
         """
         screens = self._screens()
         home = self._screen
-        mixed = self._mixed_dpr()
+        mixed = self._mixed_dpr() and not self._mixed_cross_screen_live()
         rects = []
         for screen in screens:
             if screen is not home and (not self._cross_screen_allowed or mixed):
@@ -347,10 +480,18 @@ class ScreenGeometry:
             self._refresh_drag_domain()
             self._sync_drag_projection()
         if self._active_multi():
-            for host in list(self._hosts):
-                for sprite in list(host.overlay.sprites):
-                    if not getattr(sprite, "_dragging", False):
-                        self._place_sprite_in_physical_screen(sprite, host)
+            # **每只每拍只判一次**（先收快照，宿主取判定当刻的归属）：按宿主遍历
+            # 会把刚交接出去的那只在目标宿主里再判一次——身体正跨在缝上时两次
+            # 判定的中心分属两屏，于是同一拍内 A→B→A，位置被 `add_sprite` 的单矩形
+            # 钳回 A 的左缘（实测：物理 x 从 −180 跳到 0，看上去就是过缝瞬移，
+            # 而且永远过不去）。混合 DPI 跨屏（试验）把可站立域扩到邻屏之后这条
+            # 路径才真的会被走到；关着时身体中心恒在自己那块窗内，逐位不变。
+            pending = [sprite for host in list(self._hosts)
+                       for sprite in list(host.overlay.sprites)]
+            for sprite in pending:
+                if getattr(sprite, "_dragging", False):
+                    continue
+                self._place_sprite_in_physical_screen(sprite, self._host_of(sprite))
 
     def _sync_sprite_screens(self) -> None:
         """每 tick 一次：把每只宠的屏归属与渲染 DPR 对齐到它的实际位置。
@@ -553,6 +694,7 @@ class ScreenGeometry:
                 each.overlay._feed_dpr()  # noqa: SLF001 - 宿主层与窗口的协作面
             self._sync_sprite_screens()
             self._refresh_self_talk_image_cache_for_dpr()
+            self._notice_mixed_cross_screen()
             return
         desktop = self._desktop_bounds()
         if desktop.isEmpty():
@@ -573,6 +715,7 @@ class ScreenGeometry:
         host.overlay._feed_dpr()  # noqa: SLF001 - 宿主层与窗口的协作面（几何变化常连带 DPR）
         self._sync_sprite_screens()
         self._refresh_self_talk_image_cache_for_dpr()
+        self._notice_mixed_cross_screen()
 
     def _sync_host_geometry(self) -> None:
         """屏几何/可用区/拓扑变化：窗口矩形、活动区、成员位置与 DPR 一起换。

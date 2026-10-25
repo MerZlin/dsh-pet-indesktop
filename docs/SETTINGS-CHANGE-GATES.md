@@ -83,6 +83,52 @@ recovery
 
 ## 变更记录
 
+### 2026-10-26 — 新增全局键 `allow_cross_screen_mixed_dpr`（窗口与系统组：「混合缩放跨屏（试验）」行）
+
+issue #360/#361（同一工作项）：「混合 DPI 下桌宠去不了副屏」。本刀**新增 1 个持久
+设置键与 1 行设置项**，不改任何既有键的默认值、归属、迁移与保存语义。契约见
+[`MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md`](MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md)，
+证据见 [`PR-REPORT-MIXED-DPI-CROSS-SCREEN-2026-10-26.md`](PR-REPORT-MIXED-DPI-CROSS-SCREEN-2026-10-26.md)。
+
+| 项 | 本刀口径 |
+|---|---|
+| setting_id / 行键 | `mixed_cross_screen`（配置键 `allow_cross_screen_mixed_dpr`，`pet/config.py::Config._initial_data`） |
+| 归属 | 常规域（`settings`）→「窗口与系统」组，紧跟在「允许桌宠跨屏」之后（它只解释"缩放不一致时跨屏还能不能用"，孤立摆放会被读成另一件事） |
+| 标题 / 说明 | 「混合缩放跨屏（试验）」/ `settings_pet_controls.MIXED_CROSS_SCREEN_HINT`：试验功能、默认关闭、只在缩放不一致时有用、靠窗口原生坐标换算、**拿不到可信坐标会自动收回成「只留在启动那块屏」**、真实双屏混合缩放尚未验证请自测、重启后生效；末尾逐字带 `GLOBAL_SCOPE_NOTE` |
+| default | `False`（**关**）。默认关 = 与 4.5.0 之前**逐位相同**（活动区、窗矩形、日志、落盘都不变）。理由：本机只有一块 2560×1440@100% 的屏（探针见报告 §五），真实双屏混合缩放下「可见 / 可点」无法验证——不可验证的路径不许变成默认 |
+| 保存时机 / commit_policy | `immediate`（随设置窗关闭的既有 `_write_config` 写回，不新增写盘路径）；**生效时机是重启**——壳在构造时快照一次（`OverlayShell._mixed_cross_screen_experimental`），与 `allow_cross_screen` / `stream_capture_mode` 同口径 |
+| capability / 平台可用性 | 三端都创建行；非 overlay 拓扑（legacy / 捕获模式）置灰 + tooltip「仅单合成窗（overlay）拓扑生效」（legacy 的 `PetWindow` 自己就是真窗口、本来就能跨显示器，本键没有第二个读点）。**运行期能力**还依赖 `allow_cross_screen` 开着 + 每屏一窗真的建成 + 平台基准可信（非 macOS 必须有原生窗口矩形），任一不成立即回退 |
+| 依赖 | 依赖父开关 `allow_cross_screen`（关着时本键不可能单独生效）；关掉父开关时本键的落盘值保留，重新打开仍按用户的选择走 |
+| 迁移 | **新键**：老配置没有它 → 取默认关（升级用户行为与呈现都不变）；`Config.reload` 白名单与 `_bool_or_default` 归一同步登记（`tests/test_config_schema.py` 的两份快照钉住；手写字符串 `"false"` 不会被误开） |
+| 恢复 | 无需恢复路径：关闭方向立刻回到今天的「只留启动那块屏 + 一条提示」，不需要清缓存或改档案；位置记忆与 `screen_name` 归属一个字节都没动过（关掉再开回来仍回到各自那块屏） |
+| 披露层级 | `primary`（就在首屏那一组里，不进任何折叠）；标题自带「（试验）」，说明第一句就是「试验功能，默认关闭」 |
+| 默认值标记 | 登记在 `settings_default_marks`（`mixed_cross_screen → allow_cross_screen_mixed_dpr`，出厂默认 `False` 可比），因此勾选后会出现「已修改」标记与单项重置入口 |
+| 与死开关纪律的关系 | 唯一行为读点是壳构造期的进程快照，与父开关做**合取**后决定 `_mixed_cross_screen_live()`；`tests/test_screen_host_mixed_cross_screen.py` 反向钉住"开关关着时几何与日志逐位不变"，所以它不是"改了没反应"的活开关 |
+| 不做 | 不做运行期热切换（重启级是刻意选择，避免勾一下当场多开/收回窗口）；不新增"跨屏力度/阈值"之类的第二层参数；不把回退条件做成用户可调的键（回退判据是"换算可不可信"，不是偏好） |
+
+准出对应：
+
+1. **契约**：键、默认值、归属、依赖、平台可见性、披露层级、保存与生效时机、回退条件
+   逐条见上表与契约文档 §6/§8；失败路径（拿不到可信坐标）有明确表现与一句说清原因的
+   提示，不静默。
+2. **TDD**：几何侧 `tests/test_screen_host_mixed_cross_screen.py` 7 例（全 1 倍双屏逐位
+   一致 / 1x+2x 副屏在右的换算与抛掷过缝 / 1x+1.25x 负原点屏 / 2x+1.5x 两端各用自己的
+   DPR / 换算量缺失即回退且甩不过缝 / 默认关时连日志都不变），先红 **7 failed**（缺
+   `_mixed_cross_screen_live` 等判据）→ 后绿 **7 passed**；设置面
+   `tests/test_settings_mixed_cross_screen.py` 11 例（默认关 + round trip、文案四件事、
+   作用域标注、legacy 置灰、默认值标记与重置、6 组归一化反例）。既有断言的同步只有
+   行序快照（`test_settings_ia_first_cut` / `test_settings_compat_layering`）与
+   `modern_settings_dialog.py` 行数预算（2674 → 2690，带日期与理由），没有放宽任何断言。
+3. **布局与可访问性**：复用既有 `SettingRow` + `ToggleSwitch`（无新增控件类型、无新 QSS）；
+   行内文本沿用 `SettingRow` 的 `heightForWidth` 换行，作用域标注挂标签那一行；行 key /
+   `objectName` / `accessibleName` 由既有机制生成，`accessibleDescription` 含说明与标注
+   全文（用例钉住）。
+4. **跨平台**：产品代码没有新的 `sys.platform` 分支；基准判据用既有的 `_is_macos()` 与
+   `_window_physical_origin`（非 macOS 拿不到原生矩形即回退）。**真实 GUI 只在 Windows
+   本机跑过（offscreen 平台），macOS / Linux 未跑**，且本机没有混合缩放双屏——
+   真实可见/可点这一条**未验证**，由用户按契约 §9 自测。
+5. **视觉与文档**：本节即变更记录；契约文档与 PR 报告都进了 [`INDEX.md`](INDEX.md)。
+
 ### 2026-10-24 — 助手默认权限与默认工作区放开（助手 UX 返工第一刀）
 
 本刀**改了两个持久设置的默认值**并加了一次性旧配置迁移（用户反馈"安全划太死"，
