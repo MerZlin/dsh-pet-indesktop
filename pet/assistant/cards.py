@@ -8,7 +8,6 @@
 - 消息：用户蓝底白字右对齐；助手是**白色圆角卡**（边 `BORDER`、radius 12），
   **头像 28 在卡头左端**（一轮一张卡，卡贴内容轴，D1）；
 - 卡左内缘一条 **3px 水线**（`WaterLine`）：轨道 + 按完成度上涨的填充；
-- 交付单三行（`DeliveryFacts`）：动了什么 / 没动什么 / 下一步，取不到的行整行不显示；
 - 步骤：浅蓝竖线 + 圆点/勾的时间线（行首 glyph 换成同语义矢量图标），终态折叠成「N 步 ›」；
 - 失败：**白底卡**（D2）+ 红水线 + 卡头签「没做成」+ FAIL_TEXT 原因行 + 折叠技术详情；
 - 空态：88px 桌宠大图（淡蓝光环）+「今天想让我做什么？」+ 三张**横向意图卡**，
@@ -59,7 +58,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat.activity_view import ThinkingPanel
-from ..chat.agent_progress import TOOL_SPECS
 from ..chat.markdown_view import markdown_to_html
 from . import theme
 from .chrome import Chevron, PetAvatar, tinted_icon
@@ -796,82 +794,13 @@ class WaterLine(QWidget):
         painter.end()
 
 
-#: 交付单三行的键与标签（顺序即上屏顺序）。
-FACT_ROWS = (
-    ("changed", "动了什么"),
-    ("unchanged", "没动什么"),
-    ("next", "下一步"),
-)
-
-
-class DeliveryFacts(QWidget):
-    """工作单的三行交付语：动了什么 / 没动什么 / 下一步。
-
-    规格 §0 把这三行列为"独特性只放在这里"的第一条：读不懂 diff 的人靠它知道这一轮
-    到底动了没动。纪律是**只放能可靠拿到的事实**——取不到的那一行整行不显示，
-    不猜、不编、不写"一切安全"。
-    """
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setObjectName("assistant-facts")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
-        self._label_width = theme.FACT_LABEL_WIDTH
-        self._rows: dict[str, tuple[QWidget, QLabel, QLabel]] = {}
-        for key, title in FACT_ROWS:
-            row = QWidget(self)
-            row.setObjectName("assistant-fact-row")
-            row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(0, 0, 0, 0)
-            row_layout.setSpacing(8)
-            name = QLabel(title, row)
-            name.setObjectName("assistant-fact-name")
-            name.setFixedWidth(self._label_width)
-            value = QLabel("", row)
-            value.setObjectName("assistant-fact-value")
-            value.setWordWrap(True)
-            value.setTextFormat(Qt.TextFormat.PlainText)
-            value.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            row_layout.addWidget(name, 0)
-            row_layout.addWidget(value, 1)
-            layout.addWidget(row)
-            row.hide()
-            self._rows[key] = (row, name, value)
-        self.hide()
-
-    def set_facts(self, values, *, label_width: int | None = None) -> None:
-        """按 (键 → 内容) 刷新；内容为空的行整行收掉。"""
-        if label_width:
-            self._label_width = int(label_width)
-        shown = 0
-        for key, _title in FACT_ROWS:
-            row, name, value = self._rows[key]
-            text = str((values or {}).get(key, "") or "").strip()
-            name.setFixedWidth(self._label_width)
-            value.setText(text)
-            row.setVisible(bool(text))
-            shown += 1 if text else 0
-        self.setVisible(bool(shown))
-
-    def rows(self) -> list[tuple[str, str]]:
-        """当前**可见**的行（按上屏顺序）：`[(标签, 内容), ...]`。"""
-        out: list[tuple[str, str]] = []
-        for key, title in FACT_ROWS:
-            row, _name, value = self._rows[key]
-            if not row.isHidden() and value.text().strip():
-                out.append((title, value.text().strip()))
-        return out
-
-
 class AssistantBubble(QWidget):
     """助手面板里的一格消息：用户是蓝底右对齐，助手是白卡+桌宠头像左对齐。
 
     用户：`PRIMARY_DEEP` 块面 + 白字、无重边、上限 500，右缘贴内容轴。
     助手（承重决定 D1：**一轮一张卡，头像在卡头左端**）：白卡（边 `BORDER`、
     radius 12）贴内容轴；卡头是 28px 桌宠头像 + 名称 + 状态签；卡左内缘一条 3px
-    水线；卡内依次是：结论/细节（仅失败/停下）→ 交付单三行 → 技术详情 → 重试/复制
+    水线；卡内依次是：结论/细节（仅失败/停下）→ 技术详情 → 重试/复制
     → 思考折叠 → 步骤时间线 → 正文 → 执行卡。
     """
 
@@ -894,7 +823,6 @@ class AssistantBubble(QWidget):
         self._clock = clock or time.monotonic
         self._started_at = float(self._clock()) if role == ROLE_ASSISTANT else 0.0
         self._elapsed_s: float | None = None
-        self._label_width = theme.FACT_LABEL_WIDTH
         #: 是否已经**落到终态**（`set_state` 收到 done/failed/stopped）。构造时的默认
         #: `_state` 也是 done，但那不是"做完了"，所以水线不能因此满格。
         self._settled = False
@@ -951,7 +879,6 @@ class AssistantBubble(QWidget):
         self.conclusion_label = None
         self.detail_label = None
         self.copy_button = None
-        self.facts = None
         if self.role == ROLE_ASSISTANT:
             # 卡头 44px（§3）：头像 28 + 名称 13/600 + 状态签 + 用时（等宽数字），
             # 右侧是「N 步 ›」（`StepBar` 的折叠摘要在下面被搬进来）与 `⋯` 菜单。
@@ -1015,10 +942,6 @@ class AssistantBubble(QWidget):
                 Qt.TextInteractionFlag.TextSelectableByMouse)
             self.file_fact_label.hide()
             self._layout.addWidget(self.file_fact_label)
-
-            # 工作单三行交付语（动了什么 / 没动什么 / 下一步）：只放拿得到的事实
-            self.facts = DeliveryFacts(self.surface)
-            self._layout.addWidget(self.facts)
 
             # 技术细节默认折叠：点「技术详情 ›」才展开
             self.detail_toggle = QPushButton("技术详情 ›", self.surface)
@@ -1374,20 +1297,14 @@ class AssistantBubble(QWidget):
         available = getattr(self, "_available_width", 0)
         self.apply_available_width(available or self.natural_width())
 
-    def apply_available_width(self, available: int, *, compact: bool = False) -> None:
+    def apply_available_width(self, available: int) -> None:
         """按消息区的可用宽度夹一遍：上限取 `min(角色上限, 可用宽度)`。
 
         **内容宽度在这里重算**：`QLabel` 的字体来自 QSS，构造那一刻还没 polish，
         `QFontMetrics` 拿到的是应用默认字号——用那份量出来的宽度偏小，一句短消息会
         被折成两行。头像在卡里（D1），所以不再为头像列预留宽度。
-
-        `compact` 是 860 档：交付单的标签列从 56 收到 48（§2 的 860 档取舍）。
         """
         self._available_width = max(int(available), 0)
-        self._label_width = (
-            theme.FACT_LABEL_WIDTH_COMPACT if compact else theme.FACT_LABEL_WIDTH)
-        if self.facts is not None:
-            self.facts.set_facts(self._fact_values(), label_width=self._label_width)
         self._natural = self.natural_width()
         cap = self._max_width
         if self._available_width:
@@ -1433,7 +1350,6 @@ class AssistantBubble(QWidget):
         self.steps.collapse(final=final)
         if not self._file_fact:
             self._file_fact = file_fact(self.steps.lines())
-        self._sync_facts()
         self._sync_waterline()
         self._refresh_width_floor()
 
@@ -1513,32 +1429,6 @@ class AssistantBubble(QWidget):
             self._place_waterline()
         return super().eventFilter(obj, event)
 
-    # ---- 交付单三行 ------------------------------------------------------
-    def _fact_values(self) -> dict[str, str]:
-        """三行的当前内容（取不到的键是空串，`DeliveryFacts` 会把整行收掉）。
-
-        - `changed`：步骤里**已经完成**的写类动作计数（"正在写"不算完成）；
-        - `unchanged`：既有的 `file_fact()`，但上面那行已经说过就不再重复；
-        - `next`：结论（没有结论时用正文）的最后一句是问句时原样给出。
-        """
-        steps = self.steps.steps() if self.steps is not None else []
-        unchanged = self._file_fact
-        if self.file_fact_label is not None and not self.file_fact_label.isHidden():
-            unchanged = ""       # 独立的「未改动说明」已经在上面显示过一遍
-        return {
-            "changed": changed_fact(steps),
-            "unchanged": unchanged if "没有被改动" in unchanged else "",
-            "next": next_step_fact(self._conclusion or self._raw),
-        }
-
-    def _sync_facts(self) -> None:
-        if self.facts is not None:
-            self.facts.set_facts(self._fact_values(), label_width=self._label_width)
-
-    def sync_facts(self) -> None:
-        """按当前已有的证据重算三行交付语（重开旧会话时由面板调一次）。"""
-        self._sync_facts()
-
     def finish(self, text: str = "") -> None:
         if text:
             self.set_content(text)
@@ -1548,10 +1438,9 @@ class AssistantBubble(QWidget):
             self.steps.collapse()
         self.set_state(STATE_DONE)
         if not self._file_fact and self.steps is not None:
-            # 成功的一轮也要能说"没动什么"：`file_fact` 只看真实播报过的步骤，
-            # 拿不到依据时它自己返回空串（那就整行不显示，不编）。
+            # 成功的一轮也记下"动没动过文件"（`file_fact()`、`details_text()` 读它）：
+            # `file_fact` 只看真实播报过的步骤，拿不到依据时它自己返回空串（不编）。
             self._file_fact = file_fact(self.steps.lines())
-        self._sync_facts()
 
     def fail(self, reason: str) -> None:
         """失败/被拒：结论 + 未改动说明 + 折叠的技术细节（原文不美化、不截断）。"""
@@ -1574,7 +1463,6 @@ class AssistantBubble(QWidget):
             else:
                 self.steps.hide()
         self._sync_waterline()
-        self._sync_facts()
         self._refresh_width_floor()
 
     def _move_steps_above_conclusion(self) -> None:
@@ -1595,7 +1483,6 @@ class AssistantBubble(QWidget):
         if self.steps is not None:
             self.steps.collapse()
         self._sync_waterline()
-        self._sync_facts()
         self._refresh_width_floor()
 
     def _cancel_turn(self) -> None:
@@ -1621,73 +1508,6 @@ def file_fact(step_lines) -> str:
         return ""
     if all(glyph in _READ_ONLY_GLYPHS for glyph in glyphs):
         return "只做了查看和读取，文件没有被改动。"
-    return ""
-
-
-def _glyph_action_labels() -> dict[str, str]:
-    """glyph → 动作名（从 `agent_progress.TOOL_SPECS` 派生，不另立第二张表）。
-
-    一个 glyph 对应多个动作名时（`📁` = 读取文件/查看目录，`🧠` = 记住/忘掉）认不出
-    究竟是哪个，于是**不给名字**——交付单宁可少说一句，也不替用户猜动作。
-    """
-    seen: dict[str, set[str]] = {}
-    for spec in TOOL_SPECS.values():
-        seen.setdefault(spec.glyph, set()).add(spec.label)
-    return {glyph: labels.pop() for glyph, labels in seen.items() if len(labels) == 1}
-
-
-_GLYPH_ACTION_LABELS = _glyph_action_labels()
-
-
-def changed_fact(steps) -> str:
-    """「动了什么」：只数**已经完成**的写类动作（读类不算、进行中的"正在写"不算）。
-
-    这是交付单里唯一能可靠拿到的"做了多少"：动作名来自 `_GLYPH_ACTION_LABELS`，
-    认不准的只计次数（"另有 1 步看不出具体动作"），不编动作名。
-    """
-    named: list[str] = []
-    unknown = 0
-    for step in steps or ():
-        if str(step.get("kind", "")) != STEP_OK:
-            continue
-        glyph = str(step.get("glyph") or "")
-        if glyph not in _WRITE_GLYPHS:
-            continue
-        label = _GLYPH_ACTION_LABELS.get(glyph, "")
-        if label:
-            named.append(label)
-        else:
-            unknown += 1
-    total = len(named) + unknown
-    if not total:
-        return ""
-    counts: dict[str, int] = {}
-    for label in named:
-        counts[label] = counts.get(label, 0) + 1
-    parts = [f"{label} {count} 次" for label, count in counts.items()]
-    tail = f"，另有 {unknown} 步看不出具体动作" if unknown else ""
-    if not parts:
-        return f"动了 {total} 次{tail}。"
-    return f"动了 {total} 次：{'、'.join(parts)}{tail}。"
-
-
-def next_step_fact(text: str) -> str:
-    """「下一步」：只在最后一句是**问句**（`？` / `吗?`）时显示。
-
-    问句原样给出（不改写、不补全"要不要"），不是问句就整行不显示——这一步之后该做
-    什么由用户决定，助手不替他写。
-    """
-    body = str(text or "").strip()
-    if not body:
-        return ""
-    lines = [line.strip() for line in body.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    last_line = lines[-1]
-    sentences = [part for part in re.split(r"(?<=[。！？?!])", last_line) if part.strip()]
-    last = (sentences[-1] if sentences else last_line).strip()
-    if last.endswith(("？", "?", "吗?")):
-        return last
     return ""
 
 

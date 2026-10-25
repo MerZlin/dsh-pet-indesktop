@@ -446,47 +446,28 @@ def test_steaming_rows_are_tall_enough_and_offer_cancel():
         bubble.deleteLater()
 
 
-# --------------------------------------------------------------- 交付单三行
-def test_delivery_facts_show_only_what_is_actually_known():
-    """三行交付语（动了什么 / 没动什么 / 下一步）只放能可靠拿到的事实。"""
-    # 一步都没跑：没动什么 = 事实；动了什么 / 下一步 都取不到 → 不显示
-    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
-    try:
-        bubble.finish("看完了。")
-        facts = dict(bubble.facts.rows())
-        assert facts.get("没动什么", "") == bubble.file_fact()
-        assert "没有被改动" in facts.get("没动什么", "")
-        assert "动了什么" not in facts and "下一步" not in facts
-    finally:
-        bubble.deleteLater()
+# ------------------------------------------- 反向守卫：三行交付语不许加回来
+def test_the_card_has_no_delivery_facts_rows_and_no_builders_for_them():
+    """三行「动了什么 / 没动什么 / 下一步」已按主人反馈整块撤掉。
 
-    # 写类动作跑过：动了什么 = 计数；没动什么 取不到 → 不显示
+    这条是**反向守卫**：卡里不许再出现那一块的控件，`cards` 里也不许再导出只会喂它
+    的名字——否则下次谁顺手加回来，其它用例照样是绿的。
+    """
+    for gone in ("DeliveryFacts", "FACT_ROWS", "changed_fact", "next_step_fact"):
+        assert not hasattr(asst_cards, gone), f"{gone} 已经撤掉，不许再加回来"
+
     bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
     try:
         bubble.add_step("✍️ 写完 归档清单.md")
-        bubble.add_step("✍️ 写完 归档清单-2.md")
-        bubble.add_step("📦 移动完 截图")
-        bubble.add_step("📁 看完目录 下载（42 项）")
-        bubble.finish("归档完了。")
-        facts = dict(bubble.facts.rows())
-        assert "动了什么" in facts
-        assert facts["动了什么"] == "动了 3 次：写文件 2 次、移动文件 1 次。"
-        assert "没动什么" not in facts, "有写动作时不许说'没动文件'"
-    finally:
-        bubble.deleteLater()
-
-    # 下一步只在最后一句是问句时显示（问句原样给出，不改写）
-    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
-    try:
-        bubble.finish("杂项还没分。要我把杂项也归档吗？")
-        assert dict(bubble.facts.rows())["下一步"] == "要我把杂项也归档吗？"
-    finally:
-        bubble.deleteLater()
-
-    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "")
-    try:
-        bubble.finish("归档完了，没有遗留。")
-        assert "下一步" not in dict(bubble.facts.rows())
+        bubble.finish("归档完了。要我把杂项也归档吗？")
+        names = {child.objectName() for child in bubble.findChildren(QWidget)}
+        for gone in ("assistant-bubble-facts", "assistant-facts",
+                     "assistant-fact-row", "assistant-fact-name",
+                     "assistant-fact-value"):
+            assert gone not in names, f"卡里又出现了 {gone}"
+        assert not hasattr(bubble, "facts"), "气泡上不许再挂三行那一块控件"
+        # 既有的诚实性说明（失败卡上那句）不是这三行，仍然在
+        assert bubble.file_fact_label.objectName() == "assistant-file-fact"
     finally:
         bubble.deleteLater()
 

@@ -3330,8 +3330,8 @@ def test_b8_the_wrap_threshold_is_the_width_three_cards_really_need():
 
 
 # ------------------------------------------------- 重开旧会话：还原工作单
-def test_reopening_a_session_rebuilds_the_steps_and_the_delivery_lines(tmp_path):
-    """重开旧会话要还原**这一轮做了什么**：步骤行、水线、交付语、卡头摘要。
+def test_reopening_a_session_rebuilds_the_steps_and_the_waterline(tmp_path):
+    """重开旧会话要还原**这一轮做了什么**：步骤行、水线、卡头摘要。
 
     落盘口径：终态那次保存把 `thinking.record` 与 `steps_text()` 一起写进
     `message.activity`（见 `_bubble_records`），所以重开时这些字段确实在。
@@ -3364,10 +3364,6 @@ def test_reopening_a_session_rebuilds_the_steps_and_the_delivery_lines(tmp_path)
             assert restored.head.isAncestorOf(restored.steps.toggle)
             # 水线按完成步数上涨（3/3 → 满），不是 0
             assert restored.waterline.progress_ratio() == 1.0
-            # 三行交付语至少"动了什么"这一行还原得出来（写类动作 3 次）
-            facts = dict(restored.facts.rows())
-            assert "动了什么" in facts, facts
-            assert "写文件" in facts["动了什么"] and "移动文件" in facts["动了什么"]
             # 卡头状态签照常显示
             assert restored.state_tag.text() == "做完了"
             assert not restored.state_tag.isHidden()
@@ -3441,7 +3437,6 @@ def test_reopening_a_session_that_persisted_no_steps_says_nothing_it_cannot_know
             assert bubble.waterline.progress_ratio() == live.waterline.progress_ratio()
         finally:
             live.deleteLater()
-        assert dict(bubble.facts.rows()) == {}
         assert bubble.steps.toggle.isHidden()
         assert bubble.state_tag.text() == "做完了"
     finally:

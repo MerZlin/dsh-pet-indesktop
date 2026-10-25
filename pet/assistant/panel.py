@@ -1893,15 +1893,14 @@ class AssistantPanel(QDialog):
 
         这一步是必需的：富文本自动换行的 `QLabel` 自己报的首选宽度很小，不夹一遍的
         话气泡会被布局挤成一条窄柱（真机截图里正是这样）。可用宽度要扣掉消息区
-        自己的左右留白，否则最后一列会被视口裁掉；860 档同时把交付单标签列收到 48。
+        自己的左右留白，否则最后一列会被视口裁掉。
         """
         margins = self.conversation_layout.contentsMargins()
         available = max(
             0,
             self.conversation.viewport().width() - margins.left() - margins.right() - 8)
-        compact = self.width() < COMPACT_BREAKPOINT
         for bubble in self._bubbles:
-            bubble.apply_available_width(available, compact=compact)
+            bubble.apply_available_width(available)
 
     def _load_session(self) -> None:
         self._clear_bubbles()
@@ -1940,7 +1939,7 @@ class AssistantPanel(QDialog):
         return "", steps, others
 
     def _restore_turn_records(self, bubble, content: str, steps: list) -> None:
-        """重开的那张卡要有**工作单**：步骤/水线/交付语，失败时连原因行一起回来。"""
+        """重开的那张卡要有**工作单**：步骤/水线，失败时连原因行一起回来。"""
         if steps:
             bubble.restore_steps(steps)
         state = bubble.state()
@@ -1955,8 +1954,6 @@ class AssistantPanel(QDialog):
         elif steps and not bubble.file_fact():
             bubble.set_conclusion(
                 "", "", cards_mod.file_fact(bubble.steps.lines()))
-        if steps:
-            bubble.sync_facts()
 
     @staticmethod
     def _terminal_reason(content: str, mark: str) -> str:

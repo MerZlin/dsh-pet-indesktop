@@ -540,17 +540,6 @@ QFrame#assistant-bubble[role="assistant"][state="failed"] QLabel#assistant-concl
     color: __FAIL_TEXT__;
 }
 
-/* 交付单三行（动了什么 / 没动什么 / 下一步）：标签列固定宽，值是正文 */
-QLabel#assistant-fact-name {
-    color: __INK_MUTED__;
-    font-size: 12px;
-}
-
-QLabel#assistant-fact-value {
-    color: __INK__;
-    font-size: 13px;
-}
-
 QLabel#assistant-detail {
     color: __INK_MUTED__;
     font-size: 12px;

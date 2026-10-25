@@ -152,9 +152,6 @@ USER_MAX_WIDTH = 500
 ASSISTANT_MAX_WIDTH = 600
 #: **内容轴**：主区左右内边距（消息区、状态行、输入区、细头共用同一条轴，32 = 4 的倍数）。
 CONTENT_AXIS = 32
-#: 交付单（动了什么 / 没动什么 / 下一步）的标签列宽；860 档收窄到 48。
-FACT_LABEL_WIDTH = 56
-FACT_LABEL_WIDTH_COMPACT = 48
 #: 代码块排版：12.5px 等宽、行高 1.5、内边距 10/12（复审 P0-3 的指定值）
 CODE_PX = 12.5
 CODE_LINE_HEIGHT = 1.5
