@@ -441,6 +441,18 @@ def vector_menu_icon(menu: QMenu, name: str, size: int | None = None) -> QIcon:
         painter.drawEllipse(QRectF(1.5, 1.5, 13.0, 13.0))
         painter.drawPoint(QPointF(8.0, 5.0))
         painter.drawLine(QPointF(8.0, 7.5), QPointF(8.0, 11.0))
+    elif name == "shield":
+        # 盾形（"授权 / 免确认"的语义面）：一段护符轮廓 + 里面一道对勾
+        path.moveTo(8.0, 1.4)
+        path.lineTo(13.6, 3.4)
+        path.lineTo(13.6, 8.2)
+        path.cubicTo(13.6, 11.4, 11.0, 13.6, 8.0, 14.6)
+        path.cubicTo(5.0, 13.6, 2.4, 11.4, 2.4, 8.2)
+        path.lineTo(2.4, 3.4)
+        path.closeSubpath()
+        painter.drawPath(path)
+        painter.drawLine(QPointF(5.6, 8.0), QPointF(7.2, 9.6))
+        painter.drawLine(QPointF(7.2, 9.6), QPointF(10.6, 6.1))
     elif name == "external_link":
         painter.drawLine(QPointF(8.0, 2.0), QPointF(14.0, 2.0))
         painter.drawLine(QPointF(14.0, 2.0), QPointF(14.0, 8.0))

@@ -45,6 +45,13 @@ TIME_ROLE = Qt.ItemDataRole.UserRole + 1
 #: 这一行是不是**正在跑**的那条会话（布尔）：在跑的行画活动标记、没有删除键。
 BUSY_ROLE = Qt.ItemDataRole.UserRole + 2
 
+#: 分组标题行（「今天 / 更早」）：值是组名的字符串；会话行的这个角色是空。
+#: 组头是**列表里的一行**，不是会话——它不接点击、不挂行内按钮。
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 3
+
+#: 组头行高（比会话行 34 矮一档，读起来是标题而不是会话）。
+GROUP_HEADER_HEIGHT = 28
+
 #: 行内操作按钮的种类（`rail_row_actions` 的返回值）。
 ACTION_MENU = "menu"
 ACTION_DELETE = "delete"
@@ -421,13 +428,26 @@ class RailItemDelegate(QStyledItemDelegate):
         self._text = QColor(theme.INK_MUTED)
         self._text_on = QColor(theme.PRIMARY_DEEP)
         self._time = QColor(theme.INK_MUTED)
+        self._group = QColor(theme.INK_MUTED)
         self._selected_bg = QColor(theme.PRIMARY_SOFT)
         self._hover_bg = _rgba(theme.PRIMARY, 18)
         self._spin = 0
         self._action_icons: dict[tuple[str, str], QIcon] = {}
 
     def sizeHint(self, option, index) -> QSize:  # noqa: N802 - Qt API
+        if index.data(GROUP_ROLE):
+            # 组头（今天 / 更早）比会话行矮一档，读起来是"分组标题"而不是一条会话
+            return QSize(option.rect.width(), GROUP_HEADER_HEIGHT)
         return QSize(option.rect.width(), RAIL_ROW_HEIGHT)
+
+    # ---- 圆角：Python 侧的同一把尺（QSS 守卫看不到这里，所以收进 theme）-----
+    def highlight_radius(self) -> float:
+        """选中/悬停底的圆角（§1.4 的四档之一，不再是 9.0 这个散值）。"""
+        return float(theme.RADIUS_RAIL_ROW)
+
+    def action_radius(self) -> float:
+        """行内小按钮的圆角（与行高亮同一档）。"""
+        return float(theme.RADIUS_RAIL_ACTION)
 
     def set_spin_angle(self, degrees: int) -> None:
         """活动标记的转角（面板推进它；同时在跑的只有一行，重画代价可忽略）。"""
@@ -435,9 +455,23 @@ class RailItemDelegate(QStyledItemDelegate):
 
     # ---- 几何：画与点共用 -------------------------------------------------
     def title_font(self, base: QFont) -> QFont:
-        """行标题用的字体（与 `paint` 里同一份：基字体 + 辅助字号）。"""
+        """行标题的字体（§3 侧轨：标题 **13/500**，与 12px 的时间分出主次）。"""
+        font = QFont(base)
+        font.setPixelSize(theme.BODY_PX)
+        font.setWeight(QFont.Weight.Medium)
+        return font
+
+    def time_font(self, base: QFont) -> QFont:
+        """相对时间的字体（辅助 12，与标题同一族、轻一档）。"""
         font = QFont(base)
         font.setPixelSize(theme.AUX_PX)
+        return font
+
+    def group_font(self, base: QFont) -> QFont:
+        """组头（今天 / 更早）的字体：辅助 12 / 600 的小字标题。"""
+        font = QFont(base)
+        font.setPixelSize(theme.AUX_PX)
+        font.setWeight(QFont.Weight.DemiBold)
         return font
 
     def title_rect(self, row_rect, *, actions_visible: bool, time_width: float = 0.0) -> QRectF:
@@ -470,6 +504,11 @@ class RailItemDelegate(QStyledItemDelegate):
 
     # ---- 画 ---------------------------------------------------------------
     def paint(self, painter: QPainter, option, index) -> None:  # noqa: N802 - Qt API
+        # 组头（今天 / 更早）：一行小字标题，不选中、不悬停、不挂按钮
+        group = str(index.data(GROUP_ROLE) or "")
+        if group:
+            self._paint_group(painter, QRectF(option.rect), group, option.font)
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(option.rect).adjusted(0.0, 2.0, 0.0, -2.0)
@@ -478,7 +517,8 @@ class RailItemDelegate(QStyledItemDelegate):
         if selected or hovered:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(self._selected_bg if selected else self._hover_bg)
-            painter.drawRoundedRect(rect, 9.0, 9.0)
+            radius = self.highlight_radius()
+            painter.drawRoundedRect(rect, radius, radius)
 
         busy = bool(index.data(BUSY_ROLE))
         actions_visible = selected or hovered
@@ -486,10 +526,18 @@ class RailItemDelegate(QStyledItemDelegate):
         time_width = 0.0
         if actions_visible:
             self._paint_actions(painter, rect, busy=busy, color=ink)
+        elif busy:
+            # 在跑的行：相对时间让给**脉冲点**（同一时刻只有一行在跑，重画代价可忽略）。
+            # 它在时间那一格里，所以标题的让位量与有时间时相同。
+            time_font = self.time_font(option.font)
+            time_width = float(QFontMetrics(time_font).horizontalAdvance("00 分钟前"))
+            box = QRectF(rect.right() - RAIL_ACTION_SIZE - 4.0, rect.top(),
+                         float(RAIL_ACTION_SIZE), rect.height())
+            self._paint_pulse(painter, box, QColor(theme.PRIMARY_DEEP))
         else:
             stamp = str(index.data(TIME_ROLE) or "")
             if stamp:
-                time_font = self.title_font(option.font)
+                time_font = self.time_font(option.font)
                 metrics = QFontMetrics(time_font)
                 time_width = float(metrics.horizontalAdvance(stamp)) + 2.0
                 painter.setPen(self._time)
@@ -519,7 +567,8 @@ class RailItemDelegate(QStyledItemDelegate):
             # 可点的两个是按钮：圆角 + 1px 描边 + SURFACE 底（与面板其它字段同一套语言）
             painter.setPen(QPen(QColor(theme.BORDER), 1.0))
             painter.setBrush(QColor(theme.SURFACE))
-            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+            radius = self.action_radius()
+            painter.drawRoundedRect(box.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
             self._paint_icon(painter, box, "remove" if kind == ACTION_DELETE else "more", color)
 
     def _paint_icon(self, painter: QPainter, box: QRectF, name: str, color: str) -> None:
@@ -534,6 +583,36 @@ class RailItemDelegate(QStyledItemDelegate):
             QRectF(box.center().x() - side / 2.0, box.center().y() - side / 2.0,
                    float(side), float(side)).toRect(),
             pixmap)
+
+    def _paint_group(self, painter: QPainter, rect: QRectF, name: str,
+                     base_font: QFont) -> None:
+        """组头：一行 12/600 的 `INK_MUTED` 小字（与会话标题 13/500 分得开）。"""
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QPen(self._group))
+        painter.setFont(self.group_font(base_font))
+        painter.drawText(
+            QRectF(rect.left() + RAIL_TITLE_INSET, rect.top(),
+                   max(0.0, rect.width() - RAIL_TITLE_INSET * 2), rect.height()),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom), str(name))
+        painter.restore()
+
+    def _paint_pulse(self, painter: QPainter, box: QRectF, color: QColor) -> None:
+        """在跑的那一行：时间那一格换成一枚随呼吸放大/缩小的实心点。
+
+        用点不用旋转弧：旋转弧是"菜单键那个位置"的活动标记（悬停/选中时才出现），
+        这里要的是一个**始终可见**的状态，所以它安静地占据时间的位置。
+        """
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        phase = abs(1.0 - (self._spin % 360) / 180.0)      # 0..1 的三角波
+        radius = 3.0 + 1.6 * phase
+        dot = QColor(color)
+        dot.setAlpha(int(150 + 105 * phase))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(dot)
+        painter.drawEllipse(box.center(), radius, radius)
+        painter.restore()
 
     def _paint_running(self, painter: QPainter, box: QRectF, color: QColor) -> None:
         """活动标记：一段开口的圆弧（面板的定时器推着它转）。"""

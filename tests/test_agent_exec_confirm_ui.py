@@ -393,3 +393,69 @@ def test_skin_did_not_change_the_allow_guard(qt_app):
     finally:
         dialog.deleteLater()
         qt_app.processEvents()
+
+
+# ------------------------------------------------- B7 视觉对齐令牌（规格 §3 / §1.4）
+def _rule_for(sheet: str, selector: str) -> str:
+    """样式表里某条选择器的规则体（`{` 到 `}`；没有这条规则返回空串）。"""
+    head = f"{selector} {{"
+    if head not in sheet:
+        return ""
+    body = sheet.split(head, 1)[1]
+    return body.split("}", 1)[0]
+
+
+def test_b7_buttons_use_the_pinned_field_radius(qt_app):
+    """§1.4：确认框的两个按钮圆角 = 字段级 8（旧值 10 是已知债务，B7 收掉）。"""
+    dialog = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    try:
+        sheet = dialog.styleSheet()
+        assert "border-radius: 10px" not in sheet
+        for selector in ("QPushButton#execConfirmDeny", "QPushButton#execConfirmAllow"):
+            rule = _rule_for(sheet, selector)
+            assert "border-radius: 8px" in rule, selector
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+
+
+def test_b7_signs_are_painted_with_the_semantic_text_colours(qt_app):
+    """§1.1：风险签文字用 `WARN_TEXT`（#8A5D1E），失败签文字用 `FAIL_TEXT`（#B03A33）。
+
+    `WARN`/`FAIL` 只够画图形（4.70 / 4.08），压在小字上读不清；签是**文字**，走深一档。
+    """
+    dialog = ui.ExecConfirmDialog(_presentation(effective_tier=2), digest_hint="d")
+    try:
+        rule = _rule_for(dialog.styleSheet(), "QLabel#execConfirmRiskChip")
+        assert "color: #8A5D1E" in rule, rule
+        high = _rule_for(
+            dialog.styleSheet(), 'QLabel#execConfirmRiskChip[severity="high"]')
+        assert "color: #B03A33" in high, high
+        # 图形色不再出现在这两个签的**文字**色上
+        assert "color: #9A6A28" not in rule
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()
+    chip = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    try:
+        assert chip.findChild(QLabel, "execConfirmRiskChip").text() == "高风险"
+    finally:
+        chip.deleteLater()
+        qt_app.processEvents()
+
+
+def test_b7_the_meta_line_is_one_row_of_three_facts(qt_app):
+    """§3：底部 meta 是三段事实**合成一行**的 12.5px `INK_MUTED`（旧版是两行）。"""
+    dialog = ui.ExecConfirmDialog(_presentation(), digest_hint="d")
+    try:
+        meta = [label for label in dialog.findChildren(QLabel)
+                if label.objectName() == "execConfirmMeta"]
+        assert len(meta) == 1, "meta 只有一条标签"
+        text = meta[0].text()
+        assert "\n" not in text, f"三段事实要合成一行：{text!r}"
+        assert "工作目录" in text and "秒" in text
+        rule = _rule_for(dialog.styleSheet(), "QLabel#execConfirmMeta")
+        assert "font-size: 12.5px" in rule and "color: #64708A" in rule
+    finally:
+        dialog.deleteLater()
+        qt_app.processEvents()

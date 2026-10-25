@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import sys
 import uuid
+from datetime import datetime, timezone
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QPixmap
@@ -66,6 +67,7 @@ from ..chat.attachment_tray import AttachmentTextEdit, AttachmentTray
 from ..chat.lifecycle import release_window_when_idle
 from ..chat.models import ChatMessage
 from ..chat.service import ChatService
+from . import cards as cards_mod
 from . import live_panels
 from . import notes as notes_mod
 from . import session as session_view
@@ -74,6 +76,7 @@ from . import turn as turn_mod
 from .cards import (
     ROLE_ASSISTANT,
     ROLE_USER,
+    STATE_DONE,
     STATE_FAILED,
     STATE_STOPPED,
     STATE_STREAMING,
@@ -84,6 +87,7 @@ from .chrome import (
     ACTION_DELETE,
     ACTION_MENU,
     BUSY_ROLE,
+    GROUP_ROLE,
     HOVER_ROW_PROPERTY,
     TIME_ROLE,
     PetAvatar,
@@ -145,34 +149,36 @@ def load_stylesheet(config) -> str:
     return theme.stylesheet(config)
 
 
-class _TrustBadge(QLabel):
-    """细头里的「免确认执行」红色小徽标（只在完全授权 + 执行开着时出现）。
+class _TrustBadge(QPushButton):
+    """细头里的「免确认执行」徽标（只在完全授权 + 执行开着时出现）。
 
     它不是警句墙（`chip_visible()` 那条既有裁决不变）：只在**用户自己打开了完全授权**
     时出现，说的是一个事实——接下来那些执行不会再问——并给一个回到设置页的入口。
     默认态整个控件隐藏，细头的排版与第二版逐位一致。
-    """
 
-    clicked = Signal()
+    B4 起它是**16px 盾形矢量图标 + 文字**（`pet/context_menus/icons.py` 的 `shield`
+    语义名，包内不新增位图）：形状本身就说"这是授权"，文字只补一句"授的是什么"。
+    高度钉 22（药丸半径 = 半高），与卡头状态签同一把尺。
+    """
 
     def __init__(self, parent=None) -> None:
         super().__init__("免确认执行", parent)
         self.setObjectName("assistantExecTrustBadge")
-        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAutoDefault(False)
+        self.setDefault(False)
+        # 细头不是键盘导航区（旧版这个位置是一个不可聚焦的 QLabel）：保持同一条路径，
+        # 键盘用户走侧轨「设置」进抽屉，入口不变。
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setIcon(tinted_icon(self, "shield", theme.FAIL_TEXT, theme.BADGE_ICON))
+        self.setIconSize(QSize(theme.BADGE_ICON, theme.BADGE_ICON))
+        self.setFixedHeight(theme.TAG_HEIGHT)
         self.setToolTip(
             "助手跑内置配方不再弹确认框（完全授权）。每次执行都有记录，"
             "可在「配方与执行状态」查看；点这里打开助手设置。")
         self.setAccessibleName("免确认执行（完全授权）")
         self.setAccessibleDescription(self.toolTip())
         self.hide()
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
 
 
 def _right_rounded_rect(rect, radius: float):
@@ -617,9 +623,12 @@ class AssistantPanel(QDialog):
         self.session_search.setAccessibleName("搜索会话")
         layout.addWidget(self.session_search)
 
-        self.recent_label = QLabel("最近", rail)
+        # 搜索非空时的「找到 N 条」（分组标题由列表自己画，见 `RailItemDelegate`）：
+        # 没有搜索时这一行整块收掉，不占位。
+        self.recent_label = QLabel("", rail)
         self.recent_label.setObjectName("assistant-rail-label")
         self.recent_label.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
+        self.recent_label.hide()
         layout.addWidget(self.recent_label)
 
         self.session_list = QListWidget(rail)
@@ -1397,27 +1406,85 @@ class AssistantPanel(QDialog):
         self._rebuild_session_rows()
 
     def _rebuild_session_rows(self) -> None:
-        """只用内存里的元信息快照重建行（搜索输入走这条，不重复读盘）。"""
+        """只用内存里的元信息快照重建行（搜索输入走这条，不重复读盘）。
+
+        分组（§3 侧轨）：按「今天 / 更早」插入组头行——**只有两组都在时**才插，
+        只有一组时那两个字只是多一层壳。搜索时改为在 `recent_label` 说「找到 N 条」，
+        此时不摆组头（结果不是按时间读的）。
+        """
         metas = self._visible_session_metas()
         current = self._current_session_id()
         running = self._running_session_id()
+        groups = self._group_sessions(metas) if not self._query_key() else []
+        show_headers = len(groups) > 1
         self.session_list.blockSignals(True)
         try:
             self.session_list.clear()
-            for index, meta in enumerate(metas):
-                item = QListWidgetItem(self._session_title(meta))
-                item.setData(Qt.ItemDataRole.UserRole, meta.session_id)
-                item.setData(TIME_ROLE, format_relative_time(meta.updated_at))
-                item.setData(BUSY_ROLE, meta.session_id == running)
-                self.session_list.addItem(item)
-                if meta.session_id == current:
-                    self.session_list.setCurrentRow(index)
+            row = 0
+            if show_headers:
+                for name, members in groups:
+                    header = QListWidgetItem(name)
+                    header.setData(GROUP_ROLE, name)
+                    header.setFlags(Qt.ItemFlag.NoItemFlags)
+                    self.session_list.addItem(header)
+                    row += 1
+                    for meta in members:
+                        self._add_session_item(meta, row, current=current, running=running)
+                        row += 1
+            else:
+                for meta in metas:
+                    self._add_session_item(meta, row, current=current, running=running)
+                    row += 1
         finally:
             self.session_list.blockSignals(False)
         self._track_rail_hover(None)
         self._sync_rail_empty(bool(metas))
+        self._sync_search_count(len(metas))
         self._sync_spin_timer()
         self._sync_header_title()
+
+    def _add_session_item(self, meta, row: int, *, current: str, running: str) -> None:
+        item = QListWidgetItem(self._session_title(meta))
+        item.setData(Qt.ItemDataRole.UserRole, meta.session_id)
+        item.setData(TIME_ROLE, format_relative_time(meta.updated_at))
+        item.setData(BUSY_ROLE, meta.session_id == running)
+        self.session_list.addItem(item)
+        if meta.session_id == current:
+            self.session_list.setCurrentRow(row)
+
+    @staticmethod
+    def _session_group(updated_at: str, today) -> str:
+        """一条会话属于哪一组：``今天`` / ``更早``（时间读不出来的一律算更早）。"""
+        try:
+            stamp = datetime.fromisoformat(str(updated_at or ""))
+        except ValueError:
+            return "更早"
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        try:
+            local = stamp.astimezone()
+        except (ValueError, OSError):
+            return "更早"
+        return "今天" if local.date() == today else "更早"
+
+    def _group_sessions(self, metas) -> list[tuple[str, list]]:
+        """按「今天 → 更早」分组（顺序跟着列表原有的 updated_at 倒序走）。"""
+        today = datetime.now().astimezone().date()
+        buckets: dict[str, list] = {"今天": [], "更早": []}
+        for meta in metas:
+            buckets[self._session_group(getattr(meta, "updated_at", ""), today)].append(meta)
+        return [(name, members) for name, members in buckets.items() if members]
+
+    def _sync_search_count(self, count: int) -> None:
+        """搜索非空时把命中条数写在列表上方；清空搜索就把这一行收掉。"""
+        if not hasattr(self, "recent_label"):
+            return
+        if not self._query_key():
+            self.recent_label.setText("")
+            self.recent_label.hide()
+            return
+        self.recent_label.setText(f"找到 {count} 条")
+        self.recent_label.show()
 
     def _sync_rail_empty(self, has_rows: bool) -> None:
         if not hasattr(self, "rail_empty"):
@@ -1810,7 +1877,9 @@ class AssistantPanel(QDialog):
             role, text, self.conversation_body,
             pet_window=self.pet_window, config=self.config,
             # 当前步右侧的「取消」就是这一轮的停止入口（同一个 stop_message）
-            on_cancel=self.stop_message)
+            on_cancel=self.stop_message,
+            # 卡头 `⋯` 里的「打开记录」= 同一张任务记录抽屉（没有第二套历史面）
+            on_open_log=self.open_task_log)
         bubble.retry_requested.connect(self.retry_last_turn)
         self.conversation_layout.insertWidget(self.conversation_layout.count() - 1, bubble)
         self._bubbles.append(bubble)
@@ -1840,15 +1909,67 @@ class AssistantPanel(QDialog):
             bubble = self._add_bubble(message.role, message.content)
             if message.role != ROLE_ASSISTANT:
                 continue
-            if message.reasoning or message.activity:
-                bubble.thinking.restore(message.reasoning, list(message.activity or ()))
+            reasoning, steps, activity = self._split_activity(message.activity)
+            if reasoning or activity:
+                bubble.thinking.restore(reasoning, activity)
             # 落盘的终态要恢复成终态：重开时"这轮失败了/被停下了"仍看得见，
-            # 不会被画成一条正常完成的回复。
-            state = terminal_state_of(message.content)
-            if state:
-                bubble.set_state(state)
+            # 不会被画成一条正常完成的回复。成功那条没有标记（它只由 `_on_finished`
+            # 写出），所以"没有标记"= 做完了，这是证据而不是猜测。
+            state = terminal_state_of(message.content) or STATE_DONE
+            bubble.set_state(state)
+            self._restore_turn_records(bubble, message.content, steps)
         self._sync_header_title()
         self._scroll_to_bottom()
+
+    @staticmethod
+    def _split_activity(activity) -> tuple[str, list, list]:
+        """把落盘的 `activity` 分回**步骤行**与**思考面板的进度行**。
+
+        助手这一侧只有一条写入口（`_bubble_records`）：思考面板的进度 + `steps_text()`
+        的行一起进 `activity`。重开时按行判：认得出是步骤播报的（`cards.line_is_step`）
+        进步骤条，其余的还回思考面板——两类行都不丢，也不互相污染。
+        """
+        steps: list = []
+        others: list = []
+        for line in activity or ():
+            text = str(line or "")
+            if cards_mod.line_is_step(text):
+                steps.append(text)
+            elif text.strip():
+                others.append(text)
+        return "", steps, others
+
+    def _restore_turn_records(self, bubble, content: str, steps: list) -> None:
+        """重开的那张卡要有**工作单**：步骤/水线/交付语，失败时连原因行一起回来。"""
+        if steps:
+            bubble.restore_steps(steps)
+        state = bubble.state()
+        if state == STATE_FAILED:
+            reason = self._terminal_reason(content, TERMINAL_FAILED_MARK)
+            prior = bubble.steps.lines()[:-1] if bubble.steps is not None else []
+            bubble.set_conclusion(
+                cards_mod.failure_headline(reason or content), reason,
+                cards_mod.file_fact(prior) if prior else "")
+        elif state == STATE_STOPPED:
+            bubble.set_conclusion("已按你的要求停下，这一轮没有做完。", "")
+        elif steps and not bubble.file_fact():
+            bubble.set_conclusion(
+                "", "", cards_mod.file_fact(bubble.steps.lines()))
+        if steps:
+            bubble.sync_facts()
+
+    @staticmethod
+    def _terminal_reason(content: str, mark: str) -> str:
+        """从落盘正文里把"（本轮失败，未完成）原因：xxx"的原因摘出来（没有就是空串）。"""
+        for line in reversed(str(content or "").splitlines()):
+            text = line.strip()
+            if not text.startswith(mark):
+                continue
+            rest = text[len(mark):].strip()
+            if rest.startswith("原因："):
+                return rest[len("原因："):].strip()
+            return ""
+        return ""
 
     def _scroll_to_bottom(self) -> None:
         """贴底：用户没往上翻的时候，内容长高多少就跟到多底。

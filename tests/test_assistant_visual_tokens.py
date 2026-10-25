@@ -17,9 +17,8 @@
 `test_assistant_panel.py` 的窄窗用例、`test_assistant_guards.py` 的样式守卫、
 `test_assistant_panel.py` 的按钮可访问名用例。
 
-**已知例外**（本批不改，见 :data:`KNOWN_RADIUS_DEBT`）：`pet/chat/exec_confirm.py` 的两个
-按钮还是 `border-radius: 10px`。规格 §1.4 要求改成 8，它归确认框批次（B7）；这里把它钉成
-一条会**自己变红**的债务（改完之后删掉那个用例）。
+`pet/chat/exec_confirm.py`（确认框）自 B7 起也回到这四档圆角上，所以这份文件不再需要
+「已知例外」清单：样式表与确认框都不许再出现四档以外的散值。
 """
 
 from __future__ import annotations
@@ -27,7 +26,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import QWidget
+
 from pet.assistant import cards as asst_cards
+from pet.assistant import chrome as asst_chrome
 from pet.assistant import theme
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,10 +107,6 @@ TEXT_PAIRS = (
 
 _COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _HEX = re.compile(r"#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
-
-#: 已知例外：确认框（B7 接管）。
-KNOWN_RADIUS_DEBT = {"pet/chat/exec_confirm.py": 10}
-
 
 def _template() -> str:
     return SHEET_PATH.read_text(encoding="utf-8")
@@ -236,17 +235,6 @@ def test_pills_never_write_999_because_qt_does_not_round_it(tmp_path):
         panel.close()
         panel.deleteLater()
         _pump()
-
-
-def test_confirm_dialog_radius_debt_is_the_only_known_exception():
-    """已知例外自证：确认框的两个按钮还是 10px（规格 §1.4 要 8），归 B7 那一批。
-
-    这条是**债务钉子**：B7 把 `exec_confirm.py` 改成 8px 之后它会红，届时删掉本用例。
-    """
-    text = (ROOT / "pet/chat/exec_confirm.py").read_text(encoding="utf-8")
-    values = {int(match) for match in re.findall(r"border-radius:\s*(\d+)px", text)}
-    off_scale = values - set(RADII)
-    assert off_scale == set(KNOWN_RADIUS_DEBT.values()), values
 
 
 # ------------------------------------------------------- §7.3 第 6/8/9/10 条
@@ -524,3 +512,225 @@ def test_failed_card_is_white_and_signed_but_not_a_red_slab():
         assert bubble.retry_button.property("variant") == "primary-small"
     finally:
         bubble.deleteLater()
+
+
+# --------------------------------------------------------------- B4 卡头与徽标
+def test_b4_the_card_head_is_forty_four_pixels_and_carries_every_fact(tmp_path):
+    """§3 消息流：卡头 44 = 头像 28 + 名称 13/600 + 状态签 + 用时（等宽）+「N 步 ›」+ ⋯。"""
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from tests.test_assistant_panel import _panel, _pump_deferred
+
+    panel, service, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        _pump()
+        panel.set_input_text("把截图归档")
+        panel.send_message()
+        rid = service.sent[-1][2]
+        service.started.emit(rid)
+        service.activity.emit(rid, "status", "📁 看完目录 下载（42 项）")
+        service.activity.emit(rid, "status", "✍️ 写完 归档清单.md")
+        service.finished.emit(rid, "归档完了。")
+        _pump()
+
+        bubble = panel._bubbles[-1]
+        head = bubble.surface.findChild(QWidget, "assistant-bubble-head")
+        assert head is not None, "卡头要是一个可测量的容器"
+        assert head.height() == asst_cards.CARD_HEAD_HEIGHT == 44, head.height()
+        # 名称 13/600（QSS 那条规则的同一份）
+        role_rule = [decls for selector, decls in _blocks(_rendered_sheet())
+                     if selector == "QLabel#assistant-role"]
+        assert role_rule and role_rule[0].get("font-size") == "13px"
+        assert role_rule[0].get("font-weight") == "600"
+        # 用时：等宽数字，只在终态给出事实
+        elapsed = bubble.elapsed_label
+        assert elapsed.objectName() == "assistant-bubble-elapsed"
+        assert elapsed.font().family() == theme.mono_family(), elapsed.font().family()
+        # 「N 步 ›」在**卡头里**（不再挂在卡片正文中间）
+        toggle = bubble.steps.toggle
+        assert bubble.steps.summary_text() == "2 步 ›"
+        assert toggle.isAncestorOf(head) is False
+        assert head.isAncestorOf(toggle), "折叠摘要要排到卡头右侧"
+        # ⋯ 菜单：复制结论 / 重试 / 打开记录（后两项有名有实的后端入口）
+        menu_button = head.findChild(QPushButton, "assistant-card-menu")
+        assert menu_button is not None and menu_button.text() == "⋯"
+        assert menu_button.accessibleName()
+        menu = bubble.build_card_menu()
+        try:
+            labels = [action.text() for action in menu.actions() if not action.isSeparator()]
+            assert labels == ["复制结论", "重试", "打开记录"], labels
+        finally:
+            menu.deleteLater()
+        # 状态签是 22px 药丸（签与徽标同一把尺）
+        assert bubble.state_tag.height() == 22, bubble.state_tag.height()
+        assert bubble.state_tag.text() == "做完了"
+        assert isinstance(bubble.state_tag, QLabel)
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+class _Clock:
+    """可推进的时钟（用时是"起止之差"，不是墙上时间——测试要能确定地推进它）。"""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_b4_elapsed_time_is_a_fact_only_after_the_turn_ends():
+    """用时只在终态出现（进行中不猜、不跑秒表）；格式按秒/分给，等宽数字。"""
+    clock = _Clock()
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "跑着", clock=clock)
+    try:
+        assert bubble.elapsed_text() == "", "进行中还没有'用时'这个事实"
+        bubble.set_state(asst_cards.STATE_STREAMING)
+        assert bubble.elapsed_text() == ""
+        assert bubble.elapsed_label.isHidden()
+
+        clock.now += 72.4
+        bubble.finish("做完了。")
+        assert bubble.elapsed_text() == "1 分 12 秒", bubble.elapsed_text()
+        assert bubble.elapsed_label.text() == "1 分 12 秒"
+        assert not bubble.elapsed_label.isHidden()
+    finally:
+        bubble.deleteLater()
+
+    clock = _Clock()
+    bubble = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "", clock=clock)
+    try:
+        clock.now += 3.2
+        bubble.fail("额度不够")
+        assert bubble.elapsed_text() == "3 秒"
+    finally:
+        bubble.deleteLater()
+
+    # 短于一秒不显示（"0 秒"不是事实，是噪声）
+    clock = _Clock()
+    short = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "", clock=clock)
+    try:
+        clock.now += 0.4
+        short.finish("完了")
+        assert short.elapsed_text() == ""
+        assert short.elapsed_label.isHidden()
+    finally:
+        short.deleteLater()
+
+
+def test_b4_the_card_menu_only_lists_entries_with_a_real_backend(tmp_path):
+    """`⋯` 菜单三项都有真入口：复制结论（剪贴板）/ 重试（retry_requested）/ 打开记录（面板）。"""
+    from tests.test_assistant_panel import _panel, _pump_deferred
+
+    panel, service, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        _pump()
+        panel.set_input_text("归档一下")
+        panel.send_message()
+        rid = service.sent[-1][2]
+        service.started.emit(rid)
+        service.error.emit(rid, "额度不够")
+        _pump()
+        bubble = panel._bubbles[-1]
+        menu = bubble.build_card_menu()
+        try:
+            actions = {action.text(): action for action in menu.actions()
+                       if not action.isSeparator()}
+            assert set(actions) == {"复制结论", "重试", "打开记录"}
+            # 复制结论：真的把结论写进剪贴板
+            actions["复制结论"].trigger()
+            _pump()
+            clipboard = QGuiApplication.clipboard()
+            assert "额度" in clipboard.text()
+            # 重试：走面板的重试入口（= 把上一条用户消息重发一次）
+            before = len(service.sent)
+            actions["重试"].trigger()
+            _pump()
+            assert len(service.sent) == before + 1
+            # 打开记录：打开抽屉的任务记录页
+            actions["打开记录"].trigger()
+            _pump()
+            assert panel.drawer_page() == "task_log"
+        finally:
+            menu.deleteLater()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b4_the_trust_badge_is_a_shield_on_a_22px_pill(tmp_path):
+    """§3 免确认徽标：16px 盾形矢量图标 + 文字，药丸高 22（半径 = 半高），只在升档时可见。"""
+    from PySide6.QtWidgets import QWidget
+
+    from pet.context_menus import icons as icon_provider
+    from tests.test_assistant_panel import _panel, _pump_deferred
+
+    # 盾形是共享 provider 的一条真分支（不是"认不出就画个圆"的兜底）
+    from PySide6.QtGui import QPixmap
+
+    host = QWidget()
+    try:
+        shield = icon_provider.vector_widget_icon(host, "shield", 16).pixmap(QPixmap(16, 16).size())
+        fallback = icon_provider.vector_widget_icon(host, "no-such-icon-name", 16).pixmap(
+            QPixmap(16, 16).size())
+        assert not shield.isNull()
+        assert shield.toImage() != fallback.toImage(), "shield 必须是真分支，不能落到兜底圆"
+    finally:
+        host.deleteLater()
+
+    sheet = _rendered_sheet()
+    badge_rule = [decls for selector, decls in _blocks(sheet)
+                  if selector == "QPushButton#assistantExecTrustBadge"]
+    assert badge_rule, "徽标要有一条 QSS 规则"
+    decls = badge_rule[0]
+    # 高度由 Python 侧 `setFixedHeight(22)` 钉：QSS 的 min/max-height 量的是**内容盒**，
+    # 加 1px 描边会变成 24（实测），所以样式表里不许再写高度，半径写半高 11。
+    assert "min-height" not in decls and "max-height" not in decls
+    assert decls.get("border-radius") == "11px", "药丸半径 = 半高 22/2"
+    assert decls.get("color", "").upper() == PALETTE["FAIL_TEXT"]
+    assert decls.get("background", "").upper() == PALETTE["FAIL_BG"]
+    assert decls.get("border", "").upper().endswith(PALETTE["FAIL_EDGE"])
+
+    panel, _, cfg = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        _pump()
+        badge = panel.exec_trust_badge
+        assert isinstance(badge, QWidget)
+        assert badge.isHidden(), "默认（逐条确认）不出现"
+        cfg.set("chat_agent_exec", True)
+        cfg.set("chat_agent_exec_trust_mode", "always")
+        assert cfg.save() is True
+        panel.refresh_status()
+        _pump()
+        assert not badge.isHidden()
+        assert badge.height() == 22, badge.height()
+        assert badge.text() == "免确认执行", "文案一个字不动"
+        assert badge.accessibleName() == "免确认执行（完全授权）"
+        assert badge.iconSize().width() == 16
+        assert not badge.icon().isNull()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b5_the_rail_radii_are_theme_constants():
+    """侧轨自绘件的两个圆角收进 `theme`（Python 侧不再有 9.0/6.0 这种散值）。"""
+    collected = []
+    delegate = asst_chrome.RailItemDelegate()
+    try:
+        collected = [delegate.highlight_radius(), delegate.action_radius()]
+    finally:
+        delegate.deleteLater()
+    assert collected == [theme.RADIUS_RAIL_ROW, theme.RADIUS_RAIL_ACTION]
+    for value in collected:
+        assert value in RADIUS_TIERS, value

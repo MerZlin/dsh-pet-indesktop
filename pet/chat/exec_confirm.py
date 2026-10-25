@@ -106,12 +106,14 @@ QFrame#execConfirmCard {
     border-radius: 14px;
 }
 QLabel#execConfirmTitle { color: #202A44; font-size: 15px; font-weight: 600; }
+/* 签是**文字**：`WARN`（4.70）/`FAIL`（4.08）只够画图形，字要用深一档的语义文字色
+ * （`WARN_TEXT` #8A5D1E、`FAIL_TEXT` #B03A33），淡底与描边不动。 */
 QLabel#execConfirmRiskChip {
-    color: #9A6A28; background: #FCF2DF; border: 1px solid #F0DFBE;
+    color: #8A5D1E; background: #FCF2DF; border: 1px solid #F0DFBE;
     border-radius: 8px; padding: 1px 8px; font-size: 12px;
 }
 QLabel#execConfirmRiskChip[severity="high"] {
-    color: #D2554E; background: #FDECEA; border: 1px solid #F2C7C3;
+    color: #B03A33; background: #FDECEA; border: 1px solid #F2C7C3;
 }
 QLabel#execConfirmSource { color: #64708A; font-size: 12.5px; }
 QLabel#execConfirmRisk { color: #202A44; font-size: 13px; }
@@ -127,13 +129,13 @@ QPlainTextEdit#execConfirmArgv {
 }
 QFrame#execConfirmFooter { background: transparent; border: none; }
 QPushButton#execConfirmDeny {
-    background: #FFFFFF; border: 1px solid #DDE4F0; border-radius: 10px;
+    background: #FFFFFF; border: 1px solid #DDE4F0; border-radius: 8px;
     padding: 7px 16px; font-size: 13px; color: #202A44;
 }
 QPushButton#execConfirmDeny:hover { border-color: #4F7BFF; color: #335FD6; }
 QPushButton#execConfirmDeny:focus { border: 2px solid #4F7BFF; }
 QPushButton#execConfirmAllow {
-    background: #4F7BFF; border: none; border-radius: 10px;
+    background: #4F7BFF; border: none; border-radius: 8px;
     padding: 8px 18px; font-size: 13px; font-weight: 500; color: #FFFFFF;
 }
 QPushButton#execConfirmAllow:hover { background: #335FD6; }
@@ -304,10 +306,14 @@ class ExecConfirmDialog(QDialog):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.argv_view)
 
+        # 底部 meta（§3）：**三段事实合成一行**——在哪跑 / 这次最多多久 / 等你多久。
+        # 旧版是两行（工作目录一行、预算一行），第二行还带「最坏约 5 分钟」这种推算式。
+        # 现在只留能直接读的事实，用间隔点连成一句；12.5px 下实测 468px，520 的最小宽
+        # （内容区 482）正好放得下，不再折行。
         cwd_label = QLabel(
-            "工作目录：" + ("替身空目录" if presentation.cwd_role == "sandbox_cwd" else "工作区根目录")
-            + f"\n执行预算上限：本次最多 {int(presentation.timeout_s)} 秒；每回合执行预算 120 秒，"
-            "每次确认最多等 60 秒（最坏约 5 分钟）。",
+            "工作目录："
+            + ("替身空目录" if presentation.cwd_role == "sandbox_cwd" else "工作区根目录")
+            + f" · 本次最多 {int(presentation.timeout_s)} 秒 · 每次确认最多等 60 秒",
             card,
         )
         cwd_label.setTextFormat(Qt.TextFormat.PlainText)

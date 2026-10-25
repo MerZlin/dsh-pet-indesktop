@@ -1703,7 +1703,7 @@ def test_icon_loading_failure_falls_back_to_a_placeholder(tmp_path, monkeypatch)
 
 
 def test_intent_cards_stack_when_the_column_is_narrow(tmp_path):
-    """三张意图卡横向铺开，窄窗（<620）改竖排，避免把主区挤成窄柱。"""
+    """三张意图卡横向铺开，可用宽不够三张（<564）时改竖排，避免把主区挤成窄柱。"""
     panel, _, _ = _panel(tmp_path)
     try:
         panel.resize(940, 680)
@@ -1726,7 +1726,8 @@ def test_intent_cards_stack_when_the_column_is_narrow(tmp_path):
 
     from pet.assistant import cards as cards_mod
 
-    assert cards_mod._CARDS_ROW_MIN_WIDTH == 620, "阈值就是竖排的判据"
+    # 阈值 = 三张卡的最小可读宽 + 两个间距（按**可用宽度**比，见 B8）
+    assert cards_mod._CARDS_ROW_MIN_WIDTH == 3 * 180 + 2 * 12
     standalone = AssistantEmptyState()
     try:
         # 顶层窗口不能小于自身布局的最小宽度（674），所以这里直接驱动排版函数：
@@ -3127,4 +3128,323 @@ def test_double_click_on_a_row_starts_the_inline_rename(tmp_path):
         panel.close()
         if shiboken6.isValid(panel):
             panel.deleteLater()
+        _pump_deferred()
+
+
+# --------------------------------------------------------------- B5 侧轨分组
+def _set_metas(panel, rows) -> list[str]:
+    """直接换掉面板手里的元信息快照：分组只看 `updated_at`，不必为日期造磁盘文件。
+
+    （`SessionStore.save()` 会把 `updated_at` 改写成"此刻"，所以走真实落盘造不出
+    「20 天前」的会话；分组是显示层判定，这里就按显示层的输入来测。）
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from pet.chat.session_store import SessionMeta
+
+    now = datetime.now(timezone.utc)
+    metas = []
+    for index, (title, days_ago) in enumerate(rows):
+        stamp = (now - timedelta(days=days_ago)).isoformat()
+        metas.append(SessionMeta(
+            session_id=f"s-{index}", character_id="assistant",
+            created_at=stamp, updated_at=stamp,
+            custom_title=title, preview=title))
+    panel._session_metas = metas
+    panel._rebuild_session_rows()
+    return [meta.session_id for meta in metas]
+
+
+def _rail_rows(panel) -> list[tuple[str, str]]:
+    """侧轨每一行的 (种类, 文案)：`group` = 组头，`session` = 会话行。"""
+    out: list[tuple[str, str]] = []
+    for row in range(panel.session_list.count()):
+        item = panel.session_list.item(row)
+        if item is None:
+            continue
+        if item.data(asst_chrome.GROUP_ROLE):
+            out.append(("group", str(item.data(asst_chrome.GROUP_ROLE))))
+        else:
+            out.append(("session", item.text()))
+    return out
+
+
+def test_b5_the_rail_groups_today_and_earlier(tmp_path):
+    """§3 侧轨：按「今天 / 更早」分组；两组都在时才出现组头，组头不接点击。"""
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        _set_metas(panel, [("今天的一条", 0), ("今天又一条", 0), ("上个月的一条", 20)])
+        rows = _rail_rows(panel)
+        assert rows[0] == ("group", "今天"), rows
+        assert rows[1][0] == "session" and rows[2][0] == "session"
+        assert rows[3] == ("group", "更早"), rows
+        assert rows[4][0] == "session"
+        # 组头行不是会话：没有会话 id、不选中
+        header = panel.session_list.item(0)
+        assert not header.data(Qt.ItemDataRole.UserRole)
+        assert not (header.flags() & Qt.ItemFlag.ItemIsSelectable), "组头不能被选中"
+        # 高度：组头比会话行矮一档
+        assert panel.session_list.visualItemRect(header).height() == asst_chrome.GROUP_HEADER_HEIGHT
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b5_a_single_group_shows_no_group_header(tmp_path):
+    """只有一组时不摆组头（否则「今天」这两个字只是一层没必要的壳）。"""
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        _set_metas(panel, [("今天的一条", 0), ("今天又一条", 0)])
+        assert [kind for kind, _text in _rail_rows(panel)] == ["session", "session"]
+
+        _set_metas(panel, [("今天的一条", 0), ("今天又一条", 0), ("很久以前", 30)])
+        assert [text for kind, text in _rail_rows(panel) if kind == "group"] == ["今天", "更早"]
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b5_search_shows_the_hit_count_instead_of_group_headers(tmp_path):
+    """搜索非空时显示「找到 N 条」；此时不再摆今天/更早（结果不是按时间读的）。"""
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        _set_metas(panel, [("归档截图", 0), ("整理归档", 20), ("读资料", 0)])
+        assert panel.recent_label.isHidden(), "没有搜索时不显示计数（组头已经说明分组）"
+
+        panel.session_search.setText("归档")
+        assert panel.recent_label.text() == "找到 2 条", panel.recent_label.text()
+        assert not panel.recent_label.isHidden()
+        assert [kind for kind, _text in _rail_rows(panel)] == ["session", "session"]
+
+        panel.session_search.setText("没有这条")
+        assert panel.recent_label.text() == "找到 0 条"
+        assert panel.rail_empty.text() == "没有找到会话"
+
+        panel.session_search.clear()
+        assert panel.recent_label.isHidden()
+    finally:
+        panel.close()
+        if shiboken6.isValid(panel):
+            panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b5_the_session_title_is_thirteen_and_the_time_stays_twelve(tmp_path):
+    """§3 侧轨：会话标题 13/500，相对时间 12——两级字号分得开。"""
+    from PySide6.QtGui import QFont
+
+    delegate = asst_chrome.RailItemDelegate()
+    try:
+        base = QFont(app.font())
+        title = delegate.title_font(base)
+        clock = delegate.time_font(base)
+        assert title.pixelSize() == 13 and title.weight() == QFont.Weight.Medium
+        assert clock.pixelSize() == 12
+    finally:
+        delegate.deleteLater()
+
+
+# --------------------------------------------------------------- B8 空态构图
+def test_b8_the_empty_state_hugs_the_content_axis_and_starts_at_the_top(tmp_path):
+    """§3 空态：贴内容轴左对齐（32），不再整体居中（下方约 200px 的死区）。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        panel.resize(940, 680)
+        panel.show()
+        app.processEvents()
+        empty = panel.empty_state
+        margins = empty.layout().contentsMargins()
+        assert (margins.left(), margins.right()) == (32, 32), margins
+        holder = empty._holder
+        avatar_x = empty.avatar.mapTo(empty, QPoint(0, 0)).x()
+        title_x = empty.title.mapTo(empty, QPoint(0, 0)).x()
+        assert avatar_x == title_x == margins.left(), (avatar_x, title_x)
+        # 从顶上开始排：头像顶部离空态顶端不超过一个上内边距 + 一点呼吸
+        top = empty.avatar.mapTo(empty, QPoint(0, 0)).y()
+        assert top <= margins.top() + 8, top
+        # 剩余空间由 stretch 吸收（下方留白远大于上方）
+        bottom_gap = empty.height() - (
+            holder.mapTo(empty, QPoint(0, holder.height())).y())
+        assert bottom_gap > top + 60, (bottom_gap, top)
+        # 右侧不再是一片空白死区：卡片列吃满可用宽度
+        assert holder.width() >= empty.width() - margins.left() - margins.right() - 1
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b8_three_cards_stay_in_one_row_at_both_widths(tmp_path):
+    """860 档按**可用宽度**判折行：实测 570 ≥ 564（三张 180 + 两个 12），仍横排。"""
+    panel, _, _ = _panel(tmp_path)
+    try:
+        measured = {}
+        for width, height, expected in ((940, 680, 202), (860, 580, 182)):
+            panel.resize(width, height)
+            panel.show()
+            app.processEvents()
+            empty = panel.empty_state
+            assert empty.cards_stacked() is False, (width, "三张卡要横排")
+            widths = [card.width() for card in empty.cards]
+            assert len(widths) == 3
+            for card_width in widths:
+                assert abs(card_width - expected) <= 6, (width, widths)
+            for card in empty.cards:
+                assert card.height() == 96, (width, card.height())
+            measured[width] = (empty.width(), widths)
+        # 窗口高没有被空态顶上去（860 档仍是 580）
+        panel.resize(860, 580)
+        app.processEvents()
+        assert panel.size().height() == 580
+        # 实测可用宽写进报告：940 → 630 / 860 → 570
+        assert measured[940][0] - 64 == 630, measured[940]
+        assert measured[860][0] - 64 == 570, measured[860]
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_b8_the_wrap_threshold_is_the_width_three_cards_really_need():
+    """折行判据 = 三张卡的最小宽度 + 两个间距（564），并且按**可用宽度**比。"""
+    from pet.assistant import cards as cards_mod
+
+    needed = 3 * 180 + 2 * 12
+    assert cards_mod._CARDS_ROW_MIN_WIDTH == needed, cards_mod._CARDS_ROW_MIN_WIDTH
+    standalone = asst_cards.AssistantEmptyState()
+    try:
+        available = 570
+        standalone._relayout_for(available)
+        assert standalone.cards_stacked() is False, "860 档的可用宽够横排"
+        standalone._relayout_for(needed - 1)
+        assert standalone.cards_stacked() is True, "差一点就折行（不硬塞）"
+        standalone._relayout_for(needed)
+        assert standalone.cards_stacked() is False
+    finally:
+        standalone.deleteLater()
+        _pump_deferred()
+
+
+# ------------------------------------------------- 重开旧会话：还原工作单
+def test_reopening_a_session_rebuilds_the_steps_and_the_delivery_lines(tmp_path):
+    """重开旧会话要还原**这一轮做了什么**：步骤行、水线、交付语、卡头摘要。
+
+    落盘口径：终态那次保存把 `thinking.record` 与 `steps_text()` 一起写进
+    `message.activity`（见 `_bubble_records`），所以重开时这些字段确实在。
+    """
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "把截图归档")
+        service.activity.emit(rid, "status", "📁 看完目录 下载（42 项）")
+        service.activity.emit(rid, "status", "✍️ 写完 归档清单.md")
+        service.activity.emit(rid, "status", "📦 移动完 截图 → 图片/截图")
+        service.finished.emit(rid, "归档完了。")
+        _pump_deferred()
+        session_id = panel.session.session_id
+        original = panel._bubbles[-1]
+        assert len(original.steps.lines()) == 3
+
+        # 换一个面板读同一条会话（= 关掉再打开）
+        fresh, _service2, _cfg2 = _panel(tmp_path)
+        try:
+            fresh.resize(940, 680)
+            fresh.show()
+            fresh.select_session(session_id)
+            _pump_deferred()
+            restored = fresh._bubbles[-1]
+            assert restored.steps.lines() == original.steps.lines(), "步骤行要还原（含 glyph 原文）"
+            assert len(restored.steps.steps()) == 3
+            # 终态折叠成「3 步 ›」，并且它在卡头里
+            assert restored.steps.collapsed()
+            assert restored.steps.summary_text() == "3 步 ›"
+            assert restored.head.isAncestorOf(restored.steps.toggle)
+            # 水线按完成步数上涨（3/3 → 满），不是 0
+            assert restored.waterline.progress_ratio() == 1.0
+            # 三行交付语至少"动了什么"这一行还原得出来（写类动作 3 次）
+            facts = dict(restored.facts.rows())
+            assert "动了什么" in facts, facts
+            assert "写文件" in facts["动了什么"] and "移动文件" in facts["动了什么"]
+            # 卡头状态签照常显示
+            assert restored.state_tag.text() == "做完了"
+            assert not restored.state_tag.isHidden()
+        finally:
+            fresh.close()
+            fresh.deleteLater()
+            _pump_deferred()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_reopening_a_failed_session_restores_the_reason_line(tmp_path):
+    """失败的重开：结论行、失败签、红水线、步骤都要回来（详情原文一字不改）。"""
+    panel, service, _cfg = _panel(tmp_path)
+    try:
+        rid = _send(panel, service, "跑一下测试")
+        service.activity.emit(rid, "status", "🖥️ 正在跑一条命令：pytest -q")
+        service.error.emit(rid, "provider 返回 429：当前额度不足")
+        _pump_deferred()
+        session_id = panel.session.session_id
+        original = panel._bubbles[-1]
+
+        fresh, _service2, _cfg2 = _panel(tmp_path)
+        try:
+            fresh.resize(940, 680)
+            fresh.show()
+            fresh.select_session(session_id)
+            _pump_deferred()
+            restored = fresh._bubbles[-1]
+            assert restored.state() == asst_cards.STATE_FAILED
+            assert restored.state_tag.text() == "没做成"
+            assert restored.waterline.mode() == asst_cards.STATE_FAILED
+            assert "额度" in restored.conclusion(), restored.conclusion()
+            assert restored.details_text().strip(), "复制详情要有内容"
+            assert len(restored.steps.lines()) == len(original.steps.lines())
+            assert restored.steps.collapsed()
+        finally:
+            fresh.close()
+            fresh.deleteLater()
+            _pump_deferred()
+    finally:
+        panel.close()
+        panel.deleteLater()
+        _pump_deferred()
+
+
+def test_reopening_a_session_that_persisted_no_steps_says_nothing_it_cannot_know(tmp_path):
+    """没有步骤的旧消息：不编步骤、不编水线比例（如实为空）。"""
+    panel, _service, cfg = _panel(tmp_path)
+    try:
+        store = asst_session.store(cfg)
+        session = asst_session.new_session(cfg, provider_id="p", system_prompt="s")
+        session.messages = [
+            ChatMessage("user", "早前那句话", message_id="m-1"),
+            ChatMessage("assistant", "早前那次的回答", reasoning="", activity=[]),
+        ]
+        store.save(session)
+        store.flush()
+        panel.resize(940, 680)
+        panel.show()
+        panel.select_session(session.session_id)
+        _pump_deferred()
+        bubble = panel._bubbles[-1]
+        assert bubble.steps.lines() == []
+        # 水线比例与"在线跑完的一轮"同一条口径（完成 → 满格），不为重开另立一套
+        live = asst_cards.AssistantBubble(asst_cards.ROLE_ASSISTANT, "早前那次的回答")
+        try:
+            live.finish("早前那次的回答")
+            assert bubble.waterline.progress_ratio() == live.waterline.progress_ratio()
+        finally:
+            live.deleteLater()
+        assert dict(bubble.facts.rows()) == {}
+        assert bubble.steps.toggle.isHidden()
+        assert bubble.state_tag.text() == "做完了"
+    finally:
+        panel.close()
+        panel.deleteLater()
         _pump_deferred()

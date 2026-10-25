@@ -63,6 +63,12 @@ PERMISSION_KEYS = (
 #: 四张卡的标题（视觉与内容的同一份分组真值）。
 GROUP_TITLES = ("能力", "位置", "人设", "记忆")
 
+#: 「了解更多」的图标（收起/展开两向）与提示词。图标是几何字符，不是 emoji。
+DETAIL_GLYPH_CLOSED = "⌄"
+DETAIL_GLYPH_OPEN = "⌃"
+DETAIL_HINT_OPEN = "了解更多"
+DETAIL_HINT_CLOSED = "收起"
+
 #: 授权档位键与它的两档取值（与 `pet/config.py::EXEC_TRUST_MODES` /
 #: `pet/chat/exec_trust.py::TRUST_MODES` 同值；`tests/test_exec_trust.py` 三处对账）。
 TRUST_ROW_KEY = "chat_agent_exec_trust_mode"
@@ -309,8 +315,16 @@ class RoundsPicker(QFrame):
         self._layout.insertWidget(index, button)
 
 
+#: 组内行之间的发丝线（§3 设置抽屉）：1px `BORDER_SOFT`，左右各内缩 14。
+ROW_SEPARATOR_INSET = 14
+
+
 class _Card(QFrame):
-    """一张设置卡：12px 主蓝组标题 + 若干行（行之间由 SettingRow 自己的留白分开）。"""
+    """一张设置卡：`INK` 13/600 组标题 + 若干行（行之间一条发丝线）。
+
+    卡片**无阴影**（层级只靠描边与底色，§1.5）；组标题不再是主蓝小字——主蓝留给
+    "可以按"的东西，组名只是分组。
+    """
 
     def __init__(self, title: str, rows: list[QWidget], parent=None) -> None:
         super().__init__(parent)
@@ -321,13 +335,33 @@ class _Card(QFrame):
         layout.setSpacing(0)
         self.title_label = QLabel(self._title, self)
         self.title_label.setObjectName("assistant-card-title")
-        self.title_label.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
+        self.title_label.setFont(theme.sans_font(theme.BODY_PX, QFont.Weight.DemiBold))
         layout.addWidget(self.title_label)
         layout.addSpacing(6)
         self.rows = list(rows)
-        for row in self.rows:
+        self.separators: list[QWidget] = []
+        for index, row in enumerate(self.rows):
+            if index:
+                separator = self._separator()
+                self.separators.append(separator)
+                layout.addWidget(separator)
             layout.addWidget(row)
         layout.addSpacing(6)
+
+    def _separator(self) -> QWidget:
+        """组内分隔线：1px、左右内缩 14（卡片自己有 16 内边距，所以线从 30 起）。"""
+        holder = QWidget(self)
+        holder.setObjectName("assistant-setting-sep-row")
+        holder.setFixedHeight(1)
+        holder_layout = QHBoxLayout(holder)
+        holder_layout.setContentsMargins(ROW_SEPARATOR_INSET, 0, ROW_SEPARATOR_INSET, 0)
+        holder_layout.setSpacing(0)
+        line = QFrame(holder)
+        line.setObjectName("assistant-setting-sep")
+        line.setFixedHeight(1)
+        line.setFrameShape(QFrame.Shape.NoFrame)
+        holder_layout.addWidget(line)
+        return holder
 
     def title(self) -> str:
         return self._title
@@ -387,6 +421,8 @@ class AssistantSettingsDrawer(QFrame):
         self._hints[key] = f"{hint} {detail}".strip() if detail else hint
         row = SettingRow(key, title, hint, control, self, stacked=stacked)
         row.setObjectName(f"settingRow_{key}")
+        # §3：设置行最小高 52（两行小字 + 控件都放得下，行与行之间不再靠空白分界）
+        row.setMinimumHeight(52)
         # 卡片自己带 16px 内边距，行不再重复缩进（SettingRow 默认 16 是给无卡片版面用的）
         layout = row.layout()
         if layout is not None:
@@ -420,12 +456,19 @@ class AssistantSettingsDrawer(QFrame):
         return scan(host.layout())
 
     def _attach_detail(self, row: SettingRow, detail: str) -> None:
-        """在标题行右侧挂一枚「了解更多」，展开后显示原来的整段说明。"""
-        toggle = QPushButton("了解更多", row)
+        """在标题行**右端**挂一枚 `⌄` 图标按钮，展开后显示原来的整段说明。
+
+        为什么不是行内蓝字链接：一行里只要出现一段蓝字，它就和"可以按的按钮"抢同一种
+        视觉权重，读起来像正文的一部分。图标按钮只占一枚图标的位置，动作与说明分开。
+        `objectName="settingMore"` 保留（既有定位点），可访问名与提示词说的是同一件事。
+        """
+        toggle = QPushButton(DETAIL_GLYPH_CLOSED, row)
         toggle.setObjectName("settingMore")
         toggle.setFlat(True)
         toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         toggle.setAutoDefault(False)
+        toggle.setFixedSize(24, 24)
+        toggle.setToolTip(DETAIL_HINT_OPEN)
         toggle.setAccessibleName(f"展开「{row.label.text()}」的详细说明")
         label = QLabel(detail, row)
         label.setObjectName("settingDetail")
@@ -436,14 +479,19 @@ class AssistantSettingsDrawer(QFrame):
         def _toggle() -> None:
             shown = label.isHidden()
             label.setVisible(shown)
-            toggle.setText("收起" if shown else "了解更多")
+            toggle.setText(DETAIL_GLYPH_CLOSED if not shown else DETAIL_GLYPH_OPEN)
+            toggle.setToolTip(DETAIL_HINT_OPEN if not shown else DETAIL_HINT_CLOSED)
+            toggle.setAccessibleName(
+                f"展开「{row.label.text()}」的详细说明" if not shown
+                else f"收起「{row.label.text()}」的详细说明")
             row.updateGeometry()
 
         toggle.clicked.connect(_toggle)
 
         title_line = self._layout_holding(row, row.label)
         if title_line is not None:
-            title_line.insertWidget(title_line.indexOf(row.label) + 1, toggle)
+            # 排在标题行的**最右端**（标题与它之间是 stretch）
+            title_line.addWidget(toggle)
         copy_layout = self._layout_holding(row, row.hint_label) or row.layout()
         if copy_layout is not None:
             copy_layout.insertWidget(copy_layout.indexOf(row.hint_label) + 1, label)

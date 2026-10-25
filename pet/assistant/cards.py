@@ -22,11 +22,13 @@
 from __future__ import annotations
 
 import re
+import time
 from html import escape
 
 from PySide6.QtCore import (
     Property,
     QEasingCurve,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
@@ -85,6 +87,10 @@ BUBBLE_PADDING_X = 48
 #: 消息里的助手头像尺寸。
 AVATAR_MESSAGE = theme.AVATAR_MESSAGE
 ROLE_LABEL = "肥鱼助手"
+#: 卡头高度（§3）：28 头像 + 名称/签/用时一行 + 右侧「N 步 ›」与 ⋯
+CARD_HEAD_HEIGHT = theme.CARD_HEAD_HEIGHT
+#: 卡头 `⋯` 按钮的边长（22 = 与状态签/徽标同高，方形按钮因此与签齐平）
+CARD_MENU_SIZE = theme.TAG_HEIGHT
 
 #: 代码块最多显示多少行（超出后块内纵向滚动，气泡不跟着长）
 CODE_MAX_ROWS = 16
@@ -224,6 +230,19 @@ def step_display_text(line: str) -> str:
     glyph, body = split_step_glyph(line)
     text = body if glyph else str(line or "").strip()
     return text.lstrip("✓ ").strip() if text else text
+
+
+def line_is_step(line: str) -> bool:
+    """这一行 `activity` 是不是**步骤播报**（重开旧会话时用它把两类行分回去）。
+
+    判据只有两条，都是原文里的既成事实：行首带播报 glyph，或者 `step_kind` 认得出
+    它是失败/停下/进行中（面板的 `fail()` / `stopped()` 写的那两句没有 glyph）。
+    认不出来的行交给思考面板——不猜、不丢。
+    """
+    glyph, _body = split_step_glyph(line)
+    if glyph:
+        return True
+    return step_kind(line) != STEP_NOTE
 
 
 class _StepNode(QWidget):
@@ -860,7 +879,7 @@ class AssistantBubble(QWidget):
     retry_requested = Signal()
 
     def __init__(self, role: str, text: str = "", parent=None, *, pet_window=None,
-                 config=None, on_cancel=None) -> None:
+                 config=None, on_cancel=None, on_open_log=None, clock=None) -> None:
         super().__init__(parent)
         self.role = str(role)
         self._state = STATE_DONE
@@ -869,6 +888,12 @@ class AssistantBubble(QWidget):
         self._detail = ""
         self._file_fact = ""
         self._on_cancel = on_cancel
+        #: 卡头 `⋯` 菜单里的「打开记录」：由面板注入（没有入口时这一项不显示）
+        self._on_open_log = on_open_log
+        #: 用时的事实来源：起止都用同一个时钟（可注入，测试才好确定地推进）
+        self._clock = clock or time.monotonic
+        self._started_at = float(self._clock()) if role == ROLE_ASSISTANT else 0.0
+        self._elapsed_s: float | None = None
         self._label_width = theme.FACT_LABEL_WIDTH
         #: 是否已经**落到终态**（`set_state` 收到 done/failed/stopped）。构造时的默认
         #: `_state` 也是 done，但那不是"做完了"，所以水线不能因此满格。
@@ -918,6 +943,9 @@ class AssistantBubble(QWidget):
 
         self.role_label = None
         self.state_tag = None
+        self.elapsed_label = None
+        self.head = None
+        self.menu_button = None
         self.thinking = None
         self.steps = None
         self.conclusion_label = None
@@ -925,20 +953,48 @@ class AssistantBubble(QWidget):
         self.copy_button = None
         self.facts = None
         if self.role == ROLE_ASSISTANT:
-            head = QHBoxLayout()
+            # 卡头 44px（§3）：头像 28 + 名称 13/600 + 状态签 + 用时（等宽数字），
+            # 右侧是「N 步 ›」（`StepBar` 的折叠摘要在下面被搬进来）与 `⋯` 菜单。
+            self.head = QWidget(self.surface)
+            self.head.setObjectName("assistant-bubble-head")
+            self.head.setFixedHeight(CARD_HEAD_HEIGHT)
+            head = QHBoxLayout(self.head)
             head.setContentsMargins(0, 0, 0, 0)
             head.setSpacing(8)
             head.addWidget(self.avatar, 0, Qt.AlignmentFlag.AlignVCenter)
-            self.role_label = QLabel(ROLE_LABEL, self.surface)
+            self.role_label = QLabel(ROLE_LABEL, self.head)
             self.role_label.setObjectName("assistant-role")
-            self.state_tag = QLabel("", self.surface)
+            self.state_tag = QLabel("", self.head)
             self.state_tag.setObjectName("assistant-bubble-state")
             self.state_tag.setProperty("state", self._state)
+            self.state_tag.setFixedHeight(theme.TAG_HEIGHT)
             self.state_tag.hide()
             head.addWidget(self.role_label, 0)
             head.addWidget(self.state_tag, 0)
             head.addStretch(1)
-            self._layout.addLayout(head)
+            # 用时：只在终态出现（进行中"还没有用时"这个事实，不跑秒表也不猜）
+            self.elapsed_label = QLabel("", self.head)
+            self.elapsed_label.setObjectName("assistant-bubble-elapsed")
+            self.elapsed_label.setFont(self._elapsed_font())
+            self.elapsed_label.hide()
+            head.addWidget(self.elapsed_label, 0, Qt.AlignmentFlag.AlignVCenter)
+            # 「N 步 ›」的落点：`StepBar` 造好之后再把它的 toggle 搬进这里
+            self._head_steps = QWidget(self.head)
+            self._head_steps.setObjectName("assistant-bubble-steps-host")
+            self._head_steps_layout = QHBoxLayout(self._head_steps)
+            self._head_steps_layout.setContentsMargins(0, 0, 0, 0)
+            self._head_steps_layout.setSpacing(0)
+            head.addWidget(self._head_steps, 0, Qt.AlignmentFlag.AlignVCenter)
+            self.menu_button = QPushButton("⋯", self.head)
+            self.menu_button.setObjectName("assistant-card-menu")
+            self.menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.menu_button.setAutoDefault(False)
+            self.menu_button.setFlat(True)
+            self.menu_button.setFixedSize(CARD_MENU_SIZE, CARD_MENU_SIZE)
+            self.menu_button.setAccessibleName("这一轮的更多操作")
+            self.menu_button.clicked.connect(self._show_card_menu)
+            head.addWidget(self.menu_button, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._layout.addWidget(self.head)
 
             # 失败/停下：先给一句人话结论，再给降级的技术细节与复制入口。
             self.conclusion_label = QLabel("", self.surface)
@@ -1030,6 +1086,9 @@ class AssistantBubble(QWidget):
             # 步骤时间线排在正文**前面**：先看它做了什么，再看结论。
             self.steps = StepBar(self.surface, on_cancel=self._cancel_turn)
             self._layout.addWidget(self.steps)
+            # 终态折叠成的那一句「N 步 ›」属于**卡头**（§3），不属于正文：把它搬上去。
+            # 行与行仍然留在 `self.steps` 里（展开/折叠的显示逻辑不动）。
+            self._head_steps_layout.addWidget(self.steps.toggle)
 
         # 正文按「文本段 / 代码块」交替排：代码块是独立控件（整块底色、块内横向滚动），
         # 不再让 QLabel 逐行画参差的灰条（复审 P0-3）。`self.body` 仍是第一个文本段，
@@ -1145,6 +1204,83 @@ class AssistantBubble(QWidget):
         else:
             self.body.show()
         self._segment_kinds = [kind for kind, _ in segments]
+
+    # ---- 卡头：用时 / ⋯ 菜单 ---------------------------------------------
+    @staticmethod
+    def _elapsed_font() -> QFont:
+        """用时用**等宽数字**（`12` 号，与辅助文字同高，但数字列不会左右跳）。"""
+        font = QFont(theme.mono_family())
+        font.setPixelSize(theme.AUX_PX)
+        return font
+
+    def elapsed_text(self) -> str:
+        """「用时」那一格的事实（终态才有；短于一秒不显示——"0 秒"是噪声不是事实）。"""
+        if self._elapsed_s is None:
+            return ""
+        seconds = int(round(self._elapsed_s))
+        if seconds < 1:
+            return ""
+        if seconds < 60:
+            return f"{seconds} 秒"
+        return f"{seconds // 60} 分 {seconds % 60} 秒"
+
+    def _sync_elapsed(self) -> None:
+        if self.elapsed_label is None:
+            return
+        text = self.elapsed_text()
+        self.elapsed_label.setText(text)
+        self.elapsed_label.setVisible(bool(text))
+
+    def _settle_elapsed(self) -> None:
+        """落到终态：把"这一轮跑了多久"钉成一个事实（之后不再变）。"""
+        if self._elapsed_s is None and self.role == ROLE_ASSISTANT:
+            self._elapsed_s = max(0.0, float(self._clock()) - self._started_at)
+        self._sync_elapsed()
+
+    def build_card_menu(self, parent=None):
+        """卡头 `⋯` 的菜单：复制结论 / 重试 / 打开记录。
+
+        三项都有**真后端**：复制结论走剪贴板、重试走 `retry_requested`（面板把上一条
+        用户消息重发一次）、打开记录走面板注入的 `on_open_log`。没有入口的项不显示
+        （`on_open_log` 为空时整项不出现），不做"看起来能点但其实没有落点"的假菜单。
+        """
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(parent or self)
+        menu.setObjectName("assistant-card-menu-popup")
+        copy_action = menu.addAction(
+            tinted_icon(menu, "copy", theme.INK, 14), "复制结论")
+        copy_action.setEnabled(bool(self.details_text().strip()))
+        copy_action.triggered.connect(lambda _checked=False: self.copy_conclusion())
+        retry_action = menu.addAction(
+            tinted_icon(menu, "retry", theme.INK, 14), "重试")
+        retry_action.setEnabled(self._state == STATE_FAILED)
+        retry_action.triggered.connect(lambda _checked=False: self.retry_requested.emit())
+        if callable(self._on_open_log):
+            open_action = menu.addAction(
+                tinted_icon(menu, "todo", theme.INK, 14), "打开记录")
+            open_action.triggered.connect(
+                lambda _checked=False: self._on_open_log())
+        return menu
+
+    def _show_card_menu(self) -> None:
+        menu = self.build_card_menu(self.window())
+        button = self.menu_button
+        if button is None:
+            return
+        menu.exec(button.mapToGlobal(QPoint(0, button.height())))
+        menu.deleteLater()
+
+    def copy_conclusion(self) -> bool:
+        """把这一轮的结论（含未改动说明与详情）写进剪贴板；没有内容就不动剪贴板。"""
+        text = self.details_text().strip()
+        if not text:
+            return False
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(text)
+        return True
 
     # ---- 结论 / 详情 -----------------------------------------------------
     def conclusion(self) -> str:
@@ -1280,6 +1416,27 @@ class AssistantBubble(QWidget):
     def steps_text(self) -> str:
         return self.steps.text() if self.steps is not None else ""
 
+    def restore_steps(self, lines) -> None:
+        """重开旧会话时把落盘的步骤行装回卡里（并收成终态的样子）。
+
+        落盘口径见面板的 `_bubble_records`：终态那次保存把步骤行一起写进
+        `message.activity`。所以这里能**如实**还原三件事——步骤行（含 glyph 原文）、
+        折叠摘要「N 步 ›」、按完成步数算出的水线；拿不到行时什么都不做（不编）。
+        """
+        if self.steps is None:
+            return
+        for line in lines or ():
+            self.add_step(line)
+        if not self.steps.lines():
+            return
+        final = self._state in (STATE_DONE, STATE_FAILED, STATE_STOPPED)
+        self.steps.collapse(final=final)
+        if not self._file_fact:
+            self._file_fact = file_fact(self.steps.lines())
+        self._sync_facts()
+        self._sync_waterline()
+        self._refresh_width_floor()
+
     # ---- 执行卡片 --------------------------------------------------------
     def add_exec_card(self, widget) -> None:
         """`ExecCardPresenter` 的回调落点（它有归属过滤与 100ms 节流）。"""
@@ -1291,6 +1448,8 @@ class AssistantBubble(QWidget):
         self._state = str(state)
         if self._state in (STATE_DONE, STATE_FAILED, STATE_STOPPED):
             self._settled = True
+            # 终态 = "这一轮跑了多久"成了事实：卡头那一格在这里钉住，之后不再变
+            self._settle_elapsed()
         for target in (self, self.surface):
             target.setProperty("state", self._state)
             style = target.style()
@@ -1375,6 +1534,10 @@ class AssistantBubble(QWidget):
     def _sync_facts(self) -> None:
         if self.facts is not None:
             self.facts.set_facts(self._fact_values(), label_width=self._label_width)
+
+    def sync_facts(self) -> None:
+        """按当前已有的证据重算三行交付语（重开旧会话时由面板调一次）。"""
+        self._sync_facts()
 
     def finish(self, text: str = "") -> None:
         if text:
@@ -1613,13 +1776,15 @@ class IntentCard(QPushButton):
         self.detail_label = QLabel(self._detail, self)
         self.detail_label.setObjectName("assistant-intent-detail")
         self.detail_label.setWordWrap(True)
+        # 卡片高 96（§3）：文字块在卡内**垂直居中**，上下各留一段，卡才不会头重脚轻
+        copy.addStretch(1)
         copy.addWidget(self.title_label)
         copy.addWidget(self.detail_label)
         copy.addStretch(1)
         self.chevron = Chevron(14, self, color=theme.PRIMARY)
-        layout.addWidget(self.icon_block, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.icon_block, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(copy, 1)
-        layout.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(self.chevron, 0, Qt.AlignmentFlag.AlignVCenter)
         # 子控件不接鼠标：按在文字上也落在这一张卡上
         for child in (self.icon_block, self.title_label, self.detail_label, self.chevron):
             child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1692,10 +1857,13 @@ class IntentCard(QPushButton):
         return QSize(150, 66)
 
 
-#: 意图卡横排所需的最小宽度。940（主区 720）与 860（主区 660）都够横排；更窄
-#: （窗口被别的入口塞到最小宽度以下、或将来支持更小窗口）时才改竖排，避免三张卡把
-#: 文字挤成两行。抽屉是覆盖层、不改主区宽度，所以触发点只能是窗口宽度本身。
-_CARDS_ROW_MIN_WIDTH = 620
+#: 意图卡横排所需的**可用宽度**：三张卡的最小可读宽 180 + 两个 12 的间距。
+#: 判据按"卡片真正拿到的宽度"比（空态宽 − 左右内容轴 32×2），而不是窗口宽度：
+#: 实测 940 档可用 630、860 档可用 570，都 ≥ 564，所以两档都是横排；窄到 563
+#: 以下才改竖排（避免三张卡把文字挤成两行）。抽屉是覆盖层、不改主区宽度。
+_CARDS_ROW_MIN_WIDTH = 3 * 180 + 2 * 12
+#: 意图卡的高度（§3：940 档 202×96 / 860 档 182×96）
+INTENT_CARD_HEIGHT = 96
 
 
 class AssistantEmptyState(QWidget):
@@ -1712,9 +1880,10 @@ class AssistantEmptyState(QWidget):
         super().__init__(parent)
         self.setObjectName("assistant-empty")
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(40, 24, 40, 24)
+        # 内容轴 32（与消息区/状态行/输入区同一条轴）：空态也贴这条线左对齐，
+        # 不再是"整体居中 + 下方一大片死区"。
+        outer.setContentsMargins(theme.CONTENT_AXIS, 24, theme.CONTENT_AXIS, 24)
         outer.setSpacing(0)
-        outer.addStretch(1)
 
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
@@ -1743,6 +1912,8 @@ class AssistantEmptyState(QWidget):
         self._cards_layout.setSpacing(12)
         for title, detail, icon in intents:
             card = IntentCard(title, detail, icon, self)
+            card.setMinimumHeight(INTENT_CARD_HEIGHT)
+            card.setMaximumHeight(INTENT_CARD_HEIGHT)
             card.clicked.connect(
                 lambda _checked=False, value=title: self.suggestion_picked.emit(value))
             self._cards_layout.addWidget(card, 1)
@@ -1750,13 +1921,15 @@ class AssistantEmptyState(QWidget):
         self._cards_stacked = False
         column.addLayout(self._cards_layout)
 
-        column.addStretch(1)
         holder = QWidget(self)
         holder.setObjectName("assistant-empty-column")
         holder.setLayout(column)
         holder.setMaximumWidth(760)
-        outer.addWidget(holder, 0, Qt.AlignmentFlag.AlignLeft)
-        outer.addStretch(2)
+        # 卡片列**吃满**可用宽度：三张卡因此按等分铺开（940 → 202、860 → 182）；
+        # 列本身仍然贴左边（它从内容轴起排），右边不留一条死带。
+        outer.addWidget(holder, 1)
+        # 上方不留弹性空间（从顶上开始排），剩余空间全部由底部这一条 stretch 吸收。
+        outer.addStretch(1)
         self._holder = holder
 
     # ---- 自适应：窄了改竖排 ----------------------------------------------
@@ -1776,9 +1949,18 @@ class AssistantEmptyState(QWidget):
             self._cards_layout.setStretch(index, 1 if not stacked else 0)
         self.updateGeometry()
 
+    def _available_cards_width(self) -> int:
+        """卡片那一行真正能用的宽度（空态宽 − 左右内容轴）。"""
+        margins = self.layout().contentsMargins()
+        return max(0, self.width() - margins.left() - margins.right())
+
+    def _relayout_for(self, available: int) -> None:
+        """按**可用宽度**决定横排还是折行（判据见 `_CARDS_ROW_MIN_WIDTH`）。"""
+        self._relayout_cards(int(available) < _CARDS_ROW_MIN_WIDTH)
+
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().resizeEvent(event)
-        self._relayout_cards(self.width() < _CARDS_ROW_MIN_WIDTH)
+        self._relayout_for(self._available_cards_width())
 
     def cards_stacked(self) -> bool:
         """意图卡现在是竖排吗（视觉自审与测试读它）。"""

@@ -20,8 +20,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Signal  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
@@ -190,7 +191,8 @@ def test_task_log_groups_its_rows_by_day(tmp_path):
         assert len(labels) == 2
         assert "今天整理下载" in labels[0]
         assert "昨天跑测试" in labels[1]
-        assert "✗" in labels[1] and "已拒绝" in labels[1]
+        # 拒绝不是故障：记号是 ⊘ 而不是 ✗（§3 任务记录）
+        assert "⊘" in labels[1] and "你拒绝了" in labels[1]
         assert not drawer.empty_hint_visible()
     finally:
         task_log_mod.load_day = original
@@ -488,7 +490,7 @@ def test_task_log_speaks_plain_language_and_newest_first(tmp_path):
         assert "整理下载" in rows[1].row_text()
         # 工具名与结果码都说人话
         assert "执行命令" in rows[0].row_text()
-        assert "已拒绝" in rows[0].row_text()
+        assert "你拒绝了" in rows[0].row_text()
         assert "exec_shell" not in rows[0].row_text()
         assert "exec_denied_by_user" not in rows[0].row_text()
         assert "列目录" in rows[1].row_text() and "写文件" in rows[1].row_text()
@@ -496,4 +498,180 @@ def test_task_log_speaks_plain_language_and_newest_first(tmp_path):
         assert rows[0].property("clickable") in (None, False)
     finally:
         task_log_mod.load_day = original
+        drawer.deleteLater()
+
+
+# --------------------------------------------------------- B6 任务记录视觉
+def _timeline_day(tasks, now):
+    from pet.chat.agent_timeline import TimelineDay
+
+    return TimelineDay(day=now.date(), tasks=tasks)
+
+
+def _drawer_with(tmp_path, tasks, now):
+    """按给定的 TimelineTask 列表造一个已刷新的任务记录抽屉。"""
+    from pet.assistant import task_log as task_log_mod
+    from pet.assistant.task_log import TaskLogDrawer
+
+    original = task_log_mod.load_day
+    task_log_mod.load_day = lambda *a, **k: _timeline_day(tasks, now)
+    drawer = TaskLogDrawer(_cfg(tmp_path))
+    drawer.refresh(now=now)
+    task_log_mod.load_day = original
+    return drawer
+
+
+def test_b6_rows_are_forty_four_tall_with_a_mono_time_on_the_right(tmp_path):
+    """§3 任务记录：行高 44、时间 12 等宽**右对齐**、标题 13/600。"""
+    from datetime import datetime
+
+    from pet.assistant import theme
+    from pet.chat.agent_timeline import TimelineTask, TimelineTool
+
+    now = datetime.now().astimezone()
+    drawer = _drawer_with(tmp_path, (
+        TimelineTask(kind="turn", started=now.replace(hour=9, minute=12, second=0),
+                     title="整理下载文件夹里的截图",
+                     tools=(TimelineTool(name="fs_list", ok=True, duration_ms=12.0),)),
+    ), now)
+    try:
+        row = drawer.row_widgets()[0]
+        # 抽屉平时活在面板里（样式表挂在外层窗口上）：单独量字号时把同一份样式挂上
+        from pet.assistant import theme as asst_theme
+
+        drawer.setStyleSheet(asst_theme.stylesheet(None))
+        drawer.resize(380, 420)
+        drawer.show()
+        app.processEvents()
+        assert row.minimumHeight() == 44, row.minimumHeight()
+        assert 44 <= row.height() <= 60, row.height()
+
+        clock = row.findChild(QLabel, "assistantTaskLogTime")
+        assert clock is not None and clock.text() == "09:12"
+        assert clock.font().family() == theme.mono_family(), clock.font().family()
+        assert clock.alignment() & Qt.AlignmentFlag.AlignRight, "时间列右对齐"
+        assert clock.font().pixelSize() == 12
+
+        title = row.findChild(QLabel, "assistantTaskLogTitle")
+        title.ensurePolished()
+        assert title.font().pixelSize() == 13, title.font().pixelSize()
+        assert title.font().weight() == title.font().Weight.DemiBold
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_the_denied_marker_is_not_red_and_rows_have_no_tile(tmp_path):
+    """你拒绝的那条用 `⊘ 你拒绝了`（不红）；行底不再是一块浅色瓦片。"""
+    from datetime import datetime
+
+    from pet.assistant import theme
+    from pet.chat.agent_timeline import TimelineTask, TimelineTool
+
+    now = datetime.now().astimezone()
+    drawer = _drawer_with(tmp_path, (
+        TimelineTask(kind="turn", started=now.replace(hour=10, minute=3, second=0),
+                     title="跑一次 pytest",
+                     tools=(TimelineTool(name="exec_shell", ok=False, duration_ms=9.0,
+                                         code="exec_denied_by_user"),)),
+    ), now)
+    try:
+        row = drawer.row_widgets()[0]
+        detail = row.findChild(QLabel, "assistantTaskLogDetail")
+        assert detail is not None
+        assert "⊘" in detail.text(), detail.text()
+        assert "你拒绝了" in detail.text() or "已拒绝" in detail.text()
+        assert "✗" not in detail.text(), "拒绝不是故障，不用叉"
+        # 颜色来自样式表令牌：拒绝行是 WARN_TEXT，不是 FAIL_TEXT
+        sheet = row.styleSheet()
+        assert sheet == "" or theme.FAIL_TEXT not in sheet
+        assert row.property("denied") is True
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_the_date_header_sticks_to_the_top_while_scrolling(tmp_path):
+    """组头吸附：往下滚过组头之后，当前那一组的标题要停在她上方（不是跟着滚走）。"""
+    from datetime import datetime, timedelta
+
+    from pet.chat.agent_timeline import TimelineTask, TimelineTool
+
+    now = datetime.now().astimezone()
+    tasks = []
+    for day in (0, 0, 0, 1, 1, 1):
+        tasks.append(TimelineTask(
+            kind="turn",
+            started=(now - timedelta(days=day)).replace(hour=10, minute=3, second=0),
+            title=f"任务 {day}-{len(tasks)}",
+            tools=(TimelineTool(name="fs_list", ok=True, duration_ms=5.0),)))
+    drawer = _drawer_with(tmp_path, tuple(tasks), now)
+    try:
+        drawer.resize(380, 320)
+        drawer.show()
+        app.processEvents()
+        assert drawer.day_headers() == ["今天", "昨天"]
+        bar = drawer.scroll.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        app.processEvents()
+        sticky = drawer.sticky_header()
+        assert sticky is not None, "要有那条停住的组头"
+        assert not sticky.isHidden()
+        assert sticky.text() in drawer.day_headers()
+        assert drawer.scroll.viewport().mapTo(drawer, sticky.mapTo(drawer, sticky.rect().topLeft())) is not None
+        top = sticky.mapTo(drawer.scroll.viewport(), sticky.rect().topLeft()).y()
+        assert top <= 2, f"组头要贴住视口顶：{top}"
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_empty_state_is_vertically_centred(tmp_path):
+    """空态垂直居中（不是贴在列表最上面一行）。"""
+    from datetime import datetime
+
+    now = datetime.now().astimezone()
+    drawer = _drawer_with(tmp_path, (), now)
+    try:
+        drawer.resize(380, 480)
+        drawer.show()
+        app.processEvents()
+        assert drawer.empty_hint_visible()
+        centre_gap = abs(
+            drawer.empty_label.mapTo(drawer, drawer.empty_label.rect().center()).y()
+            - drawer.height() // 2)
+        assert centre_gap <= drawer.height() // 6, centre_gap
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_hover_reveals_a_menu_with_copy_summary(tmp_path):
+    """悬停出 `⋯`；它只有「复制摘要」（没有跳转后端，不做 ↗ 假跳转）。"""
+    from datetime import datetime
+
+    from pet.chat.agent_timeline import TimelineTask, TimelineTool
+
+    now = datetime.now().astimezone()
+    drawer = _drawer_with(tmp_path, (
+        TimelineTask(kind="turn", started=now.replace(hour=9, minute=12, second=0),
+                     title="整理下载文件夹里的截图",
+                     tools=(TimelineTool(name="fs_list", ok=True, duration_ms=12.0),)),
+    ), now)
+    try:
+        row = drawer.row_widgets()[0]
+        assert row.menu_button is not None
+        assert row.menu_button.isHidden(), "默认不收悬停不显示"
+        row.set_hovered(True)
+        app.processEvents()
+        assert not row.menu_button.isHidden()
+        menu = row.build_menu()
+        try:
+            labels = [action.text() for action in menu.actions() if not action.isSeparator()]
+            assert labels == ["复制摘要"], labels
+            menu.actions()[0].trigger()
+        finally:
+            menu.deleteLater()
+        clipboard = QGuiApplication.clipboard()
+        assert "整理下载文件夹里的截图" in clipboard.text()
+        row.set_hovered(False)
+        app.processEvents()
+        assert row.menu_button.isHidden()
+    finally:
         drawer.deleteLater()

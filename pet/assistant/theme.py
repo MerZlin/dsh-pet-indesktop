@@ -101,6 +101,11 @@ RADIUS_CARD = 12
 RADIUS_DRAWER = 16
 RADIUS_DIALOG = 14
 RADIUS_FIELD = 8
+#: 侧轨的两个自绘圆角（`chrome.RailItemDelegate` 的选中底与行内小按钮）。它们是
+#: **Python 侧**画的，QSS 守卫管不到，所以同样收进这个四档表里——不再有 9.0/6.0 这种
+#: 只有委托自己知道的散值。
+RADIUS_RAIL_ROW = RADIUS_FIELD
+RADIUS_RAIL_ACTION = RADIUS_FIELD
 #: 抽屉浮起来之后四边留的呼吸间隙（右侧也不贴窗口边）
 DRAWER_INSET = 10
 
@@ -131,6 +136,14 @@ WINDOW_MINIMUM = (860, 580)
 RAIL_WIDTH = 220
 RAIL_WIDTH_COMPACT = 200
 HEADER_HEIGHT = 56
+#: 消息卡**卡头**的高度（§3）：头像 28 + 名称 13/600 + 状态签 + 用时 +「N 步 ›」+ ⋯。
+#: 比细头（56）矮一档，一眼分得清"窗口标题"与"这一轮的标题"。
+CARD_HEAD_HEIGHT = 44
+#: 签（卡头状态签 / 免确认徽标）的高度与药丸半径 = 半高（Qt 不把 999 裁剪成圆）
+TAG_HEIGHT = 22
+TAG_RADIUS = TAG_HEIGHT // 2
+#: 免确认徽标里的盾形图标边长
+BADGE_ICON = 16
 DRAWER_WIDTH = 400
 DRAWER_WIDTH_COMPACT = 380
 COMPOSER_HEIGHT = 52
@@ -285,6 +298,7 @@ TOKENS = {
     "RADIUS_FIELD": str(RADIUS_FIELD),
     "RADIUS_WINDOW": str(RADIUS_WINDOW),
     "RADIUS_WINDOW_INNER": str(RADIUS_WINDOW_INNER),
+    "TAG_RADIUS": str(TAG_RADIUS),
     "CODE_BG": CODE_BG,
     "CODE_BORDER": CODE_BORDER,
     "WARN": WARN,

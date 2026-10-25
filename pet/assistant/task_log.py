@@ -21,8 +21,8 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 
 from ..chat.agent_timeline import load_day
 from . import theme
+from .chrome import tinted_icon
 from .namespace import ASSISTANT_NAMESPACE
 
 #: 列表说明（复审 P2：去掉"只读 / 只在本机"的术语腔，说人话）
@@ -48,6 +49,17 @@ MAX_ROWS = 60
 
 #: 跨天时组头的写法相对"今天"这两个字。
 _WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+#: 行高（§3）与时间列宽（右对齐的一列数字）
+TASK_ROW_HEIGHT = 44
+TIME_COLUMN_WIDTH = 44
+
+
+def _time_font() -> QFont:
+    """时间列用**等宽**数字（12 号）：一列时间上下对得齐，不随数字宽度跳动。"""
+    font = QFont(theme.mono_family())
+    font.setPixelSize(theme.AUX_PX)
+    return font
 
 
 def _local_now() -> datetime:
@@ -108,18 +120,31 @@ def code_label(code: str) -> str:
     return CODE_LABELS.get(key, key)
 
 
+#: 结果的三种记号（**记号 + 文字**，不只靠颜色；§3 任务记录）。
+MARK_OK = "✓"
+MARK_FAILED = "✗"
+MARK_DENIED = "⊘"
+
+
+def _outcome(task) -> tuple[str, str]:
+    """(记号, 文字)：完成 / 失败 / **你拒绝了**（用户主动拒绝不是故障，记号也不同）。"""
+    failed = [tool for tool in task.tools if not tool.ok]
+    if not failed:
+        return MARK_OK, "完成"
+    denied = [tool for tool in failed if str(tool.code or "") in _DENIED_CODES]
+    if len(denied) == len(failed):
+        return MARK_DENIED, "你拒绝了"
+    reasons = "、".join(code_label(tool.code) for tool in failed[:3])
+    return MARK_FAILED, reasons
+
+
 def _task_line(task) -> str:
     """一条任务的一行文案：时间 · 标题 · 动作 · 结果（码已翻成人话）。"""
     when = task.started.astimezone().strftime("%H:%M")
     tools = "、".join(tool_label(tool.name) for tool in task.tools) or "没调用工具"
-    failed = [tool for tool in task.tools if not tool.ok]
-    if failed:
-        reasons = "、".join(code_label(tool.code) for tool in failed[:3])
-        outcome = f"✗ {reasons}"
-    else:
-        outcome = "✓ 完成"
+    mark, outcome = _outcome(task)
     title = str(task.title or "").strip() or "（无标题任务）"
-    return f"{when}  {title}  {tools}  {outcome}"
+    return f"{when}  {title}  {tools}  {mark} {outcome}"
 
 
 def _day_label(day: date, today: date) -> str:
@@ -133,49 +158,52 @@ def _day_label(day: date, today: date) -> str:
 
 
 class _TaskRow(QFrame):
-    """一条任务一行：**小字时间 + 标题 + 工具 · 结果**，发丝线分隔。
+    """一条任务一行：**时间（右对齐、等宽）+ 标题 + 工具 · 结果**，发丝线分隔。
 
-    刻意不是一整行灰文，也不是一张卡片：时间在左（等宽、小字），标题在中，
-    工具与结果在下——失败那行用语义色 *加* "✗"标记，原因码照原文写在里面
-    （不美化、不截断成"部分成功"）。
+    刻意不是一整行灰文，也不是一张卡片：行高 44，时间在左列但**右对齐**
+    （一列时间上下才对得齐），标题 13/600，第二行是工具与结果。
+    结果用**记号 + 文字**（✓ 完成 / ✗ 失败 / ⊘ 你拒绝了）：拒绝不是故障，
+    记号不同、颜色也不同（`WARN_TEXT` 而不是 `FAIL_TEXT`）。
+
+    悬停时行右端露出一枚 `⋯`：它只有「复制摘要」——没有跳转后端，就不做 `↗`。
     """
 
     def __init__(self, task, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("assistantTaskLogRow")
         self._text = _task_line(task)
+        self._hovered = False
         failed = [tool for tool in task.tools if not tool.ok]
         denied = [tool for tool in task.tools if not tool.ok
                   and str(tool.code or "") in _DENIED_CODES]
         self.setProperty("ok", not failed)
         # 全部失败都是"用户自己拒绝"时，不用红字（那不是故障）
         self.setProperty("denied", bool(failed) and len(denied) == len(failed))
+        self.setMinimumHeight(TASK_ROW_HEIGHT)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setContentsMargins(12, 6, 12, 6)
         layout.setSpacing(10)
 
         when = QLabel(task.started.astimezone().strftime("%H:%M"), self)
         when.setObjectName("assistantTaskLogTime")
-        when.setFixedWidth(36)
-        when.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        when.setFixedWidth(TIME_COLUMN_WIDTH)
+        when.setFont(_time_font())
+        when.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
         layout.addWidget(when, 0)
 
         copy = QVBoxLayout()
         copy.setContentsMargins(0, 0, 0, 0)
-        copy.setSpacing(3)
+        copy.setSpacing(2)
         title = QLabel(str(task.title or "").strip() or "（无标题任务）", self)
         title.setObjectName("assistantTaskLogTitle")
         title.setWordWrap(True)
         copy.addWidget(title)
 
         tools = "、".join(tool_label(tool.name) for tool in task.tools) or "没调用工具"
-        if failed:
-            reasons = "、".join(code_label(tool.code) for tool in failed[:3])
-            detail = f"{tools} · ✗ {reasons}"
-        else:
-            detail = f"{tools} · ✓ 完成"
-        detail_label = QLabel(detail, self)
+        mark, outcome = _outcome(task)
+        detail_label = QLabel(f"{tools} · {mark} {outcome}", self)
         detail_label.setObjectName("assistantTaskLogDetail")
         detail_label.setProperty("ok", not failed)
         detail_label.setProperty("denied", self.property("denied"))
@@ -184,6 +212,59 @@ class _TaskRow(QFrame):
         detail_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         copy.addWidget(detail_label)
         layout.addLayout(copy, 1)
+
+        # 悬停才出现的 `⋯`：只放"复制摘要"，不承诺任何跳转（没有后端）
+        self.menu_button = QPushButton("⋯", self)
+        self.menu_button.setObjectName("assistantTaskLogMenu")
+        self.menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.menu_button.setAutoDefault(False)
+        self.menu_button.setFlat(True)
+        self.menu_button.setFixedSize(theme.TAG_HEIGHT, theme.TAG_HEIGHT)
+        self.menu_button.setAccessibleName("这一条任务的更多操作")
+        self.menu_button.clicked.connect(self._show_menu)
+        self.menu_button.hide()
+        layout.addWidget(self.menu_button, 0, Qt.AlignmentFlag.AlignTop)
+
+    # ---- 悬停 / 菜单 -----------------------------------------------------
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().enterEvent(event)
+        self.set_hovered(True)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().leaveEvent(event)
+        self.set_hovered(False)
+
+    def set_hovered(self, hovered: bool) -> None:
+        hovered = bool(hovered)
+        if hovered == self._hovered:
+            return
+        self._hovered = hovered
+        self.menu_button.setVisible(hovered)
+
+    def is_hovered(self) -> bool:
+        return self._hovered
+
+    def build_menu(self, parent=None):
+        """`⋯` 的菜单：只有「复制摘要」（剪贴板；**不**造跳转）。"""
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(parent or self)
+        menu.setObjectName("assistantTaskLogMenuPopup")
+        action = menu.addAction(tinted_icon(menu, "copy", theme.INK, 14), "复制摘要")
+        action.triggered.connect(lambda _checked=False: self.copy_summary())
+        return menu
+
+    def copy_summary(self) -> bool:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            return False
+        clipboard.setText(self._text)
+        return True
+
+    def _show_menu(self) -> None:
+        menu = self.build_menu(self.window())
+        menu.exec(self.menu_button.mapToGlobal(QPoint(0, self.menu_button.height())))
+        menu.deleteLater()
 
     def row_text(self) -> str:
         return self._text
@@ -197,6 +278,8 @@ class TaskLogDrawer(QFrame):
         self.config = config
         self.setObjectName("assistant-task-log")
         self._tasks: tuple = ()
+        #: 列表里真实的日期组头（吸附浮层要读它们的位置）
+        self._header_widgets: list[QLabel] = []
         self._build()
 
     # ------------------------------------------------------------ 构建
@@ -245,6 +328,15 @@ class TaskLogDrawer(QFrame):
         self._body_layout.addStretch(1)
         self.scroll.setWidget(body)
         root.addWidget(self.scroll, 1)
+        # 组头吸附：真正的那行组头滚到视口上方之后，用这枚浮层把当前组名**钉在顶部**。
+        # 它就是同一个字（12/600 INK_MUTED + 抽屉底色），所以"钉住"看不出是另一个控件。
+        self._sticky = QLabel("", self.scroll.viewport())
+        self._sticky.setObjectName("assistantTaskLogSticky")
+        self._sticky.setFont(theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
+        self._sticky.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._sticky.hide()
+        self.scroll.verticalScrollBar().valueChanged.connect(
+            lambda _value: self._sync_sticky_header())
 
         self.error_label = QLabel("", self)
         self.error_label.setObjectName("assistantTaskLogError")
@@ -280,8 +372,10 @@ class TaskLogDrawer(QFrame):
         else:
             self.subtitle.setText(_SUBTITLE)
         self._render_rows(now=now or _local_now())
+        self._sync_sticky_header()
 
     def _clear_rows(self) -> None:
+        self._header_widgets = []
         while self._body_layout.count() > 1:
             item = self._body_layout.takeAt(0)
             widget = item.widget()
@@ -312,8 +406,48 @@ class TaskLogDrawer(QFrame):
                 header.setFont(
                     theme.sans_font(theme.AUX_PX, QFont.Weight.DemiBold))
                 self._body_layout.insertWidget(self._body_layout.count() - 1, header)
+                self._header_widgets.append(header)
             card = _TaskRow(task, self)
             self._body_layout.insertWidget(self._body_layout.count() - 1, card)
+
+    # ------------------------------------------------------------ 组头吸附
+    def sticky_header(self):
+        """钉在视口顶的那枚组头（没有钉住时是 None）。"""
+        if self._sticky is None or self._sticky.isHidden() or not self._sticky.text():
+            return None
+        return self._sticky
+
+    def _sync_sticky_header(self) -> None:
+        """把"当前这一组"的组名钉在视口顶：滚过组头之后它不该跟着滚走。
+
+        判定只看几何：视口坐标里，最后一个 y <= 0 的组头就是"当前组"；它的真身一旦
+        滚出视口（还没到下边界），就由浮层接手显示。滚动条一动就重算，代价是一次
+        遍历组头（几十个控件封顶）。
+        """
+        if self._sticky is None:
+            return
+        headers = [widget for widget in self._header_widgets if widget.isVisible()]
+        if not headers:
+            self._sticky.hide()
+            return
+        viewport = self.scroll.viewport()
+        current = None
+        bottom = 0
+        for header in headers:
+            top = header.mapTo(viewport, QPoint(0, 0)).y()
+            if top <= 1:
+                current = (header, top)
+        if current is None:
+            # 第一个组头还在下方：不需要吸附
+            self._sticky.hide()
+            return
+        header, top = current
+        bottom = top + header.height()
+        self._sticky.setText(header.text())
+        self._sticky.setGeometry(0, 0, viewport.width(), header.height())
+        # 真身还在视口里（哪怕只露一点）时不重复画一遍
+        self._sticky.setVisible(bottom <= 1)
+        self._sticky.raise_()
 
     # ------------------------------------------------------------ 查询（测试/面板用）
     def task_count(self) -> int:

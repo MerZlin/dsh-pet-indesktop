@@ -302,15 +302,26 @@ QLabel#assistant-status {
     font-size: 12px;
 }
 
-/* 免确认执行徽标（完全授权）：红色小圆角块，只在用户自己打开档位时出现。
-   它不是安全警句墙，所以只用一种红 + 小字，不抢标题与模型名的位置。 */
-QLabel#assistantExecTrustBadge {
+/* 免确认执行徽标（完全授权）：盾形图标 + 文字的药丸，只在用户自己打开档位时出现。
+   它不是安全警句墙，所以只用一支红 + 小字，不抢标题与模型名的位置。
+   高度钉 22、半径 11（= 半高，Qt 不把 999 裁剪成圆），与卡头状态签同一把尺。 */
+QPushButton#assistantExecTrustBadge {
     color: __FAIL_TEXT__;
     background: __FAIL_BG__;
     border: 1px solid __FAIL_EDGE__;
-    border-radius: 11px;
-    padding: 1px 8px;
+    border-radius: __TAG_RADIUS__px;
+    padding: 0 9px 0 7px;
     font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+}
+
+/* 悬停/按下只加下划线：描边一族里 `FAIL_EDGE` 已经是它的静息边（不能再深，
+ * `FAIL`/`FAIL_TEXT` 不在描边族里），底色换深一档会让小字掉到 4.5:1 以下。
+ * 焦点样式不写：这个角落沿用旧版（QLabel）的**不进 Tab 序**，入口仍走侧轨「设置」。 */
+QPushButton#assistantExecTrustBadge:hover,
+QPushButton#assistantExecTrustBadge:pressed {
+    text-decoration: underline;
 }
 
 QWidget#assistant-window-controls {
@@ -452,19 +463,49 @@ QFrame#assistant-bubble[role="assistant"][state="stopped"] {
     border: 1px solid __BORDER__;
 }
 
-/* 卡头：头像 28 + 名称 13/600 + 状态签（签是**药丸**，语义色只做签不做大色块） */
+/* 卡头 44：头像 28 + 名称 13/600 + 状态签 + 用时（等宽数字）+「N 步 ›」+ ⋯
+ * （签是**药丸**，语义色只做签不做大色块） */
+QWidget#assistant-bubble-head {
+    background: transparent;
+}
+
 QLabel#assistant-role {
     color: __INK__;
     font-size: 13px;
     font-weight: 600;
 }
 
+QLabel#assistant-bubble-elapsed {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QPushButton#assistant-card-menu {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    font-size: 13px;
+    padding: 0;
+}
+
+QPushButton#assistant-card-menu:hover {
+    background: __HOVER__;
+    color: __INK__;
+}
+
+QPushButton#assistant-card-menu:focus {
+    background: __HOVER__;
+    color: __INK__;
+    border: 1px solid __PRIMARY__;
+}
+
 QLabel#assistant-bubble-state {
     color: __INK_MUTED__;
     font-size: 12px;
-    padding: 1px 8px;
+    padding: 0 8px;
     border: 1px solid transparent;
-    border-radius: 11px;
+    border-radius: __TAG_RADIUS__px;
 }
 
 QLabel#assistant-bubble-state[state="failed"] {
@@ -866,27 +907,37 @@ QFrame#assistant-settings-card {
     border-radius: __RADIUS_CARD__px;
 }
 
+/* 组标题去蓝（§3）：主蓝留给"可以按"的东西，组名只是分组 */
 QLabel#assistant-card-title {
-    color: __PRIMARY__;
+    color: __INK__;
+    font-size: 13px;
+    font-weight: 600;
 }
 
-/* 「了解更多」：标题行右侧的小字链接；展开体是同一行下面的一段灰字 */
+/* 组内行之间的 1px 发丝线（左右各内缩 14，见 `settings._Card._separator`） */
+QFrame#assistant-setting-sep {
+    background: __BORDER_SOFT__;
+    border: none;
+}
+
+/* 「了解更多」：行右端的 `⌄` 图标按钮（不是行内蓝字链接）；展开体是下面一段灰字 */
 QPushButton#settingMore {
     background: transparent;
-    border: none;
-    padding: 0 2px;
-    font-size: 12px;
-    color: __PRIMARY__;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 0;
+    font-size: 13px;
+    color: __INK_MUTED__;
 }
 
 QPushButton#settingMore:hover {
-    color: __PRIMARY_DEEP__;
-    text-decoration: underline;
+    background: __HOVER__;
+    color: __INK__;
 }
 
 QPushButton#settingMore:focus {
-    color: __PRIMARY_DEEP__;
-    text-decoration: underline;
+    border: 1px solid __PRIMARY__;
+    color: __INK__;
 }
 
 QLabel#settingDetail {
@@ -1068,15 +1119,47 @@ QWidget#assistantTaskLogGap {
     background: transparent;
 }
 
+/* 行**没有瓦片底色**（§3）：只在悬停时给一层极浅的主蓝，行与行靠留白分开 */
 QFrame#assistantTaskLogRow {
-    background: __SIDEBAR_SOFT__;
+    background: transparent;
     border: none;
-    border-radius: __RADIUS_CARD__px;
+    border-radius: __RADIUS_FIELD__px;
+    min-height: 44px;
+}
+
+QFrame#assistantTaskLogRow:hover {
+    background: __HOVER__;
 }
 
 QLabel#assistantTaskLogTime {
     font-size: 12px;
     color: __INK_MUTED__;
+}
+
+QPushButton#assistantTaskLogMenu {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    font-size: 13px;
+    padding: 0;
+}
+
+QPushButton#assistantTaskLogMenu:hover {
+    background: __PRIMARY_SOFT__;
+    color: __INK__;
+}
+
+QPushButton#assistantTaskLogMenu:focus {
+    border: 1px solid __PRIMARY__;
+    color: __INK__;
+}
+
+QLabel#assistantTaskLogSticky {
+    background: __SURFACE__;
+    color: __INK_MUTED__;
+    font-size: 12px;
+    font-weight: 600;
 }
 
 QLabel#assistantTaskLogTitle {

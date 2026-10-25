@@ -640,3 +640,111 @@ def test_p1_3_the_draft_set_matches_the_batch_save_set(tmp_path):
         assert TRUST_ROW_KEY not in FORM_KEYS, "授权档位即时写盘，不该被当成草稿"
     finally:
         drawer.deleteLater()
+
+
+# --------------------------------------------------------------- B6 抽屉视觉
+def test_b6_group_titles_are_ink_thirteen_semibold(tmp_path):
+    """§3 设置抽屉：组标题去蓝（`INK` 13/600），不再是主蓝小字。"""
+    from pet.assistant import theme
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        for card in drawer.sections:
+            font = card.title_label.font()
+            assert font.pixelSize() == 13, font.pixelSize()
+            assert font.weight() == font.Weight.DemiBold
+            assert not card.graphicsEffect(), "卡片不许挂阴影（层级只靠描边与底色）"
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_more_is_a_chevron_button_at_the_right_end_of_the_row(tmp_path):
+    """「了解更多」改成行右端的 `⌄` 图标按钮（objectName 保留，细节仍在展开区）。"""
+    from PySide6.QtWidgets import QPushButton
+
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        toggle, label = drawer.detail_toggle_for("chat_agent_exec")
+        assert isinstance(toggle, QPushButton)
+        assert toggle.objectName() == "settingMore"
+        assert toggle.text() == "⌄", "行内不再是一段蓝字链接"
+        assert toggle.toolTip() == "了解更多"
+        assert toggle.accessibleName(), "图标按钮必须带可访问名"
+        assert toggle.maximumWidth() <= 24, "图标按钮只占一枚图标的位置"
+        # 它在行的**最右端**（不再紧跟标题）：右缘离行右缘不超过一个内边距
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QWidget as _QWidget
+
+        row = drawer.findChild(_QWidget, "settingRow_chat_agent_exec")
+        assert row is not None
+        drawer.resize(380, 640)
+        drawer.show()
+        app.processEvents()
+        control = drawer.rows["chat_agent_exec"]
+        toggle_right = toggle.mapTo(row, QPoint(0, 0)).x() + toggle.width()
+        control_left = control.mapTo(row, QPoint(0, 0)).x()
+        assert toggle_right <= control_left + 1, "图标按钮在文字列右端、控件左边"
+        # 文字列与控件列之间本来就有 16px 的呼吸，图标不该把这段吃掉
+        assert control_left - toggle_right <= 20, (toggle_right, control_left)
+        # 行里不再有「了解更多」这四个字（它只剩提示词与可访问名）
+        visible = [child.text() for child in row.findChildren(object)
+                   if callable(getattr(child, "text", None))]
+        assert "了解更多" not in visible, visible
+        # 展开态：图标换向，细节还在（文案没丢）
+        toggle.click()
+        app.processEvents()
+        assert toggle.text() == "⌃"
+        assert toggle.toolTip() == "收起"
+        assert not label.isHidden()
+        assert "每次执行都会弹一次确认框" in label.text()
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_setting_rows_are_fifty_two_tall_and_split_by_a_hairline(tmp_path):
+    """§3：行最小高 52；组内行之间一条 1px `BORDER_SOFT`，左右各内缩 14。"""
+    from PySide6.QtWidgets import QFrame, QWidget
+
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        for card in drawer.sections:
+            rows = [child for child in card.findChildren(QWidget)
+                    if child.objectName().startswith("settingRow_")]
+            assert rows, card.title()
+            for row in rows:
+                assert row.minimumHeight() == 52, (row.objectName(), row.minimumHeight())
+            separators = [child for child in card.findChildren(QFrame)
+                          if child.objectName() == "assistant-setting-sep"]
+            assert len(separators) == max(0, len(rows) - 1), card.title()
+            for separator in separators:
+                assert separator.height() <= 1
+                margins = separator.parentWidget().layout().contentsMargins()
+                assert margins.left() >= 14 and margins.right() >= 14
+    finally:
+        drawer.deleteLater()
+
+
+def test_b6_the_footer_puts_the_unsaved_note_above_the_buttons(tmp_path):
+    """§3：页脚粘底——未保存提示在上、按钮行在下、两者间距 10。"""
+    from PySide6.QtWidgets import QVBoxLayout
+
+    from pet.assistant.settings import AssistantSettingsDrawer
+
+    drawer = AssistantSettingsDrawer(_cfg(tmp_path))
+    try:
+        bar = drawer.actions_bar
+        assert bar is not None
+        layout = bar.layout()
+        assert isinstance(layout, QVBoxLayout)
+        assert layout.spacing() == 10
+        order = [layout.itemAt(index).widget() for index in range(layout.count())]
+        assert order[0] is drawer.save_status, "未保存提示在最上面"
+        assert order[-1] is None or order[-1] is not drawer.save_status
+        assert drawer.save_status.isHidden(), "没有未保存内容时这一行不占位"
+    finally:
+        drawer.deleteLater()
