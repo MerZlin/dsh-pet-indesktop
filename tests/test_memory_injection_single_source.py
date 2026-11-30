@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 #: 一条只可能来自本用例构造的 user 域事实（断言按它计数，不按措辞）。
 S = "记忆单源校验-南回归线上的蓝鲸-7Q2"
 
@@ -271,6 +273,10 @@ def test_harness_does_not_restore_lossy_warm_digest(tmp_path):
 
 
 def test_harness_recall_uses_real_store_and_reports_revision(tmp_path, monkeypatch):
+    from tests.test_harness_client_support import harness_binary
+
+    if harness_binary() is None:
+        pytest.skip("pet-harness is not built on this machine")
     from pet.assistant import harness_context
     from pet.chat import memory_binding, memory_client as mc
     from pet.harness_client import HarnessClient, locate_pet_harness
