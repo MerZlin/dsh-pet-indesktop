@@ -19,7 +19,7 @@ GifClip 基于 QMovie 播放透明 GIF（兼容旧 GIF 路线）。
 from __future__ import annotations
 
 import logging
-import queue
+import os
 import random
 import threading
 import time
@@ -31,6 +31,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QImage, QMovie
 
 from . import catalog
+from . import clip_protocol
 from . import character_pack, frameseq_provision
 from . import pack_download
 from . import perfstats
@@ -120,6 +121,30 @@ PLAYBACK_SPEED = 120
 IDLE_FRAME_TRIM_INTERVAL_MS = 10_000
 
 
+def _release_throttle_secs() -> float:
+    """``movie()`` 触发的池级回收最小间隔（秒）；0 = 每次都扫（接线前口径）。
+
+    为什么可以限流：``release_idle_frames`` 是**内存卫生**，不是播放正确性——
+    它只清"不在播且 reader 已退出"的 clip 的残留队列；真正兜底的周期回收
+    （``IDLE_FRAME_TRIM_INTERVAL_MS`` = 10s 的 ``_idle_trim_timer``）照旧每 10s
+    跑一次。限流只是把"每次新建 clip 都全库扫一遍"（实测 0.27ms/次、
+    8 只宠同拍换动画时叠成 8 次）压成"每 N 毫秒最多一次"。
+    内存代价：残留帧最多多留 N 毫秒（≤ 一个周期内新建的 clip 数 × 每 clip 队列），
+    与 10s 兜底回收同阶，不改变任何内存上界。
+
+    ``PET_RELEASE_IDLE_THROTTLE_MS`` 可调；设 0 = 每次新建都扫（接线前口径）。
+    """
+    raw = os.environ.get("PET_RELEASE_IDLE_THROTTLE_MS")
+    try:
+        return max(0.0, float(raw)) / 1000.0 if raw is not None else 0.25
+    except (TypeError, ValueError):
+        return 0.25
+
+
+#: ``movie()`` 触发的池级回收最小间隔（秒）。见 ``_release_throttle_secs``。
+RELEASE_IDLE_THROTTLE_SECS = _release_throttle_secs()
+
+
 class GifClip(QObject):
     """QMovie 包装：与 WebMClip 接口兼容的 GIF 播放器。"""
 
@@ -140,6 +165,8 @@ class GifClip(QObject):
         self.playback_speed = 1.0
         self._movie.jumpToFrame(0)
         self._frame_count = max(0, self._movie.frameCount())
+        # 契约自检：与另外两个播放器同一套共同会话契约（见 pet/clip_protocol.py）
+        clip_protocol.assert_clip(self)
 
     def frameCount(self) -> int:
         if self._frame_count <= 0:
@@ -233,21 +260,25 @@ class SharedCharacterMedia:
 
     __slots__ = (
         'character_id', 'asset_dir', 'manifest', 'name_paths', 'folder_map',
-        'folder_files', 'media_type', 'no_mirror', 'move_strides', 'move_curves',
+        'folder_files', 'declared_folder_files', 'media_type', 'no_mirror',
+        'move_strides', 'move_curves',
         'paths', 'frameseq_dirs', 'priority', '_warm_owner', 'pack_index',
         'pack_root', '__weakref__',
     )
 
     def __init__(self, *, character_id, asset_dir, manifest, name_paths,
-                 folder_map, folder_files, media_type, no_mirror, move_strides,
-                 move_curves, paths, frameseq_dirs, priority,
-                 pack_index=None, pack_root=None):
+                 folder_map, folder_files, declared_folder_files, media_type,
+                 no_mirror, move_strides, move_curves, paths, frameseq_dirs,
+                 priority, pack_index=None, pack_root=None):
         self.character_id = character_id
         self.asset_dir = asset_dir
         self.manifest = manifest
         self.name_paths = name_paths
         self.folder_map = folder_map
         self.folder_files = folder_files
+        #: **完整声明**（不随可播集合收敛）：重扫后从它重新求交集，
+        #: 见 ``MovieLibrary._prune_to_playable``。
+        self.declared_folder_files = declared_folder_files
         self.media_type = media_type
         self.no_mirror = no_mirror
         self.move_strides = move_strides
@@ -303,6 +334,10 @@ class MovieLibrary(QObject):
     # 避免"完成标志被旧批次覆盖后无人再排期"。
     low_warm_batch_finished = Signal()
 
+    # 后台预热批次缺 clip 时的创建请求（worker 线程 emit → GUI 线程槽）：
+    # QObject 亲和绑定构造线程，后台线程建出的 clip 会永久静帧（见 _warm_clips）。
+    clips_missing = Signal(object)
+
     def __init__(
         self,
         parent: QObject | None = None,
@@ -339,6 +374,10 @@ class MovieLibrary(QObject):
         self.manifest = catalog.load_character_manifest(self.character_id, self._asset_dir)
         self.folder_map: dict[str, str] = {}
         self.folder_files: dict[str, list[str]] = {}
+        #: **完整声明**（索引/目录扫描的原始分类表，永不裁剪）：
+        #: ``folder_files`` 是它与「当前可播放集合」的交集。重扫必须从声明重算，
+        #: 在上一轮的交集上再裁一次就只能删、补不回来（P1-03）。
+        self._declared_folder_files: dict[str, list[str]] = {}
         #: 「可播放集合」版本号：``_prune_to_playable`` 每收敛一次 +1。装配层
         #: （行为层分类池缓存、窗口菜单缓存）据此判陈旧（首跑帧序列供给落地也会
         #: 改变可播放集合，同样走这个版本号）。
@@ -403,10 +442,13 @@ class MovieLibrary(QObject):
         self._low_warm_retry_timer.timeout.connect(self._warm_low_priority_background)
         # 非播放中 clip 的残留帧回收（内存瘦身第一刀）：低频兜底定时器，随
         # 低优先级预热排期开、随隐藏/关闭停（见 pause_warm / shutdown）。
+        #: 最近一次池级回收的 monotonic 时刻（``movie()`` 触发的那条路径限流用）
+        self._release_idle_at: float = 0.0
         self._idle_trim_timer = QTimer(self)
         self._idle_trim_timer.setInterval(IDLE_FRAME_TRIM_INTERVAL_MS)
         self._idle_trim_timer.timeout.connect(self._on_idle_trim)
         self.low_warm_batch_finished.connect(self._on_low_warm_batch_finished)
+        self.clips_missing.connect(self._on_clips_missing)
         # 同角色媒体共享（见模块顶部"同角色媒体共享"）：先在进程级注册表里找
         # 有没有同角色活库留下的只读视图——有就直接采用（不读盘、不重算源哈希、
         # 不重建表），没有才自己读一份并发布出去。
@@ -444,6 +486,7 @@ class MovieLibrary(QObject):
         self._manifest = shared.name_paths
         self.folder_map = shared.folder_map
         self.folder_files = shared.folder_files
+        self._declared_folder_files = shared.declared_folder_files
         self.media_type = shared.media_type
         self.no_mirror = shared.no_mirror
         self.move_strides = shared.move_strides
@@ -461,6 +504,7 @@ class MovieLibrary(QObject):
             name_paths=self._manifest,
             folder_map=self.folder_map,
             folder_files=self.folder_files,
+            declared_folder_files=self._declared_folder_files,
             media_type=self.media_type,
             no_mirror=self.no_mirror,
             move_strides=self.move_strides,
@@ -641,6 +685,10 @@ class MovieLibrary(QObject):
                 folder = rel.parts[0].lower() if len(rel.parts) > 1 else ''
                 self.folder_map[name] = folder
                 self.folder_files.setdefault(folder, []).append(name)
+            # 目录扫描的结果就是本角色的**完整声明**：之后的重扫从它重新求交集
+            # （文件名集合本身不会因帧序列供给而变化，可变的是"能不能播"）。
+            self._declared_folder_files = {
+                folder: list(names) for folder, names in self.folder_files.items()}
 
         missing: list[str] = []
         resolved: dict[str, Path] = {}
@@ -689,6 +737,10 @@ class MovieLibrary(QObject):
         self._manifest = {c.name: c.dir for c in index.clips}
         self.folder_map = {c.name: c.category for c in index.clips}
         self.folder_files = index.categories()
+        # 索引声明 = 完整声明（含分件未装/校验不过的段）：``folder_files`` 随后
+        # 只保留与「可播放集合」的交集，每次重扫都从这份声明重算（P1-03）。
+        self._declared_folder_files = {
+            folder: list(names) for folder, names in self.folder_files.items()}
         self.media_type = 'frameseq'
 
     def _prune_to_playable(self) -> None:
@@ -697,10 +749,15 @@ class MovieLibrary(QObject):
         ``folder_files`` 来自索引声明时会含不可播放条目（分件未装、校验不过、
         世代缺失），而 ``catalog.build_categories`` 会原样搬进动作池/菜单。
         世代就绪后（首跑帧序列供给、库重扫）也要再调一次，否则新素材不进池。
+
+        交集必须从 ``_declared_folder_files``（**完整声明**）求：早期实现直接在
+        ``self.folder_files`` 上再裁一次，那只删不补——素材后来到齐、可播集合变大
+        时，分类表里那条早已被删空的历史残余补不回来，新段因此连分类都没有
+        （菜单点不到、随机池掷不到、预热名单里也没有）。
         """
         playable = set(self.names())
         pruned = {}
-        for folder, names in self.folder_files.items():
+        for folder, names in self._declared_folder_files.items():
             kept = [n for n in names if n in playable]
             if kept:
                 pruned[folder] = kept
@@ -717,6 +774,14 @@ class MovieLibrary(QObject):
         都换成新对象；共享视图若还挂着旧对象，之后新建的兄弟库会采用一份陈旧表
         —— 多宠下表现为「新装的段只在一个宠物身上生效」（终审：缓存未失效）。
         已被注册表取代的旧视图不再回写，避免把新表覆盖成旧表。
+
+        ``priority`` 也必须一起重算：它原本只在建库时算一次（``_publish_shared_media``
+        的 init 快照），而 ``_priority_names`` 永远读共享视图 ⇒ 重扫后新变可播的段
+        一次都不会进预热名单。代价是每收敛一次多一次 ``catalog.build_categories``
+        （纯 Python，见 fragments/fix-library-rescan.md 的实测）。
+
+        写回之后还要**推给早已建好的兄弟库**（``_notify_shared_peers``）：它们
+        建库时按对象绑定了这些表，写回共享视图只改了视图、不会改它们的属性。
         """
         shared = getattr(self, '_shared', None)
         if shared is None:
@@ -727,10 +792,58 @@ class MovieLibrary(QObject):
         shared.name_paths = self._manifest
         shared.folder_map = self.folder_map
         shared.folder_files = self.folder_files
+        shared.declared_folder_files = self._declared_folder_files
         shared.media_type = self.media_type
         shared.paths = self._paths
         shared.frameseq_dirs = self._frameseq_dirs
         shared.pack_index = self._pack_index
+        shared.priority = self._build_priority_names()
+        self._notify_shared_peers(shared)
+
+    def _notify_shared_peers(self, shared: SharedCharacterMedia) -> None:
+        """把刷新后的共享视图推给**重扫前就已存在**的同角色兄弟库（P2-03）。
+
+        供给轮只在**一个**库身上收尾重扫（``_on_frameseq_provision_finished``），
+        而"重扫后分类要恢复"这条承诺对同角色每只宠都成立。兄弟库在
+        ``_adopt_shared_media`` 时按对象绑定了 ``folder_files`` /
+        ``declared_folder_files`` / ``folder_map`` / ``paths``，而
+        ``_prune_to_playable`` 每次收敛都**重新绑定**本库的新 dict —— 共享视图
+        换了新对象，兄弟库手里还是旧对象，于是「只有真转换过素材的那个库恢复，
+        早已建好的兄弟库分类表/随机池原地不动」。
+
+        只重新绑定 + 推进版本号，不建 clip、不读盘、不重算名单：预热责任在
+        责任持有者手里（``claim_warm_owner``），兄弟库按需 ``movie()`` 取 clip。
+        只做整对象替换，绝不原地 mutate 共享表（读方可能正持着旧对象，
+        见 ``_priority_names`` 的浅拷贝口径）。已收尾的库跳过。
+        """
+        for peer in list(_LIVE_MOVIE_LIBRARIES):
+            if peer is self or getattr(peer, '_shared', None) is not shared:
+                continue
+            if getattr(peer, '_shutdown', False):
+                continue
+            peer._rebase_shared_media()
+
+    def _rebase_shared_media(self) -> None:
+        """兄弟库：重新采用共享视图里被换成新对象的表，并让可播集合版本号 +1。
+
+        ``playable_stamp`` 是装配层分类池缓存的失效判据（``sprite_behavior.
+        _categories`` 与窗口菜单缓存都按它判陈旧）：不推进它，兄弟库的随机池
+        会一直用重扫前那份——新段即便进了 ``folder_files`` 也掷不到。
+        """
+        shared = self._shared
+        if shared is None:
+            return
+        self.manifest = shared.manifest
+        self._manifest = shared.name_paths
+        self.folder_map = shared.folder_map
+        self.folder_files = shared.folder_files
+        self._declared_folder_files = shared.declared_folder_files
+        self.media_type = shared.media_type
+        self._paths = shared.paths
+        self._frameseq_dirs = shared.frameseq_dirs
+        self._pack_index = getattr(shared, 'pack_index', None)
+        self._pack_root = getattr(shared, 'pack_root', None)
+        self.playable_stamp += 1
 
     def _register_high_priority(self) -> None:
         """建高优先级（瞬时交互核）clip 并 pinned 其首帧。
@@ -893,13 +1006,13 @@ class MovieLibrary(QObject):
         # **先等责任持有者解出**（有界），等到了就从跨库共享表取用（0 spawn）。
         def _warm_frame(clip) -> None:
             if self._warm_peer:
-                if getattr(clip, 'FIRST_FRAME_WARM_TRIVIAL', False):
+                policy = clip_protocol.first_frame_warm_policy(clip)
+                if policy.trivial:
                     return
-                if getattr(clip, 'FIRST_FRAME_WARM_ADOPTABLE', False):
+                if policy.adoptable:
                     self._await_peer_first_frame(clip)
-            warm = getattr(clip, 'warm_first_frame', None)
-            if callable(warm):
-                warm()
+            if isinstance(clip, clip_protocol.FirstFrameWarmable):
+                clip.warm_first_frame()
 
         _run_phase(_warm_frame)
 
@@ -915,7 +1028,9 @@ class MovieLibrary(QObject):
         等待**成功与否不影响正确性**：等到了 clip 侧预热直接从共享表取用（0 spawn）；
         等不到（责任持有者被隐藏/挂起/已退出）就照旧自己解一遍。
         """
-        path = getattr(clip, 'path', None)
+        path = None
+        if isinstance(clip, clip_protocol.SourcePathClip):
+            path = clip.path
         if path is None:
             return
         deadline = time.monotonic() + PEER_FIRST_FRAME_WAIT_S
@@ -982,12 +1097,12 @@ class MovieLibrary(QObject):
         # 取消（换代 + 主动 terminate）回收，隐藏/切角色后不再有不受控的
         # 后台解码进程存活；恢复显示后新预热仍可正常进行（非终态）。
         for clip in list(self._movies.values()):
-            cancel = getattr(clip, 'cancel_first_frame_warm', None)
-            if callable(cancel):
-                try:
-                    cancel()
-                except Exception:
-                    pass
+            if not isinstance(clip, clip_protocol.FirstFrameWarmCancellable):
+                continue  # 没有取消面的播放器：不存在在飞的预热要取消
+            try:
+                clip.cancel_first_frame_warm()
+            except Exception:
+                pass
         # 交互让路闸门同步复位：持有计数清零并放行在飞的低优先级预热线程，
         # 它们醒来后经代次检查发现本批已作废而放弃（旧角色预热不复活）。
         # 计数与 event 在同一临界区更新，并 notify 唤醒等待线程。
@@ -1067,22 +1182,13 @@ class MovieLibrary(QObject):
         self.cancel_frameseq_provision()
         for clip in tuple(self._movies.values()):
             try:
-                # close() 优先（FrameSeqClip：stop + 退役 worker：队列屏障 → 自己的
-                # 线程上销毁 → 排空确认后注销钉表引用）——它的预取 worker 亲和于共享
-                # 预取线程，绝不能在 GUI 线程被 GC 析构（跨线程销毁的 AV 前科见
-                # frameseq_clip :84-92）；漏掉这一步旧 clip 的 worker 就失去受控退役
+                # 收口顺序由 clip_protocol.release_clip 单点定义（close → cleanup →
+                # stop）：FrameSeqClip 必须走 close()（stop + 退役预取 worker：队列
+                # 屏障 → 自己线程上销毁 → 排空确认后注销钉表引用）——它的 worker
+                # 亲和于共享预取线程，绝不能在 GUI 线程被 GC 析构（跨线程销毁的 AV
+                # 前科见 frameseq_clip）；漏掉这一步旧 clip 的 worker 就失去受控退役
                 # 路径，也永远等不到回收（钉表只增不减）。
-                close = getattr(clip, 'close', None)
-                if callable(close):
-                    close()
-                    continue
-                cleanup = getattr(clip, 'cleanup', None)
-                if callable(cleanup):
-                    cleanup()
-                else:
-                    stop = getattr(clip, 'stop', None)
-                    if callable(stop):
-                        stop()
+                clip_protocol.release_clip(clip)
             except Exception:
                 logging.getLogger(__name__).debug(
                     '素材库关闭时收口 clip 失败', exc_info=True,
@@ -1198,14 +1304,108 @@ class MovieLibrary(QObject):
         cancelled: Callable[[], bool] | None = None,
         include_frames: bool = True,
     ) -> None:
-        """预热指定动画（调用方需保证 clip 已在主线程创建）。"""
+        """预热指定动画：已建的 clip 就地预热，没建的投递回 GUI 线程创建。
+
+        **clip 不能在这里建。** ``FrameSeqClip``/``WebMClip``/``GifClip`` 都是
+        QObject，亲和绑定**构造线程**，而本方法的主要调用方
+        ``_warm_all_meta_background`` 跑在 ``threading.Thread`` 上。在那条线程上
+        ``movie()`` 建出的 clip 把 ``QTimer`` 也挂到一条没有事件循环的线程队列：
+        首帧 ``loaded`` 永不派发、``frameChanged`` 一次都不发、看门狗（QTimer 同属
+        那条线程）也不会介入 —— 表现为**永久静帧且零日志**，比卡一帧更糟。
+
+        今天到达这里的高优先级名字通常已由 ``_register_high_priority`` 在建库时
+        预建，但那只是另一处的顺序，不是本方法能依赖的承诺：
+        ``movie(allow_swap=True)``（``PetSprite.bind_clip`` 的后端换代路径）会
+        ``retire → pop → 新建 → 赋值``，后台批次恰好落在 pop 与赋值之间就会在
+        后台线程建出 clip 并**覆盖**缓存（4.5.0 收口探针 probe2 已确定性复现：
+        覆盖率 3/3，帧回调 0 次、``currentImage()`` 恒 None、零 WARNING）。
+        所以缺的名字走 ``clips_missing`` 排队回 GUI 线程，由 ``_on_clips_missing``
+        建好后再起预热批次。
+        """
         if not names:
             return
-        self._warm_objects(
-            [self.movie(name) for name in names], workers,
-            generation=generation, cancelled=cancelled,
-            include_frames=include_frames,
-        )
+        cached: list = []
+        missing: list[str] = []
+        for name in names:
+            clip = self._movies.get(name)
+            if clip is None:
+                missing.append(name)
+            else:
+                cached.append(clip)
+        if missing:
+            self.clips_missing.emit(
+                (missing, workers, generation, cancelled, include_frames))
+        if cached:
+            self._warm_objects(
+                cached, workers,
+                generation=generation, cancelled=cancelled,
+                include_frames=include_frames,
+            )
+
+    def _warm_request_alive(
+        self, generation: int | None, cancelled: Callable[[], bool] | None,
+    ) -> bool:
+        """预热请求**在创建 clip 之前**的复核（GUI 线程）：无效请求直接丢弃。
+
+        ``clips_missing`` 的载荷是后台线程 emit 那一刻的意图，而它要等 GUI 线程的
+        事件循环才被处理——这期间可能已经隐藏又恢复（``pause_warm`` 换代）、库已
+        关闭、或预热总开关被关掉。出队时只看 ``_warm_paused`` 是不够的：
+        pause→resume 回来 ``_warm_paused`` 又变回 False，旧代次的请求会先把 clip
+        建出来、进 worker 后才发现自己已作废（白建对象、白占缓存，素材还可能是
+        旧角色的）。所以代次、批次自带的作废判据、总开关三者都要在创建之前问一次。
+
+        判据自己抛异常时按"无效"处理（fail-closed）：不知道还要不要，就别建。
+        """
+        if self._shutdown or self._warm_paused or not self._prewarm_enabled:
+            return False
+        if generation is not None and generation != self._warm_generation:
+            return False
+        if cancelled is None:
+            return True
+        try:
+            return not cancelled()
+        except Exception:
+            logging.getLogger(__name__).debug(
+                '预热作废判据抛异常：按已作废处理', exc_info=True)
+            return False
+
+    def _on_clips_missing(self, request: object) -> None:
+        """GUI 线程槽：为后台预热批次补齐缺失的 clip，再照旧起预热批次。
+
+        ``clips_missing`` 由后台线程 emit，本槽因此排在 GUI 线程上——``movie()``
+        在这里建出的 clip 亲和正确（原因见 ``_warm_clips``）。**创建之前**先用
+        ``_warm_request_alive`` 复核代次/作废判据/预热总开关：排队期间世界已经变了
+        的请求直接丢弃，不留一个白建的 clip。已暂停/已收尾时只放弃创建、不自行
+        补排期：恢复显示或重新排期由 ``resume_warm`` / ``schedule_*_warm`` 负责，
+        本槽不变成第二个排期来源。
+        """
+        try:
+            names, workers, generation, cancelled, include_frames = request
+            if not self._warm_request_alive(generation, cancelled):
+                return
+            clips = []
+            for name in names:
+                try:
+                    clips.append(self.movie(name))
+                except Exception:
+                    # 索引声明但分件未装/帧序列不可用：预热阶段跳过，播放时再报
+                    logging.getLogger(__name__).debug(
+                        '预热:跳过建不起来的 clip %r', name, exc_info=True)
+            if not clips:
+                return
+            threading.Thread(
+                target=self._warm_objects,
+                args=(clips, workers),
+                kwargs={
+                    'generation': generation,
+                    'cancelled': cancelled,
+                    'include_frames': include_frames,
+                },
+                daemon=True,
+            ).start()
+        except Exception:
+            # 预热失败不致命，后续按需读取时会再尝试
+            pass
 
     def _warm_all_meta_background(self) -> None:
         """高优先级后台预热（独立 daemon 线程，由 schedule_high_priority_warm 调度）。
@@ -1374,69 +1574,73 @@ class MovieLibrary(QObject):
             self._idle_trim_timer.start()
 
     # ------------------------------------------------------------------ 池级回收
+    def _release_idle_now(self) -> None:
+        """真扫一次池级回收并记时（定时器兜底路径走这里，不受限流影响）。"""
+        self._release_idle_at = time.monotonic()
+        self.release_idle_frames()
+
+    def _maybe_release_idle_frames(self) -> None:
+        """``movie()`` 新建 clip 时的池级回收（按 ``RELEASE_IDLE_THROTTLE_SECS`` 限流）。
+
+        接线前每次都扫：8 只宠同拍各自新建 clip 时叠成 8 次全库扫（实测单次
+        0.27ms、峰值 1.22ms），是 ``ScreenHost.tick`` 尖峰的一部分。限流后同一
+        拍最多扫 1 次，且 10s 的 ``_idle_trim_timer`` 兜底照旧。
+        """
+        now = time.monotonic()
+        last = getattr(self, "_release_idle_at", 0.0)   # 测试替身可能没走 __init__
+        if (RELEASE_IDLE_THROTTLE_SECS > 0.0
+                and now - last < RELEASE_IDLE_THROTTLE_SECS):
+            return
+        self._release_idle_now()
+
     def _on_idle_trim(self) -> None:
         """定时器槽：低频兜底回收（异常绝不逃逸到 Qt 事件循环）。"""
         try:
-            self.release_idle_frames()
+            self._release_idle_now()   # 兜底路径不受 movie() 限流影响，并刷新计时
         except Exception:
             logging.getLogger(__name__).debug('素材池残留帧回收失败', exc_info=True)
 
-    @staticmethod
-    def _drain_clip_queue(clip) -> int:
-        """排空一个 clip 的帧队列，返回释放的字节数（坏对象按 0 计）。"""
-        handle = getattr(clip, '_queue', None)
-        if handle is None:
-            return 0
-        freed = 0
-        while True:
-            try:
-                item = handle.get_nowait()
-            except queue.Empty:
-                return freed
-            except Exception:
-                return freed  # 半销毁对象：能从队列里拿多少算多少
-            if item is None:
-                continue  # 圈末结束标记本身不占像素
-            try:
-                freed += len(item[0])
-            except Exception:
-                continue
-
     def release_idle_frames(self) -> int:
-        """回收"已停播且 reader 已退出"的 clip 残留解码帧，返回释放字节数。
+        """回收"已停播且生产者已退出"的 clip 残留解码帧，返回释放字节数。
 
         实测依据（.scratch/mem-probe/base-overlay-trace，tracemalloc 口径 B）：
-        稳态 50.1MB Python 堆集中在 ``pet/webm_clip.py:2545``（``next(it)`` 解出的
-        RGBA 帧）共 57 块 —— 66 段素材被切走后各攥着一条 8 帧队列（8×0.879MB）。
+        稳态 50.1MB Python 堆集中在 ``pet/webm_clip.py`` 的 ``next(it)`` 解出的
+        RGBA 帧，共 57 块 —— 66 段素材被切走后各攥着一条 8 帧队列
+        （8×0.879MB）。
+
+        判据全部走公开的池级回收面（``clip_protocol.IdleFrameReclaim``），不再
+        窥探播放器私有字段：``activity()`` 一次给出"在播 / reader 还活着（含圈末
+        驻留等续圈）/ 是否驻留"这同一瞬间的三件事，``drain_buffered_frames()``
+        自己排空并报字节，``clear_display_frame()`` 自己清显示槽。播放器怎么
+        表示这些状态是它自己的实现选择。
 
         不变量与功能等价（为什么这一刀不换功能）：
-        - 队列只被该 clip 自己的 QTimer(_poll) 消费；clip 不在播 = 定时器已停，
-          这些帧物理上不可能再被任何路径读到；
-        - webm_clip.start() 每次都重建 ``_queue``（maxsize=8），下一次播放拿到的
-          是全新队列，不依赖旧队列里的任何一帧；
-        - 圈末软停驻留（_soft_parked，等 re-arm 续圈）时 reader 仍存活，被
-          "reader 已退出"判据排除；宽限期满 reader 自行退出后，re-arm 已不可能
-          成功（_rearm_loop_reader 判 is_alive），start() 必走全新队列路径；
-        - 显示槽只在非软停驻留的 clip 上清空（与 webm_clip.clear_display_frame
-          的既有契约一致："软停驻留（park）绝不清"）；桌宠真正显示的是
-          PetSprite 自己那份 pixmap，清空已停播 clip 的显示槽无可见变化。
+        - 缓冲只被该 clip 自己的消费节拍读取；不在播 = 节拍已停，这些帧物理上
+          不可能再被任何路径读到；
+        - ``start()`` 每次播放都重建缓冲，下一次播放拿到的是全新缓冲，不依赖旧
+          缓冲里的任何一帧；
+        - 驻留（``parked``）期间 reader 仍存活 → 被 ``reader_alive`` 排除；宽限期满
+          reader 自行退出后 re-arm 已不可能成功，缓冲同样作废（可排空）；
+        - 显示槽只在**非驻留**的 clip 上清空（"软停驻留绝不清"是播放器自己的
+          契约：驻留的 clip 可能仍是当前显示对象、可能被 re-arm 续圈）；桌宠真正
+          显示的是 PetSprite 自己那份 pixmap，清空已停播 clip 的显示槽无可见变化。
         """
         freed = 0
         for clip in tuple(self._movies.values()):
             try:
-                if getattr(clip, '_running', False):
-                    continue  # 在播：队列是活数据
-                thread = getattr(clip, '_thread', None)
-                if thread is not None and thread.is_alive():
-                    continue  # reader 未退出（含圈末驻留）：队列仍会被续写
-                freed += self._drain_clip_queue(clip)
-                if not getattr(clip, '_soft_parked', False):
-                    clear = getattr(clip, 'clear_display_frame', None)
-                    if callable(clear):
-                        clear()
+                if not isinstance(clip, clip_protocol.IdleFrameReclaim):
+                    continue  # 无回收面的播放器（GifClip/测试替身）：本来不攒残留帧
+                activity = clip.activity()
+                if activity.playing or activity.reader_alive:
+                    continue  # 在播或生产者未退出：缓冲是活数据
+                freed += clip.drain_buffered_frames()
+                if not activity.parked:
+                    clip.clear_display_frame()
             except Exception:
+                path = clip.path if isinstance(
+                    clip, clip_protocol.SourcePathClip) else '?'
                 logging.getLogger(__name__).debug(
-                    '回收 %s 的残留帧失败', getattr(clip, 'path', '?'), exc_info=True,
+                    '回收 %s 的残留帧失败', path, exc_info=True,
                 )
                 continue
         return freed
@@ -1462,9 +1666,7 @@ class MovieLibrary(QObject):
         self.cancel_frameseq_provision()
         for clip in tuple(self._movies.values()):
             try:
-                stop = getattr(clip, 'stop', None)
-                if callable(stop):
-                    stop()
+                clip.stop()          # 核心契约成员，直读（见 pet/clip_protocol.py）
             except Exception:
                 logging.getLogger(__name__).debug(
                     '会话结束时停止 clip 失败', exc_info=True,
@@ -1500,11 +1702,10 @@ class MovieLibrary(QObject):
                     return
                 if self._warm_paused or generation != self._warm_generation:
                     return
-                warm = getattr(clip, 'warm_first_frame', None)
-                if not callable(warm):
-                    return
+                if not isinstance(clip, clip_protocol.FirstFrameWarmable):
+                    return  # 没有首帧预热面的播放器（GifClip）：QMovie 自己按需解帧
                 t0 = perfstats.clock() if perfstats.ENABLED else 0.0
-                warm()
+                clip.warm_first_frame()
                 if perfstats.ENABLED:
                     perfstats.time('prewarm.ff_ms', perfstats.clock() - t0)
             except Exception:
@@ -1587,7 +1788,7 @@ class MovieLibrary(QObject):
                 names = sorted(p.name for p in clip_dir.glob("f_*.webp"))
                 ok, _why = character_pack.admissible(
                     entry, meta, names,
-                    encoder=frameseq_provision.ENCODER_DESC,
+                    encoder=character_pack.expected_encoder_for(self._pack_index),
                     fps=float(self._pack_index.fps),
                     canvas=self._pack_index.canvas)
                 if not ok:
@@ -1763,14 +1964,14 @@ class MovieLibrary(QObject):
             return cached
         if name not in self._movies:
             try:
-                self.release_idle_frames()
+                self._maybe_release_idle_frames()
             except Exception:
                 logging.getLogger(__name__).debug('切换动画时回收残留帧失败', exc_info=True)
             frameseq_dir = self._frameseq_dirs.get(name)
             if frameseq_dir is not None:
                 # 热集帧序列：无 ffmpeg 进程/spawn 冷启动/看门狗（B 档）
                 from .frameseq_clip import FrameSeqClip
-                self._movies[name] = FrameSeqClip(frameseq_dir, parent=self)
+                clip = FrameSeqClip(frameseq_dir, parent=self)
             else:
                 path = self._paths.get(name)
                 if path is None:
@@ -1780,9 +1981,10 @@ class MovieLibrary(QObject):
                         f"clip 未安装或帧序列不可用: {name!r}"
                         f"（character_id={self.character_id}）")
                 if path.suffix.lower() == '.gif':
-                    self._movies[name] = GifClip(path, parent=self)
+                    clip = GifClip(path, parent=self)
                 else:
-                    self._movies[name] = WebMClip(path, parent=self)
+                    clip = WebMClip(path, parent=self)
+            self._movies[name] = clip
             self._movie_kinds[name] = expected
         return self._movies[name]
 
@@ -1795,21 +1997,13 @@ class MovieLibrary(QObject):
         """
         if clip is None:
             return
-        # 顺序**必须** close 优先：``FrameSeqClip.close()`` 里是"停止接收 → 队列屏障
+        # 收口顺序单点定义在 clip_protocol.release_clip（close → cleanup → stop）：
+        # 顺序**必须** close 优先——``FrameSeqClip.close()`` 里是"停止接收 → 队列屏障
         # → 所属线程销毁 → 排空确认"的完整协议，``stop()`` 只是停表。旧写法
         # ("stop","close","cleanup") 且首个可调用即 break —— 而每个 clip 都有
         # ``stop()``，于是 ``close()`` 永远不执行，worker 留在共享线程上（终审 B4）。
-        for step in ("close", "cleanup", "stop"):
-            fn = getattr(clip, step, None)
-            if not callable(fn):
-                continue
-            try:
-                fn()
-            except Exception:
-                logging.getLogger(__name__).debug(
-                    "退役旧 clip 时 %s() 失败", step, exc_info=True)
-            break
-        later = getattr(clip, "deleteLater", None)
+        clip_protocol.release_clip(clip)
+        later = getattr(clip, "deleteLater", None)   # Qt 自己的生命周期接口
         if callable(later):
             try:
                 later()
@@ -1817,12 +2011,20 @@ class MovieLibrary(QObject):
                 pass
 
     def clip_path(self, name: str) -> Path | None:
-        """只取素材路径、不创建 clip——供工作线程解码缩略图用。
+        """只取素材位置、不创建 clip——供工作线程解码缩略图用。
 
         movie() 会构造带 QTimer 的 WebMClip（GUI 线程亲和对象），
-        在 QThreadPool worker 里调用会违反 Qt 线程规则；缩略图只需要文件路径。
+        在 QThreadPool worker 里调用会违反 Qt 线程规则；缩略图只需要素材位置。
+
+        无源素材包（``character.json`` + 帧序列，目录里没有 webm/gif）没有文件可给：
+        这里返回**已采纳的帧序列目录**，由 ``animation_thumbnail`` 从目录里取代表帧
+        （issue #403：素材包角色的菜单缩略图曾全部停在 loading 空心圆，因为本方法
+        对它们恒返回 None）。有源文件时仍是源文件路径——缩略图来源逐位不变。
         """
-        return self._paths.get(name)
+        path = self._paths.get(name)
+        if path is not None:
+            return path
+        return self._frameseq_dirs.get(name)
 
     def frames(self, name: str) -> int:
         return self.movie(name).frameCount()
@@ -1866,9 +2068,8 @@ def clip_current_image(clip):
     逐位一致。返回 None 表示当前没有可显示帧（首帧未就绪/素材损坏），
     调用方按原有空判语义跳过本帧。
     """
-    getter = getattr(clip, 'currentImage', None)
-    if callable(getter):
-        img = getter()
+    if isinstance(clip, clip_protocol.ImageFrameClip):
+        img = clip.currentImage()
         if isinstance(img, QImage) and not img.isNull():
             return img
     pm = clip.currentPixmap()

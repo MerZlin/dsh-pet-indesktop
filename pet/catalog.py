@@ -18,6 +18,7 @@ import sys
 import json
 
 from pathlib import Path
+from . import platform_facts
 
 # ---------------------------------------------------------------- 画布几何
 # webm 尺寸（16:9，640×360 高清素材）
@@ -101,85 +102,13 @@ DIR_CLICK = 'click'
 DIR_DRAG = 'drag'
 DIR_RANDOM = 'random'
 
-# ---------------------------------------------------------------- 动画映射
-# 中文名 → webm 文件名（主路径，文件名与中文名一致）
-ANIM_FILES: dict[str, str] = {
-    '待机呼吸休闲': '待机呼吸休闲.webm',
-    '东张西望': '东张西望.webm',
-    '螃蟹走路': '螃蟹走路.webm',
-    '漂浮踏步': '漂浮踏步.webm',
-    '左转奔跑': '左转奔跑.webm',
-    '点击回应 - 开心跃动': '点击回应 - 开心跃动.webm',
-    '点击回应 - 害羞惊讶': '点击回应 - 害羞惊讶.webm',
-    '点击回应 - 傲娇生气（侧身展示）': '点击回应 - 傲娇生气（侧身展示）.webm',
-    '被鼠标拖拽悬空反馈': '被鼠标拖拽悬空反馈.webm',
-    '悠闲哼歌': '悠闲哼歌.webm',
-    '超大伸懒腰': '超大伸懒腰.webm',
-    '原地专心玩魔方': '原地专心玩魔方.webm',
-    '原地敲击桌面互动': '原地敲击桌面互动.webm',
-    '原地重力下蹲压缩': '原地重力下蹲压缩.webm',
-    '哈欠连天': '哈欠连天.webm',
-    '原地小憩沉眠': '原地小憩沉眠.webm',
-    '原地蹲下玩玩具汽车': '原地蹲下玩玩具汽车.webm',
-    '鲸鱼吐泡泡特效': '鲸鱼吐泡泡特效.webm',
-    '女仆屈膝礼仪': '女仆屈膝礼仪.webm',
-    '被吓一跳（炸毛）': '被吓一跳（炸毛）.webm',
-    '原地跳跃抓碎头顶物品': '原地跳跃抓碎头顶物品.webm',
-    '小幅度原地 360 度旋转展示': '小幅度原地 360 度旋转展示.webm',
-    '偷吃零食被抓住': '偷吃零食被抓住.webm',
-    '玩游戏气急败坏': '玩游戏气急败坏.webm',
-    '用鲸鱼尾巴拍打地面': '用鲸鱼尾巴拍打地面.webm',
-    '打瞌睡被惊醒': '打瞌睡被惊醒.webm',
-    '玩水枪': '玩水枪.webm',
-    '小提琴演奏': '小提琴演奏.webm',
-    '蓝鲸现世': '蓝鲸现世.webm',
-    '吃白饭': '吃白饭.webm',
-    '照镜子': '照镜子.webm',
-    '优雅女仆舞': '优雅女仆舞.webm',
-    '轻快摇摆舞': '轻快摇摆舞.webm',
-    '可爱宅舞': '可爱宅舞.webm',
-    '整体换装试色': '整体换装试色.webm',
-    '大口吃零食': '大口吃零食.webm',
-    '吹气球': '吹气球.webm',
-    '动物环绕': '动物环绕.webm',
-    '深度思考碎碎念': '深度思考碎碎念.webm',
-    '轻快记录': '轻快记录.webm',
-    '写代码': '写代码.webm',
-    '吃Token': '吃Token.webm',
-    '吃早餐': '吃早餐.webm',
-    '吃午餐': '吃午餐.webm',
-    '吃晚餐': '吃晚餐.webm',
-    '放风筝': '放风筝.webm',
-    '摇扇纳凉': '摇扇纳凉.webm',
-    '吃冰淇淋融化': '吃冰淇淋融化.webm',
-    '被落叶淹没': '被落叶淹没.webm',
-    '中秋赏月吃月饼': '中秋赏月吃月饼.webm',
-    '堆雪人': '堆雪人.webm',
-}
-
-# 动画分组（语义与 client.js 一致）
+# 动画分组分类提示；实际动画名以角色包索引和素材目录为准。
 IDLE = '待机呼吸休闲'
 TURN = '东张西望'
-MOVES = ['螃蟹走路', '漂浮踏步', '左转奔跑']
-CLICKS = ['点击回应 - 开心跃动', '点击回应 - 害羞惊讶', '点击回应 - 傲娇生气（侧身展示）']
+MOVES = ('螃蟹走路', '漂浮踏步', '左转奔跑')
+CLICKS = ('点击回应-开心跃动', '点击回应-害羞惊讶', '点击回应-元气挥手',
+          '点击回应-傲娇生气', '点击回应-挠痒咯咯笑')
 DRAG = '被鼠标拖拽悬空反馈'
-ACTS = [n for n in ANIM_FILES if n not in (IDLE, TURN, DRAG, *MOVES, *CLICKS)]
-
-
-def _verify_animation_pools() -> None:
-    """资产完整性底线（#202）：动画总数 / 动作池条数不得漂移。
-
-    用显式异常而不是模块级 ``assert``：``python -O`` / ``PYTHONOPTIMIZE=1``
-    会把 assert 整句删除，打包版开优化时这两条底线就完全不设防。数字漂移
-    意味着动作池里出现了素材包里没有的动画（切换过去只会静默不动）。
-    """
-    if len(ANIM_FILES) != 51:
-        raise RuntimeError(f"动画总数应为 51，实际 {len(ANIM_FILES)}")
-    if len(ACTS) != 42:
-        raise RuntimeError(f"动作池应为 42，实际 {len(ACTS)}")
-
-
-_verify_animation_pools()
 
 
 def characters_dir() -> Path:
@@ -204,9 +133,9 @@ def character_gif_video_dir(character_id: str) -> Path:
 
 def _data_character_dirs(app_dir_name: str) -> list[Path]:
     """按平台返回某数据目录下 characters/ 的外部形象根目录。"""
-    if sys.platform == 'win32':
+    if platform_facts.is_windows():
         data_root = Path(os.environ.get('APPDATA', Path.home())) / app_dir_name
-    elif sys.platform == 'darwin':
+    elif platform_facts.is_macos():
         data_root = Path.home() / 'Library' / 'Application Support' / app_dir_name
     else:
         data_root = Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / app_dir_name
@@ -214,11 +143,12 @@ def _data_character_dirs(app_dir_name: str) -> list[Path]:
 
 
 def user_characters_dir() -> Path:
-    """用户数据目录下的角色根——**安装/下载的唯一写入位置**。
+    """用户数据目录下的角色根——安装根**写不进去时的回落位置**。
 
     发现链（``external_character_dirs``）同时认 exe 旁/cwd 的 ``characters/``
-    与用户数据目录；但写入只许落这里：exe 同目录可能受保护（装不上）、
-    cwd 随启动方式漂移（装上但换个启动方式就找不到——终审点名）。
+    与用户数据目录，但**写入只有一处**（``pack_runtime.characters_root``）：默认
+    装到程序所在目录，那里真写不进去（装到 ``Program Files`` 下、只读介质）才
+    落这里。老用户既有的素材一直在这里——发现链照认，所以换根不作废旧素材。
     """
     from . import config as _config  # 延迟导入防环：config 顶层 import catalog
     app_dir_name = getattr(_config, 'APP_DIR_NAME', 'dsh-pet-standalone')
@@ -229,7 +159,8 @@ def external_character_dirs() -> list[Path]:
     """外部可扩展形象根目录（不存在时返回空列表，不报错）。
 
     顺序：
-    1. exe 同目录 / 当前工作目录下的 characters/
+    1. exe 同目录 / 当前工作目录下的 characters/（也是安装根的首选位置，见
+       ``pack_runtime.characters_root``：装在这里就等于被发现链第一项认）
     2. 打包变体数据目录下的 characters/（变体感知，如 dsh-pet-standalone-webm-chat）
     3. 旧目录 dsh-pet-standalone/characters/（兼容老用户已在旧目录放置的角色）
 

@@ -17,6 +17,7 @@ import time
 
 import pytest
 
+from pet import clip_protocol
 from pet.decode_fanout import (
     DecodeFanoutHub,
     FanoutFeed,
@@ -40,9 +41,18 @@ class _FakeMovie:
         self.decode_throttle_divisor = 1
         self.decode_pace_external = False
         self.throttle_calls: list = []
-        # 发布者存活判定输入（F2 复审 nit-3）：默认存活（运行中、未驻留）
-        self._running = True
-        self._soft_parked = False
+        # 发布者存活判定输入（F2 复审 nit-3）：替身**按公开活动快照**表达状态
+        # （``ClipActivitySource``），不再摆播放器私有字段等消费方来读。
+        self.playing = True
+        self.reader_alive = False
+        self.parked = False
+
+    def activity(self):
+        return clip_protocol.ClipActivity(
+            playing=self.playing,
+            reader_alive=self.reader_alive,
+            parked=self.parked,
+        )
 
     def set_decode_throttle(self, divisor: int) -> None:
         self.decode_throttle_divisor = max(1, int(divisor))
@@ -498,7 +508,11 @@ class TestF2NaturalDisband:
 
 
 class TestPublisherAlive:
-    """F2 复审 nit-3：_publisher_alive 两分支的单元覆盖（TOCTOU 回归哨兵）。"""
+    """F2 复审 nit-3：_publisher_alive 三分支的单元覆盖（TOCTOU 回归哨兵）。
+
+    判据经 ``clip_protocol.ClipActivity`` 公开快照读，不读播放器私有字段：
+    本类同时守"在播/驻留算活、皆假算死、无该能力保守算活"三种结局。
+    """
 
     def test_dead_publisher_rebuilds_source(self, hub):
         """发布者死（非 draining）：新窗 shareable_start → 释放旧源、建新源。"""
@@ -508,9 +522,10 @@ class TestPublisherAlive:
         assert hub.shareable_start("idle", sub) == "feed"
         source = hub._sources[PATH]
         sub_rec = source.subscriptions[0]
-        # 发布者死：未运行且未软停驻留（如窗口崩溃/异常退出未经 shareable_end）
-        pub._running = False
-        pub._soft_parked = False
+        # 发布者死：既不在播、也没有圈末驻留（如窗口崩溃/异常退出未经
+        # shareable_end）
+        pub.playing = False
+        pub.parked = False
 
         new2 = _FakeMovie(PATH)
         assert hub.shareable_start("idle", new2) == "publish"
@@ -524,10 +539,40 @@ class TestPublisherAlive:
         不得误判死而释放源。"""
         pub = _FakeMovie(PATH)
         assert hub.shareable_start("idle", pub) == "publish"
-        pub._running = False
-        pub._soft_parked = True  # 圈边界驻留中，等 re-arm
+        pub.playing = False
+        pub.parked = True  # 圈边界驻留中，等 re-arm
 
         sub = _FakeMovie(PATH)
         assert hub.shareable_start("idle", sub) == "feed"
         assert hub._sources[PATH].publisher is pub
         assert sub._feed_source is not None
+
+    def test_publisher_without_activity_face_counts_alive(self, hub):
+        """不声明活动快照能力的替身（旧型桩/无驻留机制）保守按存活处理。
+
+        这是"不为一纸协议强迫所有替身实现无关方法"的机器保证：缺那面不等于
+        发布者已死——宁可不释放已死源（订阅者走既有看门狗回退），也不误杀活源。
+        """
+        class _NoActivityMovie:
+            """只有 fan-out 接缝成员，没有 activity()。"""
+
+            path = PATH
+            playback_speed = 1.0
+            _publish_sink = None
+            _feed_source = None
+            decode_throttle_divisor = 1
+            decode_pace_external = False
+
+            def set_decode_throttle(self, divisor):
+                self.decode_throttle_divisor = max(1, int(divisor))
+
+            def set_decode_pace_external(self, value):
+                self.decode_pace_external = bool(value)
+
+        pub = _NoActivityMovie()
+        assert not isinstance(pub, clip_protocol.ClipActivitySource)
+        assert hub.shareable_start("idle", pub) == "publish"
+
+        sub = _FakeMovie(PATH)
+        assert hub.shareable_start("idle", sub) == "feed"
+        assert hub._sources[PATH].publisher is pub, "缺活动快照不得被当成死发布者"

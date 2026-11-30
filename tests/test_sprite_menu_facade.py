@@ -57,6 +57,10 @@ class FakeClip(QObject):
     def stop(self):
         self.started = False
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
 
 class RichLibrary:
     """带素材池的假库（无 names() → 走行为分类的属性分支）。"""

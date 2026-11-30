@@ -9,9 +9,10 @@
    仍从 ``pet.screen_host`` 取得到（旧 import 一字不改）。
 2. **所有权唯一**：宿主管理的每个方法都由宿主层的两个 mixin 定义，``overlay_shell``
    里不存在第二份——同名的另一份实现会让"搬走了"变成谎话，且改一处漏一处。
-3. **依赖方向**：宿主层在**模块级**不 import 壳（壳在模块级 import 它）。两条已知
-   的反向接缝（建窗取窗口类、macOS 判定取模块常量）只在调用期取，故必须留在
-   函数体内；这条断言就是它们的看门狗。
+3. **依赖方向**：宿主层在**模块级**不 import 壳（壳在模块级 import 它）。唯一的
+   反向接缝是「建窗时向壳取窗口类」（``hosts.py`` 里的延迟导入）；平台判定不再
+   经过壳，改问 ``pet.platform_facts`` —— 壳里那个 ``_IS_MACOS`` 快照已按 F5
+   收口删除。这条断言就是那条缝的看门狗。
 
 热插拔的行为等价不在这里重造场景：``tests/test_overlay_hosts_multiscreen.py``
 （71 条）、``tests/test_overlay_independent_screens.py``、``test_overlay_screen_
@@ -86,7 +87,7 @@ HOST_LAYER_METHODS = {
         # 跨窗坐标换算
         "_window_physical_origin", "_window_scale", "_window_frame", "_sprite_pos_in",
         # 窗口矩形与活动区
-        "_virtual_work_area", "_host_window_rect", "_probe_bounds", "_host_activity",
+        "_host_window_rect", "_probe_bounds", "_host_activity",
         "_desktop_bounds", "_screen_rect", "_activity_rects",
         # 屏归属与 DPR
         "_screen_at_global", "_center_distance", "_screen_of_sprite",
@@ -181,27 +182,41 @@ def test_host_layer_names_do_not_shadow_qt_object_api():
     assert not clash, f"宿主层名字遮蔽了 QObject API：{sorted(clash)}"
 
 
-def test_host_layer_does_not_import_the_shell_at_module_level():
-    """宿主层模块级不许 import 壳；两条反向接缝只能留在函数体里。"""
-    offenders = []
+def test_host_layer_does_not_import_the_shell_at_module_level(monkeypatch):
+    """宿主层模块级不许 import 壳；唯一的反向接缝只能留在函数体里。
+
+    锁的是**当前这套**依赖，不是历史的 import 文本：平台判定已经不走壳（几何层
+    现读 ``pet.platform_facts.is_macos()``，壳里的 ``_IS_MACOS`` 快照已删），
+    所以反向接缝只剩「建窗取窗口类」一条，且它必须在函数体内。
+    """
+    module_level = []
+    lazy = []
     for path in sorted((PET_DIR / "screen_host").glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in tree.body:            # 只看模块级（函数体内的延迟导入不算）
-            if isinstance(node, ast.Import):
-                offenders += [(path.name, alias.name) for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                target = (node.module or "")
-                if node.level and target:
-                    offenders.append((path.name, "." * node.level + target))
-                elif node.level:
-                    offenders.append((path.name, "." * node.level))
-    assert not [item for item in offenders if "overlay_shell" in item[1]], (
-        f"宿主层模块级 import 了壳（循环依赖）：{offenders}")
-    # 两条已知接缝确实在（都延迟导入），否则"建窗/平台判定"会静默缺一路
-    hosts_source = LAYER_MODULES["hosts"].read_text(encoding="utf-8")
-    assert "        from ..overlay_shell import ShellOverlayWindow" in hosts_source
-    geometry_source = LAYER_MODULES["geometry"].read_text(encoding="utf-8")
-    assert "    from .. import overlay_shell" in geometry_source
+        for node in ast.walk(tree):       # 函数体内的延迟导入也要看见（好逐条核对）
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            # ``from ..overlay_shell import X`` 的壳名在 module 上，
+            # ``from .. import overlay_shell`` 的壳名在 names 上——两种写法都要认，
+            # 否则「换个写法就绕过守卫」正是这条断言要防的事。
+            target = "." * (node.level or 0) + (node.module or "")
+            imported = {alias.name for alias in node.names}
+            if "overlay_shell" not in target and "overlay_shell" not in imported:
+                continue
+            (module_level if node in tree.body else lazy).append(
+                (path.name, ast.unparse(node)))
+    assert not module_level, f"宿主层模块级 import 了壳（循环依赖）：{module_level}"
+    assert lazy == [("hosts.py", "from ..overlay_shell import ShellOverlayWindow")], (
+        f"反向接缝与已知的一套不一致（多一条 = 多一处环，少一条 = 静默缺一路）：{lazy}")
+    # 平台判定走唯一事实源：几何层的 _is_macos 必须**每次现读** platform_facts，
+    # 不能又变成某个模块里的常量快照（那正是 F5 收口要消灭的写法）。
+    from pet import platform_facts
+    from pet.screen_host import geometry
+
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: True)
+    assert geometry._is_macos() is True
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: False)
+    assert geometry._is_macos() is False
 
 
 # ---------------------------------------------------------------- 4. 热插拔所有权往返

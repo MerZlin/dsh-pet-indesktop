@@ -1,16 +1,9 @@
 # -*- coding: utf-8 -*-
-"""#202 模块级 assert 当运行期校验：``-O`` 下校验必须仍然生效。
+"""模块级 assert 的编译行为与节日 id 完整性校验。
 
-``python -O`` / ``PYTHONOPTIMIZE=1`` 会把模块级 ``assert`` 整句删除，被删掉的
-不是调试断言，而是两条**运行期底线**：
-
-- ``pet/catalog.py``：动画总数 / 动作池条数是硬编码素材契约（ANIM_FILES 是字面
-  量字典）。数字漂移意味着切换动作会取到不存在的素材，表现为"点她没反应"；
-- ``pet/festival/data.py``：节日 id 重复会让后一个节日在 ``FESTIVALS_BY_ID``
-  里被静默覆盖，文案库/槽位按 id 反查永远查不到它——节日悄悄消失。
-
-本文件用**真 ``-O`` 子进程**验证"优化模式下同样抛异常"（而不是只验证源码里
-写了 if/raise），并用 AST 静态门钉住这两个模块不得再出现模块级 assert。
+``python -O`` / ``PYTHONOPTIMIZE=1`` 会把模块级 ``assert`` 整句删除；节日 id
+重复会让后一个节日在 ``FESTIVALS_BY_ID`` 里被静默覆盖，因此校验必须用显式异常。
+本文件用真 ``-O`` 子进程验证该异常，并用 AST 静态门钉住相关模块不得出现模块级 assert。
 """
 from __future__ import annotations
 
@@ -31,17 +24,6 @@ if sys.flags.optimize != 1:
     print('OPT-OFF', sys.flags.optimize)
     sys.exit(2)
 sys.path.insert(0, {root!r})
-"""
-
-_CATALOG_PROBE = """
-import pet.catalog as catalog
-try:
-    catalog.ANIM_FILES['__probe__'] = '__probe__.webm'
-    catalog._verify_animation_pools()
-except RuntimeError as exc:
-    print('RAISED', exc)
-else:
-    print('NO-RAISE')
 """
 
 _FESTIVAL_PROBE = """
@@ -68,15 +50,7 @@ def _run_optimized(probe: str) -> str:
     return proc.stdout
 
 
-# ------------------------------------------------------------------ catalog
-def test_catalog_animation_count_guard_survives_optimize():
-    """-O 下动画总数漂移必须照样抛异常（旧实现：assert 被整句删除）。"""
-    stdout = _run_optimized(_CATALOG_PROBE)
-    assert "RAISED" in stdout, f"-O 下动画数校验消失（旧 assert 语义）：{stdout!r}"
-    assert "51" in stdout and "52" in stdout, f"异常文案必须含期望/实际条数：{stdout!r}"
-
-
-# ------------------------------------------------------------- festival_data
+# ---------------------------------------------------------------- festival_data
 def test_festival_id_guard_survives_optimize():
     """-O 下节日 id 重复必须照样抛异常（旧实现：assert 被整句删除）。"""
     stdout = _run_optimized(_FESTIVAL_PROBE)

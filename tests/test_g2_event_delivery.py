@@ -431,6 +431,10 @@ def test_one_record_one_body_and_one_sound_across_channels(harness, tmp_path):
     mgr, mon, win = build()
     try:
         mon._probe_online()
+        # 空桥目录 + "DSH 在线" ⇒ 一条「没收到桥接记录」的用户可见提示（D2.3 A2，
+        # 每代次一次）。它是与本次记录无关的另一条判据，先清掉再断言这条记录本身
+        # 只产出一条正文 + 一次音效。
+        win.bubbles.clear()
         _write(mon.events_dir, "dsh-1001.jsonl",
                {"event": "AgentStatus", "state": "working", "tool": "read",
                 "callId": "c-3", "sessionId": "s-1"})

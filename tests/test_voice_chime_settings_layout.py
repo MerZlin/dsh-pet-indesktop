@@ -219,19 +219,26 @@ def test_secret_row_hint_tells_where_it_is_saved(tmp_path, monkeypatch):
     """凭据行只说状态（已保存 / 还没设置 / 没保存上），存放位置交给组标题那一句。"""
     from pet import tts_secrets
 
-    monkeypatch.setattr(tts_secrets, "get", lambda ref: "")
-    monkeypatch.setattr(tts_secrets, "persisted", lambda ref: False)
+    state = {"value": "", "persisted": False}
+    monkeypatch.setattr(tts_secrets, "get", lambda ref: state["value"])
+    monkeypatch.setattr(tts_secrets, "persisted", lambda ref: state["persisted"])
+    monkeypatch.setattr(
+        tts_secrets,
+        "status",
+        lambda ref: "working" if state["persisted"] else "missing",
+    )
     page = _page(tmp_path, backend="mimo")
     key_row = page._field_rows[("mimo", "api_key")]
     assert key_row.hint_label.text().endswith("还没设置")
 
-    monkeypatch.setattr(tts_secrets, "get", lambda ref: "already-saved")
-    monkeypatch.setattr(tts_secrets, "persisted", lambda ref: True)
+    state.update(value="already-saved", persisted=True)
     page._refresh_secret_hints()
     assert key_row.hint_label.text().endswith("已保存")
 
-    # 值只在当前进程内存里（钥匙串没写成）≠「已保存」：行里必须直说本进程临时。
+    # 模拟失败写入后的内存副本：行里必须如实说明只在当前进程。
+    state["persisted"] = False
     monkeypatch.setattr(tts_secrets, "persisted", lambda ref: False)
+    monkeypatch.setattr(tts_secrets, "status", lambda ref: "memory-only")
     page._refresh_secret_hints()
     hint = key_row.hint_label.text()
     assert "已保存" not in hint, f"没写进钥匙串就不能说「已保存」：{hint}"
@@ -248,24 +255,38 @@ def test_secret_write_failure_is_reported_and_never_claims_saved(tmp_path, monke
     """
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from pet import tts_secrets
-
     app = QApplication.instance() or QApplication([])
     warnings: list = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
 
-    class _BrokenKeyring:
-        def get_password(self, service, ref):
-            return None
+    from pet.secret_store import SecretStore
 
-        def set_password(self, service, ref, value):
+    class _FakeModule:
+        @staticmethod
+        def get_keyring():
+            return type("Keyring", (), {"__module__": "keyring.backends.Windows"})()
+
+        @staticmethod
+        def set_password(service, ref, value):
             raise RuntimeError("system refused")
 
-        def delete_password(self, service, ref):
-            pass
+        @staticmethod
+        def get_password(service, ref):
+            return None
 
-    monkeypatch.setattr(tts_secrets, "_keyring_module", lambda: _BrokenKeyring())
-    tts_secrets.reset_memory()
+    def _store_init(self, service_name="dsh-pet-standalone", *, memory_fallback=False):
+        # 只替"钥匙串模块 + 后端状态"两格，其余（`set`/`get`/`status` 的四态语义）仍是
+        # 产品那一份实现；签名跟着 `SecretStore.__init__` 走（`tts_secrets._store()` 传
+        # `memory_fallback=True`，替身不认这个关键字就整条提示路径都起不来）。
+        self.service_name = service_name
+        self._keyring = _FakeModule
+        # 一个既不是 `working` 也不是那三个词的取值：这就是"后端在、状态读不出来"的世界。
+        self._usable = True
+        self._memory = {} if memory_fallback else None
+
+    monkeypatch.setattr(SecretStore, "__init__", _store_init)
+    from pet import tts_secrets
+    tts_secrets._store.cache_clear()      # 缓存里那份是别的世界建的：替身只有清掉缓存才生效
 
     page = _page(tmp_path, backend="mimo")
     page.mimo_key_edit.setText("sk-new")
@@ -273,15 +294,110 @@ def test_secret_write_failure_is_reported_and_never_claims_saved(tmp_path, monke
     app.processEvents()
 
     assert warnings, "凭据没能保存上时必须有一条看得见的提示"
-    assert "没能保存上" in str(warnings[0][2])
-    assert "本进程" in str(warnings[0][2])
+    assert "未能确认写入系统钥匙串" in str(warnings[0][2])
+    assert "当前进程" in str(warnings[0][2])
     assert page.mimo_key_edit.text() == "", "值已收进内存，输入框照旧清空（不把明文留在控件里）"
     hint = page._field_rows[("mimo", "api_key")].hint_label.text()
     assert "已保存" not in hint, f"没写进钥匙串就不能说「已保存」：{hint}"
-    assert "没能保存上" in hint
+    assert "无法读取凭据存储状态" in hint
+
+
+def test_secret_clear_failure_is_reported_and_keeps_input_and_real_state(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from pet import tts_secrets
+
+    app = QApplication.instance() or QApplication([])
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    monkeypatch.setattr(tts_secrets, "clear", lambda ref: False)
+    monkeypatch.setattr(tts_secrets, "status", lambda ref: "working")
+    page = _page(tmp_path, backend="mimo")
+    page.mimo_key_edit.setText("keep-visible-after-failure")
+
+    spec = next(spec for spec in tts.get("mimo").fields if spec.kind == "secret")
+    page._on_secret_clear(spec)
+    app.processEvents()
+
+    assert warnings
+    assert "删除失败" in str(warnings[0][1])
+    assert "旧凭据仍可能存在" in str(warnings[0][2])
+    assert "keep-visible-after-failure" not in str(warnings[0][2])
+    assert page.mimo_key_edit.text() == "keep-visible-after-failure"
+    assert spec.key not in page._secret_cleared
+    hint = page._field_rows[("mimo", "api_key")].hint_label.text()
+    assert hint.endswith("已保存")
+
+
+def test_secret_clear_confirmed_missing_clears_input_and_marks_cleared(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from pet import tts_secrets
+
+    app = QApplication.instance() or QApplication([])
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+    monkeypatch.setattr(tts_secrets, "clear", lambda ref: True)
+    monkeypatch.setattr(tts_secrets, "status", lambda ref: "missing")
+    page = _page(tmp_path, backend="mimo")
+    page.mimo_key_edit.setText("clear-after-confirmation")
+
+    spec = next(spec for spec in tts.get("mimo").fields if spec.kind == "secret")
+    page._on_secret_clear(spec)
+    app.processEvents()
+
+    assert not warnings
+    assert page.mimo_key_edit.text() == ""
+    assert spec.key in page._secret_cleared
+    hint = page._field_rows[("mimo", "api_key")].hint_label.text()
+    assert hint.endswith("还没设置")
 
 
 # ============================================================ 文案
+
+
+def test_null_secret_backend_shows_save_failure(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from pet.secret_store import SecretStore
+
+    app = QApplication.instance() or QApplication([])
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args))
+
+    class _NullKeyring:
+        @staticmethod
+        def get_keyring():
+            return type("Keyring", (), {"__module__": "keyring.backends.null"})()
+
+        @staticmethod
+        def set_password(service, ref, value):
+            return None
+
+        @staticmethod
+        def get_password(service, ref):
+            return None
+
+    def _init_store(self, *, memory_fallback=False):
+        self.service_name = "dsh-pet-standalone"
+        self._keyring = _NullKeyring
+        self._usable = None
+        self._memory = {} if memory_fallback else None
+
+    monkeypatch.setattr(SecretStore, "__init__", _init_store)
+    from pet import tts_secrets
+    tts_secrets._store.cache_clear()
+    page = _page(tmp_path, backend="mimo")
+    page.mimo_key_edit.setText("test-secret")
+    page.apply_to_config()
+    app.processEvents()
+
+    assert warnings
+    assert "未能确认写入系统钥匙串" in warnings[0][2]
+    assert "test-secret" not in warnings[0][2]
+    hint = page._field_rows[("mimo", "api_key")].hint_label.text()
+    assert "已保存" not in hint
+    assert "本进程内存" in hint and "重启" in hint
 
 
 def test_field_copy_is_human_and_short():

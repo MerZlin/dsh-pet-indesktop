@@ -719,7 +719,7 @@ def test_discard_in_the_settings_process_releases_the_lock_for_the_next_open(
 #: 上面那些用例都用**新建**的 Config 构造路由、且 ``standalone=True``，所以关窗之后没有
 #: 任何人还持有那份路由——草稿跟着对象一起消失，缺口因此躲过了 27 项用例。产品真实支持的
 #: 进程内 fallback（``settings_process_isolation=False``，或 ``startDetached`` 失败回退）不是
-#: 这样：``app.py:1369``/``:3740`` 把 ``SlotRoutedConfig`` 直接挂在 ``PetInstance`` 上，
+#: 这样：legacy ``app.py`` 把 ``SlotRoutedConfig`` 直接挂在 ``PetInstance`` 上，
 #: 而设置窗拿到的是它自己那份**表单视图**（``SlotRoutedConfig.new_form_view``，同一 ``_instance``
 #: / ``_main``，草稿与编辑基线各自一份）：关窗只是关窗，草稿还活在这份视图里，下一次
 #: **无关**保存（例如宠物菜单里改播放速度）会把它一起 flush 落盘。

@@ -25,6 +25,12 @@ from .credential_shapes import credential_kind
 #: 执行卡片的渲染节流（受控执行 v2 §2.7.3：每 100ms 最多一次，多次更新合并成一条）。
 EXEC_CARD_INTERVAL_MS = 100
 
+#: 流式文本（思考 / 正文）的上屏节拍：一拍 80ms，这期间到达的多条增量合并成一次重排。
+#: 两个落点共用这一个数字：思考面板的 `_refresh_timer`（下面）与助手消息格的正文
+#: （`pet.assistant.cards.AssistantBubble.append_text`）。为什么必须合并：一次重排要把
+#: **整篇**重新解析一遍，而增量是逐 token 来的——逐帧重排长答案就是 O(n²)。
+STREAM_TEXT_INTERVAL_MS = 80
+
 #: 思考正文命中高置信凭据形态时的**固定**替换文案：原文既不上屏也不落盘。
 THOUGHT_CREDENTIAL_REDACTED = "思考内容含疑似凭据，已隐去"
 
@@ -62,14 +68,28 @@ class ThinkingPanel(QObject):
     面板自身只负责三件事：攒行、算摘要文案、按点击展开/收起。
     """
 
-    def __init__(self, surface, layout, parent=None, *, icons: bool = True):
+    def __init__(self, surface, layout, parent=None, *, icons: bool = True,
+                 show_char_count: bool = True, live_preview_lines: int = 0):
         """``icons=False``：标题不带表情前缀（助手面板要中性标题，聊天窗保持原样）。
+        ``show_char_count=False``：标题不带「（N 字）」——助手面板用（A4）。
 
-        默认 ``True`` ⇒ 聊天窗逐字节不变；这是唯一一处按宿主分叉的呈现开关，
-        折叠行为、凭据闸、落盘记录都不受影响。
+        ``live_preview_lines=N``：**流式期间**正文只显示最后 N 行（尾部窗口），0 = 全文
+        （聊天窗默认）。
+
+        默认 ``True`` ⇒ 聊天窗逐字节不变；这三个是**唯一**按宿主分叉的呈现开关，
+        折叠行为、凭据闸、落盘记录都不受影响。关掉字数时，标题里也没有任何按长度分支
+        的文案：被凭据闸替换后的正文长度同样不留痕（那本身就是一条侧信道）。
+
+        为什么要有 ``live_preview_lines``：上游 Kimi Code 的思考块在流式时只露**最后
+        两行**（`src/tui/components/messages/thinking.ts:151-156`，
+        `THINKING_PREVIEW_LINES = 2`），定格后才按头部两行折叠。工作面板上把整段思考
+        实时铺开会把正文挤成一条越来越长的灰墙——助手面板因此开 2 行窗口，聊天窗保持
+        全文。
         """
         super().__init__(parent)
         self._icons = bool(icons)
+        self._show_char_count = bool(show_char_count)
+        self._live_preview_lines = max(0, int(live_preview_lines))
         self._reasoning_text = ""
         self._activity_lines: list[str] = []
         self._thinking_done = False
@@ -101,10 +121,11 @@ class ThinkingPanel(QObject):
         )
         self.body.hide()
         layout.addWidget(self.body)
-        # 思维链增量很密：合并到 ~80ms 刷一次，避免长文本每个 token 都重排
+        # 思维链增量很密：合并到一拍（`STREAM_TEXT_INTERVAL_MS`）刷一次，避免长文本每个
+        # token 都把整篇重排一遍
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
-        self._refresh_timer.setInterval(80)
+        self._refresh_timer.setInterval(STREAM_TEXT_INTERVAL_MS)
         self._refresh_timer.timeout.connect(self.refresh)
 
     # ---- 攒行 ------------------------------------------------------------
@@ -199,9 +220,27 @@ class ThinkingPanel(QObject):
         else:
             label = self._label("🌐", "联网检索过程")
         arrow = "▾" if self.toggle.isChecked() else "▸"
+        if not self._show_char_count:
+            return f"{arrow} {label}"
         # 字数取自**上屏的那一份**：被凭据闸替换后标题不许再报原文长度（那本身就是
-        # 一条侧信道：能反推密钥有几个字符）。
+        # 一条侧信道：能反推密钥有几个字符）。宿主关掉字数时上面已提前返回，
+        # 标题里不再有任何与长度相关的分支。
         return f"{arrow} {label}（{len(visible)} 字）" if visible else f"{arrow} {label}"
+
+    def _live_window(self, reasoning: str) -> str:
+        """流式期间只留最后 ``live_preview_lines`` 行；定格后 / 未开关时逐字返回。
+
+        尾部窗口是上游的选择（流式看尾巴＝看最新），与「定格后看头部两行」不冲突：
+        定格那一态在本类里是**收起成一行标题**，正文要么不可见，要么用户亲手展开——
+        展开就该看全文，不能再截。
+        """
+        limit = self._live_preview_lines
+        if limit <= 0 or self._thinking_done:
+            return reasoning
+        lines = reasoning.splitlines()
+        if len(lines) <= limit:
+            return reasoning
+        return "\n".join(lines[-limit:])
 
     def refresh(self) -> None:
         parts = []
@@ -209,7 +248,7 @@ class ThinkingPanel(QObject):
             parts.append("\n".join(self._activity_lines))
         reasoning = self._display_reasoning()
         if reasoning:
-            parts.append(reasoning.strip())
+            parts.append(self._live_window(reasoning.strip()))
         self.body.setText("\n\n".join(parts))
         self.toggle.setText(self._summary(reasoning))
 

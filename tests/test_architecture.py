@@ -6,9 +6,8 @@
    decode_fanout 不反向依赖 window/webm_clip（钩子经 movie 属性注入）。
 2. 私有面冻结：PetWindow 私有成员（win._xxx）只许 window.py 自身访问；
    app.py / agent_link.py / context_menus/ 再出现即为违规（S2 已清零，防回潮）。
-3. window.py 行数预算：结构线拆到 4200 量级后只许降不许涨——
-   新功能请先按 docs/WINDOW_PY_SPLIT_GUIDE.md 拆对应控制器，
-   而不是继续往上帝类里塞。确实该涨时，预算上调必须在 PR 里说明理由。
+3. window.py 行数预算只下调。新职责按 docs/WINDOW_PY_SPLIT_GUIDE.md
+   进入归属模块，窗口只保留编排。
 """
 from __future__ import annotations
 
@@ -120,7 +119,9 @@ PET_DIR = Path(__file__).resolve().parents[1] / "pet"
 #    里发一次；发射点用 getattr 兜底，兼容只挂载 _rebuild_frame 的假窗口）。
 # 两处都必须贴着自己的控制流（拖拽/物理入口、帧构建尾部），拆控制器等于把同一条
 # 时序切断；按预算规则校准到实测值，不为达标压行。实测 4671。
-WINDOW_PY_LINE_BUDGET = 4671
+# 旧债裁决 #8：播放器生命周期迁入 window_playback.py。窗口实测 4220，
+# 留 50 行余量，预算自 4671 下调到 4270，此后只许下调。
+WINDOW_PY_LINE_BUDGET = 4270
 
 # modern_settings_dialog.py 行数预算：按结构线拆分后实测 1857 行（拆分前 4811 行）。
 # 主对话框 ModernSettingsDialog + 对话框装配/配置写回 + 为 pet/ 与 tests/ 保留的
@@ -321,14 +322,94 @@ WINDOW_PY_LINE_BUDGET = 4671
 # 2026-10-24 受控执行 v2 合入叠加两行 claim（chat_agent_exec / chat_agent_exec_status），
 # 行本体与「可用配方与状态」对话框都在 chat/ai_settings_page.py 与 chat/exec_status_dialog.py。
 # 红线是组合性质，按合并后实测校准。
-MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2690  # 2026-10-26 混合缩放跨屏（试验）设置行 +16 行，实测 2680，留 10 行余量
+MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET = 2671  # 2026-11-27 C 线第三刀：桌宠/菜单两域原地搬出，实测 2621 + 50 行余量
+# 2026-11-27（C 线第三刀，把上一档「余量 0」这个信号兑现）：
+# `_rebuild_domain_navigation` 里两块**原地**换成一行委派——
+# ① 「桌宠」域（显示与音乐 / 动作与碰撞 / 角色与素材三张页内标签，含 music_* / collision_* /
+#    foobar_* 的 claim 与 settings_music 的行构建器）→ pet/settings_domains/deskpet.py；
+# ② 「菜单」域（菜单编排 / 快捷启动 / 外观，含 context_menu_layout / quick_launch_apps /
+#    menu_* / egg_* 的 claim）→ pet/settings_domains/menu.py。
+# 为什么能原地搬：两块只依赖骨架传进来的 claim / claim_prefix / page_content 闭包与宿主公开
+# 属性，不读 old_pages、不碰侧栏/页面栈/搜索索引/写盘；认领顺序逐字未动，所以「待分类
+# （开发期）」成员、页面栈顺序、写盘 CAS（_write_config 的 reload → set → save）全不变。
+# 实测 2694 → **2621**，预算按实测 + 50 行余量下调到 **2671**（余量 50）。
+# 守卫：tests/test_settings_domain_split.py（委派计数 / 域形状 / 保存链回卷 / 不碰骨架状态）。
+# ——上一档（2026-11-14，当时实测 2694、余量 0）的来历保留在下面，其「余量 0 是刻意的」口径已由本条取代——
+# 2026-11-14（D4.5-B2/A10）：收到「用户必须能开/能看」的要求后，设置页只加这 4 行——
+# 行本体 `build_channel_row()`、弹窗与文案全在 pet/agent_link/channel_dialog.py（新模块）。
+# 按本文件口径（新职责先进模块、确需上调必须带日期与理由）校准到当时实测值 2694。
+# 2026-10-25（issue #377「回收内存」两行）后实测 2687：本文件只加 import 1 行、常规域
+# 装配 2 行与保存回写 2 行（控件、行与文案都在 pet/settings_memory.py）。仍在 2690
+# 以内，预算不动；余量只剩 3 行，下一次动本文件前先想清楚归属模块。
+# 2026-10-31 issue #367：保存链只加 1 行 `settings_pet_controls.write_bubble_click_through(self)`，
+# 实测 **2690 / 预算 2690（余量 0）**；注入逻辑在 pet/bubble_click_through.py，未抬预算。
+# 2026-10-31 4.5.0 收口复测：实测 **2678 / 预算 2690（余量 12）**。上一笔的 2690 是当时
+# 中间态的数；此后本文件继续变薄——灵动岛图标下拉的项清单与「配置值不在项里就保持原值」
+# 的回填语义在 pet/settings_domains/island_icon.py，「回收内存」两行由 pet/settings_memory.py
+# 自建自存，气泡穿透写回在 settings_pet_controls 里只剩 1 行。预算常量不动（余量 12 已回到
+# 文件约定的 10 行以上口径），本笔只订正实测值。
 # 4.5.0 C 线（2026-10-24）把三个主干文件按职责拆开后的实测值 + 10 行余量：
 # 零余量会把任何一行热修都逼成“先改预算常量”，反而让绊线变成噪声。
 # 新职责仍先进对应模块（services/、screen_host/、chat/ 下的职责模块），不在骨架里堆；
 # 靠压行/合并语句/删注释达标是反向优化。确需继续上调必须带日期与理由并同步 AGENTS。
-APP_PY_LINE_BUDGET = 4988  # 实测 4978
-OVERLAY_SHELL_PY_LINE_BUDGET = 6784  # 实测 6774（拆前 7927）
-CHAT_WIDGETS_PY_LINE_BUDGET = 2787  # 实测 2777（拆前 3231；4.5.0 人设化思维链接线 +6），留 10 行余量
+APP_PY_LINE_BUDGET = 2754  # F2: measured 2694 + 60
+# 2026-10-30 CPU 专项（省电模式在 overlay 拓扑落地）：本文件 +8 行 = 1 行 import +
+# 4 行 _build 里的 governor 创建与钩子替换 + 2 行真输入回调组合 + 1 行退出收口；
+# 降帧逻辑全部在 pet/overlay_idle_fps.py（205 行，独立模块）。实测 6792，预算按实测
+# 校准到 6792（余量 0，下次动本文件请先想清楚归属模块——这条链上再加一行就该拆了）。
+# 2026-10-31 P4（联动接缝优先级）：**预算下调 6792 → 6782**，这是本文件第一次变薄。
+# 顺序是「先减后加」：① 把 `class _LinkAnimChain`（39 行，驱动器 extras）搬进
+# pet/overlay_link_chain.py（−39，职责归属从骨架改成 presentation 的联动动作链，
+# 一行逻辑未改）② 顶部补 1 行 import（+1）③ `request_link_anim` 加关键字
+# `priority` 与待播优先级判据（+9）④ 播完/idle 清优先级（+3）⇒ 净 −26，
+# `wc -l pet/overlay_shell.py` 实测 **6766**。预算 = 6766 + 16 行呼吸 = 6782
+# （零余量曾逼得任何一行热修都得先改常量；那 16 行是给下一次真正需要热修的改动）。
+# 2026-10-31 issue #367：气泡穿透注入从壳里移到 `pet/bubble_click_through.py`，壳只留
+# 4 个调用点 + 1 行 import，实测 **6777 / 预算 6782（余量 5）**；预算未抬。
+OVERLAY_SHELL_PY_LINE_BUDGET = 6782  # 实测 6777（2026-10-31 #367 注入拆出后）
+# 2026-10-31 二次校准：AI 对话附件异步批让 `pet/chat/widgets.py` 从 2650 长到 **2755**
+# （附件发送快照/等待/派发 + 记忆隐私注入；取材本体已拆到 `chat/attachment_prepare.py`）。
+# **预算数值仍不动**（2787），真实余量只剩 32 行：下一次动它前先拆职责，不要靠抬预算。
+# 2026-11-14 D4.5-C2：现代窗「清空当前会话」补二次确认。职责按规则**先拆**——那张框与
+# 文案进新模块 `pet/chat/clear_confirm.py`（两台窗共用唯一一份），骨架只留 3 行钩子
+# （函数级 import + 守卫 + return）与 4 行理由；`wc -l` 实测 **2793**（+4），预算按同一条
+# 规则「实测 + 10 行呼吸」校准为 **2803**。为什么不塞进 `DeleteConversationDialog`：那个类
+# 只是框的形状，而「清空说什么话」是清空自己的语义，两套窗各写一遍正是这次漏掉的成因。
+CHAT_WIDGETS_PY_LINE_BUDGET = 2803  # 实测 2793（2026-11-14 C2 清空确认钩子 +4），余量 10
+
+# 2026-10-31 4.5 收口：助手面板加入第五个骨架守卫。此前它刻意无守卫（还有接线批次在
+# 继续增长它）；现在 P0 三修、检索/任务中心、写授权确认面都已落地，接线批停手，按规则
+# 钉成 `wc -l` 实测 **8106** + 10 行呼吸 = **8116**。它已经很大：新职责优先进
+# `pet/assistant/` 的责任模块（search_ui / jobs_ui / write_confirm / plan_* 是先例），
+# 不要靠压行或删注释达标；下一次真要长面板，先拆再按同一条规则校准。
+# 2026-11-10 R2-Wiring 校准：Harness 引擎接线（提交/停止/插话/审批/收口）按规则
+# **先拆职责**——整条约 300 行进了新模块 `pet/assistant/harness_lane.py`，面板只剩四行
+# 钩子（发送/停止/插话/释放）。钩子之后 `wc -l` 实测 **8124**，故按同一条规则
+# （实测 + 10 行呼吸）校准为 8133；预算数值只随实测走，不为过线压行或删注释。
+# 2026-11-10 R2 收尾（第三轮）：Harness 会话侧栏、关窗 detach、迁移入口按同一条规则
+# **先拆职责** —— 会话索引/读回进新模块 `pet/assistant/harness_sessions.py`，迁移入口进
+# `pet/assistant/harness_import.py`，面板只留钩子（列表合并 2 行、点击分叉 2 行、
+# 关窗策略 3 行、存活判据 2 行）。钩子之后 `wc -l` 实测 **8144**，预算按「实测 + 10 行
+# 呼吸」校准为 8154。
+# 2026-11-11 D3.3（助手 UI 高价值改进，7 项）：同样**先拆职责** —— 状态行那枚「重试」
+# 的控件、措辞接线、行内对齐全部进新模块 `pet/assistant/state_row.py`，面板只留一行钩子
+# （import 1 行 + `attach_state_action` 1 行 + `_set_state` 里的 `sync` 1 行）与文件卡的
+# 宿主标志 2 行；`header_title()` 的规则改写（只写用户起的会话名）与它的理由 3 行；
+# 迁移入口接线 +2 行（设置页信号）、撤掉侧栏那条 −1 行。改动之后 `wc -l` 实测 **8186**
+# （8173 → 8186，+13），预算按同一条规则「实测 + 10 行呼吸」校准为 **8196**。
+# 为什么这 13 行值得留：它们全是钩子与理由，没有一行是新逻辑——重试的显隐/措辞/接线
+# 在 `state_row.py`，文件卡的形状在 `attachment_tray.py` 与 QSS，迁移正文仍在 `migrate_ui.py`。
+# 2026-11-12 R3（附件进工作区 + 账本/清场 + 重试按账本解析 + 验证档三态）：整条职责进
+# 新模块 `pet/assistant/harness_attachments.py`（复制/校验/去重/预算/收回）与本协作对象
+# 的 `pet/assistant/harness_lane.py`，面板只多一个关键字（把**按下发送那一刻**的附件
+# 快照交给接线层：复制、记账、清场认同一份）。`wc -l` 实测 **8188**（+2），预算不动。
+# 2026-11-29：后台交付通知接线迁入 notify.py，实测 8136 → 8052。
+ASSISTANT_PANEL_PY_LINE_BUDGET = 8102  # 按拆分后实测 + 50 行余量下调。
+AGENT_LINK_INIT_PY_LINE_BUDGET = 5799  # 2026-11-29：摄入去重拆出后 5749 行，余量 50。
+# 为什么必须长：迁移页要一个**看得见**的入口（侧栏第三条）+ 一个整页接管主区的页，
+# 正文/按钮/进度/结果/拒绝项全部拆进 `pet/assistant/migrate_ui.py`，骨架只剩四处钩子
+# （页常量、建页、懒建分支、`open_migration`）与侧栏信号接线，共 +29 行（8144 → 8173）。
+# 预算按既有规则 = 实测 + 10 行呼吸；`AGENTS.md` 的骨架预算表同一数字已同步。
 
 def _read(name: str) -> str:
     return (PET_DIR / name).read_text(encoding="utf-8")
@@ -375,6 +456,18 @@ def test_pure_logic_modules_do_not_import_qt():
         # 2026-10-25 授权档位（`confirm` / `always`）与免确认记录：跑在协调器线程里、
         # 不建窗口，档位判定与记录写入都要能在没有 Qt 的进程里完整验证。
         "chat/exec_trust.py",
+        # 2026-11-12 R3：附件进工作区的复制/校验/路径防逃逸是纯文件操作，判据（字节
+        # SHA 一致、同名去重、预算）要能脱离 Qt 单测——它跑在发送口上，不许为了
+        # 测它去建窗口。
+        "assistant/harness_attachments.py",
+        # 4.5 A1（PR #383）：X11 输入区域的判据（窗口形状 → 矩形序列，含唯一一份
+        # alpha 阈值）与 ctypes 薄封装（XFixes 调用）必须零 Qt——判据要能在没有
+        # X 会话、没有窗口的进程里穷举真值表；封装只在真 X11 会话里被调用。
+        "input_region.py", "platform_x11_input.py",
+        # 4.5 F6（P2-10 / P2-11）：三套播放器的共同契约与节拍决策必须零 Qt——
+        # 协议只用 typing/dataclass 表达（否则"纯逻辑层"被拉进 Qt），节拍决策要
+        # 能在没有定时器/窗口的进程里穷举真值表（plan_* 是纯函数）。
+        "clip_protocol.py", "clip_interval.py",
     ):
         src = _read(name)
         assert "PySide6" not in src, f"{name} 引入了 Qt 依赖，破坏纯函数层定位"
@@ -810,19 +903,16 @@ def test_window_private_surface_frozen():
 # 人和 AI 都难读难改、定位问题成本高、合并冲突频发。预算只是倒逼拆分的
 # 「绊线」，本身不是目的，更不是红线。触发时的正确动作按优先级：
 #   1. 首选：把新内容拆到独立模块/控制器（window.py 见 docs/WINDOW_PY_SPLIT_GUIDE.md）；
-#   2. 实在拆不动或强拆更伤可读性时：把预算常量校准到新实测值，注明日期+理由，
-#      并在 PR 里说明（超一点没关系，说清楚就行）。
+#   2. window.py 预算只下调。其它预算按各自的规则处理。
 # 禁止的反向优化：靠压缩行宽/合并语句/删注释把行数硬塞回预算内——
-# 那比超预算本身更伤维护性。宁可校准预算，不要压行。
+# 那比超预算本身更伤维护性。
 
 def test_window_py_line_budget():
     lines = len(_read("window.py").splitlines())
     assert lines <= WINDOW_PY_LINE_BUDGET, (
         f"window.py 涨到 {lines} 行（预算 {WINDOW_PY_LINE_BUDGET}）。"
-        "预算是防膨胀的绊线（文件太大则难读难改、合并冲突多、问题定位难），"
-        "不是红线：新功能优先拆对应控制器（docs/WINDOW_PY_SPLIT_GUIDE.md）；"
-        "拆不动可把预算校准到新实测值（带日期注释）并在 PR 说明理由。"
-        "请勿为达标压缩行宽/合并语句——那是反向优化。"
+        "预算只许下调。请将职责移入归属模块，窗口只留编排"
+        "（docs/WINDOW_PY_SPLIT_GUIDE.md）。不要压行、合并语句或删注释。"
     )
 
 
@@ -837,8 +927,36 @@ def test_modern_settings_dialog_py_line_budget():
     )
 
 
+def test_app_shell_delegates_the_seven_service_clusters():
+    from pet.app import AppShell
+    from pet.services.balance import BalanceAssembly
+    from pet.services.config_watch import ConfigWatchAssembly
+    from pet.services.hotkeys import HotkeyAssembly
+    from pet.services.island import IslandAssembly
+    from pet.services.settings_process import SettingsProcessAssembly
+    from pet.services.spawn import SpawnAssembly
+    from pet.tray import TrayAssembly
+
+    clusters = {
+        TrayAssembly: ("_build_tray", "_install_tray_menu", "_refresh_tray_menu"),
+        HotkeyAssembly: ("_install_global_hotkeys", "_apply_global_hotkeys", "_hotkey_screen_capture"),
+        BalanceAssembly: ("show_balance", "_balance_worker", "_quiet_balance_refresh"),
+        ConfigWatchAssembly: ("_install_config_watcher", "_on_config_change_debounced", "_teardown_config_watcher"),
+        SettingsProcessAssembly: ("open_settings_process", "_poll_settings_process", "_consume_settings_command"),
+        SpawnAssembly: ("spawn_pet", "clear_spawned_pets", "spawn_in_process_window", "_on_window_exit_requested"),
+        IslandAssembly: ("_sync_dynamic_island", "_sync_island_collision", "_aggregate_pet_visible"),
+    }
+    shell = vars(AppShell)
+    for owner, entry_points in clusters.items():
+        assert owner in AppShell.__bases__
+        assert shell.keys().isdisjoint(name for name in vars(owner) if not name.startswith("__"))
+        for name in entry_points:
+            assert name not in shell
+            assert getattr(AppShell, name) is getattr(owner, name)
+
+
 def test_c_line_structural_line_budgets():
-    """4.5.0 C 线：四个主干骨架只许继续变薄。
+    """4.5.0 C 线：主干骨架只许继续变薄。
 
     拆开后职责已经有唯一归属（services/、settings_domains/、screen_host/、chat/ 下的
     职责模块）；往骨架上继续加功能会重新制造上帝类。预算只是绊线：确实需要加时，
@@ -849,6 +967,8 @@ def test_c_line_structural_line_budgets():
         "modern_settings_dialog.py": MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET,
         "overlay_shell.py": OVERLAY_SHELL_PY_LINE_BUDGET,
         "chat/widgets.py": CHAT_WIDGETS_PY_LINE_BUDGET,
+        "assistant/panel.py": ASSISTANT_PANEL_PY_LINE_BUDGET,
+        "agent_link/__init__.py": AGENT_LINK_INIT_PY_LINE_BUDGET,
     }
     over = [
         f"{name}: {len(_read(name).splitlines())} > {budget}"
@@ -859,7 +979,8 @@ def test_c_line_structural_line_budgets():
         "4.5.0 C 线骨架超过行数预算：\n"
         + "\n".join(over)
         + "\n新职责先拆进对应职责模块（services/ / settings_domains/ / screen_host/ / chat/）；"
-        "确需上调预算必须带日期与理由并同步 AGENTS。禁止压行/合并语句/删注释达标。"
+        "agent_link/__init__.py 的预算只下调。其余预算确需上调时须写明日期与理由并同步 AGENTS。"
+        "禁止压行/合并语句/删注释达标。"
     )
 
 
@@ -905,3 +1026,159 @@ def test_settings_widgets_orphan_cluster_guard():
         assert any(needle in src for src in py_sources), (
             f"{name} 存在但零引用——批6-7 孤儿簇回退态，须删除或恢复接线"
         )
+
+
+# ------------------------------------------------- 设置控件库的分层与门面（4.5.0 F13）
+# P2-12…14：``settings_widgets.py`` 曾是 1967 行的单项桶（基础控件 / 弹层 / 声明式行 /
+# 页骨架 / 业务编辑器 5 类职责挤在一个文件里），改一个业务控件要在 2000 行里找落点。
+# 现在实现按层落在 ``pet/settings/``：``primitives``（只依赖 Qt）→ ``popup`` →
+# ``shell`` / ``editors``；``settings_widgets.py`` 变成**纯 re-export 门面**，既有调用方
+# （pet/ 29 个模块 + tests/ 32 个用例文件）一行不改（拒绝条件：门面里留实现、
+# primitives 依赖业务模块）。
+SETTINGS_WIDGET_LAYERS = (
+    "settings/primitives.py",
+    "settings/popup.py",
+    "settings/shell.py",
+    "settings/editors/resources.py",
+    "settings/editors/quick_launch.py",
+)
+
+#: 拆分那一刻的对外名字快照 = 原模块的 class/def/赋值 + 调用方真正从它取用的导入名。
+#: 少了任何一个都是破坏兼容面（那 61 个调用方里任何一个都可能 import 它），要删名字
+#: 必须在这里显式登记并同时改掉全部调用方。
+SETTINGS_WIDGETS_PUBLIC_NAMES = frozenset({
+    "AUDIO_NAME_FILTER", "BROWSER_CONTROL_SPEC", "BROWSER_CONTROL_STYLESHEET", "BrowserDoubleSpinBox",
+    "BrowserSpinBox", "CONTENT_READING_MAX_WIDTH", "CUSTOM_ICON_SUFFIXES", "ClickSoundPackPicker",
+    "CollapsibleGroup", "ColorPicker", "ColorSwatchButton", "DEFAULT_QUICK_LAUNCH_APPS",
+    "IMAGE_NAME_FILTER", "ImagePreviewDrawer", "MasonryFlow", "MasonryImageCard", "MasonryLayout",
+    "ModernSelect", "QuickLaunchEditor", "QuickLaunchItemRow", "ResourcePathPicker", "ResponsiveActionRow",
+    "ResponsiveToggleActionRow", "SAVE_EXIT_TOOLTIP", "SETTINGS_DOMAIN_NAV", "SETTINGS_POPUP_OBJECT_NAME",
+    "SETTINGS_POPUP_STYLESHEET", "SIDEBAR_ICON_SIZE", "SIDEBAR_MIN_WIDTH", "SIDEBAR_ROW_HEIGHT",
+    "SettingRow", "SettingsCard", "SettingsDisclosureHeader", "SettingsMenuButton", "SettingsPopupAction",
+    "SettingsPopupMenu", "SettingsSection", "SettingsSidebarPane", "SettingsTabContainer",
+    "THEMED_ICON_REQUEST", "THEMED_ICON_ROLE", "ToggleSwitch", "_CurrentPageStack", "_DARK_POPUP_OVERRIDE",
+    "_SettingsPageShell", "_draw_chevron", "_line_edit", "_section_description_label",
+    "_system_dark", "_system_font_families", "_widget_dark", "configure_settings_action_popup",
+    "fitted_application_icon", "refresh_settings_icons", "reveal_settings_row", "settings_popup_stylesheet",
+    "settings_save_exit_button", "settings_sidebar_item", "sidebar_content_width", "vector_widget_icon",
+})
+
+
+def test_settings_widgets_is_a_pure_facade_over_the_layered_package():
+    """门面零实现 + 公开名快照不丢 + 分层文件都在。
+
+    判据不是"文件变短了"：``settings_widgets.py`` 里不许再有 class/def（实现必须住在
+    ``pet/settings/`` 的 owning 模块里），而 ``__all__`` 必须是那份快照的超集。
+    """
+    for name in SETTINGS_WIDGET_LAYERS:
+        assert (PET_DIR / name).is_file(), f"pet/{name} 缺失：分层文件被删了"
+    tree = ast.parse(_read("settings_widgets.py"))
+    offenders = [
+        f"{type(node).__name__} {getattr(node, 'name', '?')}@{node.lineno}"
+        for node in tree.body
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    assert not offenders, (
+        "settings_widgets.py 只许是纯 re-export 门面，实现要住进 pet/settings/ 的 "
+        "owning 模块：" + _offender_text(offenders)
+    )
+    exported = set()
+    for node in tree.body:
+        if (isinstance(node, ast.Assign)
+                and getattr(node.targets[0], "id", "") == "__all__"):
+            exported = {elt.value for elt in node.value.elts}
+    assert exported, "settings_widgets.py 缺 __all__：兼容面就不再是一份可审查的清单"
+    missing = sorted(SETTINGS_WIDGETS_PUBLIC_NAMES - exported)
+    assert not missing, f"门面丢了这些公开名：{missing}"
+
+
+def test_settings_primitives_never_import_business_modules():
+    """``primitives`` 只依赖 Qt / 标准库。
+
+    基础控件被每一个业务设置模块 import；它反过来 import 任何一个 ``settings_*``
+    业务模块，都会把"改一个业务页"变成"动最底层控件"，并让分层重新长回环。
+    """
+    allowed = ("from __future__ import", "import os", "from pathlib import", "from PySide6")
+    offenders = [
+        f"settings/primitives.py:{lineno}: {stripped}"
+        for lineno, stripped in _import_lines(PET_DIR / "settings" / "primitives.py")
+        if not stripped.startswith(allowed)
+    ]
+    assert not offenders, (
+        "pet/settings/primitives.py 只许依赖 Qt 与标准库（不 import 任何 settings_* "
+        "业务模块）：" + _offender_text(offenders)
+    )
+
+
+# ------------------------------------------------------------ 子进程文本模式编码
+# issue #410：``subprocess`` 文本模式不指定编码时按 ``locale.getpreferredencoding``
+# （中文 Windows = GBK）解码，而 Node 系子进程（node / npm / pnpm / dsh）恒写
+# UTF-8、Windows 控制台工具（powershell / taskkill）写控制台代码页。GBK 解 UTF-8
+# 的中文或 ``→ ✔ ─`` 这类符号会在 ``_readerthread`` 里抛 UnicodeDecodeError——异常
+# 只在线程里、调用方拿到 ``stdout=None``，"读不到输出"于是被当成"没有输出"。
+# 所以 pet/ 下**每一处**文本模式子进程都必须显式声明解码口径；取什么值由各自的
+# 接线用例盯着（Node 系 utf-8、控制台系系统代码页，两边都带 errors="replace"）。
+def test_text_mode_subprocesses_declare_an_encoding():
+    """文本模式子进程必须显式声明 encoding（issue #410 的机器判据）。
+
+    先按字面量预筛（文本模式的调用必然出现 ``text=`` 或 ``universal_newlines``），
+    只对候选文件做 AST：整棵 pet/ 全量 ast.parse 要 5.2 s，预筛后 0.3 s 量级。
+    已知边界：把参数写成 ``**{"text": True}`` 的调用看不见（全树零处，别这么写）。
+    """
+    offenders = []
+    for path in sorted(PET_DIR.rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "text=" not in source and "universal_newlines" not in source:
+            continue
+        tree = ast.parse(source)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name not in {"run", "Popen", "call", "check_output", "check_call"}:
+                continue
+            keywords = {kwd.arg for kwd in node.keywords if kwd.arg}
+            if not ({"text", "universal_newlines"} & keywords):
+                continue
+            if "encoding" not in keywords:
+                offenders.append(f"{path.relative_to(PET_DIR).as_posix()}:{node.lineno}")
+    assert not offenders, (
+        "文本模式子进程没声明 encoding（issue #410：中文 Windows 按 GBK 解 UTF-8 "
+        "输出，_readerthread 抛 UnicodeDecodeError、stdout 读回 None）：\n"
+        + "\n".join(offenders)
+    )
+
+
+def test_about_to_quit_has_one_app_owner_and_six_service_hooks():
+    from collections import Counter
+
+    expected = Counter({
+        "app.py": 1,
+        "assistant/ai_settings.py": 1,
+        "chat/exec_runtime.py": 1,
+        "chat/service.py": 1,
+        "frameseq_clip.py": 1,
+        "island/dynamic_island.py": 1,
+        "pet_sprite.py": 1,
+    })
+    actual = Counter()
+    for path in PET_DIR.rglob("*.py"):
+        source = path.read_text(encoding="utf-8-sig")
+        if "aboutToQuit" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            signal = node.func.value
+            if node.func.attr == "connect" and (
+                isinstance(signal, ast.Attribute) and signal.attr == "aboutToQuit"
+                or isinstance(signal, ast.Call) and any(
+                    isinstance(arg, ast.Constant) and arg.value == "aboutToQuit" for arg in signal.args)
+            ):
+                actual[path.relative_to(PET_DIR).as_posix()] += 1
+        if path.name == "session_watcher.py":
+            assert "aboutToQuit" not in {
+                node.value for node in ast.walk(ast.parse(source))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            }, "OS session watcher must not subscribe to ordinary Qt exit"
+    assert actual == expected

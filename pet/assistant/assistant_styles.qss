@@ -1,36 +1,30 @@
-/* 肥鱼助手面板 —— 蓝白工作台（第三版）。
+/* 肥鱼助手面板 —— 图标原生灰蓝（第四版）。
  *
- * 用户第三轮的原话：「配色走桌宠形象那样」「太文艺」「左上角字印算了，用桌宠缩略图」
- * 「设置页太丑太违和」。所以这一版是**清爽蓝白**：白主区/白卡 + 冰蓝侧栏 + 一支明快的
- * 蓝；深一档只用于"要按下去"的地方（用户气泡、发送键按下），失败是一支低饱和红，
- * 完成是一支低饱和绿。**两种蓝 + 一支语义红 + 一支语义绿**：没有深色侧轨、没有暖纸底、
- * 没有中文衬线标题、没有编号导语与弧线。
+ * 用户第四轮否掉了"工作单后台感"：水线、每轮状态签、卡头用时、三行交付语和
+ * 三张营销式意图卡不再存在。这一版的主语是桌宠本人和输入区；消息是普通对话，
+ * 工具轨迹只在真有工具时出现。
  *
  * 本文件里**没有色号**：全部是 `__TOKEN__` 占位符，由 `pet/assistant/theme.py` 的
  * `stylesheet()` 在打开面板时替换。要改颜色改 `theme.py` 的 TOKENS。
  *
- * 字号：28 H1 / 20 页面标题 / 15 细头标题 / 13 正文 / 12 辅助（QSS 里没有 <12px 的字）。
+ * 字号：20 空态标题 / 15 细头 / 14 正文 / 12 辅助（QSS 里没有 <12px 的字）。
  *
- * **外框**（用户第四轮：「边框过于板直」「右边缘不好分清」）：窗口本体透明，外框是
- * `assistant-shell` 一张浮起来的圆角卡片（__RADIUS_WINDOW__px + 1px 描边 + 外侧阴影）；
- * 里面两侧（`assistant-rail` / `assistant-main`）的内圆角 = 外圆角 − 描边宽，与外壳同心。
+ * **外框**：窗口本体透明，外框是 `assistant-shell` 一张浮起来的圆角卡片
+ * （__RADIUS_WINDOW__px + 1px 描边 + 外侧阴影）；里面两侧的内圆角 =
+ * 外圆角 − 描边宽，与外壳同心。
  *
  * **圆角与描边规范**（`theme.py` 同一份真值，改动只改那里）：
  *   窗口外框                                        __RADIUS_WINDOW__px（内侧 __RADIUS_WINDOW_INNER__px）
- *   卡片（意图卡 / 设置分组 / 任务记录行 / 消息气泡）  __RADIUS_CARD__px
- *   抽屉（浮层）                                    __RADIUS_DRAWER__px
+ *   卡片 / 输入区                                  __RADIUS_CARD__px
  *   对话框（执行确认）                               __RADIUS_DIALOG__px
- *   字段级表面（输入框 / 代码块 / 小按钮 / 输入外壳）  __RADIUS_FIELD__px
- *   签 / 开关 / 正圆按钮（发送、停止、取消、卡头签）   **半高实算值**（11 / 18）
- * 没有第五档圆角，也不许出现 7/10/20/22 这种散值（`tests/test_assistant_visual_tokens.py`
- * 第 5 条会红）。**注意**：Qt 的 QSS 不会把 `999px` 裁剪成圆——实测 999 画出来是方块、
- * 18 才是正圆——所以药丸一律写成"半高的那个数"，别写 999。描边只有一档色 + 两级变体：__BORDER__（外轮廓 / 结构分界）/
- * __BORDER_SOFT__（内部分隔线）/ __BORDER_STRONG__（时间线这类需要更硬的内部线），
- * 外加两个只用于签的语义边 __FAIL_EDGE__ / __WARN_EDGE__。**不许**再出现其它蓝色描边，
- * 也不许再出现"大面积纯白 + 直角 + 贴窗口边"的面。
+ *   字段级表面（输入框 / 代码块 / 小按钮）            __RADIUS_FIELD__px
+ *   顶栏状态徽标药丸（工作区 / 状态 / 免确认执行）    __BADGE_RADIUS__px（= 28px 药丸的半高）
+ *   开关 / 正圆按钮（发送、停止、取消）               **半高实算值**（11 / 18）
+ * 没有第五档圆角。**注意**：Qt 的 QSS 不会把 `999px` 裁剪成圆，药丸一律写半高。
  *
- * 文字色跟着底走：`__FAIL__` / `__WARN__` 是**图形色**（4.08 / 4.70，不够正文），
- * 写字一律用 `__FAIL_TEXT__` / `__WARN_TEXT__`；完成用 `__SUCCESS__`。
+ * 文字色跟着底走：`__FAIL__` / `__WARN__` 是图形色，写字一律用
+ * `__FAIL_TEXT__` / `__WARN_TEXT__`；完成用 `__SUCCESS__`（**独立的一支绿，不是主色**，
+ * 见 `theme.py` 的「用色规矩」），并且只上小面积、不做整块填充。
  */
 
 /* 外框：窗口本体透明，真正的外框是这一层浮起来的圆角卡片。
@@ -46,10 +40,11 @@ QFrame#assistant-shell {
     border-radius: __RADIUS_WINDOW__px;
 }
 
-/* ---------------------------------------------------------------- 侧栏（浅色） */
-/* 侧轨贴在**外框里面**：左上/左下跟着外壳圆弧走（内圆角 = 外圆角 − 描边宽，
- * 同心才不会在角上露出一圈方背景），底色退一档到冰蓝——主区是纯白，两边因此
- * 是两个能分辨的面；交界再补一条 __BORDER__（不是最浅那一档）当结构线。 */
+/* ---------------------------------------------------------------- 常驻侧栏 */
+/* 2026-11-01 结构回接：侧栏回来了（208 / 窄端 200），底色 __CANVAS__、主区纯白，
+ * 两块之间只有一条 1px __BORDER__ 的接缝（`border-right` 就画在侧栏自己身上，
+ * 所以主区的左缘正好是侧栏右缘 + 1，不需要第二条分隔控件）。
+ * 内侧左上/左下两个圆角与外壳同心（外圆角 − 描边宽），否则侧栏的方角会盖住外壳圆弧。 */
 QFrame#assistant-rail {
     background: __CANVAS__;
     border: none;
@@ -58,8 +53,90 @@ QFrame#assistant-rail {
     border-bottom-left-radius: __RADIUS_WINDOW_INNER__px;
 }
 
-QWidget#assistant-brand {
+/* 「新对话」：白底 + 1px 主蓝描边 + 深主蓝字（二级按钮的样子）。不是整宽高饱和 CTA
+ * （那是营销页），也不能弱到像一行普通文字——它是这一列里唯一的动作。
+ * 底色**不准再用 `__PRIMARY_SOFT__`**（2026-11-01 ops5.5 复审尾巴 P2）：会话列表里"正在看
+ * 的这一条"用的就是这一档浅主蓝，两者上下相邻时读不出"这是动作、那是状态"。本设计系统里
+ * `__PRIMARY_SOFT__` 专归**状态**（选中行 / 当前页入口），所以这一格换成白底；描边留主蓝，
+ * 与下面那颗灰描边的搜索框也分得开。 */
+QPushButton#assistant-new-session {
+    /* 2026-11-21 静态视觉批：常驻的 1px 主蓝厚框撤掉（一整列里它最抢眼，读起来像
+     * 表单字段）。轻量 = 中性浅底 + 墨色字，hover 才加深；它仍然是这一列唯一的**动作**，
+     * 靠位置与字重而不是靠框。 */
+    background: __SURFACE_PAGE__;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK__;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 0 10px;
+    text-align: left;
+}
+
+QPushButton#assistant-new-session:hover {
+    background: __SURFACE_HOVER__;
+    border: 1px solid transparent;
+}
+
+/* 焦点环（2026-11-01 ops5.5 复审尾巴 P1）：改前 `:focus` 一条规则都没有，默认态的描边
+ * 是 1px 主蓝，Tab 走到这一行时**屏上零像素变化**（复核实测真实聚焦前后完全相同）。
+ * 焦点 = 2px 主蓝实线圈，**底仍然是白**（ops5.5 终审 P1 修正）：上一版把 `__PRIMARY_SOFT__`
+ * 也给了 `:focus`，于是鼠标点完这一颗、焦点还挂在按钮上的那一瞬间，它和左侧选中会话同色
+ * ——一颗**动作**按钮在屏上冒充"当前选中"。本设计系统里 `__PRIMARY_SOFT__` 专归状态
+ * （选中行 / 当前页入口），焦点只用描边说话。 */
+QPushButton#assistant-new-session:focus {
+    background: __SURFACE_PAGE__;
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton#assistant-new-session:pressed {
+    background: __PRESSED__;
+}
+
+QPushButton#assistant-new-session:disabled {
     background: transparent;
+    border: 1px solid __BORDER__;
+    color: __INK_MUTED__;
+}
+
+/* 底部两个入口（设置 / 任务记录）：图标 + 文字，常态无底无框，hover 才给浅底。
+ * `[active="true"]` 是**当前页**（2026-11-01 ops5.5 终审 P1 顺带）：这两颗是路由，
+ * 用户点进设置 / 任务记录之后必须看得出自己停在哪一页——否则页头那行小字是唯一线索。
+ * 焦点与当前页是两件事：焦点只描边（`__PRIMARY__` 1px），当前页才有浅底
+ * （`__PRIMARY_SOFT__` 专归状态）。规则顺序也是契约：`[active]` 写在 `:focus` 之后，
+ * 于是"当前页 + 焦点"= 浅底 + 描边，两者不互相抹掉。 */
+QPushButton#assistant-rail-settings,
+QPushButton#assistant-rail-tasklog,
+QPushButton#assistant-rail-migrate {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    font-size: 13px;
+    padding: 0 8px;
+    text-align: left;
+}
+
+QPushButton#assistant-rail-settings:hover,
+QPushButton#assistant-rail-tasklog:hover,
+QPushButton#assistant-rail-migrate:hover {
+    background: __SURFACE_HOVER__;
+    color: __INK__;
+}
+
+QPushButton#assistant-rail-settings:focus,
+QPushButton#assistant-rail-tasklog:focus,
+QPushButton#assistant-rail-migrate:focus {
+    border: 1px solid __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-rail-settings[active="true"],
+QPushButton#assistant-rail-tasklog[active="true"],
+QPushButton#assistant-rail-migrate[active="true"] {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    font-weight: 600;
 }
 
 QLabel#assistant-wordmark {
@@ -68,28 +145,129 @@ QLabel#assistant-wordmark {
     font-weight: 600;
 }
 
-QLabel#assistant-brand-subtitle {
+/* 细头那颗「工作区」小按钮（写完"工作区 桌面"就收成一格文字，没有底没有框）。
+ * 细头里没有别的入口了（新对话 / 设置 / 任务记录都在侧栏），所以这里只有它自己那一套。
+ * 它与同一行的「状态」「免确认执行」是**同一族**：顶栏状态徽标 = `theme.BADGE_HEIGHT`
+ * （28px）药丸，半径取令牌 `BADGE_RADIUS`（= 半高 14），高度由 Python 侧钉，样式表不写
+ * 高度（QSS 的 min/max-height 量内容盒，加 1px 描边会漂 2px）。 */
+QPushButton#assistant-workspace {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __BADGE_RADIUS__px;
+    color: __INK__;
+    font-size: 13px;
+    padding: 4px 10px;
+}
+
+QPushButton#assistant-workspace:hover {
+    background: __SURFACE_HOVER__;
+    color: __INK__;
+}
+
+QPushButton#assistant-workspace:focus {
+    border: 1px solid __PRIMARY__;
+    background: transparent;
+}
+
+/* 打开着那个浮层 = **状态**（不是悬停）：这一档才用 `PRIMARY_SOFT`。 */
+QPushButton#assistant-workspace[open="true"] {
+    background: __PRIMARY_SOFT__;
+    color: __INK__;
+}
+
+/* 菜单：细头的工作区浮层与消息卡片的 `⋯`（复制结论 / 重试 / 打开记录）**共用这一份**。
+ * 两个选择器写在同一组里不是省事：它们是同一个面板里同一类浮层，只有一套外观，任何
+ * 一个单独漏掉就会退回系统原生 QMenu（2026-10-31 ops5.5 UI 评审 P2：
+ * `#assistant-card-menu-popup` 当时确实没有规则，于是"卡片菜单是 Windows 原生的、
+ * 另一个菜单是我们的"，同一个面板两种语言）。 */
+QMenu#assistant-workspace-menu,
+QMenu#assistant-card-menu-popup,
+QMenu#assistant-context-sheet {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px;
+}
+
+QMenu#assistant-workspace-menu::item,
+QMenu#assistant-card-menu-popup::item {
+    color: __INK__;
+    font-size: 13px;
+    padding: 6px 12px;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QMenu#assistant-workspace-menu::item:selected,
+QMenu#assistant-card-menu-popup::item:selected {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+}
+
+/* 上下文占用明细（Task D）：与上面同一组浮层语言，字号仍是 12px 那一档。
+   角色行是可勾选 action（键盘上下 + Enter 天然可用），选中洗色仍是 PRIMARY_SOFT。 */
+QMenu#assistant-context-sheet::item {
+    color: __INK__;
+    font-size: 12px;
+    padding: 4px 12px;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QMenu#assistant-context-sheet::item:selected {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+}
+
+QMenu#assistant-context-sheet::separator {
+    height: 1px;
+    background: __LINE__;
+    margin: 4px 8px;
+}
+
+QMenu#assistant-context-sheet QLabel#assistant-context-title {
+    color: __INK__;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QMenu#assistant-context-sheet QLabel#assistant-context-fact {
+    color: __INK_3__;
+    font-size: 12px;
+}
+
+QMenu#assistant-context-sheet QLabel#assistant-context-value {
+    color: __INK__;
+    font-size: 12px;
+}
+
+QMenu#assistant-context-sheet QFrame#assistant-context-rule {
+    background: __LINE__;
+    border: none;
+    max-height: 1px;
+}
+
+QWidget#assistant-more-workspace {
+    background: transparent;
+}
+
+QLabel#assistant-more-caption {
     color: __INK_MUTED__;
     font-size: 12px;
 }
 
-QPushButton#assistant-new-session {
-    background: __PRIMARY__;
-    border: none;
-    border-radius: 8px;
-    color: #FFFFFF;
-    font-size: 13px;
-    font-weight: 500;
-    padding: 9px 12px;
-    text-align: left;
+QLabel#assistant-more-fact {
+    color: __INK_MUTED__;
+    font-size: 12px;
 }
 
-QPushButton#assistant-new-session:hover {
-    background: __PRIMARY_DEEP__;
-}
-
-QPushButton#assistant-new-session:focus {
-    border: 1px solid __PRIMARY_DEEP__;
+QLineEdit#assistant-more-path {
+    background: __CANVAS__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK__;
+    font-size: 12px;
+    padding: 4px 6px;
+    selection-background-color: __PRIMARY__;
+    selection-color: __FIELD__;
 }
 
 /* 会话搜索：一行输入，与「新对话」同一档高度、圆角与描边语言。
@@ -97,12 +275,20 @@ QPushButton#assistant-new-session:focus {
 QLineEdit#assistant-session-search {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
-    border-radius: 8px;
+    border-radius: __RADIUS_FIELD__px;
+    /* 2026-11-21 静态视觉批：侧栏 UI 字阶统一 13（与「新对话」「设置」「任务记录」同档）。
+     * 圆角也收进令牌（原散值 8 = `RADIUS_FIELD`）。 */
     color: __INK__;
-    font-size: 12px;
-    padding: 7px 8px;
+    font-size: 13px;
+    /* 左内边距**只留 8px**（2026-11-01 ops5.5 复审尾巴 P2）：`addAction(LeadingPosition)`
+     * 那颗 14px 放大镜的宽度 Qt 自己已经算进文字区（`effectiveTextMargins`），这里再写
+     * 26px 就是第二份留白——改前实测图标画到 23px、文字却从 50px 起。高度钉 30 与
+     * 「新对话」同一档。 */
+    padding: 0 8px;
+    min-height: 30px;
+    max-height: 30px;
     selection-background-color: __PRIMARY__;
-    selection-color: #FFFFFF;
+    selection-color: __FIELD__;
 }
 
 QLineEdit#assistant-session-search:focus {
@@ -122,7 +308,7 @@ QLineEdit#assistant-session-rename {
     font-size: 12px;
     padding: 2px 6px;
     selection-background-color: __PRIMARY__;
-    selection-color: #FFFFFF;
+    selection-color: __FIELD__;
 }
 
 /* 会话行的「⋯」菜单：白底、圆角、发丝描边（与面板同一套表面语言） */
@@ -161,46 +347,11 @@ QMenu#assistant-session-menu::separator {
     margin: 4px 6px;
 }
 
-/* 删除确认框：默认按钮是取消（描边不动、含主蓝重点），删除键才是红字。
- * 正文里的换行是**写死的**：QMessageBox 会自己定宽，中文按字断行，不写死就会把
- * 「不能恢复」的末字单独顶到一行。 */
-QMessageBox#assistant-delete-confirm {
-    background: __SURFACE__;
-}
-
-QMessageBox#assistant-delete-confirm QLabel {
+QLabel#assistant-rail-heading {
     color: __INK__;
-    font-size: 13px;
-}
-
-QMessageBox#assistant-delete-confirm QPushButton {
-    min-width: 64px;
-    padding: 6px 14px;
-    border: 1px solid __BORDER__;
-    border-radius: 8px;
-    background: __SURFACE__;
-    color: __INK__;
-    font-size: 13px;
-}
-
-QMessageBox#assistant-delete-confirm QPushButton:hover {
-    background: __HOVER__;
-}
-
-QMessageBox#assistant-delete-confirm QPushButton:default {
-    border: 1px solid __PRIMARY__;
-    color: __PRIMARY_DEEP__;
-}
-
-/* 删除键的红字要盖过上面那条 `QMessageBox … QPushButton`（按 Qt 的优先级，多一个 ID
- * 才压得住），并靠 `_build_delete_dialog` 里重新挂样式表让改名生效（见那里的注释）。 */
-QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes {
-    color: __FAIL_TEXT__;
-}
-
-QMessageBox#assistant-delete-confirm QPushButton#assistant-delete-confirm-yes:hover {
-    background: __FAIL_BG__;
-    border: 1px solid __FAIL_EDGE__;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 2px 0 2px;
 }
 
 QLabel#assistant-rail-label {
@@ -245,35 +396,6 @@ QListWidget#assistant-session-list QScrollBar::sub-page:vertical {
     height: 0;
 }
 
-QFrame#assistant-rail-rule {
-    background: __LINE__;
-    border: none;
-}
-
-QPushButton#assistant-open-settings,
-QPushButton#assistant-open-tasklog {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: __RADIUS_FIELD__px;
-    color: __INK_MUTED__;
-    font-size: 12px;
-    padding: 7px 10px;
-    text-align: left;
-}
-
-QPushButton#assistant-open-settings:hover,
-QPushButton#assistant-open-tasklog:hover {
-    background: __HOVER__;
-    color: __PRIMARY__;
-}
-
-QPushButton#assistant-open-settings:checked,
-QPushButton#assistant-open-tasklog:checked,
-QPushButton#assistant-open-settings:focus,
-QPushButton#assistant-open-tasklog:focus {
-    background: __PRIMARY_SOFT__;
-    color: __PRIMARY_DEEP__;
-}
 
 /* ---------------------------------------------------------------- 细头 */
 /* 主区是外框里最亮的一块（纯白）：白底由 main 自己画，右上的两个圆角跟外壳同心
@@ -294,34 +416,63 @@ QFrame#assistant-header {
 QLabel#assistant-title {
     color: __INK__;
     font-size: 15px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
-QLabel#assistant-status {
-    color: __INK_MUTED__;
-    font-size: 12px;
+/* 顶栏第二枚状态徽标（当前模型，点击切换）：与「工作区」「免确认执行」同族 28px 药丸。 */
+QPushButton#assistant-status {
+    color: __INK__;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __BADGE_RADIUS__px;
+    padding: 4px 10px;
+    font-size: 13px;
+    text-align: left;
 }
 
-/* 免确认执行徽标（完全授权）：盾形图标 + 文字的药丸，只在用户自己打开档位时出现。
-   它不是安全警句墙，所以只用一支红 + 小字，不抢标题与模型名的位置。
-   高度钉 22、半径 11（= 半高，Qt 不把 999 裁剪成圆），与卡头状态签同一把尺。 */
+QPushButton#assistant-status:hover {
+    color: __INK__;
+    background: __SURFACE_HOVER__;
+}
+
+QPushButton#assistant-status:focus {
+    color: __INK__;
+    background: transparent;
+    border: 1px solid __PRIMARY__;
+}
+
+/* 权限选择器常显；普通档是中性导航，只有免确认档使用警告色。
+ * 第三枚顶栏状态徽标：与「工作区」「状态」同族 28px 药丸（半径 = 半高 BADGE_RADIUS）。 */
 QPushButton#assistantExecTrustBadge {
-    color: __FAIL_TEXT__;
-    background: __FAIL_BG__;
-    border: 1px solid __FAIL_EDGE__;
-    border-radius: __TAG_RADIUS__px;
-    padding: 0 9px 0 7px;
-    font-size: 12px;
+    color: __INK__;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __BADGE_RADIUS__px;
+    padding: 4px 10px;
+    font-size: 13px;
     font-weight: 500;
     text-align: left;
 }
 
-/* 悬停/按下只加下划线：描边一族里 `FAIL_EDGE` 已经是它的静息边（不能再深，
- * `FAIL`/`FAIL_TEXT` 不在描边族里），底色换深一档会让小字掉到 4.5:1 以下。
- * 焦点样式不写：这个角落沿用旧版（QLabel）的**不进 Tab 序**，入口仍走侧轨「设置」。 */
-QPushButton#assistantExecTrustBadge:hover,
+/* 更宽的权限档是"你要更少确认"，不是"出故障了"：琥珀（WARN）才是这一档的语义色。 */
+QPushButton#assistantExecTrustBadge[wide="true"] {
+    color: __WARN_TEXT__;
+    background: __WARN_BG__;
+    border: 1px solid __WARN_EDGE__;
+}
+
+QPushButton#assistantExecTrustBadge:hover {
+    background: __SURFACE_HOVER__;
+    color: __INK__;
+}
+
 QPushButton#assistantExecTrustBadge:pressed {
-    text-decoration: underline;
+    background: __SURFACE_HOVER__;
+    color: __INK__;
+}
+
+QPushButton#assistantExecTrustBadge:focus {
+    border: 1px solid __PRIMARY__;
 }
 
 QWidget#assistant-window-controls {
@@ -385,99 +536,97 @@ QLabel#assistant-empty-hint {
     font-size: 13px;
 }
 
-QPushButton#assistant-intent-card {
-    background: __SURFACE__;
-    border: 1px solid __BORDER__;
-    border-radius: __RADIUS_CARD__px;
+/* 空态建议是纵向紧凑行，不是卡片阵：无描边、无底色，hover/focus 才出现浅底。 */
+QPushButton#assistant-suggestion-row {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
     text-align: left;
 }
 
-QPushButton#assistant-intent-card:hover,
-QPushButton#assistant-intent-card[hovered="true"] {
-    border: 1px solid __PRIMARY__;
-    background: __SIDEBAR_SOFT__;
+QPushButton#assistant-suggestion-row:hover,
+QPushButton#assistant-suggestion-row[hovered="true"] {
+    background: __PRIMARY_SOFT__;
 }
 
-QPushButton#assistant-intent-card:focus {
+QPushButton#assistant-suggestion-row:focus {
     border: 2px solid __PRIMARY__;
     background: __PRIMARY_SOFT__;
 }
 
-QPushButton#assistant-intent-card:pressed {
-    background: __PRIMARY_SOFT__;
+QPushButton#assistant-suggestion-row:pressed {
+    background: __BORDER_SOFT__;
 }
 
-QLabel#assistant-intent-icon {
-    background: __PRIMARY_SOFT__;
-    border-radius: 8px;
+QLabel#assistant-suggestion-icon {
+    background: transparent;
+    border: none;
 }
 
-QLabel#assistant-intent-title {
+QLabel#assistant-suggestion-title {
     color: __INK__;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
-QLabel#assistant-intent-detail {
+QLabel#assistant-suggestion-detail {
     color: __INK_MUTED__;
     font-size: 12px;
 }
 
+/* 尾部那一格是「试试」**文字标签**（W66-B3）：与说明同级、更轻一档——它是一句
+ * 尾注（"点一下试试"），不是第二颗按钮，所以没有底色、没有描边。 */
 /* ---------------------------------------------------------------- 消息 */
+/* 用户原话 = **右对齐软气泡**（2026-11-01 结构回接）：浅雾蓝底 + 深墨字 + 四角 12px，
+ * 没有竖线、没有尾巴、也没有"你"这个可见标签。右侧贴着内容轴右缘（弹性在它左边），
+ * 与助手那侧左对齐的正文形成一对"我说的话靠右、它说的话靠左"的阅读顺序。
+ * 主色因此不再铺在用户气泡上：整套蓝只留给主操作、焦点与当前轨迹节点。
+ * 助手那一侧照旧**无卡**（下面 `[role="assistant"]` 只有 transparent）。 */
 QFrame#assistant-bubble[role="user"] {
-    background: __PRIMARY_DEEP__;
+    background: __SINK__;
     border: none;
-    border-radius: __RADIUS_CARD__px;
+    border-radius: 10px;
 }
 
 QLabel#assistant-bubble-body {
-    font-size: 13px;
+    font-size: 14px;
     color: __INK__;
     background: transparent;
     border: none;
 }
 
 QFrame#assistant-bubble[role="user"] QLabel#assistant-bubble-body {
-    color: #FFFFFF;
+    color: __INK__;
 }
 
+/* 助手是**普通对话正文**，不是每轮一张工作单卡：无底色、无描边。
+ * 失败时才给一层淡红底，让错误被看见但不比成功更响。 */
 QFrame#assistant-bubble[role="assistant"] {
-    background: __SURFACE__;
-    border: 1px solid __BORDER__;
-    border-radius: __RADIUS_CARD__px;
+    background: transparent;
+    border: none;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="streaming"] {
-    border: 1px solid __PRIMARY__;
+    background: transparent;
+    border: none;
 }
 
-/* 失败卡与成功卡**同一张白底**（D2）：错误不该比成功更响。差别全交给卡左那道
- * 水线（自绘，见 `cards.WaterLine`）、卡头签「没做成」与原因行的 FAIL_TEXT 字。 */
+/* 失败与停下**都不上整面色块**：状态由终点节点（红色 ✗ / 灰色终点）、结论行的
+   颜色和底部的「上一轮失败 · 可重试」三处说清就够了。整面粉红/浅灰卡会把一屏
+   正文包进一个大色块里，正文的边界被吃掉，读起来也像在报警。 */
 QFrame#assistant-bubble[role="assistant"][state="failed"] {
-    background: __SURFACE__;
-    border: 1px solid __BORDER__;
+    background: transparent;
+    border: none;
 }
 
 QFrame#assistant-bubble[role="assistant"][state="stopped"] {
-    background: __SURFACE__;
-    border: 1px solid __BORDER__;
+    background: transparent;
+    border: none;
 }
 
-/* 卡头 44：头像 28 + 名称 13/600 + 状态签 + 用时（等宽数字）+「N 步 ›」+ ⋯
- * （签是**药丸**，语义色只做签不做大色块） */
+/* 一轮顶部的轻量操作行：只有步骤摘要和 ⋯，没有角色名、状态签、用时。 */
 QWidget#assistant-bubble-head {
     background: transparent;
-}
-
-QLabel#assistant-role {
-    color: __INK__;
-    font-size: 13px;
-    font-weight: 600;
-}
-
-QLabel#assistant-bubble-elapsed {
-    color: __INK_MUTED__;
-    font-size: 12px;
 }
 
 QPushButton#assistant-card-menu {
@@ -498,34 +647,6 @@ QPushButton#assistant-card-menu:focus {
     background: __HOVER__;
     color: __INK__;
     border: 1px solid __PRIMARY__;
-}
-
-QLabel#assistant-bubble-state {
-    color: __INK_MUTED__;
-    font-size: 12px;
-    padding: 0 8px;
-    border: 1px solid transparent;
-    border-radius: __TAG_RADIUS__px;
-}
-
-QLabel#assistant-bubble-state[state="failed"] {
-    color: __FAIL_TEXT__;
-    background: __FAIL_BG__;
-    border: 1px solid __FAIL_EDGE__;
-}
-
-QLabel#assistant-bubble-state[state="stopped"] {
-    color: __INK_MUTED__;
-}
-
-QLabel#assistant-bubble-state[state="streaming"] {
-    color: __PRIMARY_DEEP__;
-    background: __PRIMARY_SOFT__;
-}
-
-QLabel#assistant-bubble-state[state="done"] {
-    color: __SUCCESS__;
-    background: __SUCCESS_BG__;
 }
 
 /* 失败：先结论、后细节（细节降级为灰字但仍原文照留） */
@@ -549,22 +670,43 @@ QLabel#assistant-detail[tier="detail"] {
     color: __INK_MUTED__;
 }
 
-QPushButton#assistant-copy-detail {
-    background: __SURFACE__;
-    border: 1px solid __CARD_BORDER__;
+/* 失败消息里的技术详情：原文照留，**不**包成通栏描边盒（那是输入框的形状，也让整页
+ * 出现第二个"带底+圆角"的元素）。它是行内次级文字：12px、INK_MUTED、允许折行，
+ * 与"停下"那一态的同一位置同一个长相（ops5.5 复核 ⑤）。 */
+QFrame#assistant-bubble[role="assistant"][state="failed"] QLabel#assistant-detail {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 回答之后的收尾动作（ops5.5 评审 P1-4）：一行 24px 的图标按钮。
+ * 无底无边、12px 静音字色，hover 才给一层浅底——它不该比回答本身更响；
+ * 「重试」用主色文字（失败之后它是唯一有用的下一步），仍不填充底色。
+ * 左内边距 0（第二轮复审 P2）：「复制」原来比正文多缩进 10px（1 边框 + 8 内边距），
+ * 现在图标左缘压在正文左缘上，hover 底色只在文字右侧收边。 */
+QPushButton#assistant-turn-action {
+    background: transparent;
+    border: 1px solid transparent;
     border-radius: __RADIUS_FIELD__px;
-    padding: 4px 12px;
+    padding: 0 8px 0 0;
     font-size: 12px;
     color: __INK_MUTED__;
 }
 
-QPushButton#assistant-copy-detail:hover {
-    border-color: __PRIMARY__;
-    color: __PRIMARY__;
+QPushButton#assistant-turn-action:hover {
+    background: __HOVER__;
+    color: __INK__;
 }
 
-QPushButton#assistant-copy-detail:focus {
+QPushButton#assistant-turn-action:focus {
     border-color: __PRIMARY__;
+    color: __INK__;
+}
+
+QPushButton#assistant-turn-action[tone="primary"] {
+    color: __PRIMARY__;
 }
 
 /* 代码块：整块底色 + 1px 边 + 圆角（行内横向滚动，见 cards.CodeBlock） */
@@ -574,11 +716,36 @@ QFrame#assistant-code-block {
     border-radius: __RADIUS_FIELD__px;
 }
 
-QPlainTextEdit#assistant-code-text {
+/* 块头：语言标签 + 复制（A4）。语言标签没有围栏标记时整枚隐藏，不编造语言名 */
+QLabel#assistant-code-lang {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QToolButton#assistant-code-copy {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    font-size: 12px;
+    padding: 1px 8px;
+}
+
+QToolButton#assistant-code-copy:hover {
+    border-color: __BORDER__;
+    color: __INK__;
+}
+
+QToolButton#assistant-code-copy:focus {
+    border-color: __PRIMARY__;
+    color: __INK__;
+}
+
+QTextEdit#assistant-code-text {
     background: transparent;
     border: none;
     color: __INK__;
-    font-size: 12.5px;
+    font-size: 12px;
     selection-background-color: __PRIMARY_SOFT__;
     selection-color: __INK__;
 }
@@ -607,26 +774,19 @@ QPushButton#assistant-detail-toggle:focus {
     text-decoration: underline;
 }
 
-QPushButton#assistant-retry {
-    background: __PRIMARY__;
-    border: none;
-    border-radius: __RADIUS_FIELD__px;
-    padding: 6px 16px;
-    font-size: 13px;
-    font-weight: 500;
-    color: #FFFFFF;
-}
-
-QPushButton#assistant-retry:hover {
-    background: __PRIMARY_DEEP__;
-}
-
-QPushButton#assistant-retry:focus {
-    border: 2px solid __PRIMARY_DEEP__;
-}
-
 QFrame#assistant-exec-host {
     background: transparent;
+}
+
+/* 「撤回这一轮」那一行：透明底 + 左对齐，只有按钮自己带形状（A3/A6 次级语言）。
+ * 按钮本身用 `QPushButton[variant="small"]` 那条通用令牌，这里不新造颜色。 */
+QWidget#assistant-rewind-host {
+    background: transparent;
+}
+
+QPushButton#assistant-rewind {
+    padding: 3px 10px;
+    font-size: 12px;
 }
 
 /* 思考折叠的配色在 `cards.py` 里就地覆盖：共享 `ThinkingPanel` 自带一条**内联**
@@ -662,24 +822,7 @@ QLabel#assistant-step-icon {
     border: none;
 }
 
-/* 当前步右侧的「取消」：接面板的停止入口，不是第二个停止键 */
-QPushButton#assistant-step-cancel {
-    background: __SURFACE__;
-    border: 1px solid __BORDER__;
-    border-radius: 11px;
-    padding: 0 10px;
-    font-size: 12px;
-    color: __INK_MUTED__;
-}
-
-QPushButton#assistant-step-cancel:hover {
-    border-color: __PRIMARY__;
-    color: __PRIMARY_DEEP__;
-}
-
-QPushButton#assistant-step-cancel:focus {
-    border: 2px solid __PRIMARY__;
-}
+/* 当前步右侧的「取消」药丸已撤掉（第二轮复审 P1-3）：执行中只留输入区那一个停止键。 */
 
 QPushButton#assistant-steps-toggle {
     background: transparent;
@@ -700,9 +843,13 @@ QPushButton#assistant-steps-toggle:focus {
 }
 
 /* ---------------------------------------------------------------- 状态行与输入区 */
+/* D3.3（评审第三节 5）：这一行承载"这一轮怎么样了"，过去是界面里最弱的一行 ——
+ * 12px 常规灰字孤零零夹在内容和输入框之间。升一档字重与字号（13/600 是正文的
+ * 陈述权重，仍低于 15px 的组标题），让"完成 / 失败 / 已停下"先被看见。 */
 QLabel#assistant-state {
-    font-size: 12px;
-    color: __INK_MUTED__;
+    font-size: 13px;
+    font-weight: 600;
+    color: __INK__;
 }
 
 QLabel#assistant-state[state="failed"] {
@@ -713,16 +860,64 @@ QLabel#assistant-state[state="stopped"] {
     color: __INK_MUTED__;
 }
 
-/* ---- 附件（2026-10 实机反馈第三条：拖文件进来 / 输入栏粘图） ----------------
+/* 状态行的动作位（D3.3 第 2/3 条）：底栏那句「上一轮失败 · 可重试」过去点不动，
+ * 现在它右边有一枚**真的按钮**（失败态「重试」/ 停态「重试这一轮」）。描边小药丸，
+ * 与只读读数是同一行但不同形状：形状说明"这个能点"。 */
+QPushButton#assistant-state-action,
+QPushButton#assistant-enable-web-search {
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: 8px;
+    padding: 2px 10px;
+    font-size: 12px;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-state-action:hover,
+QPushButton#assistant-enable-web-search:hover {
+    background: __PRIMARY_SOFT__;
+    border-color: __PRIMARY__;
+}
+
+QPushButton#assistant-state-action:focus,
+QPushButton#assistant-enable-web-search:focus {
+    border-color: __PRIMARY__;
+}
+
+/* K7 计量与压缩读数：状态行右端的两枚只读事实（都是 12px 辅助文字，
+ * 有数才出现；压缩失败用 FAIL_TEXT，其余保持中性灰 —— 不是警句，是读数）。 */
+QLabel#assistant-usage,
+QLabel#assistant-compaction {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QLabel#assistant-compaction[state="failed"] {
+    color: __FAIL_TEXT__;
+}
+
+QLabel#assistant-compaction[state="stopped"] {
+    color: __WARN_TEXT__;
+}
+
+/* ---- 附件（D3.3 起是**文件卡**，不再像一枚禁用输入框）------------------------
  * 控件与聊天窗是同一份（`pet/chat/attachment_tray.py` 的 AttachmentTray/Chip），
- * 这里只把它的三处表面按面板令牌重新上色：浅底 chip + 白预览块 + 悬停出现的移除键。
- * 字号下限照规矩不破：名称/元信息都用 12px（聊天窗的 10/8px 不搬过来）。 */
+ * 这里只把它的表面按面板令牌重新画一遍。评审给的两个判据，逐条落在形状上：
+ *
+ * 1. 「灰色填充 + 细边框」= 读起来像一枚被禁用的输入框。改成**白底卡片 + 卡片圆角**
+ *    （`__RADIUS_CARD__` 这一档是"这是一张卡"，8px 那一档才是字段），左侧缩略图改成
+ *    一块浅底缩略井（白卡里再放白块看不见），所以卡与缩略图之间有层次；
+ * 2. `PY · 40 B` 是开发者口吻。类型改成中文药丸标签（`attachment_kind_label`：文本 /
+ *    图片 / Word 文档 …），第二行只剩大小——后缀本来就写在文件名里。
+ *
+ * 删除位**常显**（面板传 `always_show_remove=True`）：静息是细灰叉，悬停才变红。
+ * 字号下限照规矩不破：名称/元信息/类型都用 12px（聊天窗的 10/8px 不搬过来）。 */
 QFrame#assistant-attachments QFrame#attachment-chip {
     min-height: 40px;
     max-height: 44px;
     border: 1px solid __BORDER__;
-    border-radius: __RADIUS_FIELD__px;
-    background: __SIDEBAR_SOFT__;
+    border-radius: __RADIUS_CARD__px;
+    background: __SURFACE__;
 }
 
 QFrame#assistant-attachments QFrame#attachment-chip:hover {
@@ -731,8 +926,8 @@ QFrame#assistant-attachments QFrame#attachment-chip:hover {
 }
 
 QFrame#assistant-attachments QLabel#attachment-preview {
-    background: __SURFACE__;
-    border: 1px solid __BORDER_SOFT__;
+    background: __CANVAS__;
+    border: none;
     border-radius: 8px;
 }
 
@@ -741,6 +936,19 @@ QFrame#assistant-attachments QLabel#attachment-name {
     font-size: 12px;
     font-weight: 600;
     background: transparent;
+}
+
+/* 类型药丸：浅主蓝底 + 深主蓝字（对比度那一对已在 TEXT_PAIRS 登记），
+ * 高度 18 → 圆角取 8（已钉的四档），不做"半高药丸"新刻度。 */
+QFrame#assistant-attachments QLabel#attachment-type {
+    color: __PRIMARY_DEEP__;
+    background: __PRIMARY_SOFT__;
+    font-size: 12px;
+    min-height: 18px;
+    max-height: 18px;
+    padding: 0 5px;
+    border: none;
+    border-radius: 8px;
 }
 
 QFrame#assistant-attachments QLabel#attachment-meta {
@@ -752,44 +960,302 @@ QFrame#assistant-attachments QLabel#attachment-meta {
 QFrame#assistant-attachments QToolButton#attachment-remove-button {
     border: none;
     border-radius: 8px;
-    background: __INK_MUTED__;
-    color: __SURFACE__;
+    background: transparent;
+    color: __INK_MUTED__;
 }
 
 QFrame#assistant-attachments QToolButton#attachment-remove-button:hover {
-    background: __FAIL_TEXT__;
+    background: __SURFACE_HOVER__;
+    color: __FAIL_TEXT__;
 }
 
-/* 被拒/超限的原因：红字一行，5 秒后自己消失（失败要看得见，但不是模态打扰） */
+QFrame#assistant-attachments QToolButton#attachment-remove-button:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 提示条（A2）：两种寿命共用一个位置。
+ * - 普通提示：一句话的事实，5 秒后自己消失；
+ * - 问题提示（附件被拒 / 附件已不是原来那份 / 草稿没存下来）：**一直看得见**，直到
+ *   用户移除或补齐附件、或者点掉右边那枚显式关闭键（自动消失的失败提示等于没说）。
+ * 关闭键是 18×18 的细线叉，不抢提示文字的位置，但必须看得见、Tab 得进去。 */
 QLabel#assistant-attachment-notice {
     font-size: 12px;
     color: __FAIL_TEXT__;
 }
 
-QFrame#assistant-composer {
+QToolButton#assistant-notice-close {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QToolButton#assistant-notice-close:hover {
+    background: __PRIMARY_SOFT__;
+}
+
+QToolButton#assistant-notice-close:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* W9-UX 队列条：回合进行中提交的消息（排队中，等这一轮收口后按顺序发出）。
+ * 视觉上贴着输入区、比提示行更弱：它不是问题，也不是活动播报，只是一条"待办清单"；
+ * 所以用中性底色 + 主蓝只在动作上出现。空队列时整个控件 hide()，一个像素都不占。 */
+QFrame#assistant-queue-strip {
+    background: __SIDEBAR_SOFT__;
+    border: 1px solid __BORDER_SOFT__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QLabel#assistant-queue-summary {
+    color: __INK_MUTED__;
+}
+
+QLabel#assistant-queue-item-text {
+    font-size: 12px;
+    color: __INK__;
+}
+
+QToolButton#assistant-queue-item-remove {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    /* 热区由控件自己的 `setFixedSize(24, 24)` 给（图标仍是 12）：这里再留内距会让
+     * 12px 的叉偏出正中。24 = 本仓动作行的下限，不是随手挑的。 */
+    padding: 0;
+}
+
+QToolButton#assistant-queue-item-remove:hover {
+    background: __HOVER__;
+    color: __INK__;
+}
+
+QPushButton#assistant-queue-sendnow,
+QPushButton#assistant-queue-clear {
+    background: transparent;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    color: __PRIMARY_DEEP__;
+    font-size: 12px;
+    padding: 1px 8px;
+}
+
+QPushButton#assistant-queue-sendnow:hover,
+QPushButton#assistant-queue-clear:hover {
+    background: __PRIMARY_SOFT__;
+}
+
+QPushButton#assistant-queue-sendnow:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER_SOFT__;
+}
+
+/* K6B1 恢复卡：上一轮没做完的**证据** + 三个显式动作。
+   用告警底色（不是失败红）：这一轮不是"出错了"，而是"没做完、等你决定"。 */
+QFrame#assistant-recovery {
+    background: __WARN_BG__;
+    border: 1px solid __WARN_EDGE__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QLabel#assistant-recovery-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: __WARN_TEXT__;
+}
+
+QLabel#assistant-recovery-detail {
+    font-size: 12px;
+    color: __INK__;
+}
+
+QPushButton#assistant-recovery-continue,
+QPushButton#assistant-recovery-retry,
+QPushButton#assistant-recovery-abandon {
+    font-size: 12px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px 12px;
+}
+
+QPushButton#assistant-recovery-continue:hover,
+QPushButton#assistant-recovery-retry:hover,
+QPushButton#assistant-recovery-abandon:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-recovery-continue:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER__;
+    background: __CANVAS__;
+}
+
+/* D4.5-C3 批 A：#2「这几步的结果还没核对」那张卡（`reconcile_card.ReconcileCard`）。
+   它是上面恢复卡的**同一族**——同样的卡片圆角、同一档 12px 描边小药丸、同一套内边距
+   语言；只有底色换一档，而且是有意的：恢复卡问的是「这一轮没做完，要不要再来一次」
+   （WARN 底），这张问的是「上一次到底有没有动外面的世界，只有你知道」。两者撞色会让
+   用户把「要你判断」读成「又出事了」，所以这里取 PRIMARY_SOFT。
+   8 个 objectName 由 `tests/test_assistant_visual_tokens.py::
+   test_the_reconcile_card_has_a_rule_for_every_object_name` 守着。 */
+QFrame#assistant-reconcile {
+    background: __PRIMARY_SOFT__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QLabel#assistant-reconcile-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: __INK__;
+}
+
+QLabel#assistant-reconcile-detail {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 一件待核对的操作一行（工具 · 目标 · operationId）：这一行是要人**认出具体哪一件**的，
+   所以用深主蓝靠前，而不是又一句说明文字。 */
+QLabel#assistant-reconcile-item {
+    font-size: 12px;
+    color: __PRIMARY_DEEP__;
+}
+
+/* 三选一的回答与「你核对到了什么」：两个字段档控件（8px 圆角，与面板其它输入同一档）。 */
+QComboBox#assistant-reconcile-choice {
+    font-size: 12px;
+    color: __INK__;
     background: __SURFACE__;
     border: 1px solid __BORDER__;
-    border-radius: 8px;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 3px 8px;
+    min-height: 24px;
+}
+
+QComboBox#assistant-reconcile-choice:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QLineEdit#assistant-reconcile-note {
+    font-size: 12px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px 8px;
+    selection-background-color: __PRIMARY__;
+    selection-color: __FIELD__;
+}
+
+QLineEdit#assistant-reconcile-note:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 两枚按钮分族：确认 = 主按钮（与发送键同色的实底 + 白字）；稍后再说 = 描边小药丸
+   （与 `assistant-recovery-abandon` 逐条同一档）。所以「先不填」永远比「确认」轻，
+   而这恰恰是这张卡上最安全的默认。 */
+QPushButton#assistant-reconcile-confirm {
+    font-size: 12px;
+    color: __FIELD__;
+    background: __PRIMARY__;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px 14px;
+}
+
+QPushButton#assistant-reconcile-confirm:hover {
+    background: __PRIMARY_DEEP__;
+}
+
+/* 没写说明之前它真的是禁用的（`_refresh_actions`）：颜色必须跟着退下去，
+   否则用户会去点一个点不动的按钮。 */
+QPushButton#assistant-reconcile-confirm:disabled {
+    color: __INK_MUTED__;
+    background: __CANVAS__;
+}
+
+QPushButton#assistant-reconcile-dismiss {
+    font-size: 12px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px 12px;
+}
+
+QPushButton#assistant-reconcile-dismiss:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QFrame#assistant-composer {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_COMPOSER__px;
+}
+
+/* 聚焦 / 拖放的描边**恒为 1px**（2026-11-22 设计 §3）：改前是 2px，焦点一进一出整条
+ * 输入卡就"长胖"1px、里面的字与附件行跟着跳一下。状态靠**颜色与底色**说：常态发丝线、
+ * 聚焦主色、拖放主色 + 软底，几何一个像素都不动。 */
+/* 三态一条线（上游 Antigravity 的"印章线"同一套：常态发丝线 → hover 加深 →
+ * 聚焦主色）。**只有颜色变，粗细恒 1px**，几何一个像素都不动。
+ * 为什么 hover 用属性而不是 `:hover`：子控件盖住的区域里 `:hover` 不传递，
+ * 鼠标停在输入框上时外壳收不到（见 `panel._set_composer_hovered`）。 */
+QFrame#assistant-composer[hovered="true"] {
+    border: 1px solid __LINE_STRONG__;
 }
 
 QFrame#assistant-composer[focused="true"] {
-    border: 2px solid __PRIMARY__;
+    border: 1px solid __PRIMARY__;
+}
+
+QFrame#assistant-composer[dropActive="true"] {
+    border: 1px solid __PRIMARY__;
+    background: __PRIMARY_SOFT__;
+}
+
+/* 32px 圆键（与发送/停止同一支半径：半高 16）——本批把 11 这个散值收掉。 */
+QPushButton#assistant-attach {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 16px;
+    padding: 0;
+}
+
+QPushButton#assistant-attach:hover {
+    background: __SURFACE_HOVER__;
+}
+
+QPushButton#assistant-attach:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton#assistant-attach:hover {
+    background: __HOVER__;
+    border-color: __BORDER__;
+}
+
+QPushButton#assistant-attach:focus {
+    border-color: __PRIMARY__;
 }
 
 QPlainTextEdit#assistant-input {
     border: none;
     background: transparent;
-    font-size: 13px;
+    font-size: 14px;
     color: __INK__;
     selection-background-color: __PRIMARY_SOFT__;
     selection-color: __INK__;
-    padding: 0;
+    padding: 3px 0;
 }
 
 QPushButton#assistant-send {
     background: __PRIMARY__;
     border: none;
-    border-radius: 18px;
+    border-radius: 16px;
     padding: 0;
 }
 
@@ -802,13 +1268,13 @@ QPushButton#assistant-send:focus {
 }
 
 QPushButton#assistant-send:disabled {
-    background: __LINE__;
+    background: rgba(30, 39, 57, 0.08);
 }
 
 QPushButton#assistant-stop {
     background: __SURFACE__;
     border: 1px solid __FAIL__;
-    border-radius: 18px;
+    border-radius: 16px;
     padding: 0;
 }
 
@@ -820,51 +1286,87 @@ QPushButton#assistant-stop:focus {
     border: 2px solid __FAIL__;
 }
 
-/* ---------------------------------------------------------------- 抽屉（覆盖层） */
-/* 抽屉 = 浮起来的白卡：四边留 10px（几何在 panel._layout_overlay 里给），
- * 16px 圆角 + 一档描边 + 中性扩散阴影（QGraphicsDropShadowEffect）。 */
-QFrame#assistant-drawer {
+/* ---------------------------------------------------------------- 辅助页（整页接管） */
+/* 设置 / 任务记录（会话列表常驻侧栏，没有历史页）是主区里的**一整页**，不是浮层白卡。
+ * 所以这里没有圆角、没有外侧阴影、没有遮罩——只有一条与细头同宽的页头分隔线和一块
+ * 可滚正文。 */
+QWidget#assistant-page-conversation,
+QWidget#assistant-page-settings,
+QWidget#assistant-page-task-log {
     background: __SURFACE__;
-    border: 1px solid __BORDER__;
-    border-radius: __RADIUS_DRAWER__px;
 }
 
-QFrame#assistant-drawer-header {
+QFrame#assistant-page-header {
     background: transparent;
     border: none;
-    border-bottom: 1px solid __BORDER_SOFT__;
+    border-bottom: 1px solid __BORDER__;
 }
 
-QLabel#assistant-drawer-title {
+QLabel#assistant-page-title {
     color: __INK__;
 }
 
-QPushButton#assistant-drawer-close {
+QWidget#assistant-page-busy {
+    background: transparent;
+}
+
+QLabel#assistant-page-busy-text {
+    color: __WARN_TEXT__;
+}
+
+QPushButton#assistant-page-stop {
+    background: __SURFACE__;
+    border: 1px solid __FAIL_EDGE__;
+    border-radius: __RADIUS_FIELD__px;
+    color: __FAIL_TEXT__;
+    font-size: 12px;
+    padding: 4px 12px;
+}
+
+QPushButton#assistant-page-stop:hover {
+    background: __FAIL_BG__;
+}
+
+QPushButton#assistant-page-stop:focus {
+    border: 1px solid __FAIL__;
+}
+
+QPushButton#assistant-page-back {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
     border-radius: __RADIUS_FIELD__px;
-    padding: 4px 14px;
-    font-size: 12px;
     color: __INK_MUTED__;
+    font-size: 12px;
+    padding: 4px 14px;
 }
 
-QPushButton#assistant-drawer-close:hover {
+QPushButton#assistant-page-back:hover {
     border-color: __PRIMARY__;
     color: __PRIMARY__;
 }
 
-QPushButton#assistant-drawer-close:focus {
-    border-color: __PRIMARY__;
+QPushButton#assistant-page-back:focus {
+    border: 1px solid __PRIMARY__;
 }
 
-QFrame#assistant-drawer-footer {
-    background: transparent;
+QFrame#assistant-page-footer {
+    background: __SURFACE__;
     border: none;
     border-top: 1px solid __BORDER_SOFT__;
 }
 
-QWidget#assistant-settings-actions {
+QScrollArea#assistant-page-scroll {
+    border: none;
     background: transparent;
+}
+
+QScrollArea#assistant-page-scroll > QWidget > QWidget,
+QWidget#assistant-page-content {
+    background: transparent;
+}
+
+QWidget#assistant-settings-actions {
+    background: __SURFACE__;
 }
 
 QFrame#assistant-settings,
@@ -872,35 +1374,113 @@ QFrame#assistant-task-log {
     background: transparent;
 }
 
-QScrollArea#assistant-drawer-scroll,
 QScrollArea#assistantTaskLogScroll {
     border: none;
     background: transparent;
 }
 
-QScrollArea#assistant-drawer-scroll > QWidget > QWidget,
 QScrollArea#assistantTaskLogScroll > QWidget > QWidget,
 QWidget#assistantTaskLogBody {
     background: transparent;
 }
 
-QLabel#assistant-drawer-summary {
+QLabel#assistant-page-summary {
     font-size: 12px;
     color: __INK_MUTED__;
 }
 
-/* 设置分组：抽屉已经是白卡，内部瓦片只用**浅底 + 圆角**，不再套第二层描边 */
+/* 设置分组：不在抽屉里再套第二层浅色瓦片。组与组靠标题、间距和发丝线分开。 */
 QFrame#assistant-settings-card {
-    background: __SIDEBAR_SOFT__;
+    background: transparent;
     border: none;
-    border-radius: __RADIUS_CARD__px;
 }
 
-/* 组标题去蓝（§3）：主蓝留给"可以按"的东西，组名只是分组 */
+/* 组标题：主色留给"可以按"的东西，组名只是分组。
+ * 字号 15（`theme.HEADER_TITLE_PX`）比行标题 `#settingLabel` 的 13 **大一档**：
+ * 两者同为 13/600 时，组名与它下面第一行标题平起平坐，只能靠分组线表达层级。
+ * `settings._Card` 里 `theme.sans_font(...)` 必须用同一个令牌，否则程序侧读数
+ * （`font().pixelSize()`）与上屏不是一个数（QSS 在 polish 时覆盖 `setFont()`）。 */
 QLabel#assistant-card-title {
     color: __INK__;
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
+}
+
+/* 高级一层的展开钮：看起来是组名，实际可点（`高级  ⌄`）。标题行只有这一份文字，
+ * 卡片里的静态组名不显示（见 `settings._Card` 的 titled=False）。
+ *
+ * 左内边距 1px（不是 8）：这枚钮是高级一层的组标题，它的文字必须和别的组标题
+ * 同一条左轴。8px 把它右推 9px（=`padding-left` 8 + 边框 1，2026-10-31 在
+ * `QT_QPA_PLATFORM=windows` 上实测 x=25 vs 组标题 x=16）；1px 之后只剩边框那 1px。
+ * 右边留 8 是为了 hover 的底色仍然包住文字。字号与 `#assistant-card-title` 同档。 */
+QPushButton#assistantAdvancedToggle {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 2px 8px 2px 1px;
+    font-size: 15px;
+    font-weight: 600;
+    color: __INK__;
+    text-align: left;
+}
+
+QPushButton#assistantAdvancedToggle:hover {
+    background: __HOVER__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistantAdvancedToggle:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 免确认组的「已生效档位」：挂在行标题右侧，常显（安全相关项不许只用一个开关） */
+QLabel#assistantTrustState {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 写文件确认那一行的已生效档位（同上：常显、读已落盘那一份） */
+QLabel#assistantWriteTrustState {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 写文件授权的三态选择：与工具轮数那组同一套分段外观（一处改了另一处跟着改是对的：
+ * 同一个页里的分段控件必须长得一样，否则用户会以为它们是两种东西）。 */
+QFrame#assistant-write-trust {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QPushButton#assistant-write-trust-seg {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 13px;
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QPushButton#assistant-write-trust-seg:hover {
+    background: __HOVER__;
+}
+
+QPushButton#assistant-write-trust-seg:checked {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    font-weight: 600;
+}
+
+QPushButton#assistant-write-trust-seg:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 轮数分段里的存量值说明（超出可设范围时才有字，不是按钮） */
+QLabel#assistantRoundsOverflow {
+    font-size: 12px;
+    color: __INK_MUTED__;
+    padding-left: 8px;
 }
 
 /* 组内行之间的 1px 发丝线（左右各内缩 14，见 `settings._Card._separator`） */
@@ -909,24 +1489,18 @@ QFrame#assistant-setting-sep {
     border: none;
 }
 
-/* 「了解更多」：行右端的 `⌄` 图标按钮（不是行内蓝字链接）；展开体是下面一段灰字 */
-QPushButton#settingMore {
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: __RADIUS_FIELD__px;
-    padding: 0;
-    font-size: 13px;
+/* 高风险组头的那一句代价说明（组名右侧，同一行）。红色只给盾：这句话是灰的。
+ * 12px 与 `#settingHint` 同档（它是说明，不是标题）。 */
+QLabel#assistant-risk-note {
+    font-size: 12px;
     color: __INK_MUTED__;
 }
 
-QPushButton#settingMore:hover {
-    background: __HOVER__;
-    color: __INK__;
-}
-
-QPushButton#settingMore:focus {
-    border: 1px solid __PRIMARY__;
-    color: __INK__;
+/* 写入目录那一行的「改目录后要重启应用才生效」：只在用户真改了目录之后出现一行。
+ * 琥珀是"还没生效"的语义色（与确认卡等待态同一支），不是错误——所以不是红的。 */
+QLabel#assistantWriteRootRestart {
+    font-size: 12px;
+    color: __WARN_TEXT__;
 }
 
 QLabel#settingDetail {
@@ -940,8 +1514,7 @@ QLabel#settingLabel {
     color: __INK__;
 }
 
-QLabel#settingHint,
-QLabel#assistantMemoryNote {
+QLabel#settingHint {
     font-size: 12px;
     color: __INK_MUTED__;
 }
@@ -1032,7 +1605,7 @@ QPushButton#assistantSettingsSave {
     padding: 8px 22px;
     font-size: 13px;
     font-weight: 500;
-    color: #FFFFFF;
+    color: __FIELD__;
 }
 
 QPushButton#assistantSettingsSave:hover {
@@ -1066,8 +1639,7 @@ QPushButton#assistantSettingsRevert:focus {
 }
 
 QPushButton[variant="small"],
-QPushButton#assistantExecStatusBtn,
-QPushButton#assistantTaskLogBtn {
+QPushButton#assistantExecStatusBtn {
     background: __SURFACE__;
     border: 1px solid __BORDER__;
     border-radius: __RADIUS_FIELD__px;
@@ -1077,8 +1649,7 @@ QPushButton#assistantTaskLogBtn {
 }
 
 QPushButton[variant="small"]:hover,
-QPushButton#assistantExecStatusBtn:hover,
-QPushButton#assistantTaskLogBtn:hover {
+QPushButton#assistantExecStatusBtn:hover {
     border-color: __PRIMARY__;
     color: __PRIMARY__;
 }
@@ -1108,16 +1679,36 @@ QWidget#assistantTaskLogGap {
     background: transparent;
 }
 
-/* 行**没有瓦片底色**（§3）：只在悬停时给一层极浅的主蓝，行与行靠留白分开 */
+/* 行**没有瓦片底色**（§3）：悬停/焦点才给一层 `PRIMARY_SOFT`，行与行靠留白分开。
+ *
+ * `min-height` 的真值就在这里：Qt 在 polish 时用这条覆盖 `setMinimumHeight()`
+ * （实测：代码设 48、`minimumHeight()` 读到 44），所以**QSS 是所有者**，
+ * `task_log.TASK_ROW_HEIGHT` 只是与它同值的读数令牌（`tests/test_assistant_visual_tokens.py`
+ * 的 `test_ui3_the_row_min_height_owner_is_declared_in_the_qss` 逐字比对）。
+ * 改任何一侧都要同时改另一侧，否则那个令牌就在撒谎。 */
 QFrame#assistantTaskLogRow {
     background: transparent;
     border: none;
     border-radius: __RADIUS_FIELD__px;
-    min-height: 44px;
+    /* 与设置行同一档（`theme.SETTINGS_ROW_MIN_H` = 48）：两页的行高不再差 4px。
+     * 内容（时间/标题/细节/耗时 四格）在 48 里居中，实测不裁字（见
+     * `tests/test_assistant_settings_unify.py` 的几何判据）。 */
+    min-height: 48px;
 }
 
+/* 悬停是**表面洗色**（`__SURFACE_HOVER__`），不是选中：选中的 `PRIMARY_SOFT` 只给
+ * "当前这一行"（焦点/选中态），一页里两种含义不许共用一支颜色。
+ * 2026-11-21 设置批：本行原来借用 `PRIMARY_SOFT`，与设置页导航的选中洗色撞车。 */
 QFrame#assistantTaskLogRow:hover {
-    background: __HOVER__;
+    background: __SURFACE_HOVER__;
+}
+
+/* 键盘焦点：行本身可 Tab 到达（它一拿到焦点，行右端的 `⋯` 就露出来）。
+ * "当前行"由**底色**承担，1px 主色线只做边界——只画线不铺底时，这一笔是整页最重
+ * 的一笔，而行本身既无底色也无描边（2026-10-31 改）。 */
+QFrame#assistantTaskLogRow:focus {
+    background: __SURFACE_HOVER__;
+    border: 1px solid __PRIMARY__;
 }
 
 QLabel#assistantTaskLogTime {
@@ -1135,7 +1726,7 @@ QPushButton#assistantTaskLogMenu {
 }
 
 QPushButton#assistantTaskLogMenu:hover {
-    background: __PRIMARY_SOFT__;
+    background: __SURFACE_HOVER__;
     color: __INK__;
 }
 
@@ -1148,12 +1739,12 @@ QLabel#assistantTaskLogSticky {
     background: __SURFACE__;
     color: __INK_MUTED__;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 QLabel#assistantTaskLogTitle {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: 500;
     color: __INK__;
 }
 
@@ -1171,6 +1762,24 @@ QLabel#assistantTaskLogDetail[denied="true"] {
     color: __WARN_TEXT__;
 }
 
+/* K7：合计耗时列（等宽数字，右对齐）。没有读数时是「未提供」，用同样的次要灰——
+ * 它是"没有这个读数"，不是失败。 */
+QLabel#assistantTaskLogDuration {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QLabel#assistantTaskLogDuration[missing="true"] {
+    color: __INK_MUTED__;
+}
+
+/* 空态的第二行 = **说明**（不是标题）。空态从 A5 尾巴二起是两层：
+ *   - 标题：「还没有任务记录」，objectName `assistant-empty-title`（复用面板本体那枚
+ *     规则，`color: __INK__`；字号由 `task_log.EMPTY_TITLE_PX` 给 = `HEADER_TITLE_PX`）；
+ *   - 说明：这一条，13px `INK_MUTED`，比标题小一档、低一档。
+ * 两个 objectName 各归其位：把这一条当标题读，就是把 13px 灰字当层级用。
+ * （若将来改由记录页自己拥有一枚标题规则，对象名用 `assistantTaskLogEmptyTitle`，
+ * 这里的三行随 `task_log.py` 的 `setObjectName` 一起搬。） */
 QLabel#assistantTaskLogEmpty {
     font-size: 13px;
     color: __INK_MUTED__;
@@ -1182,6 +1791,135 @@ QLabel#assistantTaskLogEmpty {
 QLabel#assistantTaskLogError {
     font-size: 12px;
     color: __FAIL_TEXT__;
+}
+
+/* ---------------------------------------------------------------- 会话全文检索
+ *
+ * D12 接线：侧栏搜索框（`#assistant-session-search`）的**正文**命中区。它是「会面与
+ * 书页」那一套的延伸，不是第二个列表控件库：三行字（标题 13/600、角色·时间 12、片段 12），
+ * 行内没有底色，悬停/焦点才给一层 `__PRIMARY_SOFT__`（与任务记录的行同一档）。
+ *
+ * 色值/圆角全部取既有令牌：本节没有引入任何新色值（`tests/test_assistant_visual_tokens.py`
+ * 的四道守卫对这一段同样生效）。字号全部 ≥ 12（中文最小字号是硬线）。 */
+QFrame#assistant-search-results {
+    background: transparent;
+    border: none;
+}
+
+QLabel#assistant-search-head {
+    font-size: 12px;
+    font-weight: 600;
+    color: __INK_MUTED__;
+}
+
+QScrollArea#assistant-search-scroll {
+    background: transparent;
+    border: none;
+}
+
+QScrollArea#assistant-search-scroll > QWidget > QWidget,
+QWidget#assistant-search-body {
+    background: transparent;
+}
+
+QFrame#assistant-search-row {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QFrame#assistant-search-row:hover {
+    background: __PRIMARY_SOFT__;
+}
+
+/* 键盘焦点：与任务记录的行同一条纪律——底色承担"当前行"，主色只做边界 */
+QFrame#assistant-search-row:focus {
+    background: __PRIMARY_SOFT__;
+    border: 1px solid __PRIMARY__;
+}
+
+QLabel#assistant-search-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: __INK__;
+}
+
+QLabel#assistant-search-meta {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QLabel#assistant-search-snippet {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 上限自述（"只搜了最近 N 个会话" / "还有 N 条未列出" / "查询太长"）：一句安静的注释，
+ * 用与片段同一档灰——它是说明，不是警告。 */
+QLabel#assistant-search-note {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* ---------------------------------------------------------------- 任务中心（活动任务）
+ *
+ * D3 接线：「任务记录」页顶部那一块。没有活动任务时**整块隐藏**（本节的样式只在
+ * 它露出来时才有观众）。状态用字说话（排队中 / 运行中），没有圆点动画、没有进度条
+ * ——助手回合的总步数未知，画一根会走完的条就是在编数字。 */
+QWidget#assistant-jobs-strip {
+    background: transparent;
+}
+
+QLabel#assistant-jobs-head {
+    font-size: 12px;
+    font-weight: 600;
+    color: __INK_MUTED__;
+}
+
+QFrame#assistant-jobs-row {
+    background: transparent;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QFrame#assistant-jobs-row:hover {
+    background: __PRIMARY_SOFT__;
+}
+
+QLabel#assistant-jobs-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: __INK__;
+}
+
+QLabel#assistant-jobs-meta {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QLabel#assistant-jobs-state {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 「停止」与页面上的「刷新」同一个药丸：同一个动作类别（次要、就地、不喧哗） */
+QPushButton#assistant-jobs-stop {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: 12px;
+    padding: 2px 10px;
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+QPushButton#assistant-jobs-stop:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY__;
+}
+
+QPushButton#assistant-jobs-stop:focus {
+    border: 1px solid __PRIMARY__;
+    color: __PRIMARY__;
 }
 
 /* ---------------------------------------------------------------- 滚动条 */
@@ -1209,6 +1947,17 @@ QScrollBar::sub-page:vertical {
     height: 0;
 }
 
+/* 设置页四页的竖向槽位**一直占位**（B7c：`settings_rows.settings_scroll` 用
+ * `ScrollBarAlwaysOn`，好让四页视口宽恒等、页头换页不跳）。占位留着，画的东西不必留：
+ * 内容装得下时 `_sync_scroll_slot` 在滚动条上写 `scrollSlotEmpty=true`，这条把滑块
+ * 藏起来——不藏的话每页右边都有一条通高的灰条，等于告诉用户"这一页还能往下滚"。
+ * 只按这个属性匹配、不点名控件：属性只有那四页的滚动条会有，而这条要同时在
+ * 面板（本文件）与页内宿主（`settings_visual.qss`）两条路上生效。 */
+QScrollBar[scrollSlotEmpty="true"]::handle:vertical {
+    background: transparent;
+    min-height: 0px;
+}
+
 /* 执行卡片（exec_card 的既有 objectName，只换本面板的配色） */
 QFrame#execTaskCard {
     background: __SIDEBAR_SOFT__;
@@ -1229,3 +1978,1589 @@ QPlainTextEdit#execTaskBody {
     border-radius: __RADIUS_FIELD__px;
     color: __INK__;
 }
+
+/* ---------------------------------------------------------------- 斜杠命令候选（C2）
+ * 浮在输入框上方的一块白面：1px 细线 + 12px 圆角 + 6px 留白，**没有投影**
+ * （A1 起 `QGraphicsDropShadowEffect` 整树禁用，理由见 panel.py 的 `_shell_shadow_pixmap`）。
+ * 选中态是 `__PRIMARY_SOFT__` 的浅底（与「拖放中」的输入框同一档），不是色块；
+ * 命令名/说明的文字层级沿用消息区的两档字号（13/12px），中文最小 12px 是硬线。 */
+QFrame#assistant-slash-palette {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QFrame#assistant-slash-row {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QFrame#assistant-slash-row:hover {
+    background: __PRIMARY_SOFT__;
+}
+
+QFrame#assistant-slash-row[selected="true"] {
+    background: __PRIMARY_SOFT__;
+    border-color: __BORDER__;
+}
+
+QLabel#assistant-slash-name {
+    color: __INK__;
+    font-size: 13px;
+    /* 500 是**底色档**：命中的那几个字由行内 span 抬到 700 + 主色（`slash_palette._highlight`）。
+     * 两档字重必须差得出来，否则"高亮了哪几个字"就只剩一点色差（截图自审时确认过）。 */
+    font-weight: 500;
+}
+
+QLabel#assistant-slash-title {
+    color: __INK__;
+    font-size: 13px;
+}
+
+QLabel#assistant-slash-alias,
+QLabel#assistant-slash-argument,
+QLabel#assistant-slash-summary,
+QLabel#assistant-slash-more {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 危险档：只有"会丢内容"用 FAIL_TEXT（与失败态同一个红），"会改动"用 WARN_TEXT。
+ * 它是一枚 12px 的窄标签，不是一条警示色带。 */
+QLabel#assistant-slash-danger {
+    color: __WARN_TEXT__;
+    font-size: 12px;
+}
+
+QLabel#assistant-slash-danger[level="destructive"] {
+    color: __FAIL_TEXT__;
+}
+
+/* 「现在用不了」（2026-10-31 SLASH-3）：只降**字色**一档，不降不透明度——12px 中文在
+ * 60% 透明下会糊成一团（A3 的对比度纪律）。行本身仍然可点可回车：点了会说为什么，
+ * 所以这里**不用** `disabled` 那种"看着像坏了"的灰白（真正的禁用态是 3 号灰，用户会
+ * 去猜"是不是点坏了"）。第二行由 `SlashRow.set_candidate` 换成原因原话。 */
+QFrame#assistant-slash-row[unavailable="true"] QLabel#assistant-slash-name,
+QFrame#assistant-slash-row[unavailable="true"] QLabel#assistant-slash-title {
+    color: __INK_MUTED__;
+}
+
+QFrame#assistant-slash-row[unavailable="true"] QLabel#assistant-slash-summary {
+    color: __WARN_TEXT__;
+}
+
+/* ---------------------------------------------------------------- 计划模式（P1-2） */
+/* 细头里的一行态标：22px 药丸 + 1px 描边，**不做整面色块**（与「免确认执行」徽标
+ * 同一把尺：高度 TAG_HEIGHT、半径 = 半高）。三态靠**字**区分——灰（规划中）/
+ * 主色（等批准）/ 成功绿（执行中）——形状一个像素都不变，`off` 时控件整条收起。 */
+QPushButton#assistantPlanBadge {
+    color: __INK_MUTED__;
+    background: transparent;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __TAG_RADIUS__px;
+    padding: 0 9px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QPushButton#assistantPlanBadge:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistantPlanBadge[state="awaiting_approval"] {
+    color: __PRIMARY_DEEP__;
+    background: __PRIMARY_SOFT__;
+    border-color: __PRIMARY__;
+}
+
+/* 执行中不填色：那会变成"正在运行"的告示牌。只把字换成完成绿（`__SUCCESS__` 白底
+ * **5.20:1**，与步骤 ✓ 同一支色），描边仍是描边一族里最深那档。 */
+QPushButton#assistantPlanBadge[state="executing"] {
+    color: __SUCCESS__;
+    border-color: __BORDER_STRONG__;
+}
+
+/* 计划卡：等批准 / 执行中时出现在消息流**尾部**的一张卡（白底 + 1px 细线 + 12px
+ * 圆角，与恢复卡同一条层级语言，但不借用告警底色——"等你批准"不是告警）。 */
+QFrame#assistant-plan-card {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QLabel#assistant-plan-title {
+    color: __INK__;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+QLabel#assistant-plan-meta {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 步骤行：编号列 12px 灰（右对齐、18px 宽），正文 14px INK。编号不进正文，所以
+ * 「复制」出去也不会带上一个假的序号列。 */
+QLabel#assistant-plan-step-index {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QLabel#assistant-plan-step {
+    color: __INK__;
+    font-size: 14px;
+}
+
+QLabel#assistant-plan-hint {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 三个动作：描边按钮（不是实心主色块）。「开始执行」是唯一的主操作，用主色描边 +
+ * 深主色文字；另外两个只在悬停时抬头。禁用态退回中性灰（非法动作结构上点不动）。 */
+QPushButton#assistant-plan-approve,
+QPushButton#assistant-plan-revise,
+QPushButton#assistant-plan-void {
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 4px 12px;
+    font-size: 12px;
+}
+
+QPushButton#assistant-plan-approve {
+    color: __PRIMARY_DEEP__;
+    border-color: __PRIMARY__;
+}
+
+QPushButton#assistant-plan-approve:hover,
+QPushButton#assistant-plan-revise:hover,
+QPushButton#assistant-plan-void:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-plan-approve:disabled,
+QPushButton#assistant-plan-revise:disabled,
+QPushButton#assistant-plan-void:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER__;
+    background: __CANVAS__;
+}
+
+QPushButton#assistant-plan-approve:focus,
+QPushButton#assistant-plan-revise:focus,
+QPushButton#assistant-plan-void:focus {
+    border-color: __PRIMARY__;
+}
+
+/* ---------------------------------------------------------------- 等你回答（ask_user） */
+/* 一张卡 + 一组描边选项。与计划卡同一套层级语言（1px 细线 + RADIUS_CARD），但底色
+ * 用色板里最浅的那一档（SIDEBAR_SOFT）而不是纯白：它是一句**要你动手**的东西，
+ * 白底会让它读起来像又一段正文。不上告警色——提问不是错误，也不是故障。
+ * 零动画：收尾只换字与属性，形状一个像素都不动。 */
+QFrame#assistant-ask-card {
+    background: __SIDEBAR_SOFT__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QLabel#assistant-ask-title {
+    color: __INK__;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+QLabel#assistant-ask-question {
+    color: __INK__;
+    font-size: 14px;
+}
+
+QLabel#assistant-ask-hint {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- 写文件确认（页内确认条） */
+/* 写授权不再是一扇窗：这条长在消息流最底部（`write_confirm.mount`），与「等你回答」那张卡
+ * 同一套层级语言——浅底 + 1px 细线 + RADIUS_CARD，因为它也是"要你动手"的东西。三段从
+ * 14 递减到 12，路径那段用等宽（字体族由代码给，QSS 只管字色与字号）。零动画、零定时器：
+ * 点完这条直接从页里摘掉。两颗按钮沿用页内确认条那一份（`inline_surface` 自带），不在这里
+ * 重画——同一个"确认/不做"的按钮形状只该有一处。 */
+/* 写确认条也是决策面：FIELD 面 + 发丝边 + 20px 圆角（与审批 / 提问同一张纸），
+ * 小类目 12/500 → 问句 16/500 → 路径（等宽）→ 档位一句 12。 */
+QWidget#assistant-write-confirm {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_ACTIVITY__px;
+}
+
+QLabel#assistant-write-kicker {
+    color: __WARN_TEXT__;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#assistant-write-title {
+    color: __INK__;
+    font-size: 16px;
+    font-weight: 500;
+}
+
+QLabel#assistant-write-path {
+    color: __INK_2__;
+    font-size: 13px;
+}
+
+QLabel#assistant-write-why {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 这一族按钮的高度**全部由 Python 侧落实**（`inline_action` / `InlineDisclosure` 都
+ * `setFixedHeight(theme.ACTION_ROW_HEIGHT)`）。所以这里一条高度声明都不许有：
+ * 上一版写过 `min-height: 0`，它会在 polish 时把 `setFixedHeight` 的**下限**擦成 0，
+ * 于是展开按钮缩到自己的 13px 文字高、同一行的「停止」还是 24 —— 行高又变成
+ * "谁写在 QSS 里谁说了算"。 */
+QPushButton#assistant-inline-disclosure,
+QPushButton#assistant-inline-detail-toggle,
+QPushButton#assistant-inline-action,
+QPushButton#assistant-subtask-action,
+QPushButton#assistant-background-button {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    color: __INLINE_MUTED__;
+    font-size: 13px;
+}
+
+/* 高度**不在这里写**：这枚按钮是动作行本身（后台服务 / 子任务的摘要行、子任务面板
+ * 的标题行），行高真值只有一个 —— `theme.ACTION_ROW_HEIGHT`，由 Python 侧
+ * `setFixedHeight` 落下去。上一版在这里钉了 `min-height/max-height: 28px`，样式表赢过
+ * 代码，于是同一行里出现 28 的展开按钮和 24 的「停止」，整行被撑到 28。 */
+QPushButton#assistant-inline-disclosure {
+    color: __INLINE_INK__;
+    font-weight: 500;
+    text-align: left;
+}
+
+QPushButton#assistant-inline-detail-toggle {
+    text-align: left;
+    font-size: 12px;
+}
+
+QLabel#assistant-approval-scope-entry {
+    color: __INLINE_MUTED__;
+    font-size: 12px;
+    padding: 0 4px;
+}
+
+QPushButton#assistant-inline-disclosure:hover QLabel#assistant-approval-scope-entry {
+    text-decoration: underline;
+}
+
+QPushButton#assistant-inline-disclosure:hover {
+    color: __INK__;
+    background: __HOVER__;
+    border-radius: 6px;
+}
+
+/* 焦点是**可见描边**（品牌色），不再是唯一的一条下划线：下划线只是装饰，
+ * 键盘用户需要一条能看见的轮廓。 */
+QPushButton#assistant-inline-disclosure:focus {
+    border: 1px solid __PRIMARY__;
+    border-radius: 6px;
+}
+
+QLabel#assistant-inline-title,
+QLabel#assistant-inline-conclusion {
+    color: __INLINE_INK__;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+QLabel#assistant-subtask-text,
+QLabel#assistant-background-text,
+QLabel#assistant-subtask-detail {
+    color: __INLINE_INK__;
+    font-size: 13px;
+}
+
+/* 任务名 14（行里唯一的主文字）、命令等宽 13、右侧"必要状态"12——
+ * 「子任务(名字)」「运行(命令)」那种调试句式已经撤掉，这里是三档字号的层次。 */
+QLabel#assistant-subtask-text {
+    font-size: 14px;
+}
+
+QLabel#assistant-subtask-state,
+QLabel#assistant-background-state {
+    color: __INK_4__;
+    font-size: 12px;
+}
+
+QLabel#assistant-inline-meta {
+    color: __INLINE_META__;
+    font-size: 12px;
+}
+
+QLabel#assistant-background-note {
+    color: __INLINE_MUTED__;
+    font-size: 12px;
+}
+
+QLabel#assistant-background-note[failed="true"] {
+    color: __INLINE_FAILURE__;
+}
+
+/* 「停止这一个」是普通动作：静息次级灰，悬停/聚焦才抬头到危险色。真正的失败由状态
+ * 图形与失败行表达，不靠把每个停止键都染红。 */
+QPushButton#assistant-inline-action[destructive="true"],
+QPushButton#assistant-subtask-action[destructive="true"],
+QPushButton#assistant-background-button[destructive="true"] {
+    color: __INK_MUTED__;
+}
+
+QPushButton#assistant-inline-action[destructive="true"]:hover,
+QPushButton#assistant-inline-action[destructive="true"]:focus,
+QPushButton#assistant-subtask-action[destructive="true"]:hover,
+QPushButton#assistant-subtask-action[destructive="true"]:focus,
+QPushButton#assistant-background-button[destructive="true"]:hover,
+QPushButton#assistant-background-button[destructive="true"]:focus {
+    color: __FAIL_TEXT__;
+}
+
+QPushButton#assistant-inline-action:hover,
+QPushButton#assistant-inline-action:focus,
+QPushButton#assistant-inline-detail-toggle:hover,
+QPushButton#assistant-inline-detail-toggle:focus,
+QPushButton#assistant-subtask-action:hover,
+QPushButton#assistant-subtask-action:focus,
+QPushButton#assistant-background-button:hover,
+QPushButton#assistant-background-button:focus {
+    text-decoration: underline;
+}
+
+QPushButton#assistant-subtask-action:disabled,
+QPushButton#assistant-background-button:disabled {
+    color: __INLINE_META__;
+}
+
+QFrame#assistant-inline-details {
+    background: transparent;
+    border: 0;
+}
+
+QPlainTextEdit#assistant-inline-log {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: __INLINE_MUTED__;
+    font-size: 12px;
+}
+
+/* 选项是**描边**按钮，不是实心主色块：主操作是"用户想好了说什么"，六个实心块会把
+ * 一张卡变成一排告示牌。悬停只抬头描边与字色（与计划卡的三个动作同一把尺）。 */
+/* 选项是**行式选项**，不是第二个输入框（ops5.5 复核 ④）：改前它是白底 + 强描边 +
+ * 8px 圆角 + 整宽，和输入框同形，可点性只能靠猜。现在用软底（`SINK`）+ 发丝线（`LINE`）
+ * ——本仓"可选的整行"就是这一档材料；hover 叠色、focus 换主色描边、禁用退回 FIELD。
+ * 文字仍然左对齐整宽：长中文一行放不下时按面板给的宽度铺满，不另设定宽。 */
+QPushButton#assistant-ask-option {
+    color: __INK__;
+    background: __SINK__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 12px;
+    font-size: 14px;
+    text-align: left;
+}
+
+QPushButton#assistant-ask-option:hover {
+    background: __HOVER__;
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-ask-option:disabled {
+    color: __INK_MUTED__;
+    border-color: __LINE__;
+    background: __FIELD__;
+}
+
+QPushButton#assistant-ask-option:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 「算了」**没有专属规则**：它就是决策卡那一枚 secondary（与 Harness 提问卡的
+ * 「先不回答」同一套，ops5.5 复核 ⑩）。改前这里是"无边框纯文字"的另一支长相，同一个
+ * 动作在两个卡上是两种东西。 */
+
+/* 提问卡的选项在**窄宽**下改成整宽竖排行（`stacked=true`，见 `question_card._relayout_options`）：
+ * 与旧 ask 卡的选项同一套语言（暖底行 + 发丝线 + 左对齐），主色仍然只给"默认继续"那一项。
+ * 为什么不是省略号：选项原文是要读要点的东西，截一半等于换了另一个选项。 */
+QPushButton#harness-question-option[stacked="true"] {
+    background: __SINK__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 12px;
+    font-size: 14px;
+    text-align: left;
+}
+
+QPushButton#harness-question-option[stacked="true"]:hover {
+    background: __HOVER__;
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#harness-question-option[stacked="true"]:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton#harness-question-option[stacked="true"]:disabled {
+    color: __INK_MUTED__;
+    border-color: __LINE__;
+    background: __FIELD__;
+}
+
+/* 默认那一项在竖排里**仍然是实心主色**：上面那条 ID 规则比 `[primary="true"]` 更具体，
+ * 不补这一条就会把唯一的主操作画成和别的选项一样（截图里读不出"默认是哪个"）。 */
+QPushButton#harness-question-option[stacked="true"][primary="true"] {
+    background: __PRIMARY__;
+    color: __FIELD__;
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton#harness-question-option[stacked="true"][primary="true"]:hover {
+    background: __PRIMARY_DEEP__;
+    border: 1px solid __PRIMARY_DEEP__;
+}
+
+QPushButton#harness-question-option[stacked="true"][primary="true"]:disabled {
+    background: __SINK__;
+    color: __INK_MUTED__;
+    border: 1px solid __LINE__;
+}
+
+/* ---------------------------------------------------------------- 非卡片决策面：只统一"相同的部分" */
+/* 恢复 / 核对 / 队列 / 附件这些面**不是**大卡（它们的形态与业务各归自己），本批只统一
+ * 三件事：可见焦点（品牌描边，不再是"只有下划线"）、悬停叠层、disabled 字色。
+ * 位置、层级、动作次序一个都没动。 */
+QPushButton#assistant-recovery-continue:focus,
+QPushButton#assistant-recovery-retry:focus,
+QPushButton#assistant-recovery-abandon:focus,
+QPushButton#assistant-reconcile-confirm:focus,
+QPushButton#assistant-reconcile-dismiss:focus,
+QPushButton#assistant-queue-sendnow:focus,
+QPushButton#assistant-queue-clear:focus,
+QToolButton#assistant-queue-item-remove:focus,
+QToolButton#assistant-notice-close:focus,
+QToolButton#attachment-remove-button:focus {
+    border: 1px solid __PRIMARY__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QPushButton#assistant-reconcile-confirm:disabled,
+QPushButton#assistant-reconcile-dismiss:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER_SOFT__;
+}
+
+/* ---------------------------------------------------------------- 决策面（等你决定） */
+/* 决策坞（`DecisionDock`）里**只有卡片是实体**：坞、内容 holder、滚动区与 viewport 全部
+ * 透明、无边框。改前这个滚动区是整份样式表里**唯一**没有这一条的那一个，于是屏幕上的
+ * 卡片外面多出一圈默认面板边框与一条白竖带（ops5.5 复核 P0①）。 */
+QWidget#assistant-decision-dock,
+QWidget#assistant-decision-dock-content,
+QWidget#assistant-decision-dock-approval,
+QWidget#assistant-decision-dock-harness-question,
+QWidget#assistant-decision-dock-ask,
+QWidget#assistant-decision-dock-write-confirm,
+QScrollArea#assistant-decision-dock-scroll,
+QScrollArea#assistant-decision-dock-scroll > QWidget,
+QScrollArea#assistant-decision-dock-scroll > QWidget > QWidget {
+    background: transparent;
+    border: none;
+}
+
+/* 多项待决定之间那一行切换：**一行 12px 轻文字**，不是另一张框卡。改前它复用
+ * `[decisionAction="true"]`（28px + 1px 描边 + FIELD 底），读起来像"卡外还有一圈框"。
+ * 切换不是动作，所以没有底色、没有常态描边；焦点那一圈仍然画出来（键盘走查要看得见），
+ * 悬停只改字色，不叠底、不加动画。 */
+QPushButton#assistant-decision-dock-switcher {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: __INK_3__;
+    font-size: 12px;
+    font-weight: 400;
+    padding: 0 18px 0 4px;
+    text-align: left;
+}
+
+QPushButton#assistant-decision-dock-switcher:hover {
+    color: __PRIMARY__;
+}
+
+QPushButton#assistant-decision-dock-switcher:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 审批 / Harness 提问 / 旧 ask / 写确认 共用一张纸：小类目 12/500 → 问句 16/500 →
+ * 预览或一句提示 → 右端 `[次动作][主动作]`。FIELD 面 + 1px 发丝边 + 20px 圆角 + 16/12
+ * 内距（`theme.ACTIVITY_PAD_*`）；没有阴影、没有动画。 */
+QFrame#assistant-decision-card {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_ACTIVITY__px;
+}
+
+QLabel#assistant-decision-kicker {
+    color: __WARN_TEXT__;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+QLabel#assistant-decision-question {
+    color: __INK__;
+    font-size: 16px;
+    font-weight: 500;
+}
+
+QLabel#assistant-decision-hint {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 动作按钮：28px、8px 圆角（既有字段阶梯）。三种形态各一条 —— 实心主色（主动作）、
+ * 描边（次动作）、危险描边。焦点是**可见描边**，悬停是叠层，都不是下划线。 */
+QPushButton[decisionAction="true"] {
+    background: __FIELD__;
+    color: __INK__;
+    border: 1px solid __LINE_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 0 12px;
+    font-size: 14px;
+}
+
+QPushButton[decisionAction="true"]:hover {
+    background: __HOVER__;
+}
+
+QPushButton[decisionAction="true"]:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton[decisionAction="true"][primary="true"] {
+    background: __PRIMARY__;
+    color: __FIELD__;
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton[decisionAction="true"][primary="true"]:hover {
+    background: __PRIMARY_DEEP__;
+    border: 1px solid __PRIMARY_DEEP__;
+}
+
+/* 主作用按钮的**焦点环**（2026-11-23）：它自己的描边就是 PRIMARY，``1px PRIMARY`` 画在
+ * PRIMARY 底上等于看不见——键盘走到这里（现在真的走得到，见 `write_confirm` /
+ * `confirm_ui`）必须看得见自己在哪儿。用白（FIELD）画一圈，与次要按钮的焦点环同一个意思。 */
+QPushButton[decisionAction="true"][primary="true"]:focus {
+    border: 2px solid __FIELD__;
+}
+
+QPushButton[decisionAction="true"][danger="true"] {
+    background: __FIELD__;
+    color: __FAIL_TEXT__;
+    border: 1px solid __FAIL_EDGE__;
+}
+
+QPushButton[decisionAction="true"][danger="true"]:hover {
+    background: __FAIL_BG__;
+}
+
+/* 不可点：字色退到次级灰、主作用连底色一起退成软底。`INK_4` 在 FIELD 上只有 3.22:1，
+ * 达不到 4.5 的读字线，所以这里用 `INK_3`（白底 4.97、软底 4.7）。 */
+QPushButton[decisionAction="true"]:disabled {
+    color: __INK_MUTED__;
+    border: 1px solid __LINE__;
+    background: __FIELD__;
+}
+
+QPushButton[decisionAction="true"][primary="true"]:disabled {
+    background: __SINK__;
+    color: __INK_MUTED__;
+    border: 1px solid __LINE__;
+}
+
+/* ---------------------------------------------------------------- 输入栏上方活动坞 */
+/* 待办、子任务与后台服务共用一张**运行卡**：FIELD 白面 + 1px 发丝边 + 20px 大圆角，
+ * 内距 16/12（`theme.ACTIVITY_PAD_*`）。没有阴影、没有动画——它是"现在正在发生什么"
+ * 的一张纸，不是一个浮起来的浮层。正文消息区仍然没有卡。 */
+QFrame#assistant-activity-dock {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_ACTIVITY__px;
+}
+
+/* 卡内标题行：整行可点，文字与图形都由子控件画，按钮自己只负责点击与焦点。
+ * 展开标记（三角）是 QPainter 画的（▸/▾ 在 offscreen 字体里是豆腐块）。 */
+QPushButton#assistant-activity-head {
+    background: transparent;
+    border: none;
+    padding: 0;
+    text-align: left;
+}
+
+QPushButton#assistant-activity-head:hover {
+    background: __HOVER__;
+    border-radius: 6px;
+}
+
+QPushButton#assistant-activity-head:focus {
+    border: 1px solid __PRIMARY__;
+    border-radius: 6px;
+}
+
+QLabel#assistant-activity-head-title {
+    color: __INK__;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+QLabel#assistant-activity-head-meta {
+    color: __INK_4__;
+    font-size: 12px;
+}
+
+/* 卡内展开后的**次级软底**表面：明细 / 日志住在这里，比卡面低一档。
+ * 圆角 = 卡圆角 − 8（同心），不画边框：它是一块底，不是第二张卡。 */
+QFrame#assistant-activity-section {
+    background: __SINK__;
+    border: none;
+    border-radius: __RADIUS_SECTION__px;
+}
+
+/* ---------------------------------------------------------------- 任务账本（P6） */
+/* 「当前进度」：标题行在上、清单在下（`assistant_activity_dock` 的标题行与卡面共用一套
+ * 样式）。清单直接铺在卡面上，只有行内状态**图形**（自绘），屏上没有 `✓ 完成 ·` 这种
+ * 文字状态列。 */
+QFrame#assistant-todo-body {
+    background: transparent;
+    border: none;
+}
+
+/* 正文装在**有上限**的滚动区里（上限见 `plan_view.MAX_BODY_HEIGHT`：不拿窗口的最小
+ * 高度换清单长度）。滚动区本身与它的视口全透明——卡面是白底，多一块浅灰面就成了
+ * "整面色块"。纵向滚动条沿用全局那条 8px 细条，只在真的超出时出现。 */
+QScrollArea#assistant-todo-scroll {
+    background: transparent;
+    border: none;
+}
+
+QWidget#assistant-todo-rows {
+    background: transparent;
+}
+
+/* 正文：14px INK；完成项退到次级灰，读起来像"这一行已经不需要注意力了"。
+ * 没有删除线：Qt 的 QSS 不认 text-decoration，靠字色区分即可。 */
+QLabel#assistant-todo-text {
+    color: __INK__;
+    font-size: 14px;
+}
+
+QLabel#assistant-todo-text[status="done"] {
+    color: __INK_MUTED__;
+}
+
+/* 「还有 N 项未显示」：如实计数的那一句，比正文小一档，不与条目争注意力。 */
+QLabel#assistant-todo-more {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- 旧数据迁移页（R2-Final A）
+ * 这一页只做一件事：让用户在**看清清单之后**才决定要不要把旧数据搬进 Harness。
+ * 所以它的视觉权重比正文低一档（12px 辅助字 + 一块 __SIDEBAR_SOFT__ 的事实区），
+ * 唯一的高饱和色留给「开始导入」这一颗按钮的确认态。 */
+
+QLabel#assistant-migrate-intro {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QFrame#assistant-migrate-facts {
+    background: __SIDEBAR_SOFT__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QLabel#assistant-migrate-fact-caption {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+QLabel#assistant-migrate-fact-value {
+    color: __INK__;
+    font-size: 12px;
+}
+
+QLabel#assistant-migrate-status {
+    color: __INK_MUTED__;
+    font-size: 12px;
+}
+
+/* 四阶进度签：待=灰、完成=**成功绿**、失败=失败色。不做进度条——阶段只有四个，
+ * 一条不确定宽度的条反而看不出走到哪。
+ * 2026-11-25 状态色批：完成那一档以前是 `__PRIMARY_DEEP__`（主色），于是"这一步跑完了"
+ * 与"这里能点/正在跑"同色——成功改成自己的一支绿，描边跟着换成绿色淡边（与失败那一档
+ * 同构：字 + 淡边，两档都不填底色，避免"完成"比"失败"更重）。 */
+QLabel#assistant-migrate-step {
+    color: __INK_MUTED__;
+    font-size: 12px;
+    padding: 2px 8px;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QLabel#assistant-migrate-step[state="done"] {
+    color: __SUCCESS__;
+    border-color: __SUCCESS_EDGE__;
+}
+
+QLabel#assistant-migrate-step[state="failed"] {
+    color: __FAIL_TEXT__;
+    border-color: __FAIL_EDGE__;
+}
+
+QLabel#assistant-migrate-result {
+    color: __INK__;
+    font-size: 14px;
+}
+
+QLabel#assistant-migrate-rejects-caption {
+    color: __WARN_TEXT__;
+    font-size: 12px;
+}
+
+QLabel#assistant-migrate-reject {
+    color: __INK_MUTED__;
+    font-size: 12px;
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 6px 8px;
+}
+
+/* 三颗按钮同族：预览=中性、导入=主蓝描边、确认态=主蓝实底（唯一的强动作）。 */
+QPushButton#assistant-migrate-preview,
+QPushButton#assistant-migrate-refresh,
+QPushButton#assistant-migrate-cancel {
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 12px;
+    font-size: 14px;
+}
+
+QPushButton#assistant-migrate-preview:hover,
+QPushButton#assistant-migrate-refresh:hover,
+QPushButton#assistant-migrate-cancel:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-migrate-preview:disabled,
+QPushButton#assistant-migrate-refresh:disabled,
+QPushButton#assistant-migrate-cancel:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER__;
+    background: __SIDEBAR_SOFT__;
+}
+
+QPushButton#assistant-migrate-apply {
+    color: __PRIMARY_DEEP__;
+    background: __SURFACE__;
+    border: 1px solid __PRIMARY__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 12px;
+    font-size: 14px;
+}
+
+QPushButton#assistant-migrate-apply:hover {
+    border-color: __PRIMARY__;
+}
+
+QPushButton#assistant-migrate-apply[armed="true"] {
+    color: __SURFACE__;
+    background: __PRIMARY_DEEP__;
+    border-color: __PRIMARY__;
+}
+
+QPushButton#assistant-migrate-apply:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER__;
+    background: __SIDEBAR_SOFT__;
+}
+
+/* H0-F12：会话页顶部那条常显的「需要确认」（`harness_lane.NeedConfirmBar`）。
+   修前它取默认 QFrame 外观——与正文同一层级，用户看不出"这里有一件事在等我点头"，
+   于是 F12 修好的"不把用户拽到底部"换来的可发现性又丢了。取告警底色，因为这条带子
+   出现时**确实**有一件事没被处理（审批没答 / 结果没核对 / 连接断了）。
+
+   四个 objectName 一个都不能少：带子本体、那句摘要、两个动作（「前往/核对」与故障档
+   才出现的「重新连接」）。守卫：`tests/test_assistant_harness_w3b.py::
+   test_the_need_confirm_bar_has_its_own_style`（逐个断言 `#name` 在表里）。 */
+QFrame#assistant-need-confirm {
+    background: __WARN_BG__;
+    border: 1px solid __WARN_EDGE__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QLabel#assistant-need-confirm-text {
+    font-size: 12px;
+    font-weight: 600;
+    color: __WARN_TEXT__;
+}
+
+QPushButton#assistant-need-confirm-jump,
+QPushButton#assistant-need-confirm-reconnect {
+    font-size: 12px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 3px 10px;
+}
+
+QPushButton#assistant-need-confirm-jump:hover,
+QPushButton#assistant-need-confirm-reconnect:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+/* ------------------------------------------- 任务记录 · 需要你核对（H0-W5b④）
+   与上面那条带子同一种语义（"有一件事要你动手"），所以取同一组 WARN 令牌；
+   行内动作按既有 12px 小药丸口径（`BORDER_STRONG` + `SURFACE`，hover 转 PRIMARY）。
+   四个动作里「做成了 / 没做成 / 放弃」都不可撤销，因此不给实心主色（那会让
+   "点一下"看起来像安全的默认动作）。 */
+QWidget#assistant-unconfirmed-strip {
+    background: transparent;
+}
+
+QLabel#assistant-unconfirmed-head {
+    font-size: 12px;
+    font-weight: 600;
+    color: __WARN_TEXT__;
+}
+
+QFrame#assistant-unconfirmed-row {
+    background: __WARN_BG__;
+    border: 1px solid __WARN_EDGE__;
+    border-radius: __RADIUS_FIELD__px;
+}
+
+QFrame#assistant-unconfirmed-row:hover {
+    border-color: __WARN_EDGE__;
+}
+
+QWidget#assistant-unconfirmed-actions {
+    background: transparent;
+}
+
+QPushButton#assistant-unconfirmed-action {
+    font-size: 12px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 3px 10px;
+}
+
+QPushButton#assistant-unconfirmed-action:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-unconfirmed-action:focus {
+    border: 1px solid __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-unconfirmed-action:disabled {
+    color: __INK_MUTED__;
+    border-color: __BORDER__;
+    background: __SURFACE__;
+}
+
+/* ==========================================================================
+ * W61：「AI 与助手」六页窗口 + 输入区模式位（弹层与 chip）
+ *
+ * 为什么这一节存在：H0-W60 的 UI 审查把三件事量在了屏幕上
+ * （`evidence/45/H0-W60-UI-REVIEW-2026-11-17.md` §0 ①②）：
+ *   ① `ai-settings*` / `assistantGoal*` 三份 qss 命中 0 处，而 `open_window` 又不给
+ *      parent ⇒ 六页窗口上的是裸 Qt 原生控件，和同产品的抽屉（卡片/分段/风险条）
+ *      不是同一种视觉语言；
+ *   ② 模式位弹层里**当前那一档**实测 1.11 : 1（未选中 15.68 : 1）——用户看不出自己
+ *      停在哪一档。
+ *
+ * 取色与几何只走既有令牌，没有新色、没有新圆角刻度、没有新字体：
+ *   窗口/页体   = `__SURFACE__`（同面板主区；CANVAS 是画布/侧栏那一档，这里没有侧栏）
+ *   字段控件    = `__SURFACE__` 底 + 1px `__BORDER__` + 8px 字段圆角
+ *   选中/当前   = `__PRIMARY_SOFT__` 底 + `__PRIMARY_DEEP__` 字 + 600 字重
+ *                 （与抽屉里 `#assistant-write-trust-seg:checked` 逐格相同）
+ *   宽档（放开更多）= 琥珀语义色（`WARN_BG` / `WARN_EDGE` / `WARN_TEXT`），不是错误色
+ * ========================================================================== */
+
+/* ---------------------------------------------------------------- 窗口本体 */
+QDialog#ai-settings-window {
+    background: __SURFACE__;
+}
+
+/* 页签：分段控件的样子（与抽屉里 `#assistant-write-trust-seg` 同一条语言）。
+ * 六页平铺在窗顶，选中那一页是"当前在哪"，所以底色用浅主蓝、字用深主蓝 + 600，
+ * 与下面卡片里的选中态是同一档，用户不用学第二套。 */
+QTabWidget#ai-settings-tabs::pane {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QTabWidget#ai-settings-tabs QTabBar::tab {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    font-size: 13px;
+    padding: 4px 12px;
+    margin-right: 2px;
+}
+
+QTabWidget#ai-settings-tabs QTabBar::tab:hover {
+    background: __HOVER__;
+    color: __PRIMARY_DEEP__;
+}
+
+QTabWidget#ai-settings-tabs QTabBar::tab:selected {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    font-weight: 600;
+}
+
+QTabWidget#ai-settings-tabs QTabBar::tab:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QTabWidget#ai-settings-tabs QTabBar::tab:disabled {
+    color: __INK_MUTED__;
+}
+
+/* ------------------------------------------------- 页内设置宿主（W63：分类左栏）
+ * 六页搬进面板 `PAGE_SETTINGS` 之后，切换器不再是窗顶那排页签，而是**左列竖排分类**
+ * （`pet/assistant/settings_host.py`）。形状与语言直接沿用侧栏那几颗路由键
+ * （`#assistant-rail-*`）：常态无底无框、hover 浅底、当前项浅主蓝 + 深主蓝 + 600。
+ * 三处「当前项」的标记是同一份：`[active="true"]`（属性，宿主写）、`:checked`（可选中态）、
+ * 可访问名「…（当前）」（读屏与测试）。少给一样，屏幕或读屏就有一条读不出来。
+ * 组标题比行低一档（11px / INK_MUTED），只负责"这几行是一伙的"，不当正文。 */
+QWidget#assistant-settings-nav {
+    background: transparent;
+}
+
+QLabel#assistant-settings-nav-group {
+    color: __INK_MUTED__;
+    /* 12px 是这棵树的下限（`tests/test_assistant_visual_tokens.py::test_every_font_size_is_at_least_twelve`）；
+       分组标题靠字重和字距区分层级，不靠压小字号。 */
+    font-size: 12px;
+    font-weight: 600;
+    padding: 10px 10px 4px 10px;
+}
+
+QPushButton#assistant-settings-nav-item {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK__;
+    font-size: 13px;
+    padding: 8px 10px;
+    text-align: left;
+}
+
+QPushButton#assistant-settings-nav-item:hover {
+    background: __SURFACE__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-settings-nav-item:focus {
+    border: 1px solid __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-settings-nav-item:checked,
+QPushButton#assistant-settings-nav-item[active="true"] {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    font-weight: 600;
+}
+
+QWidget#assistant-settings-host {
+    background: transparent;
+}
+
+QWidget#assistant-settings-page-drawer {
+    background: transparent;
+}
+
+/* 页面滚动区：只留面板那一条竖向滚动条（本文件里已有通用规则），页面自己不再画
+ * 第二层边框——六页里有一页（后台目标）内部还有第二个滚动区，两层描边会互相打脸。
+ * 页名来自 `ai_settings.py::_page()` 的 `namespace.split('.')[-1]`：模型与连接那一页的
+ * namespace 是 `harness.connections`，所以它的滚动区叫 **`ai-settings-page-connections`**
+ * （不是 `-models`）。名字写错就是一条永远匹配不上的死规则。
+ * `-memory` 与 `-drawer` 是 B7c 补的那两页：四页正文现在都住在同一种滚动容器里
+ * （`settings_rows.settings_scroll`），四页必须同一套无边框 + 透明的写法。 */
+QScrollArea#ai-settings-page-connections,
+QScrollArea#ai-settings-page-execution,
+QScrollArea#ai-settings-page-memory,
+QScrollArea#ai-settings-page-drawer,
+QScrollArea#ai-settings-page-fish,
+QScrollArea#ai-settings-page-goal,
+QScrollArea#ai-settings-goal-cards {
+    border: none;
+    background: transparent;
+}
+
+/* `QScrollArea > QWidget` 就是它的 viewport：只给"内容控件"透明而不管 viewport，
+ * 页面下半截会露出原生窗口底色（系统灰，见 W61 报告里那条 720x520 的对照）。
+ * viewport 跟着窗口主区走，内容控件透明——两者一起才是"一整页白"。 */
+QScrollArea#ai-settings-page-connections > QWidget,
+QScrollArea#ai-settings-page-execution > QWidget,
+QScrollArea#ai-settings-page-memory > QWidget,
+QScrollArea#ai-settings-page-drawer > QWidget,
+QScrollArea#ai-settings-page-fish > QWidget,
+QScrollArea#ai-settings-page-goal > QWidget,
+QScrollArea#ai-settings-goal-cards > QWidget,
+QWidget#ai-settings-memory-page,
+QWidget#ai-settings-goal-page {
+    background: __SURFACE__;
+}
+
+QScrollArea#ai-settings-page-connections > QWidget > QWidget,
+QScrollArea#ai-settings-page-execution > QWidget > QWidget,
+QScrollArea#ai-settings-page-memory > QWidget > QWidget,
+QScrollArea#ai-settings-page-drawer > QWidget > QWidget,
+QScrollArea#ai-settings-page-fish > QWidget > QWidget,
+QScrollArea#ai-settings-page-goal > QWidget > QWidget,
+QScrollArea#ai-settings-goal-cards > QWidget > QWidget {
+    background: transparent;
+}
+
+/* 常驻滚动槽位的底色（B7c）：四页的竖向滚动条**一直占位**（`ScrollBarAlwaysOn`），
+ * 所以那条槽位得有底色，而且必须与页面同色。不给它底色时，槽位露出来的是"这一层后面
+ * 那一块"，四页各不相同——真渲染里「高级」页右边就多了一条 8px 的亮带（页面 #F7F8FA，
+ * 槽位露到纸色 #FBFAF7）。这里按窗口自己那份 page 底色给，槽位于是等于"页面的右边缘"；
+ * 槽位里的滑块由 `settings_visual.qss` 的 `scrollSlotEmpty` 规则在没东西可滚时藏起来。 */
+QScrollArea#ai-settings-page-connections QScrollBar:vertical,
+QScrollArea#ai-settings-page-execution QScrollBar:vertical,
+QScrollArea#ai-settings-page-memory QScrollBar:vertical,
+QScrollArea#ai-settings-page-drawer QScrollBar:vertical,
+QScrollArea#ai-settings-page-fish QScrollBar:vertical,
+QScrollArea#ai-settings-page-goal QScrollBar:vertical,
+QWidget#ai-settings-fish-footer {
+    background: __SURFACE__;
+}
+
+/* ---------------------------------------------------------------- 文字层级 */
+/* 页里的正文（表单行的标签也是它：`QFormLayout` 的标签没有 objectName，只能靠
+ * 窗口这一层收口）。13px = `theme.BODY_PX` 的上一档（与抽屉行标题同档）。 */
+QDialog#ai-settings-window QLabel {
+    font-size: 13px;
+    color: __INK__;
+}
+
+/* 说明、状态、只读注释：次级文字一档（12px / INK_MUTED），与抽屉的 `#settingHint`
+ * 同一个数——两处说明文字不许长得不一样。
+ * 每条选择器都**带上窗口这一层**（`QDialog#ai-settings-window`）：QSS 的权重是 CSS2
+ * 那一套，`QDialog#id QLabel`（一个 id + 两个类型）比 `QLabel#id`（一个 id + 一个类型）
+ * 更重——不带窗口前缀的话，上面那条正文色会把这些次级文字全部盖成 `INK`（实测过：
+ * 状态行拿到的是 `#2e3458` 而不是 `#667085`）。 */
+QDialog#ai-settings-window QLabel#ai-settings-status,
+QDialog#ai-settings-window QLabel#ai-settings-models-note,
+QDialog#ai-settings-window QLabel#ai-settings-workspace-note,
+QDialog#ai-settings-window QLabel#ai-settings-search-hits,
+QDialog#ai-settings-window QLabel#ai-settings-memory-summary,
+QDialog#ai-settings-window QLabel#ai-settings-memory-action-note,
+QDialog#ai-settings-window QLabel#ai-settings-goal-summary,
+QDialog#ai-settings-window QLabel#ai-settings-goal-status,
+QDialog#ai-settings-window QLabel#ai-settings-goal-card-detail,
+QDialog#ai-settings-window QLabel#ai-settings-goal-card-evidence,
+QDialog#ai-settings-window QLabel#ai-settings-goal-attest-params,
+QDialog#ai-settings-window QLabel#ai-settings-goal-attest-meaning,
+QDialog#ai-settings-window QLabel#ai-settings-goal-attest-attested,
+QDialog#ai-settings-window QLabel#assistantGoalScheduleCaption,
+QDialog#ai-settings-window QLabel#assistantGoalAttestNote {
+    font-size: 12px;
+    color: __INK_MUTED__;
+}
+
+/* 目标卡的目标句 / 那一档的名字：比说明高一级（600），与抽屉的 `#settingLabel` 同档。 */
+QDialog#ai-settings-window QLabel#ai-settings-goal-card-objective,
+QDialog#ai-settings-window QLabel#ai-settings-goal-card-status,
+QDialog#ai-settings-window QLabel#ai-settings-goal-attest-target {
+    font-size: 13px;
+    font-weight: 600;
+    color: __INK__;
+}
+
+/* ---------------------------------------------------------------- 字段控件 */
+/* 先给"窗口里所有字段"一条默认档（与抽屉里的字段同一套：白底 + 1px `__BORDER__` +
+ * 8px 字段圆角）。为什么是**按类型**而不是逐个 objectName：这一层要保证的是"六页里的
+ * 输入控件长得一样"，而页会继续加（第六页新长出来的那几格就是这样进来的）。
+ * 权重提醒见按钮那一节：带窗口前缀的规则比不带前缀的名字规则更重。 */
+QDialog#ai-settings-window QLineEdit,
+QDialog#ai-settings-window QComboBox,
+QDialog#ai-settings-window QSpinBox {
+    font-size: 13px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 8px;
+    min-height: 22px;
+    selection-background-color: __PRIMARY_SOFT__;
+    selection-color: __INK__;
+}
+
+QDialog#ai-settings-window QLineEdit:focus,
+QDialog#ai-settings-window QComboBox:focus,
+QDialog#ai-settings-window QSpinBox:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QDialog#ai-settings-window QLineEdit:disabled,
+QDialog#ai-settings-window QComboBox:disabled,
+QDialog#ai-settings-window QSpinBox:disabled {
+    color: __INK_MUTED__;
+    background: __CANVAS__;
+}
+
+QDialog#ai-settings-window QCheckBox {
+    font-size: 12px;
+    color: __INK__;
+}
+
+QDialog#ai-settings-window QCheckBox:disabled {
+    color: __INK_MUTED__;
+}
+
+/* ---------------------------------------------------------------- 按钮分族 */
+/* 窗口里**没有 objectName** 的按钮（`自定义地址 / 协议`、`高级：验收命令（可选）`）也要
+ * 有样子：只要祖先有样式表，Qt 就换成 QStyleSheetStyle 渲染，而它的 checked/disabled
+ * 画法与原生不再一样（实测：一枚没有规则的 checkable 按钮被画成一条淡紫通栏）。
+ * 所以这一层给"没有名字的按钮"一个默认档，下面按族覆盖。
+ * 权重提醒：QSS 走 CSS2 那一套，`QDialog#id QPushButton`（1 id + 2 类型）比
+ * `QPushButton#id`（1 id + 1 类型）**更重**——所以下面每一条也都带窗口前缀。 */
+QDialog#ai-settings-window QPushButton {
+    font-size: 13px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 5px 12px;
+}
+
+QDialog#ai-settings-window QPushButton:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QDialog#ai-settings-window QPushButton:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QDialog#ai-settings-window QPushButton:checked {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    border: 1px solid __PRIMARY__;
+    font-weight: 600;
+}
+
+QDialog#ai-settings-window QPushButton:disabled {
+    color: __INK_MUTED__;
+    background: __CANVAS__;
+    border-color: __BORDER__;
+}
+
+/* 主按钮（写密钥 = 这一页唯一需要按一次的动作）：实底 + 白字，与面板发送键同色。 */
+QDialog#ai-settings-window QPushButton#ai-settings-save-key,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish,
+QDialog#ai-settings-window QPushButton#assistantGoalConfirmBtn {
+    font-size: 13px;
+    color: __FIELD__;
+    background: __PRIMARY__;
+    border: none;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 6px 16px;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-save-key:hover,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution:hover,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish:hover,
+QDialog#ai-settings-window QPushButton#assistantGoalConfirmBtn:hover {
+    background: __PRIMARY_DEEP__;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-save-key:focus,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution:focus,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish:focus,
+QDialog#ai-settings-window QPushButton#assistantGoalConfirmBtn:focus {
+    border: 1px solid __PRIMARY_DEEP__;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-save-key:disabled,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution:disabled,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish:disabled,
+QDialog#ai-settings-window QPushButton#assistantGoalConfirmBtn:disabled {
+    color: __INK_MUTED__;
+    background: __CANVAS__;
+}
+
+/* 次按钮（测试连接 / 开始长程推进 / 暂停继续 / 我已核对）：白底 + 硬一档的描边。
+ * 它们都不写东西，所以永远比「保存」轻一档。 */
+QDialog#ai-settings-window QPushButton#ai-settings-test,
+QDialog#ai-settings-window QPushButton#assistantGoalContinueBtn,
+QDialog#ai-settings-window QPushButton#assistantGoalPauseBtn,
+QDialog#ai-settings-window QPushButton#assistantGoalResumeBtn,
+QDialog#ai-settings-window QPushButton#assistantGoalAttestBtn {
+    font-size: 13px;
+    color: __INK__;
+    background: __SURFACE__;
+    border: 1px solid __BORDER_STRONG__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 6px 14px;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-test:hover,
+QDialog#ai-settings-window QPushButton#assistantGoalContinueBtn:hover,
+QDialog#ai-settings-window QPushButton#assistantGoalPauseBtn:hover,
+QDialog#ai-settings-window QPushButton#assistantGoalResumeBtn:hover,
+QDialog#ai-settings-window QPushButton#assistantGoalAttestBtn:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-test:focus,
+QDialog#ai-settings-window QPushButton#assistantGoalContinueBtn:focus,
+QDialog#ai-settings-window QPushButton#assistantGoalPauseBtn:focus,
+QDialog#ai-settings-window QPushButton#assistantGoalResumeBtn:focus,
+QDialog#ai-settings-window QPushButton#assistantGoalAttestBtn:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+/* 「暂时不可用」必须看得出来：「测试中…」与「我已核对（说明为空）」都是这一态，
+ * 而且它**不许**看起来和可点的一模一样（审查里用户看到的就是一枚死按钮）。 */
+QDialog#ai-settings-window QPushButton#ai-settings-test:disabled,
+QDialog#ai-settings-window QPushButton#assistantGoalContinueBtn:disabled,
+QDialog#ai-settings-window QPushButton#assistantGoalAttestBtn:disabled {
+    color: __INK_MUTED__;
+    background: __CANVAS__;
+    border-color: __BORDER__;
+}
+
+/* 两行**只读**的值（执行档 / 审批档）：看起来是"一格值"，不是一枚按钮。
+ * 白底 + 主色描边会被读成"可以按"，所以这一档用画布底 + 普通描边；点下去的效果
+ * 是状态行一句"去哪儿改"（`ai_settings.py`），而 QSS 只负责别把它画成动作。
+ *
+ * 选择器写成 `QWidget#名字`（不是 `QPushButton#名字`）：这两行现在是会换行的
+ * `readonly_fact.ReadOnlyFact`（QLabel），之前是无边框 `QPushButton`。只读事实用哪种
+ * 控件是实现细节，而"它长什么样"是这一层的事——按基类选，换控件不用改样式。
+ * 焦点环由 `ReadOnlyFact.paintEvent` 自己画（`PE_FrameFocusRect`），这里不重复画一个。 */
+QDialog#ai-settings-window QWidget#ai-settings-exec-tier,
+QDialog#ai-settings-window QWidget#ai-settings-approval {
+    font-size: 13px;
+    color: __INK__;
+    background: __CANVAS__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 6px 9px;
+}
+
+QDialog#ai-settings-window QWidget#ai-settings-exec-tier:hover,
+QDialog#ai-settings-window QWidget#ai-settings-approval:hover {
+    border-color: __PRIMARY__;
+    color: __PRIMARY_DEEP__;
+}
+
+/* ---------------------------------------------------------------- 输入区模式位 */
+/* 28px 高的行内 chip（`mode_chip.CHIP_HEIGHT`）：常态是"一枚可点的值"——白底 + 1px
+ * 描边 + 次级文字；hover 抬起；焦点走统一蓝描边。
+ * 字是子 QLabel（`ModeChip.label`），所以字色必须**单独**写：QSS 的 `color` 不会
+ * 自己流进子控件（这正是它原来在屏上完全没有字色的原因之一）。 */
+QPushButton#assistant-mode-chip {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 0 8px;
+}
+
+QPushButton#assistant-mode-chip:hover {
+    background: __CANVAS__;
+    border-color: __PRIMARY__;
+}
+
+QPushButton#assistant-mode-chip:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QPushButton#assistant-mode-chip:disabled {
+    background: __CANVAS__;
+    border-color: __BORDER__;
+}
+
+QLabel#assistant-mode-chip-label {
+    color: __INK_MUTED__;
+}
+
+/* 宽档（"不再逐条问"那一档）：chip 自己换色，不另加警句 chip（用户不要）。
+ * 琥珀 = "这一档放开的更多"的语义色，与确认卡的等待态同一支。 */
+QPushButton#assistant-mode-chip[wide="true"] {
+    background: __WARN_BG__;
+    border-color: __WARN_EDGE__;
+}
+
+QPushButton#assistant-mode-chip[wide="true"] QLabel#assistant-mode-chip-label {
+    color: __WARN_TEXT__;
+}
+
+/* 「自定义」不是一个档，是一个显示态：不替它上语义色，只把描边换成更硬的一档。 */
+QPushButton#assistant-mode-chip[custom="true"] {
+    border-color: __BORDER_STRONG__;
+}
+
+/* ---------------------------------------------------------------- 模式位弹层 */
+/* defect ②：这一族原来是"无样式的 flat + checkable 按钮"，真 windows 平台上选中行
+ * 渲染成"浅灰底 + 近白字"（W61 报告实测 1.11 : 1、复测 1.00 : 1），用户看不出自己
+ * 停在哪一档。现在选中行有三重线索：浅主蓝底 + 深主蓝字 + 600 字重 + 左侧 3px
+ * 主色条——颜色之外还有形状与字重，色觉差异的用户也分得出来。
+ * 与抽屉里 `#assistant-write-trust-seg:checked` 逐格同一档，不引入第二种"选中"。 */
+QFrame#assistant-mode-menu {
+    background: __SURFACE__;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QPushButton#assistant-mode-menu-item {
+    font-size: 13px;
+    color: __INK__;
+    background: transparent;
+    border: 1px solid transparent;
+    border-left: 3px solid transparent;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 6px 10px;
+    text-align: left;
+}
+
+QPushButton#assistant-mode-menu-item:hover {
+    background: __CANVAS__;
+    color: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-mode-menu-item:checked {
+    background: __PRIMARY_SOFT__;
+    color: __PRIMARY_DEEP__;
+    border-left: 3px solid __PRIMARY__;
+    font-weight: 600;
+}
+
+QPushButton#assistant-mode-menu-item:focus {
+    border: 1px solid __PRIMARY__;
+    border-left: 3px solid __PRIMARY__;
+}
+
+QPushButton#assistant-mode-menu-item:disabled {
+    color: __INK_MUTED__;
+}
+
+QLabel#assistant-mode-menu-hint {
+    font-size: 12px;
+    color: __INK_MUTED__;
+    padding: 4px 6px 2px 6px;
+}
+
+/* Message-flow surfaces stay flat; functional chrome keeps its own radius.
+ * 输入卡（composer）与活动卡不属于消息流，它们的圆角/底色/描边由上面
+ * `QFrame#assistant-composer` 那段令牌规则统一给（`__RADIUS_COMPOSER__` / `__FIELD__`）；
+ * 这里曾有同一族规则的重复副本（10px + 字面色），它会盖掉令牌，已删除。 */
+QFrame#assistant-code-block,
+QPushButton#assistant-rewind {
+    border: none;
+    background: transparent;
+}
+
+QPushButton#assistant-rewind {
+    color: __INK_MUTED__;
+    font-size: 13px;
+}
+
+/* 撤销是**可用动作**，不是故障：静息次级灰，只有悬停/聚焦才抬头到危险色
+ * （它与"这一轮失败了"共用红色会是两件事说成一件）。 */
+QPushButton#assistant-rewind:hover,
+QPushButton#assistant-rewind:focus {
+    color: __FAIL_TEXT__;
+}
+
+QLabel#assistant-bubble-body,
+QFrame#assistant-bubble[role="user"] QLabel#assistant-bubble-body,
+QLabel#assistant-step-text,
+QLabel#assistant-step-text[kind="ok"],
+QLabel#assistant-step-text[kind="running"],
+QLabel#assistant-step-text[kind="failed"],
+QLabel#assistant-subtask-text,
+QLabel#assistant-background-text,
+QLabel#assistant-inline-title {
+    color: __INK__;
+}
+
+QPlainTextEdit#assistant-inline-log,
+QLabel#assistant-subtask-detail {
+    color: __INK_2__;
+    font-size: 12px;
+}
+
+QPushButton#assistant-inline-action,
+QPushButton#assistant-background-button[destructive="false"],
+QLabel#assistant-approval-scope-entry {
+    color: __INK_2__;
+}
+
+QLabel#assistant-title,
+QLabel#assistant-rail-heading,
+QLabel#assistant-empty-title {
+    color: __INK__;
+}
+
+QLabel#assistant-rail-label,
+QLabel#assistant-rail-empty,
+QLabel#assistant-inline-meta,
+QLabel#assistant-empty-hint,
+QLabel#assistant-rewind-notice {
+    color: __INK_4__;
+    font-size: 12px;
+}
+
+QLabel#assistant-wordmark { color: __INK__; }
+QLabel#assistant-status,
+QLabel#assistant-mode-chip-label { color: __INK_2__; }
+
+/* 运行态行的高度同样**不在这里写**：`cards.py` 用 `setFixedHeight(ACTION_ROW_HEIGHT)`
+ * 钉它，钉的正是 `theme.ACTION_ROW_HEIGHT`。上一版这里有 `min/max-height: 28px`，
+ * 样式表赢，整行 28 而它里面的「停止」是 24。 */
+QWidget#assistant-runtime-row QLabel#assistant-inline-title { font-size: 14px; }
+
+/* 2026-11-20 产品交互重置：动作优先、审批选择明确、记忆列表轻量。 */
+QLabel#assistant-step-text,
+QLabel#assistant-step-text[kind="ok"],
+QLabel#assistant-step-text[kind="running"],
+QLabel#assistant-step-text[kind="failed"] {
+    font-weight: 600;
+}
+
+QLabel#assistant-inline-title {
+    font-weight: 600;
+}
+
+QPushButton#assistant-inline-action[decision="allow"] {
+    background: __PRIMARY__;
+    border: 1px solid __PRIMARY__;
+    border-radius: __RADIUS_FIELD__px;
+    color: __SURFACE__;
+    padding: 0 12px;
+}
+
+QPushButton#assistant-inline-action[decision="allow"]:hover {
+    background: __PRIMARY_DEEP__;
+}
+
+QPushButton#assistant-inline-action[decision="deny"] {
+    background: transparent;
+    border: 1px solid __BORDER__;
+    border-radius: __RADIUS_FIELD__px;
+    color: __INK_MUTED__;
+    padding: 0 12px;
+}
+
+/* ---------------------------------------------------------------- 审批卡片（ApprovalCard）样式 */
+
+/* 审批卡容器（固定底部）。**与决策卡是同一条规则**（2026-11-22：四张决策面共用
+ * `DecisionCard` 骨架）：FIELD 面 + 发丝边 + 20px 大圆角，两个 objectName 共享一份声明，
+ * 再加一段"审批专属"的卡面回来就等于又造一个例外。 */
+QFrame#assistant-decision-card,
+QFrame#assistant-approval-card {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_ACTIVITY__px;
+    padding: 0;
+}
+
+/* 盾徽图标：16px，与主题主色匹配 */
+QLabel#assistant-approval-shield-icon {
+    color: __PRIMARY__;
+    font-size: 16px;
+}
+
+/* "需要授权"标识文字：12px 中等字重、琥珀（字色跟底走，用 WARN_TEXT 而不是图形色）。
+ * 2026-11-21 复核：这一段与问句、说明三处过去在 Python 里各挂一份内联样式，值还与这里
+ * 不一致（内联优先，于是"读代码"与"屏上"是两个答案）。现在**只有这一份**真值。 */
+QLabel#assistant-approval-shield-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: __WARN_TEXT__;
+    padding: 0;
+    background: transparent;
+    border: none;
+}
+
+/* 完整问句：与另外三张决策卡同一字级（16/500）。内距是 **0**：左右 16 现在由卡自己
+ * 的内距（`theme.ACTIVITY_PAD_X`）给一次，这里再写一份就把问句比说明顶右 16px。 */
+QLabel#assistant-approval-question {
+    font-size: 16px;
+    font-weight: 500;
+    color: __INK__;
+    padding: 0;
+    background: transparent;
+    border: none;
+}
+
+/* 说明文字：左右内距是 0——左右两边的 16 由 `info_row` 给一次，这里再加一层就比问句
+ * 多缩进 8px（ops5.5 复核 ②）。 */
+QLabel#assistant-approval-info {
+    font-size: 12px;
+    color: __INK_MUTED__;
+    padding: 2px 0;
+    background: transparent;
+    border: none;
+    max-height: 40px;
+}
+
+/* 查看改动按钮 */
+QPushButton#assistant-approval-view-changes {
+    background: transparent;
+    color: __PRIMARY__;
+    border: 1px solid __PRIMARY__;
+    border-radius: 4px;
+    font-size: 12px;
+    padding: 4px 12px;
+}
+
+QPushButton#assistant-approval-view-changes:hover {
+    background: __PRIMARY__;
+    color: white;
+}
+
+/* 允许 / 拒绝两颗按钮**没有专属规则**：它们走决策卡那一套
+ * `QPushButton[decisionAction="true"][primary="true"]` / `[danger="true"]`（28px、8px
+ * 圆角、令牌取色）。改前这里各有一段 6px 圆角 + 8/16 内距的专属样式，与另外三张决策卡
+ * 不是一套几何（ops5.5 复核 ⑧）；再加一段回来就等于又造一个例外。 */

@@ -22,6 +22,18 @@ from __future__ import annotations
 #: 任何模块引用它都必须经本常量（AST 守卫见 `tests/test_assistant_guards.py`）。
 ASSISTANT_NAMESPACE = "assistant"
 
+#: `ChatMessage.role` 的两个取值（**消息角色**，与上面的存储命名空间是两个概念）。
+#:
+#: 为什么这两个常量也放在这里（R2-Final，2026-11-10）：助手包内的这条字符串只许
+#: 有一处写法（`tests/test_assistant_guards.py`），而**唯一的另一处合法位置**
+#: `cards.py` 依赖 Qt——`harness_context` / `harness_import` / `harness_migration`
+#: 这些 Qt-free 模块（headless 与迁移路径要 import 它们）根本 import 不了它。
+#: 结果就是有人在 Qt-free 模块里把字符串拼出来绕守卫（`"assis" + "tant"`），
+#: 那不是根因修复。真正的根因是"合法位置不可被 Qt-free 代码引用"，所以把它补在这里：
+#: 本模块本来就是这个包唯一的 Qt-free 常量模块，`cards.py` 也从这里取（不再各写一份）。
+ROLE_USER = "user"
+ROLE_ASSISTANT = "assistant"
+
 #: 保留字符 id：合法路径组件、但不是"角色"。目前只有助手命名空间一个。
 RESERVED_CHARACTER_IDS = frozenset({ASSISTANT_NAMESPACE})
 

@@ -30,6 +30,7 @@ _bilibili」）与 foobar 的窗口标题都不是结构化的歌名/歌手，�
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from typing import Any
@@ -37,6 +38,8 @@ from typing import Any
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import lyric as music_lyric, now_playing, title as music_title
+from . import detect as music_detect
+from . import recognize as music_recognize
 from .. import window_alerts
 
 log = logging.getLogger(__name__)
@@ -92,12 +95,30 @@ def split_bubble_text(title_line: str, lyric: str = "") -> tuple[str, str]:
     return title, lyric
 
 
-# 歌词提前量（秒）的默认值与可调范围。实机实测歌词比音频晚不到 1 秒；
-# 用户明确表示宁可歌词早、不能接受歌词晚，故默认提前 1 秒。
-# 允许负值：如果某些播放器反而偏早，用户可往回调。
-LYRIC_LEAD_SECONDS = 1.0
-LEAD_MIN_SECONDS = -2.0
-LEAD_MAX_SECONDS = 3.0
+LYRIC_LEAD_SECONDS = music_lyric.LYRIC_LEAD_SECONDS
+LEAD_MIN_SECONDS = music_lyric.LEAD_MIN_SECONDS
+LEAD_MAX_SECONDS = music_lyric.LEAD_MAX_SECONDS
+
+# 播放中这么久"上报的播放位置没有实质移动"，就判为"播放器不再推进时间轴"（issue
+# #338 的兜底闸门）。采样层的新鲜度闸门（``now_playing._STALE_POSITION_SECONDS``）
+# 看的是 ``last_updated_time``，挡不住"重新盖了时间戳、position 却不动"的播放器，
+# 两者互为补充。误判也只是短暂改用估算——真的推进了，下一次上报就把基准接回去。
+FROZEN_POSITION_SECONDS = 3.0
+# 一个观测窗口里，上报位置至少要**净移动**这么多秒，才算"播放器还在推进时间轴"。
+#
+# 判据为什么不是"上报值是否逐字相等"（旧实现用 1e-6 判）：实机上有一整类播放器每拍
+# 都重盖 ``LastUpdatedTime``，而 ``Position`` 经采样层外推（``position + 时间戳年龄``）
+# 之后只抖几微秒到几毫秒——相邻两拍恒有差值，"值变了"永远成立，于是"同一个值从何时
+# 起没变"每拍被重置，3 秒闸门永远等不到。用户看到的正是 30 拍之后歌词仍停在第一句，
+# 而「歌词对齐」还因为"有真值"整组置灰（连纠正入口都没有）。
+#
+# 50 毫秒这个数的两侧余量（真值表与逐格用例在 tests/test_lyric_jitter_freeze.py）：
+# - 抖动一侧：实测形态是微秒~毫秒级，50 ms 是它的十几倍以上，窗口内的累计抖动也得
+#   攒够这个带宽才会被当成"动了"；精确冻结（差值为 0）同样落在这一侧。
+# - 合法播放一侧：1 Hz 采样下 0.5x 慢放在 3 秒窗口里也有 1.5 秒净移动，是 50 ms 的
+#   30 倍；1x / 2x 分别是 3 秒 / 6 秒，更远。seek 的回退也计入净移动，不算冻结。
+# 两边各留一个数量级，所以阈值既能抓住抖动冻结，也不会误伤任何合法播放速率。
+REPORTED_ADVANCE_FLOOR_SECONDS = 0.05
 
 
 class LyricTracker:
@@ -124,6 +145,38 @@ class LyricTracker:
         # 必须让路（见 reanchor / MusicLyricController.align_available）。
         # 注意"估算位置不算真值"：网易云给的估算值不算见过（见 load 的 reported）。
         self._reported_position: bool = False
+        # 上报值冻结检测（issue #338）：播放器最近一次给的值，以及**观测窗口的
+        # 起点**——最近一次"上报位置确实移动了"的时刻与该时刻的上报值。窗口按
+        # "净移动量"判（:data:`REPORTED_ADVANCE_FLOOR_SECONDS`），不按"值是否逐字
+        # 相等"：每拍重盖时间戳的播放器会让逐字相等判据永远失效。刻意不记"最近一次
+        # 调用时刻"——1Hz 采样下它与"这一拍"的差值恒约为 1 秒，拿它去比 3 秒阈值
+        # 永远不成立（冻结判不出来的原始形态）。
+        # 与 anchor 分开记：anchor 会被手动对齐和 load 改写，冻结判定只该看播放器
+        # 自己给的数。
+        self._last_reported_value: float | None = None
+        self._advance_since: float | None = None
+        self._advance_from: float | None = None
+        self._position_frozen: bool = False
+        # "判出冻结时把本地起点挪到 ``_advance_since``"那一步，在这一次观测窗口里
+        # 是否已经做过。**不能用 ``_position_frozen`` 当这道闸门**：
+        # 那个字段是"最近一次采样判出的结论"，会被别的查询路径翻来覆去地写，用它
+        # 当闸门就等于让冻结补偿反复生效、把用户刚对齐的 anchor 盖回去（P1-01）。
+        self._freeze_settled: bool = False
+        # 当前 anchor 是不是用户主动对齐（:meth:`reanchor`）放下的。用户锚点必须
+        # 压得住冻结补偿：否则他按一次「上一句」，下一拍又被播放器那个死值拉回去。
+        # 采样值一旦重新变化，锚点回到采样手里，这条标记由 :meth:`position` 撤掉。
+        self._anchor_by_user: bool = False
+        # 播放速率（1.0 = 常速）：只服务本地时钟推算（见 _estimated_position）。
+        # 每拍由控制器从采样结果里同步（now_playing.read_playback_rate），
+        # reset() 回到 1.0，免得上一首的倍速带到下一首。
+        self._rate: float = 1.0
+        # 暂停不解冻（P2-1）：暂停之前就已经判出"播放器不推进时间轴"的，恢复播放
+        # 之后只要上报值仍没移动，那还是同一个死值，不能当真值接收。暂停会把
+        # ``_advance_since`` 清成 ``None``（暂停时长不许算进"没移动多久"），
+        # 于是"这个值还在冻结"这件事只能单独记在这里，等播放器真的移动了才撤掉。
+        # 不记的话，恢复后的第一拍就把 anchor 拉回死值，用户的对齐只活到
+        # 下一次暂停。
+        self._resume_hold: bool = False
 
     # ------------------------------------------------------------ 状态
 
@@ -140,6 +193,16 @@ class LyricTracker:
         """位置是否来自播放器上报的真值（True 时不该手动对齐）。"""
         return self._reported_position
 
+    @property
+    def position_frozen(self) -> bool:
+        """最近一次 :meth:`position` 收下的上报值是否被判为"冻结"。"""
+        return self._position_frozen
+
+    @property
+    def last_reported_position(self) -> float | None:
+        """最近一次可信的上报位置（降级提示要据实写出"停在几秒"）。"""
+        return self._last_reported_value
+
     def reset(self) -> None:
         """清空全部状态（切歌或停止显示时调用）。"""
         self._lines = []
@@ -149,6 +212,14 @@ class LyricTracker:
         self._paused = False
         self._paused_pos = None
         self._reported_position = False
+        self._last_reported_value = None
+        self._advance_since = None
+        self._advance_from = None
+        self._position_frozen = False
+        self._freeze_settled = False
+        self._anchor_by_user = False
+        self._resume_hold = False
+        self._rate = 1.0
 
     def load(self, lines: list[music_lyric.LyricLine], *, now: float,
              position: float | None, reported: bool | None = None) -> None:
@@ -171,6 +242,16 @@ class LyricTracker:
         self._reported_position = (
             position is not None if reported is None else bool(reported)
         )
+        # 冻结观测跟着歌走：上一首的观测值不能算到这一首头上（``_advance_since``
+        # 留空 = 本曲还没有观测窗口，需要重新累计）。窗口起点就是装载这一刻——
+        # 装载给的位置正是本曲第一个上报值。
+        self._last_reported_value = position if self._reported_position else None
+        self._advance_from = position if self._reported_position else None
+        self._advance_since = now if self._advance_from is not None else None
+        self._position_frozen = False
+        self._freeze_settled = False
+        self._anchor_by_user = False
+        self._resume_hold = False
         if position is None:
             # 无真实进度：从现在开始本地累加（此刻视为 0）。
             self._anchor_at = now
@@ -182,24 +263,170 @@ class LyricTracker:
     # ------------------------------------------------------------ 位置
 
     def position(self, now: float, *, reported: float | None = None) -> float | None:
-        """当前位置（秒）。``reported`` 为播放器上报值，有则以它为准。"""
+        """当前位置（秒）。``reported`` 为播放器上报值，有则以它为准。
+
+        但上报值不是无条件可信（issue #338）：汽水音乐上报 position 却让它与
+        时间戳一起冻住，照单全收会让歌词永远停在第一句。**播放中
+        :data:`FROZEN_POSITION_SECONDS` 秒内上报位置净移动不足
+        :data:`REPORTED_ADVANCE_FLOOR_SECONDS`** 就判为冻结，改由本地时钟从冻结
+        位置接着推算，并撤销"有真值"的结论——手动对齐因此重新可用，用户才有纠正
+        手段。
+
+        判据问的是"推进量"，不是"值是否相等"：播放器每拍重盖
+        ``LastUpdatedTime`` 时，外推后的 ``Position`` 只抖几微秒到几毫秒，逐字相等
+        判据永远判不出冻结（30 拍后歌词还停在第一句）。观测窗口的起点按"最后一次
+        确实移动"取，不是按相邻两拍的距离取——1Hz 采样下相邻两拍恒约为 1 秒，拿它
+        去比 3 秒阈值永远不成立。窗口内净移动够一个抖动带宽就重开窗口，所以冻结成立
+        之后继续抖动只会越来越冻结，不会因为"又收到一拍"而变回新鲜；而真的推进了
+        （或被 seek）就在同一拍恢复信任。
+
+        **没有新采样（``reported is None``）时只推算位置，一个冻结观测字段都不碰**：
+        菜单的刷新路径（``resync_*`` → ``_refresh_lyric_now`` → ``line_now``）与
+        ``nudge`` 都会先做一次这样的查询。它一旦把冻结结论清掉，下一拍就会被当成
+        "首次判出冻结"，把用户刚对齐的 anchor 重新盖成"死值 + 已过多久"——用户
+        手里那个「歌词对齐」等于按了没用（P1-01）。
+        """
         if reported is not None:
-            # 真实进度可用：顺带校正本地基准，避免两套数据打架。
+            if self._reported_value_frozen(reported, now):
+                if (
+                    not self._freeze_settled
+                    and not self._anchor_by_user
+                    and self._advance_since is not None
+                ):
+                    # 首次判出冻结：窗口起点就是"位置最后一次确实移动"的时刻，那就把
+                    # 本地时钟的起点挪到那一刻。不挪的话，判冻结花掉的这几秒会凭空
+                    # 蒸发，整首歌的歌词从此固定晚 FROZEN_POSITION_SECONDS 秒。
+                    # 起点值取这一拍的上报值：窗口内的净移动本来就小于一个抖动
+                    # 带宽，两者之差因此不超过 REPORTED_ADVANCE_FLOOR_SECONDS。
+                    # **只做一次**（``_freeze_settled``），且**用户锚点优先**
+                    # （``_anchor_by_user``）：用户随后手动对齐挪走的 anchor，不许被
+                    # 后续任何冻结拍盖回去。
+                    self._anchor_at = self._advance_since
+                    self._anchor_pos = reported
+                    self._freeze_settled = True
+                self._reported_position = False
+                self._position_frozen = True
+                return self._estimated_position(now)
+            self._position_frozen = False
+            self._last_reported_value = reported
+            # 真实进度可用：顺带校正本地基准，避免两套数据打架。锚点重新回到采样
+            # 手里，之前的用户对齐到此为止（绝不与真值打架）。
             self._reported_position = True
+            self._anchor_by_user = False
+            # 播放器给出了**新值**：暂停/恢复带过来的"还没解冻"到此为止。
+            self._resume_hold = False
             self._anchor_at = now
             self._anchor_pos = reported
             self._paused_pos = reported if self._paused else None
             return reported
+        return self._estimated_position(now)
+
+    def _estimated_position(self, now: float) -> float | None:
+        """本地时钟推算的位置（没有真值、或真值被判为冻结时都用它）。
+
+        走的是**播放时间**，不是墙钟：非 1 倍速时每过一秒墙钟位置走
+        ``playback_rate`` 秒（SMTC 的语义，issue #417）。写死 1.0 的话，2 倍速
+        用户看到的歌词每秒只前进一句的一半时间，越唱越落后。
+        """
         if self._paused:
             return self._paused_pos if self._paused_pos is not None else self._anchor_pos
         if self._anchor_at is None:
             return None
-        return self._anchor_pos + (now - self._anchor_at)
+        return self._anchor_pos + (now - self._anchor_at) * self._rate
+
+    def set_rate(self, rate: float, *, now: float) -> None:
+        """设置播放速率（1.0 = 常速）。只影响本地时钟推算，真值分支完全不受影响。
+
+        **换速那一刻必须重新起算**：推算量是 ``(now − anchor_at) × rate``，直接换
+        ``rate`` 会把已经过去的那一段时间按新速率重算一遍，位置当场跳一下（用户在
+        歌曲中途切到 2 倍速，歌词会瞬间跳到后面几句）。所以按"换速这一刻的推算值"
+        重新落一个锚点，前后连续。
+
+        真值在手时这个重锚是无害的（下一拍的上报值会把锚点整个刷新），暂停中不重锚
+        （暂停期间位置本来就冻着，``_paused_pos`` 才是真值）。
+        """
+        try:
+            rate = float(rate)
+        except (TypeError, ValueError):
+            rate = 1.0
+        if not math.isfinite(rate) or rate <= 0.0:
+            rate = 1.0
+        if rate == self._rate:
+            return
+        current = self._estimated_position(now)
+        self._rate = rate
+        if current is not None and not self._paused:
+            self._anchor_at = now
+            self._anchor_pos = current
+
+    def _start_advance_window(self, reported: float, now: float) -> None:
+        """重开观测窗口：以这一拍为"上报位置确实移动了"的新起点。"""
+        self._advance_since = now
+        self._advance_from = reported
+        # 新窗口 = 还没判过冻结：一次性补偿要能再次触发（见 :meth:`position`）。
+        self._freeze_settled = False
+
+    def _reported_value_frozen(self, reported: float, now: float) -> bool:
+        """本次上报值是否可判为"冻结"——播放中上报推进量不足。
+
+        判据只看**播放中一个窗口里上报位置净移动了多少**（旧实现问的是"值是否
+        逐字相等"，毫秒级抖动下永远问不出结论）：
+
+        - 3 秒窗口内净移动 **≥ 50 ms** → 活了：重开窗口、恢复"有真值"；
+        - 3 秒窗口内净移动 **< 50 ms** → 冻结（含 0 = 精确冻结、µs~ms 抖动的死值）；
+        - 暂停（:attr:`_paused`）→ 不判（时间轴本来就该冻着）。
+
+        三条分支各自不可省：
+
+        - **暂停**：暂停期间时间轴本来就该冻着，同值持续多久都不算"播放器不推进"。
+        - **净移动够带宽**：1x / 2x / 0.5x 每拍移动几百毫秒到几秒，远过带宽；seek
+          的回退同样算移动（用户拖进度条不是冻结）。这一条同时解决"冻结很久之后
+          播放器回魂"：回魂的第一拍就够带宽，当场恢复信任，不必等窗口重新攒满。
+        - **``_resume_hold``**（暂停不解冻，P2-1）：暂停前判出冻结的，恢复播放后只要
+          上报值仍没移动，那还是同一个死值，不能当真值接收。这里刻意不看时长——暂停
+          已经把窗口清零了（暂停时长不许算进"没动多久"），再拿它比阈值就永远不成立，
+          死值当场被当真值收下。
+        """
+        if self._paused:
+            return False
+        if (
+            self._advance_from is not None
+            and abs(reported - self._advance_from) >= REPORTED_ADVANCE_FLOOR_SECONDS
+        ):
+            self._start_advance_window(reported, now)
+            return False
+        if self._resume_hold:
+            return True
+        if self._advance_since is None:
+            self._start_advance_window(reported, now)
+            return False
+        return (now - self._advance_since) >= FROZEN_POSITION_SECONDS
+
+    def drop_reported_position(self) -> None:
+        """播放器不再提供可信进度：撤销"有真值"的结论，改回本地时钟估算。
+
+        采样层的新鲜度闸门（``now_playing._drop_frozen_position``）把冻结的时间轴
+        判成 ``None`` 之后调用。**保留 anchor**：本地时钟要从最后一次可信的位置
+        接着往下走，而不是从头开始（从头开始等于把歌词打回第一句）。
+        """
+        self._reported_position = False
 
     def set_paused(self, paused: bool, *, now: float) -> None:
         """播放器暂停/恢复时调用，冻结或顺延本地基准。"""
         if paused == self._paused:
             return
+        # 暂停期间时间轴本来就该冻着：清掉起点，恢复播放后的第一拍重新累计，
+        # 否则"暂停了十几秒还停在原处"会被判成"播放器不推进"（issue #338 闸门误伤）。
+        #
+        # 但**暂停不解冻**（P2-1）：暂停前已经判出冻结的，把结论交给
+        # ``_resume_hold`` 带着走。清起点是为了不让暂停时长充数，判决本身不能被它
+        # 一起清掉——否则恢复后的第一拍"看着像新值"，死值又被当真值收下。
+        if paused:
+            self._resume_hold = self._position_frozen
+        # 只清窗口的"时间"那一半：``_advance_from`` 保留，恢复后的第一拍才能靠
+        # "值动了没有"判出播放器是回魂还是同一个死值（见 _reported_value_frozen）。
+        self._advance_since = None
+        self._position_frozen = False
         if paused:
             self._paused_pos = self.position(now)
             self._paused = True
@@ -260,9 +487,14 @@ class LyricTracker:
 
         只影响本地累加模式：``position(reported=...)`` 一旦拿到真实进度就以
         真值优先，手动基准会被覆盖（也正是我们想要的——绝不与真值打架）。
+
+        **用户锚点优先于冻结补偿**（P1-01）：这里放下的 anchor 记在自己身上
+        （:attr:`_anchor_by_user`），后续判出"上报值冻结"的拍子不许再把它挪走——
+        否则用户按一次「上一句」，下一拍又被播放器那个死值拉回去，菜单等于失效。
         """
         self._anchor_at = now
         self._anchor_pos = max(0.0, float(position))
+        self._anchor_by_user = True
         if self._paused:
             # 暂停中也要一起挪，否则恢复播放会弹回旧位置。
             self._paused_pos = self._anchor_pos
@@ -302,8 +534,9 @@ class MusicLyricController(QObject):
     _lyrics_ready = Signal(object, object)
 
     # 后台 SMTC 采样完成：(Playback 或 None, 本拍的请求令牌)。
-    # 采样必须离开主线程——get_now_playing() 内部走 asyncio.run() 调 WinRT，
-    # 一旦该调用不返回就会**永久阻塞 Qt 主线程**（窗口未响应）。
+    # 采样必须离开主线程——``get_now_playing()`` 现在**有界**（读取跑在专用线程上，
+    # 最多等 ``SMTC_READ_TIMEOUT_SECONDS``），但那个期限照样会把窗口钉住，
+    # 所以"绝不在主线程上查 SMTC"这条纪律不变。
     _playback_ready = Signal(object, object)
 
     # 类级默认：单测直接驱动 _on_lyrics_ready 时未走过 _start_track，
@@ -326,6 +559,11 @@ class MusicLyricController(QObject):
     # 主线程写、worker 读一次**，读侧不清零：清零是"读改写"，会与紧随其后的新
     # 派发抢，把新令牌抹掉——那一拍就再也没有结果回来，忙门永久卡死。
     _pending_token: int | None = None
+
+    # 「只因系统没有声音而暂停」的连续拍数（见 _audio_allows_playback）。
+    # 同样的道理要有类级默认：回调路径直接驱动 _on_playback_ready 的单测
+    # 不走 __init__ 里的那一次赋值。
+    _soft_pause_ticks: int = 0
 
     def __init__(self, window: Any) -> None:
         super().__init__(window)
@@ -361,12 +599,23 @@ class MusicLyricController(QObject):
         # 检测到切歌的时刻。对不上报进度的播放器（网易云），这是唯一可信的
         # 「这首歌从第 0 秒开始」的锚点，必须用它而不是取词完成时刻。
         self._detected_at: float | None = None
+        # 这首歌的位置基准 ``(此刻的位置, 此刻)``：默认"检测到这首歌的时刻即第 0 秒"。
+        # 唯独"开启功能时已在播"的那一首可以从采样层交回的锚点起算（issue #417：
+        # LX-Music 这类事件驱动型播放器只在 play / seek / 切歌时写一次时间线，歌已经
+        # 播了十几秒才打开歌词时，那条冻住的时间线是唯一还存在的真实信息）。
+        self._position_base: tuple[float, float] | None = None
         # 当前跟踪的播放器标识（Playback.app_id）。带上它去采样，会话选取才会
         # 留在同一个播放器上——本机实测同时有网易云与浏览器会话，丢了这个标识
         # 就会在"暂停一下"时跳到浏览器里那首歌上。
         self._tracked_app_id: str = ""
         # 「该播放器不上报播放进度」的提示每个会话只发一次。
         self._estimated_hint_shown: bool = False
+        # 本曲当前是否握着"可信进度"（上一拍 tracker 的结论）。真→假的跳变就是
+        # "播放器不再推进进度"，见 _note_progress_health（issue #338）。
+        self._progress_trusted: bool = False
+        # 「该播放器不推进播放进度」的提示每曲只发一次（降级文案，与上面那条
+        # "完全不报进度"的提示是两件事）。
+        self._stall_hint_shown: bool = False
         # 常驻标题行（如「我在唱《歌名》」），固定在气泡第一行长期显示。
         self._title_line: str | None = None
         # 当前曲名（纯音乐时要据此换「正在听《歌名》」标题）。
@@ -384,6 +633,10 @@ class MusicLyricController(QObject):
         self._width_locked: bool = False
         self._last_shown: tuple[str, str] | None = None
         self._last_playing: bool | None = None
+        # 「只因系统没有声音而暂停」的连续拍数（见 _audio_allows_playback）：
+        # 1Hz 采样下 SOFT_PAUSE_CONFIRM_TICKS 拍才采信，间奏/淡出里的一拍静音
+        # 不该立刻把歌词冻住。
+        self._soft_pause_ticks: int = 0
         # 取词在飞期间的暂停记账（累计秒 + 当前未完结段的起点）：无真实进度源时
         # 位置按"检测到切歌的时刻"往下估算，而取词那几秒里 tracker 还没有歌词、
         # set_paused 冻结不了任何东西——暂停时长必须在控制器这一层单独记，否则
@@ -406,11 +659,18 @@ class MusicLyricController(QObject):
 
         菜单里临时"退出音乐模式"期间（``_user_mode_off``）即便配置是开的也
         不启动，直到用户从菜单重新进入。
+
+        **用户重试入口**：开启这一侧顺手请采样层换一条读线程
+        （``now_playing.retry_reads``）。同步 COM 卡死过之后，采样层已经有界降级
+        （每一拍都能回来），但那条卡住的读线程收不回来、也不能复用；用户"关掉再
+        打开歌词"是唯一能自己救回来的动作，所以这个动作必须真的换线，而不是复用
+        同一份坏现场。预算用尽时它返回 False（降级运行），不影响这里继续采样。
         """
         self.apply_lead()
         if on and getattr(self, "_user_mode_off", False):
             return
         if on:
+            now_playing.retry_reads("重新开启歌词")
             self._start_sample_thread()
             self._timer.start()
             self._on_tick()
@@ -530,14 +790,18 @@ class MusicLyricController(QObject):
         self._loading.clear()
         self._primed = False
         self._detected_at = None
+        self._position_base = None
         self._tracked_app_id = ""
         self._title_line = None
         self._last_lyric = ""
         self._last_shown = None
         self._last_playing = None
+        self._soft_pause_ticks = 0
         self._paused_total = 0.0
         self._paused_since = None
         self._lyric_yield_until = 0.0
+        self._progress_trusted = False
+        self._stall_hint_shown = False
         self._instrumental = False
         self._hint = ""
         # 必须清掉窗口上的纯音乐标志：否则关掉歌词功能后标志仍是 True，
@@ -597,6 +861,16 @@ class MusicLyricController(QObject):
             self._lyric_yield_until = now + LYRIC_YIELD_SECONDS
             return True
         return now < self._lyric_yield_until
+
+    def _refresh_frozen_line(self) -> None:
+        """冻结期间把最后一句续上（**气泡时长只有两拍**，不续会在间奏/淡出里到期消失）。
+
+        只续已有的最后一句，不推进：用户看到的是"这句停住了、等声音回来接着走"，
+        而不是"歌词忽然黑掉再冒出来"。
+        """
+        if not self._last_lyric or self._bubble_blocked():
+            return
+        self._show(self._last_lyric, title=self._title_line or "", force=True)
 
     def _show(self, lyric: str, *, title: str = "", force: bool = False) -> None:
         """把「常驻标题 + 当前歌词」送进气泡。
@@ -710,6 +984,44 @@ class MusicLyricController(QObject):
             return title, artist
         return music_title.clean_web_title(title, artist)
 
+    # ------------------------------------------------ 识别判定（唯一真相）
+
+    def _music_decision(self):
+        """本拍的统一识别判定（与唱歌动画同一份实现，见 ``pet/music/recognize.py``）。
+
+        **只读缓存、不拉起峰值探针**（``allow_start=False``）：关掉唱歌动画的用户
+        不该因为开歌词而多一条常驻 COM 轮询；此时音频证据按"不可用"处理，判定层
+        交回媒体会话状态（与修复前行为一致）。
+
+        返回 ``None`` 表示判定层自己故障——调用方按"只看曲目状态"处理（fail-open：
+        歌词是锦上添花的功能，不该被判定层的一次异常整条打死）。
+        """
+        try:
+            return music_detect.decide(
+                allow_browser=self._browser_media_enabled(), allow_start=False
+            )
+        except Exception:
+            log.debug("音乐识别判定失败（按曲目状态继续）", exc_info=True)
+            return None
+
+    def _audio_allows_playback(self) -> bool:
+        """歌词要不要继续跟着走：**有正面证据**说系统没声音时才不许（带迟滞）。
+
+        判据是 ``Decision.silent``，不是 ``Decision.playing``：歌词要停必须"知道
+        没在出声"；"读不到"不许停（否则一次 COM 失败就把歌词冻死，分歧会从
+        "两条真相"变成"两条都坏"）。是"会话说在播、系统静音 / 音量为 0 / 输出设备
+        已失效"这一支让修复前的两处结论相反，本函数把它收成同一条。
+        """
+        decision = self._music_decision()
+        if decision is None or not decision.silent:
+            self._soft_pause_ticks = 0
+            return True
+        self._soft_pause_ticks += 1
+        if self._soft_pause_ticks < music_recognize.SOFT_PAUSE_CONFIRM_TICKS:
+            # 迟滞窗口内：当作还在放（前奏 / 间奏 / 淡出里的一拍静音）。
+            return True
+        return False
+
     def _sample_loop(self) -> None:
         """**常驻**采样线程：等信号 → 采一次 → 回报，循环直到关闭。
 
@@ -717,6 +1029,11 @@ class MusicLyricController(QObject):
         线程等于每秒多一个 apartment，正是 pet/music/detect.py 记录过的
         「句柄累积可能导致崩溃」（那里为此只初始化一次 COM 对象）。
         常驻线程只初始化一次，且即使 WinRT 调用卡住也只影响本线程。
+
+        **卡死也不会把本线程钉死**：``get_now_playing()`` 的 COM 读取跑在
+        ``now_playing`` 的专用读线程上、按期限收口（见 ``_bounded_read``），
+        所以这一拍一定会回来（最坏情况带回 ``None`` = 降级），忙门 ``_sampling``
+        也就一定会在有限时间内复位。
 
         **令牌在开始采样前读走**（不是回调时再读）：慢查询期间主线程可能已经
         复位并派发下一拍，读晚了就会把这一拍的结果贴上新令牌——那正是"旧结果
@@ -797,11 +1114,10 @@ class MusicLyricController(QObject):
         key = track.key()
         now = time.monotonic()
         # 记住这次跟的是哪个播放器，下一拍带上它去采样（会话选取据此粘住）。
-        # **foobar 窗口标题源不占 SMTC 的跟踪位**：那个位是给会话选取用的，塞一个
-        # SMTC 里不存在的 id 只会丢掉"粘住当前播放器"的能力（见
-        # now_playing.is_foobar_source）。
+        # **窗口标题源不占 SMTC 的跟踪位**：那个位是给会话选取用的，塞一个 SMTC
+        # 里不存在的来源只会丢掉"粘住当前播放器"的能力（见 now_playing.is_window_source）。
         app_id = str(getattr(playback, "app_id", "") or "")
-        if not now_playing.is_foobar_source(app_id):
+        if not now_playing.is_window_source(playback):
             self._tracked_app_id = app_id
 
         if not track.playing:
@@ -817,6 +1133,18 @@ class MusicLyricController(QObject):
                     # 自己记账。不记的话，取词回来按「now - 检测时刻」估算的播放位置
                     # 会把暂停的这几秒算进去，歌词当场跳到未来（B05）。
                     self._note_paused(now)
+            return
+        if not self._audio_allows_playback():
+            # 曲目说在播、但**系统没有声音**（静音 / 音量为 0 / 输出设备已失效）：
+            # 与唱歌动画读同一次判定，两处结论一致（修复前这里照旧每拍换行）。
+            # 冻结而不是 reset：恢复出声后要能接着当前位置往下走。
+            self._last_playing = False
+            if key == self._current_key:
+                if self._tracker.has_lyrics:
+                    self._tracker.set_paused(True, now=now)
+                else:
+                    self._note_paused(now)
+                self._refresh_frozen_line()
             return
         self._last_playing = True
         # 恢复播放这一拍给暂停段封口（与 tracker 自己的 set_paused(False) 同一拍）：
@@ -846,9 +1174,14 @@ class MusicLyricController(QObject):
                 self._show("", title=self._title_line, force=True)
             return
         self._tracker.set_paused(False, now=now)
+        # 速率每拍同步一次：判出冻结之后位置全靠本地时钟推算，非 1 倍速下不缩放
+        # 就会每秒偏 (rate−1) 秒（issue #417）。真值在手时它不影响结果——上报值
+        # 每拍把锚点整个刷新。
+        self._tracker.set_rate(now_playing.read_playback_rate(playback), now=now)
         if self._bubble_blocked():
             # 让路期间不推进显示，但位置照常累计，告警结束后能接上。
             self._tracker.position(now, reported=playback.position)
+            self._note_progress_health(playback)
             return
         index = self._tracker.line_now(now, reported=playback.position)
         # index < 0 = 当前位置早于第一句歌词（例如向后拖回开头）。此时必须让
@@ -858,6 +1191,61 @@ class MusicLyricController(QObject):
         self._last_lyric = lyric
         # 每拍都重送：一是续期（防气泡先于句子超时消失），二是标题必须一直在。
         self._show(lyric, title=self._title_line, force=True)
+        self._note_progress_health(playback)
+
+    # ------------------------------------------- 进度是否还信得过（issue #338）
+
+    def _note_progress_health(self, playback) -> None:
+        """每拍核一次"进度还信不信得过"，第一次降级时如实提示一次。
+
+        两种判据，同一条降级处理：
+
+        1. **采样层判出时间轴冻结**（``now_playing._drop_frozen_position``）：本拍
+           ``position`` 没了，而上一拍还是真值——播放器不再刷新时间轴；
+        2. **采样层判不出来**（播放器重盖了 ``last_updated_time`` 但 position 不动）：
+           tracker 自己判出上报值冻结（:data:`FROZEN_POSITION_SECONDS`）。
+
+        为什么必须提示：降级之后位置只能按本地时钟估算，可能与音频整体错位；而唯一
+        能纠正它的入口（右键「歌词对齐」）恰在这一刻从置灰变回可用。不说的话，用户
+        看到的只是"歌词又不动了"，与 bug 原样没有区别。
+        """
+        if getattr(playback, "position", None) is None:
+            # 播放器这一拍不再给可信进度：撤销"有真值"的结论（保留 anchor，
+            # 本地时钟从最后一次可信位置接着走，而不是打回第一句）。
+            self._tracker.drop_reported_position()
+        trusted = self._tracker.uses_reported_position
+        if self._progress_trusted and not trusted and not self._stall_hint_shown:
+            self._stall_hint_shown = True
+            self._announce_stalled_progress(self._tracker.last_reported_position)
+        self._progress_trusted = trusted
+
+    def _announce_stalled_progress(self, last_position: float | None) -> None:
+        """"播放器不推进进度"的如实提示（每曲一次）。
+
+        文案里必须写出**实测到的数**（停在几秒）和**补救入口**：降级本身用户看不见，
+        只有这句话能让他知道"歌词现在偏了，去点那个菜单"。
+        """
+        if last_position is None:
+            where = "播放位置不再变化"
+        else:
+            where = f"位置停在 {last_position:.2f} 秒不再变化"
+        log.warning("歌词降级为本地估算：%s（issue #338）", where)
+        alert = getattr(self.win, "show_alert", None)
+        if not callable(alert):
+            return
+        try:
+            alert(
+                f"这个播放器不推进播放进度（{where}）。"
+                "歌词已改为按时间估算，可能与音频错位；"
+                "快进后用右键菜单「音乐 → 歌词对齐」校正。",
+                sticky=False,
+                duration_ms=8000,
+                alert_id="music-lyric-stalled",
+                priority=1,
+                alert_type="music_lyric",
+            )
+        except Exception:
+            log.debug("进度冻结提示显示失败", exc_info=True)
 
     # ------------------------------------------------ 取词在飞期间的暂停记账
 
@@ -902,6 +1290,10 @@ class MusicLyricController(QObject):
         # 记下发现切歌的时刻——这是"这首歌从第 0 秒开始"的锚点。
         # 每首歌都重新记，避免用上一首的旧值把基准带到新歌上。
         self._detected_at = now
+        # 进度健康度跟着歌走：上一首"握着真值"的结论不能带到这一首上，否则新歌
+        # 第一拍就会被判成"从真值降级"（issue #338 的提示会误报）。
+        self._progress_trusted = False
+        self._stall_hint_shown = False
 
         # 现象与取舍（用户反馈「识别不到我放到一半的歌」，2026-09-21 实测）：
         # - 播放器报真实进度（QQ 音乐 / Chrome）→ 直接用真值，不受影响；
@@ -914,6 +1306,28 @@ class MusicLyricController(QObject):
         # 什么都不显示。
         first_boundary = not self._primed
         self._primed = True
+        # 位置基准：（此刻的位置, 此刻）。默认"检测到这首歌的时刻即第 0 秒"——每首歌
+        # 都重设，避免上一首的旧值把基准带到新歌上。唯一的例外是"开启功能时已在播"
+        # 的那一首且采样层交回了锚点（issue #417）：事件驱动型播放器（LX-Music）
+        # 只在 play / seek / 切歌时写一次时间线，歌已经播了一阵才打开歌词时，那条
+        # 冻住的时间线是唯一还存在的真实信息，拿它当基准比从 0 起算准得多。
+        # **只认第一首**：冻住的时间线可能属于上一首（汽水音乐跨曲目都不刷新，
+        # issue #338 实机），拿它当基准会把新歌直接推到曲尾。
+        anchor = getattr(playback, "position_anchor", None)
+        # 锚点必须**严格**落在曲长内。采样层（``now_playing._stale_anchor``）已经不肯
+        # 交出越界的锚点，但那条判据发生在"夹到曲尾"之后——夹过的值正好等于曲长，
+        # 从值本身已经看不出它原来越过了曲尾。``_primed`` 每次关/开歌词都复位，所以
+        # 上面说的"第一首"其实是"**开歌词之后**的第一首"：用户在第 N 首才打开歌词时，
+        # 汽水音乐那条不刷新时间线（#338 实机）会算出"上一首的旧位置 + 很久之前到现在
+        # 的时长"。拿它当基准就是把用户直接丢到最后一句，比修复前的"从第 0 句起"更糟
+        # （P1-2）——所以越界一律丢掉，退回从 0 起算。
+        duration = float(getattr(getattr(playback, "track", None), "duration", 0.0) or 0.0)
+        if anchor is not None and duration > 0 and float(anchor) >= duration:
+            anchor = None
+        if playback.position is None and first_boundary and anchor is not None:
+            self._position_base = (max(0.0, float(anchor)), now)
+        else:
+            self._position_base = (0.0, now)
         if playback.position is None and first_boundary:
             # 只有"开启功能时已在播"这一首的位置是猜出来的，才值得提示。
             self._maybe_hint_estimated_progress()
@@ -938,6 +1352,12 @@ class MusicLyricController(QObject):
         if key in self._loading or now < self._no_lyric_until.get(key, 0.0):
             return False
         query_title, query_artist = self._lyric_query(title, artist, playback)
+        # 采样层拿到的专辑/时长只用于**候选打分**（见 lyric._rank_candidates）；
+        # 缺就留空/0，打分自动把这一维排除在归一之外。缓存键仍是 (歌名, 歌手)，
+        # 所以这里不改变缓存布局、也不动 v3 口径。
+        track = getattr(playback, "track", None)
+        query_album = str(getattr(track, "album", "") or "")
+        query_duration = float(getattr(track, "duration", 0.0) or 0.0)
         self._loading.add(key)
         # 采样上下文按**请求键**绑定，不写实例级单一槽（歌词族终审阻塞 1）：
         # A 取词中快切 B 再切回 A 时，实例槽已被 B 覆盖，A 的结果回来会拿 B 的
@@ -951,6 +1371,7 @@ class MusicLyricController(QObject):
         threading.Thread(
             target=self._fetch_worker,
             args=(key, query_title, query_artist),
+            kwargs={"album": query_album, "duration": query_duration},
             name="music-lyric-fetch",
             daemon=True,
         ).start()
@@ -1031,7 +1452,7 @@ class MusicLyricController(QObject):
             return
         try:
             alert(
-                "这个播放器不上报播放进度，歌词按开始时间估算。"
+                "这个播放器不持续上报播放进度，歌词位置是估算的。"
                 "快进或从中途开始播放后，用右键菜单「音乐 → 歌词对齐」校正。",
                 sticky=False,
                 duration_ms=12000,
@@ -1106,10 +1527,22 @@ class MusicLyricController(QObject):
         except (AttributeError, TypeError, ValueError, OverflowError):
             return music_lyric.CACHE_LIMIT
 
-    def _fetch_worker(self, key, title: str, artist: str) -> None:
+    def _fetch_worker(
+        self,
+        key,
+        title: str,
+        artist: str,
+        *,
+        album: str = "",
+        duration: float = 0.0,
+    ) -> None:
         started = time.monotonic()
         try:
-            lyrics = music_lyric.fetch_lyrics(title, artist, cache_limit=self._cache_limit())
+            lyrics = music_lyric.fetch_lyrics(
+                title, artist,
+                album=album, duration=duration,
+                cache_limit=self._cache_limit(),
+            )
         except Exception:
             log.debug("歌词取词线程异常", exc_info=True)
             lyrics = None
@@ -1146,6 +1579,9 @@ class MusicLyricController(QObject):
         # 本次派发那一拍快照的累计暂停（见 _request_lyrics）。`or {}` 兜住类级默认
         # None（测试替身直接驱动本回调），拿不到快照时按 0 处理。
         paused_base = (getattr(self, "_paused_base_by_key", None) or {}).pop(key, None)
+        # 播放速率：取词耗时与"检测到切歌之后过去多久"都是**播放时间**，非 1 倍速下
+        # 要乘速率（issue #417）。拿不到采样结果时按常速。
+        rate = now_playing.read_playback_rate(playback)
         reported = getattr(playback, "position", None) if playback is not None else None
         if reported is not None:
             # 有真实进度（如 QQ 音乐）：从"读到该值的时刻"回推到此刻，
@@ -1164,26 +1600,39 @@ class MusicLyricController(QObject):
             # 所以 `paused <= elapsed` 本就恒成立；上限只留 `max(0, ...)` 兜脏值。
             elapsed = max(0.0, now - playback.updated_at)
             paused = max(0.0, self._paused_seconds(now) - (paused_base or 0.0))
-            position = max(0.0, reported + elapsed - paused)
+            # 窗口内是**播放时间** = (墙钟 − 暂停) × 速率：1.5 倍速下 10 秒取词
+            # 等于 15 秒进度，不乘就把整首歌的歌词按 10 秒放（issue #417）。
+            position = max(0.0, reported + (elapsed - paused) * rate)
         else:
-            # 无真实进度（如网易云）：基准必须是**检测到切歌的时刻**，而不是
-            # 取词完成的时刻——否则取词花掉的几秒会整体变成歌词滞后。再扣掉这一个
-            # 窗口内已经发生的暂停（含"此刻仍在暂停"的未完结段）：暂停不是播放
+            # 无真实进度（如网易云）：基准是**检测到切歌的时刻**（此刻视为第 0 秒），
+            # 而不是取词完成的时刻——否则取词花掉的几秒会整体变成歌词滞后。再扣掉这
+            # 一个窗口内已经发生的暂停（含"此刻仍在暂停"的未完结段）：暂停不是播放
             # 时间，算进去歌词会当场跳到未来（B05）。
             #
-            # 这里**不**减派发基线：本分支的锚点是检测到切歌的时刻（暂停记账在那里
+            # 唯一带非零起点的情形是"开启功能时已在播"的第一首拿到了采样层给的时间线
+            # 锚点（issue #417）：那就从"采样那一刻在第 base_pos 秒"往下算，同样只扣
+            # 锚点之后的暂停。
+            #
+            # 这里**不**减派发基线：本分支的锚点就是检测到切歌的时刻（暂停记账在那里
             # 归零），窗口就是 `[检测, now]`；减去基线会把重试前（首试 + 冷却期）的
             # 暂停漏扣，位置反而偏大。两个分支共用的口径是"只扣锚点之后的暂停"，
             # 锚点本身按各自的位置来源取——这是刻意的不同，不是漏改。
-            detected = self._detected_at if self._detected_at is not None else now
+            base_pos, base_at = self._position_base or (0.0, self._detected_at)
+            if base_at is None:
+                base_at = now
             paused = self._paused_seconds(now)
-            position = max(0.0, now - detected - paused)
-            log.info("歌词按检测时刻对齐: 已过去 %.2fs（其中暂停 %.2fs）",
-                     now - detected, paused)
+            # 同一条口径：`[锚点, 此刻]` 里是播放时间 = (墙钟 − 暂停) × 速率。
+            position = max(0.0, base_pos + (now - base_at - paused) * rate)
+            log.info("歌词按检测时刻对齐: 已过去 %.2fs（起点 %.2fs，其中暂停 %.2fs，"
+                     "%.2f 倍速）", now - base_at, base_pos, paused, rate)
         # `reported` 必须一起带下去：这里的 position 在无进度时是**估算值**，
         # 不能让它冒充真值，否则「歌词对齐」会被误判为没必要而整组置灰。
         self._tracker.load(list(lyrics.lines), now=now, position=position,
                            reported=reported is not None)
+        # 速率跟着歌词一起交给 tracker：装载之后到下一拍采样之间（最长 1 秒）的
+        # 推算也要按倍速走。`load` 刚把锚点设成 `(now, position)`，此刻重锚是
+        # 空操作，只有速率本身被记下来。
+        self._tracker.set_rate(rate, now=now)
         # 歌词到位时若「进度估算提示」还占着气泡（首首那 12s），歌词优先——提示是
         # 一次性引导，歌词是功能本体。用既有 resolve_alert 精确收起那一条，不误伤
         # 队列里的其它提醒。

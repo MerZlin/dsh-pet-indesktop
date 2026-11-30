@@ -2,7 +2,7 @@
 """素材池「非播放中 clip 不留像素」不变量回归（内存瘦身第一刀）。
 
 实测背景（.scratch/mem-probe/base-overlay-trace，tracemalloc 口径 B）：
-稳态下 50.1MB Python 堆落在 ``pet/webm_clip.py:2545``（``frame = next(it)``，
+稳态下 50.1MB Python 堆落在 ``pet/webm_clip.py::WebMClip._reader_local``（``frame = next(it)``，
 即 reader 解码出来的 RGBA 帧），共 57 块 × 0.879MB —— 恰好是"若干被切走
 且不再播放的 clip 各攥着一整条 8 帧队列"。
 
@@ -12,37 +12,48 @@ webm_clip._hard_stop），而 MovieLibrary 是素材池的持有者：本刀在�
 显示槽像素**。
 
 功能等价论证（为什么不会回退任何功能）：
-- 队列只可能被该 clip 自己的 QTimer(_poll) 消费；clip 不在播 = 定时器已停，
-  这些帧在物理上不可能再被任何路径读取；
-- webm_clip.start() 每次都会 ``self._queue = queue.Queue(maxsize=8)`` 重建
-  队列，下一次播放拿到的是全新队列，绝不依赖旧队列里的任何一帧；
-- 软停驻留（``_soft_parked``，等 re-arm 续圈）的 reader 仍存活，被"reader
-  已退出"判据排除，续圈语义零影响；
+- 缓冲只可能被该 clip 自己的消费节拍读取；clip 不在播 = 节拍已停，这些帧在
+  物理上不可能再被任何路径读取；
+- ``start()`` 每次播放都重建缓冲，下一次播放拿到的是全新缓冲，绝不依赖旧
+  缓冲里的任何一帧；
+- 驻留（``parked``，等 re-arm 续圈）的 reader 仍存活，被 ``reader_alive``
+  判据排除，续圈语义零影响；
 - 显示槽由 start()/jumpToFrame() 重写，且桌宠显示的是 PetSprite 自己那份
   pixmap，清空已停播 clip 的显示槽不会造成任何可见变化
   （webm_clip._hard_stop 本来就会这么做）。
+
+本文件同时是 ``clip_protocol.IdleFrameReclaim`` 的**消费端回归**：库侧只经
+``activity()`` / ``drain_buffered_frames()`` / ``clear_display_frame()`` 驱动
+回收，四条判据（在播 / reader 未退出 / 驻留 / 无回收面）逐条钉住。
 """
 from __future__ import annotations
 
 import queue
-import threading
 from pathlib import Path
 
 import pet.library as library_mod
+from pet import clip_protocol
 
 
 FRAME_BYTES = 1024
 
 
 class FakeReaderClip:
-    """WebMClip 的最小替身：暴露池级回收真正要读/要写的那几个面。"""
+    """WebMClip 的最小替身：只暴露池级回收走的那条**公开**面。
+
+    库侧回收的唯一入口是 ``clip_protocol.IdleFrameReclaim``：``activity()`` 一次
+    给出"在播 / reader 还活着 / 是否驻留"，``drain_buffered_frames()`` 自己排空
+    缓冲并报字节，``clear_display_frame()`` 自己清显示槽。替身照这条公开契约
+    实现——**不再**需要库知道 ``_queue`` / ``_running`` / ``_thread`` /
+    ``_soft_parked`` 这些播放器私有字段（那正是本批要消掉的反向依赖）。
+    """
 
     def __init__(self, path, parent=None):
         self.path = Path(path)
-        self._queue = queue.Queue(maxsize=8)
-        self._running = False
-        self._thread = None
-        self._soft_parked = False
+        self._buffer = queue.Queue(maxsize=8)
+        self.playing = False
+        self.reader_alive = False
+        self.parked = False
         self.display_cleared = 0
         self.warmed_meta = 0
         self.warmed_frame = 0
@@ -54,23 +65,44 @@ class FakeReaderClip:
     def warm_first_frame(self):
         self.warmed_frame += 1
 
-    # 池级回收面
+    # 池级回收面（公开契约）
+    def activity(self):
+        return clip_protocol.ClipActivity(
+            playing=self.playing,
+            reader_alive=self.reader_alive,
+            parked=self.parked,
+        )
+
+    def drain_buffered_frames(self):
+        freed = 0
+        while True:
+            try:
+                item = self._buffer.get_nowait()
+            except queue.Empty:
+                return freed
+            freed += len(item[0])
+
     def clear_display_frame(self):
         self.display_cleared += 1
 
     def fill_queue(self, frames: int = 3) -> int:
         for index in range(frames):
-            self._queue.put((b'x' * FRAME_BYTES, index))
+            self._buffer.put((b'x' * FRAME_BYTES, index))
         return frames * FRAME_BYTES
 
+    def queued(self) -> int:
+        return self._buffer.qsize()
 
-def _live_thread() -> threading.Thread:
-    """一个真正存活的后台线程（用于"reader 未退出"判据）。"""
-    release = threading.Event()
-    thread = threading.Thread(target=release.wait, daemon=True)
-    thread.start()
-    thread._test_release = release  # type: ignore[attr-defined]
-    return thread
+
+class FrameLessClip:
+    """只有预热面、没有回收面的替身（GifClip 形态）：池级回收必须跳过它。"""
+
+    def __init__(self, path, parent=None):
+        self.path = Path(path)
+        self.warmed_meta = 0
+
+    def warm_meta(self):
+        self.warmed_meta += 1
 
 
 def _make_lib(tmp_path, monkeypatch):
@@ -102,7 +134,7 @@ def test_release_idle_frames_drains_stopped_clip(tmp_path, monkeypatch):
 
     freed = lib.release_idle_frames()
 
-    assert clip._queue.empty(), '已停播且 reader 已退出的 clip 不得再攥着解码帧'
+    assert clip.queued() == 0, '已停播且生产者已退出的 clip 不得再攥着解码帧'
     assert freed >= expected, f'应报告回收字节数，实际 {freed} < {expected}'
     assert clip.display_cleared == 1, '显示槽像素也属于同一笔残留'
 
@@ -112,55 +144,71 @@ def test_release_idle_frames_keeps_playing_clip(tmp_path, monkeypatch):
     clip = _clips(lib)[0]
     clip.display_cleared = 0
     clip.fill_queue(2)
-    clip._running = True
+    clip.playing = True
 
     lib.release_idle_frames()
 
-    assert clip._queue.qsize() == 2, '正在播放的 clip 队列是活数据，绝不能动'
+    assert clip.queued() == 2, '正在播放的 clip 缓冲是活数据，绝不能动'
     assert clip.display_cleared == 0
 
 
 def test_release_idle_frames_keeps_live_reader_clip(tmp_path, monkeypatch):
-    """圈末软停驻留（_soft_parked）的 reader 仍存活：续圈要靠这条队列。"""
+    """圈末软停驻留（parked）的 reader 仍存活：续圈要靠这条缓冲。"""
     lib = _make_lib(tmp_path, monkeypatch)
     clip = _clips(lib)[0]
     clip.display_cleared = 0
     clip.fill_queue(2)
-    clip._soft_parked = True
-    clip._thread = _live_thread()
-    try:
-        lib.release_idle_frames()
-        assert clip._queue.qsize() == 2
-        assert clip.display_cleared == 0
-    finally:
-        clip._thread._test_release.set()  # type: ignore[attr-defined]
+    clip.parked = True
+    clip.reader_alive = True
+
+    lib.release_idle_frames()
+
+    assert clip.queued() == 2
+    assert clip.display_cleared == 0
 
 
 def test_release_idle_frames_reclaims_parked_clip_whose_reader_died(
         tmp_path, monkeypatch):
-    """驻留宽限期满后 reader 自行退出：那时队列同样不可能再被读到。"""
+    """驻留宽限期满后 reader 自行退出：那时缓冲同样不可能再被读到。
+
+    但**显示槽必须保留**——"软停驻留绝不清"是播放器自己的契约（驻留的 clip
+    可能仍是当前显示对象、可能被 re-arm 续圈）。这条把"缓冲可排空"与"显示槽
+    保留"两个正交判据一起钉住。
+    """
     lib = _make_lib(tmp_path, monkeypatch)
     clip = _clips(lib)[0]
+    clip.display_cleared = 0
     clip.fill_queue(2)
-    clip._soft_parked = True
-    clip._thread = None  # 宽限期满，reader 已退出
+    clip.parked = True
+    clip.reader_alive = False   # 宽限期满，reader 已退出
 
     lib.release_idle_frames()
 
-    assert clip._queue.empty()
+    assert clip.queued() == 0
+    assert clip.display_cleared == 0, '驻留中的显示槽不许清（re-arm 续圈要用）'
 
 
-def test_release_idle_frames_skips_alive_thread_even_when_not_running(
+def test_release_idle_frames_skips_live_reader_even_when_not_playing(
         tmp_path, monkeypatch):
     lib = _make_lib(tmp_path, monkeypatch)
     clip = _clips(lib)[0]
     clip.fill_queue(1)
-    clip._thread = _live_thread()
-    try:
-        lib.release_idle_frames()
-        assert clip._queue.qsize() == 1
-    finally:
-        clip._thread._test_release.set()  # type: ignore[attr-defined]
+    clip.reader_alive = True
+
+    lib.release_idle_frames()
+
+    assert clip.queued() == 1
+
+
+def test_release_idle_frames_skips_clip_without_reclaim_face(tmp_path, monkeypatch):
+    """没有回收面的播放器（GifClip 形态）不参与池级回收，也绝不报错。
+
+    契约面是**可选能力**：缺它就等于"本播放器不攒残留帧"，不是错误。
+    """
+    lib = _make_lib(tmp_path, monkeypatch)
+    lib._movies['frame-less'] = FrameLessClip(tmp_path / 'x.gif')
+
+    assert lib.release_idle_frames() == 0
 
 
 def test_release_idle_frames_tolerates_broken_clip(tmp_path, monkeypatch):
@@ -173,12 +221,11 @@ def test_release_idle_frames_tolerates_broken_clip(tmp_path, monkeypatch):
     def _boom():
         raise RuntimeError('C++ object already deleted')
 
-    broken.clear_display_frame = _boom  # type: ignore[method-assign]
-    broken._queue = None
+    broken.drain_buffered_frames = _boom  # type: ignore[method-assign]
 
     lib.release_idle_frames()
 
-    assert healthy._queue.empty(), '一个坏素材不能让其余素材的回收被跳过'
+    assert healthy.queued() == 0, '一个坏素材不能让其余素材的回收被跳过'
 
 
 # --------------------------------------------------------------- 触发时机
@@ -194,15 +241,51 @@ def test_movie_creation_trims_idle_siblings(tmp_path, monkeypatch):
 
     stale = lib.movie('点击回应-开心跃动')  # 高优先级 clip：构造期已建
     stale.fill_queue(3)
-    assert stale._queue.qsize() == 3
+    assert stale.queued() == 3
 
-    # 新建第三个 clip（模拟切换到新动画）时回收已停播的兄弟
+    # 新建第三个 clip（模拟切换到新动画）时回收已停播的兄弟。
+    # D3.1e：movie() 触发的这条回收按 ``RELEASE_IDLE_THROTTLE_SECS`` 限流
+    # （同一拍里 8 只宠各建一个 clip 时只会真扫一次），所以这里把窗口显式
+    # 拨过去——断言不变：**该回收的兄弟仍然被回收**。限流本身由
+    # ``test_movie_creation_trim_is_throttled_but_still_happens`` 单独钉住。
     monkeypatch.setattr(lib, '_priority_names', lambda: ([], ['吃白饭', '写代码']))
     lib._movies.pop('写代码', None)
+    lib._release_idle_at = 0.0
     lib.movie('写代码')
 
-    assert stale._queue.empty()
+    assert stale.queued() == 0
     assert idle is not None
+
+
+def test_movie_creation_trim_is_throttled_but_still_happens(tmp_path, monkeypatch):
+    """限流：窗口内的连续新建不重复全库扫；窗口过后照样回收（不是"永不扫"）。"""
+    from pet import library as library_mod
+
+    lib = _make_lib(tmp_path, monkeypatch)
+    monkeypatch.setattr(lib, '_priority_names', lambda: ([], ['吃白饭', '写代码']))
+    stale = lib.movie('点击回应-开心跃动')
+    stale.fill_queue(3)
+
+    calls: list[int] = []
+    real = lib.release_idle_frames
+    monkeypatch.setattr(lib, 'release_idle_frames', lambda: (calls.append(1), real())[1])
+    monkeypatch.setattr(library_mod, 'RELEASE_IDLE_THROTTLE_SECS', 10.0)
+
+    lib._release_idle_at = 0.0   # 构造期预热建 clip 时已经扫过：先把窗口拨过去
+    lib._movies.pop('吃白饭', None)
+    lib.movie('吃白饭')          # 第一次：真扫（窗口起点）
+    assert len(calls) == 1
+    stale.fill_queue(2)
+    lib._movies.pop('写代码', None)
+    lib.movie('写代码')          # 窗口内：跳过，**帧留在内存里是有界的**（≤ 窗口）
+    assert len(calls) == 1
+    assert stale.queued() == 2
+
+    lib._release_idle_at = 0.0   # 窗口拨过去
+    lib._movies.pop('吃白饭', None)
+    lib.movie('吃白饭')
+    assert len(calls) == 2       # 窗口过后照样扫
+    assert stale.queued() == 0  # 真该释放的帧没被留在内存里
 
 
 def test_idle_trim_timer_lifecycle(tmp_path, monkeypatch):
@@ -228,7 +311,7 @@ def test_idle_trim_timer_timeout_runs_sweep(tmp_path, monkeypatch):
 
     lib._on_idle_trim()
 
-    assert clip._queue.empty()
+    assert clip.queued() == 0
 
 
 def test_idle_trim_timer_restarts_on_resume_warm(tmp_path, monkeypatch):

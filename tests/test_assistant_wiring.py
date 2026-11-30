@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_module_manifest import handwritten_add_data, load_packaging_datas
+
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
@@ -35,7 +37,20 @@ def test_module_manifest_declares_the_assistant():
     assert module["entry"] == "pet.assistant"
     assert module["requires"] == ["chat"]           # 引擎在 chat 里，硬依赖
     assert module["menu_action_ids"] == ["assistant"]
-    assert module["config_keys"] == ["assistant_persona"]
+    assert module["config_keys"] == [
+        "assistant_persona",
+        "assistant_harness_engine",
+        "assistant_harness_approval",
+        "assistant_harness_root",
+        "assistant_harness_args",
+        "assistant_harness_script",
+        "assistant_harness_verify",
+        "assistant_harness_timeout",
+        "assistant_reasoning_expanded",
+        "assistant_keep_running_on_close",
+    ]
+    # R2-Wiring：默认引擎是 Harness 子进程，声明层必须如实说"会起外部进程"。
+    assert module["needs_external_process"] is True
     assert raw["schema_version"] == 1
 
 
@@ -47,7 +62,19 @@ def test_feature_spec_exists_and_is_field_identical_to_the_manifest():
     assert spec.name == "肥鱼助手"
     assert spec.requires == ("chat",)
     assert spec.menu_action_ids == ("assistant",)
-    assert spec.config_keys == ("assistant_persona",)
+    assert spec.config_keys == (
+        "assistant_persona",
+        "assistant_harness_engine",
+        "assistant_harness_approval",
+        "assistant_harness_root",
+        "assistant_harness_args",
+        "assistant_harness_script",
+        "assistant_harness_verify",
+        "assistant_harness_timeout",
+        "assistant_reasoning_expanded",
+        "assistant_keep_running_on_close",
+    )
+    assert spec.needs_external_process is True
     assert spec.category == features.CATEGORY_INTELLIGENCE
     assert spec.batch == features.BATCH_THIRD
 
@@ -252,12 +279,27 @@ def test_no_chat_variants_exclude_the_assistant(script):
         assert all("pet.assistant" in l for l in lines), f"{script.name}: {lines}"
 
 
-@pytest.mark.parametrize("script", BUILD_SCRIPTS, ids=lambda p: p.name)
-def test_assistant_manifest_and_qss_only_ship_with_chat(script):
-    text = script.read_text(encoding="utf-8")
-    assert "assistant/module.toml" in text or "assistant" + chr(92) + "module.toml" in text, (
-        f"{script.name} 缺助手声明行")
-    assert "assistant_styles.qss" in text, f"{script.name} 缺助手样式行"
-    # 与 chat 同款闸：no-chat 变体不打这两份数据（否则命名空间包会把声明判死）
-    assert ("assistantData" in text or "assistant_data" in text), (
-        f"{script.name} 必须用与 chatData 同款的变体闸")
+def test_assistant_manifest_and_qss_only_ship_with_chat():
+    """助手的声明与样式表只随 chat 变体走（否则 no-chat 产物里是命名空间包）。
+
+    这三份数据不再写在构建脚本里：``scripts/packaging_datas.py`` 从模块目录派生条目
+    （``pet/assistant/`` 里除 ``.py`` 之外的一切），闸门来自
+    ``dynamic_hidden_imports.EXCLUDED_IN_NO_CHAT``——助手在那个集合里，于是 no-chat
+    变体自动不拿它的声明与载荷。三端脚本里手写行归零（守卫：
+    ``tests/test_module_manifest.py``）。
+    """
+    datas = load_packaging_datas()
+    chat_sources = {entry.source for entry in datas.entries_for("webm-chat")}
+    for expected in ("pet/assistant/module.toml", "pet/assistant/assistant_styles.qss"):
+        assert expected in chat_sources, f"chat 变体缺少 {expected}"
+    for variant in ("webm", "gif"):
+        leaked = sorted(
+            entry.source for entry in datas.entries_for(variant)
+            if entry.source.startswith("pet/assistant/"))
+        assert not leaked, f"{variant} 会带上助手的声明/载荷：{leaked}"
+    # 脚本里不许再手写这些行（手写 = 第二份真相，改了不报错）
+    for script in BUILD_SCRIPTS:
+        handwritten = handwritten_add_data(script, "assistant")
+        assert not handwritten, (
+            f"{script.name} 里仍有手写的助手数据行（{handwritten}）——"
+            "只能从 scripts/packaging_datas.py 取")

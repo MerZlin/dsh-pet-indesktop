@@ -368,7 +368,7 @@ def save_before_close(host) -> str:
         # 开机自启在**落盘之后**，所以它抛异常时设置已经在盘上（草稿不丢）；但异常若穿出
         # 关闭路径，Qt 槽这一拍就永远没有结果——窗口又变成"点 X 没反应"。同样走这一组出口，
         # 文案如实说"设置已保存、自启没成"（不能沿用"改动可能没写入"那套）。
-        # 边界核实：``autostart.enable/disable`` 只吞 ``OSError``（pet/autostart.py:231/248/271），
+        # 边界核实：``autostart.enable/disable`` 只吞 ``OSError``（`pet/autostart.py::enable` / `::disable` / `::set_enabled`），
         # ``plistlib.dump`` / ``_win_command`` / ``_linux_desktop_content`` 抛的其它异常、以及
         # 宿主或测试注入的 ``set_enabled`` 替身都会原样冒出来——**没有**"永不抛"的保证。
         logging.exception("关闭设置时应用开机自启失败")

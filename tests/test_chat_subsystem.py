@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from pet import http_util
 from pet.chat.models import ChatMessage, ChatSettings, ProviderConfig
 from pet.chat.prompt import PromptBuilder, load_character_prompt
 from pet.chat.providers import (
@@ -77,7 +78,9 @@ def test_prompt_priority_and_limits(tmp_path: Path):
     builder = PromptBuilder(tmp_path / "assets" / "characters")
     messages = builder.build_messages(settings, "cat", history, "question", role_prompt="override")
     assert messages[0]["role"] == "system"
-    assert messages[0]["content"].startswith("override\n\n【时间信息】")
+    system = messages[0]["content"]
+    assert system.startswith("override\n\n【历史降级摘要（确定性、非模型生成）】")
+    assert system.split("\n\n")[-1].startswith("【时间信息】")
     assert messages[-1] == {"role": "user", "content": "question"}
     assert len(messages) <= 4
 
@@ -115,8 +118,7 @@ def test_provider_error_is_safe():
 def test_config_v4_migrates_legacy_chat_fields(tmp_path: Path, monkeypatch):
     from pet.config import Config
 
-    # 内存假 keyring：加载时明文迁移（_migrate_plaintext_keys_to_keyring）会把
-    # legacy chat_api_key 搬进去，不碰真实系统钥匙串。
+    # 隔离的内存假 keyring：哨兵写入后从同一引用读回并传到 provider 配置解析。
     class _FakeStore:
         shared = {}
 
@@ -153,6 +155,7 @@ def test_config_v4_migrates_legacy_chat_fields(tmp_path: Path, monkeypatch):
     assert settings.active_config.api_key == ""
     assert _FakeStore.shared["provider/openai-main"] == "secret-value"
     assert cfg.resolve_api_key(settings.active_config) == "secret-value"
+    assert settings.active_config.api_key_ref == "provider/openai-main"
     cfg.save()
     assert json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))["version"] == 4
 
@@ -1188,7 +1191,8 @@ def test_error_message_has_rounded_surface_and_single_error_row():
     app.processEvents()
 
 
-def test_attachment_chip_has_thumbnail_and_hover_remove(tmp_path: Path):
+def test_attachment_chip_has_thumbnail_and_an_always_visible_remove(tmp_path: Path):
+    """D3.3 + 台账 B5：删除位**常显**（两个入口同一个值），缩略图与点掉后的效果不变。"""
     from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QApplication
     from pet.chat.widgets import AttachmentChip, ChatComposer
@@ -1203,8 +1207,11 @@ def test_attachment_chip_has_thumbnail_and_hover_remove(tmp_path: Path):
     chip = composer.attachment_strip.findChild(AttachmentChip)
     assert chip is not None
     assert chip.preview.pixmap().isNull() is False
-    assert chip.remove_button.isHidden()
+    # 常显：一次 enterEvent 都没有，删除位也在；进出鼠标不改它
+    assert chip.remove_button.isHidden() is False
     chip.enterEvent(None)
+    assert chip.remove_button.isHidden() is False
+    chip.leaveEvent(None)
     assert chip.remove_button.isHidden() is False
     chip.remove_button.click()
     assert composer.attachment_paths == []
@@ -1361,7 +1368,7 @@ def test_streaming_reply_uses_typewriter_and_finishes_after_buffer_drains(tmp_pa
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(Config(tmp_path), "shenshen")
     window._bubble = window._add("assistant", "")
-    window._active_request_id = "request"
+    window._controller.active_request_id = "request"
     text = "这是一段用于确认逐字输出效果的流式回复。"
     window._delta("request", text)
     assert window._bubble.content != text
@@ -1392,7 +1399,7 @@ def test_session_switch_during_typewriter_drain_does_not_cross_write(tmp_path: P
     app = QApplication.instance() or QApplication([])
     window = ChatWindow(Config(tmp_path), "shenshen")
     # 模拟：service 已不忙（模型返回完毕），打字机仍在逐字排空
-    window._active_request_id = "request"
+    window._controller.active_request_id = "request"
     window._pending_output = "残留输出"
     window._pending_finish_text = "完整的旧回复"
     window._typewriter_timer.start()
@@ -1521,7 +1528,7 @@ def test_sent_message_stays_visible_without_manual_scroll(tmp_path: Path):
     )
 
     # 流式回复过程中持续贴底，回复完成也不需要再手动上滑
-    window._active_request_id = "sent-msg-req"
+    window._controller.active_request_id = "sent-msg-req"
     window._bubble = window._add("assistant", "")
     window._text = ""
     reply = "AI 的长回复内容。" * 120
@@ -2365,12 +2372,12 @@ def test_connection_test_happy_path(tmp_path):
 def test_stream_surfaces_certificate_hint(monkeypatch):
     from pet.chat.providers import OpenAICompatibleProvider
 
-    def fake_urlopen(*args, **kwargs):
+    def fake_dial(*args, **kwargs):
         raise urllib.error.URLError(
             ssl.SSLError("certificate verify failed: self-signed certificate in certificate chain")
         )
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(http_util, "dial", fake_dial)
     provider = OpenAICompatibleProvider()
     with pytest.raises(ProviderError) as excinfo:
         list(provider.stream([{"role": "user", "content": "hi"}], ProviderConfig("t"), threading.Event()))
@@ -2381,12 +2388,12 @@ def test_stream_surfaces_certificate_hint(monkeypatch):
 def test_connection_test_reports_certificate_hint(monkeypatch):
     from pet.chat.providers import test_connection
 
-    def fake_urlopen(*args, **kwargs):
+    def fake_dial(*args, **kwargs):
         raise urllib.error.URLError(
             ssl.SSLError("certificate verify failed: self-signed certificate in certificate chain")
         )
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(http_util, "dial", fake_dial)
     ok, msg = test_connection(ProviderConfig("t"))
     assert ok is False
     assert "跳过 SSL 证书验证" in msg
@@ -2521,8 +2528,10 @@ def test_chat_window_authorization_error_opens_settings(tmp_path):
         assert win._looks_like_authorization_error("HTTP 401 Unauthorized")
         assert win._looks_like_authorization_error("认证失败：invalid api key")
         assert not win._looks_like_authorization_error("connection reset")
-        win._show_system_notice("需要授权", "请检查 API Key", on_click=win._focus_auth_settings)
+        win._controller.active_request_id = "auth-test"
+        win.service.error.emit("auth-test", "HTTP 401 Unauthorized")
         assert len(notices) == 1
+        assert notices[0][0] == "需要授权"
         notices[0][1]()
         assert settings_opened == [1]
     finally:
@@ -2735,7 +2744,7 @@ def test_delete_current_session_during_streaming_resets_typewriter(tmp_path: Pat
     old_id = window.session.session_id
     window._pending_output = "残文"
     window._pending_finish_text = "最终"
-    window._active_request_id = "req-1"
+    window._controller.active_request_id = "req-1"
 
     monkeypatch.setattr(
         chat_widgets.DeleteConversationDialog, "exec",
@@ -2754,7 +2763,8 @@ def test_delete_current_session_during_streaming_resets_typewriter(tmp_path: Pat
 
 def test_legacy_delete_current_session_calls_reset(tmp_path: Path, monkeypatch):
     """审查 DS-M6 回归（legacy）：删除当前会话同样走 _reset 收口。"""
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QDialog
+    from pet.chat import widgets as chat_widgets
     from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
     from pet.config import Config
 
@@ -2762,6 +2772,11 @@ def test_legacy_delete_current_session_calls_reset(tmp_path: Path, monkeypatch):
     window = LegacyChatWindow(Config(tmp_path), "shenshen")
     calls = []
     monkeypatch.setattr(window, "_reset", lambda: calls.append(1))
+    # issue #447：legacy 删除现在先过二次确认（与现代窗同一个框），这里替用户点「删除」。
+    monkeypatch.setattr(
+        chat_widgets.DeleteConversationDialog, "exec",
+        lambda _dialog: QDialog.DialogCode.Accepted,
+    )
     window.delete_current_session()
     assert calls == [1]
     window.close()
@@ -3795,7 +3810,8 @@ def test_close_during_typewriter_drain_saves_reply_and_resets(tmp_path):
     window.session.messages.append(ChatMessage("user", "提问"))
     window.store.save(window.session)
     window._bubble = window._add("assistant", "")
-    window._active_request_id = "request"
+    window._controller.active_request_id = "request"
+    window._controller._request_identity = (window.character_id, window.session.session_id)
     window._pending_output = "回复前半"      # 尚未排空
     window._pending_finish_text = "回复全文"  # 模型已完成
     window._typewriter_timer.start()
@@ -4011,6 +4027,7 @@ def test_secret_store_keeps_working_when_placeholder_modules_cannot_be_imported(
     import importlib
 
     from pet.chat import models as chat_models
+    from pet import secret_store
 
     real_import = importlib.import_module
 
@@ -4019,7 +4036,7 @@ def test_secret_store_keeps_working_when_placeholder_modules_cannot_be_imported(
             raise ImportError("simulated missing placeholder module")
         return real_import(name, *a, **kw)
 
-    monkeypatch.setattr(chat_models.importlib, "import_module", _broken)
+    monkeypatch.setattr(secret_store.importlib, "import_module", _broken)
     store = chat_models.SecretStore()
 
     class _ThirdParty:
@@ -4030,3 +4047,53 @@ def test_secret_store_keeps_working_when_placeholder_modules_cannot_be_imported(
     store._keyring = _ThirdParty
     store._usable = None
     assert store.available is True
+
+
+def test_chat_package_still_exports_every_name_after_the_lazy_import_cut():
+    """`pet/chat/__init__.py` 的 PEP 562 懒加载：导出面一个都不许少。
+
+    这个包以前在顶层 `from .service import ChatService`，于是任何 `import pet.chat`
+    都会把 `service → providers → agent_tools` 整条链拉起来（助手启动卡顿的第一刀，
+    见 `docs/PR-REPORT-STARTUP-IMPORT-2026-10-30.md`）。改成 `__getattr__` 之后
+    必须同时满足两件事，缺一条这条改动就是错的：
+
+    1. `from pet.chat import <旧名字>` 的全部五个名字都拿得到，而且**就是**子模块里
+       那一个对象（不是复制、不是替身、不是另一个同名类）；
+    2. `import pet.chat` 本身**不**加载 service/providers——否则"懒加载"只是把
+       同样的开销换了个写法。
+
+    第二条放在子进程里验：本进程里别的用例早就把 `pet.chat.service` 导进来了，
+    就地断言只会恒真。
+    """
+    import os
+    import subprocess
+    import sys
+
+    import pet.chat.models as chat_models
+    import pet.chat.service as chat_service
+
+    namespace: dict[str, object] = {}
+    exec(  # 要的正是真语句的 bytecode：IMPORT_NAME + IMPORT_FROM 走 __getattr__
+        "from pet.chat import ChatService, ChatMessage, ChatSession, ChatSettings, ProviderConfig",
+        namespace,
+    )
+    assert namespace["ChatService"] is chat_service.ChatService
+    for name in ("ChatMessage", "ChatSession", "ChatSettings", "ProviderConfig"):
+        assert namespace[name] is getattr(chat_models, name), name
+
+    probe = (
+        "import sys\n"
+        "import pet.chat\n"
+        "heavy = [m for m in ('pet.chat.service', 'pet.chat.providers', 'pet.chat.agent_tools')"
+        " if m in sys.modules]\n"
+        "assert not heavy, heavy\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+    )
+    assert proc.returncode == 0, proc.stderr

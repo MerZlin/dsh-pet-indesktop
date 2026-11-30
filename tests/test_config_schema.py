@@ -37,11 +37,25 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "agent_cost_enabled",
         "allow_cross_screen",
         "allow_cross_screen_mixed_dpr",
+        # 2026-11-10 跨屏尺寸策略（keep / follow，缺键按迁移三态补齐）
+        "cross_screen_size_mode",
         "anim_menu_stay_open",
         "animation_gap_seconds",
         "action_sound_enabled",
         "action_sound_volume",
         "assistant_persona",
+        # 2026-11-13 D4：Harness 引擎开关（原本只在 module.toml 里声明，reload 白名单
+        # 与出厂表都没有 ⇒ 配置写进去等于没写）
+        "assistant_harness_args",
+        "assistant_harness_approval",
+        "assistant_harness_engine",
+        # W9-EXEC-TIER（2026-11-15）：可见执行档（只读 / 工作区协作 / 本机自动执行）。
+        # 它在出厂表与 reload 白名单里都有——漏一边这一档就是死开关。
+        "assistant_harness_exec_tier",
+        "assistant_harness_root",
+        "assistant_harness_script",
+        "assistant_harness_timeout",
+        "assistant_harness_verify",
         "auto_hide_fullscreen",
         "autostart_wanted",
         "balance_refresh_minutes",
@@ -59,9 +73,15 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "chat_agent_write_enabled",
         "chat_agent_write_root",
         "chat_auto_compact",
+        # 2026-11-24 思考档位（`--reasoning-effort` 的进程级意图；空串 = 自动）。
+        # 不进这张白名单就是"写盘却读不回来"的死开关——重启后回落自动档。
+        "chat_reasoning_effort",
         "chat_agent_exec",
         # 2026-10-25 受控执行授权档位（confirm / always 精确白名单，默认 confirm）
         "chat_agent_exec_trust_mode",
+        # 2026-10-31 写文件授权档位（confirm / workspace / always 精确白名单，
+        # **默认 always** = 引入写授权之前的行为；三档各用各的 cleaner）
+        "chat_agent_write_trust_mode",
         "chat_background",
         "chat_background_fill",
         "chat_background_opacity",
@@ -149,11 +169,12 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "on_top",
         "pet_opacity",
         "playback_speed",
-        "pnpm_bin",
         "predict_prewarm_lead_ms",
         "quick_launch_apps",
         "quiet_also_on_fullscreen",
         "quiet_minutes_default",
+        # 2026-10-31 issue #367：气泡独立鼠标穿透（新键，全局、默认关；只在 Windows 生效）
+        "bubble_click_through",
         "bubble_text_scale",
         # 2026-10-22 场景扮演 3 键（每宠键；默认关 / 场景与人物留空）
         "roleplay_cast",
@@ -174,6 +195,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "self_talk_image_scale",
         "self_talk_max_interval",
         "self_talk_min_interval",
+        "self_talk_periodic_speak",
         "self_talk_speak_enabled",
         "self_talk_texts",
         "self_talk_voice_precache_enabled",
@@ -196,6 +218,17 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
         "voice_chime_custom_times",
         "voice_chime_doubao_pitch",
         "voice_chime_doubao_speaker",
+        # W10：DeepSeek 语音音色 / 抓取备选开关（新增键，出厂表与 reload 白名单同步）
+        "voice_chime_deepseek_voice",
+        "assistant_web_fetch_fallback",
+        "assistant_keep_running_on_close",
+        # 2026-11-26 界面偏好：步骤折叠密度 / 忙时按 Enter 的那一档 / 步骤展开态，以及
+        # 一直漏登记白名单的思考展开态（写盘却读不回来 = 重启后回落默认的死开关）。
+        # 四键的取值真源是 `pet/assistant/ui_prefs.py`。
+        "assistant_step_density",
+        "assistant_busy_send",
+        "assistant_steps_expanded",
+        "assistant_reasoning_expanded",
         "voice_chime_enabled",
         "voice_chime_mimo_model",
         "voice_chime_mimo_style",
@@ -294,6 +327,35 @@ SPECIAL_CASED_KEYS = frozenset({"version", "proactive_screen", "agent_link", "ch
 # 助手；strip + 4000 字上限，在 _normalize_pet_settings 归一），白名单 185。
 # 助手复用的六个 chat_agent_* 权限键**不新增**（决策：不给用户再加一堆设置），
 # 那批键的历史命名债见 docs/ASSISTANT-SEPARATION-DESIGN-2026-10-24.md §7.4。
+# 2026-10-31 加周期气泡朗读 1 键（self_talk_periodic_speak，默认 False，**每宠**键：
+# issue #347 的运行时早就读它，但键不在默认与白名单里 ⇒ 新 Config 读不回来；本批补齐
+# 默认 + 白名单 + 每宠键集 + 设置行），白名单 186（185 + 1）。
+# 2026-10-31 同日加写文件授权档位 1 键（chat_agent_write_trust_mode，三档精确白名单，
+# **默认 always**；进 `_AUTHORIZATION_RULES` 拿独立的已提交快照，进设置页唯一三态入口），
+# 白名单 187（186 + 1）。`docs/PR-REPORT-4.5-WRITE-TRUST-E2E-2026-10-31.md` §一。
+# 2026-10-31 issue #367 加气泡独立鼠标穿透 1 键（bubble_click_through，全局、默认关、
+# 只在 Windows 生效；非 Windows 行置灰），白名单 188（187 + 1）。
+# 2026-11-18 H0-W67 加可选外部截图后端 1 键（vision_capture_command，全局、默认**空串**
+# = 不启用；空值时抓屏与加这一项之前逐位一致。四种失败各自成一个异常类型，见
+# `pet/vision_capture.py` 的模块文档；设置行在 `pet/settings_vision_capture.py`），
+# 白名单 189（188 + 1）。**2026-11-18 撤出**（4.5 完善裁定：外部命令截图后端不采纳），
+# 该键连同模块与设置行一起删除，白名单回到 188。
+# 2026-11-18 H0-W68（A4 / PR #397）加洛雪音乐歌词来源 1 键（lxmusic_enabled，全局、
+# 默认**开**：洛雪的本地开放服务没开 / 没在播时这条源自己返回 None、自动回落系统媒体
+# 会话，不产生可见副作用；关掉即完全走原链路），白名单 190（189 + 1）。**2026-11-18
+# 撤出**（4.5 完善裁定：洛雪专属歌词进度源不采纳），该键连同 `pet/music/lxmusic.py`
+# 与设置行一起删除，白名单回到 189。
+# 2026-11-18 H0-W74（A13 / PR #326 收口）加波点音乐歌词来源 1 键（bodian_lyrics_enabled，
+# 全局、默认**关**：要读波点自己的播放历史库与日志，见 `pet/music/bodian.py`；关着就
+# 完全走系统媒体会话），白名单 191（190 + 1）。**这次是照机制重生成的快照**：
+# 用 `_actual_reload_whitelist()` / `_actual_defaults_keys()` 探针实测差集，
+# 实际集合只比快照多这一个键（多一个少一个都会在下面两条用例里立刻红）。
+# **2026-11-18 同日再撤出**（Astra2620 范围复审 / 主控采纳：波点专属来源、控制、
+# 启动项与路径设置整条不采纳），该键连同两份 bodian 模块、菜单动作与设置行删除，
+# 白名单回到 189。
+# 同批**撤掉两条可见入口**（festival_reminder_animation / festival_birthday）：它们是
+# 有控件、零运行时读点的死开关，按 GATES 走"撤可见承诺"，**键与默认值一个不删**
+# （旧用户的值原样留在盘上），因此这里的键集快照**不变**。
 DEFAULTS_SNAPSHOT = RELOAD_WHITELIST_SNAPSHOT | SPECIAL_CASED_KEYS
 
 
@@ -840,10 +902,11 @@ def test_set_cleans_music_player_paths(tmp_path):
 
 
 def test_music_player_paths_accepts_all_registered_players(tmp_path):
-    """四播放器的路径都要能存下来（清洗键集与 music_players.PLAYERS 同源）。
+    """注册表里每个播放器的路径都要能存下来（清洗键集与 music_players.PLAYERS 同源）。
 
     回归面：清洗名单只认 netease/qqmusic 时，酷狗/汽水手填的路径在 Config()
-    构造与 reload() 里被静默丢掉，用户填了等于没填。
+    构造与 reload() 里被静默丢掉，用户填了等于没填。这里列真机实测的安装位置，
+    注册表里其它键按键名补一条——**加播放器不用改这条用例**。
     """
     payload = {
         "netease": "D:/CloudMusic/cloudmusic.exe",
@@ -851,6 +914,10 @@ def test_music_player_paths_accepts_all_registered_players(tmp_path):
         "kugou": "D:/KuGou/KGMusic/KuGou.exe",
         "soda": "C:/Users/me/AppData/Local/SodaMusic/SodaMusic.exe",
     }
+    from pet.music import players as music_players
+
+    for key in music_players.player_keys():
+        payload.setdefault(key, f"D:/{key}/player.exe")
     _write_config(tmp_path, {"version": 4, "music_player_paths": payload})
     cfg = Config(base=tmp_path)
     assert cfg.data["music_player_paths"] == payload
@@ -860,14 +927,23 @@ def test_music_player_paths_accepts_all_registered_players(tmp_path):
 
 
 def test_music_player_paths_keys_track_registry(tmp_path):
-    """清洗键集 = 注册表键集（不许在 config 里另抄一份固定键表）。"""
+    """清洗键集 = 注册表键集（不许在 config 里另抄一份固定键表）。
+
+    这里**故意不写死键表**（原来那句 ``== {"netease", ...}`` 逼着每加一个播放器就改
+    一次用例）：注册表里的每个键都必须能写进去、读回来，注册表外的键必须被丢掉。
+    """
     from pet.music import players as music_players
 
-    assert set(music_players.player_keys()) == {"netease", "qqmusic", "kugou", "soda"}
-    payload = {key: f"D:/{key}/player.exe" for key in music_players.player_keys()}
+    keys = music_players.player_keys()
+    assert keys, "注册表不能是空的（否则这条用例看着绿、其实什么都没验）"
+    legacy_two = {"netease", "qqmusic"}  # 历史上只认这两家时的键集：现在必须仍被接受
+    assert legacy_two <= set(keys), "早期两键（网易云 / QQ音乐）不许从注册表里消失"
+    payload = {key: f"D:/{key}/player.exe" for key in keys}
     _write_config(tmp_path, {"version": 4, "music_player_paths": payload})
     cfg = Config(base=tmp_path)
     assert cfg.data["music_player_paths"] == payload
+    for key in keys:
+        assert key in cfg.data["music_player_paths"], f"{key} 的路径在清洗时被丢掉了"
 
 
 def test_music_player_paths_drops_unknown_keys_but_keeps_old_two(tmp_path):
@@ -894,30 +970,27 @@ def test_music_player_paths_drops_unknown_keys_but_keeps_old_two(tmp_path):
     }
 
 
-def test_four_player_paths_persist_across_restart(tmp_path):
-    """四键写盘 → 重启（新建 Config）后仍是四键，且空串/未知键不落盘。"""
-    cfg = Config(base=tmp_path)
-    cfg.set("music_player_paths", {
+def test_player_paths_persist_across_restart(tmp_path):
+    """注册表里每个键写盘 → 重启（新建 Config）后仍在，且空串/未知键不落盘。"""
+    from pet.music import players as music_players
+
+    payload = {
         "kugou": "D:/KuGou/KGMusic/KuGou.exe",
         "soda": "D:/SodaMusic/SodaMusic.exe",
         "netease": "D:/CloudMusic/cloudmusic.exe",
-        "qqmusic": "",
-        "bogus": "D:/bogus.exe",
-    })
+    }
+    for key in music_players.player_keys():
+        payload.setdefault(key, f"D:/{key}/player.exe")
+    expected = dict(payload)
+    expected.pop("qqmusic", None)  # 空串那条不落盘
+    cfg = Config(base=tmp_path)
+    cfg.set("music_player_paths", {**payload, "qqmusic": "", "bogus": "D:/bogus.exe"})
     cfg.save()
 
     fresh = Config(base=tmp_path)
-    assert fresh.data["music_player_paths"] == {
-        "kugou": "D:/KuGou/KGMusic/KuGou.exe",
-        "soda": "D:/SodaMusic/SodaMusic.exe",
-        "netease": "D:/CloudMusic/cloudmusic.exe",
-    }
+    assert fresh.data["music_player_paths"] == expected
     fresh.reload()
-    assert fresh.data["music_player_paths"] == {
-        "kugou": "D:/KuGou/KGMusic/KuGou.exe",
-        "soda": "D:/SodaMusic/SodaMusic.exe",
-        "netease": "D:/CloudMusic/cloudmusic.exe",
-    }
+    assert fresh.data["music_player_paths"] == expected
 
 
 def test_huge_integer_literal_falls_back_to_default(tmp_path):
@@ -1030,6 +1103,27 @@ def _load_with(tmp_path, **payload):
 
 def _island_coordinate_config(tmp_path, axis: str, value):
     return _load_with(tmp_path, dynamic_island={"enabled": True, axis: value})
+
+
+def test_dynamic_island_enabled_defaults_on_for_new_and_legacy_configs(tmp_path):
+    """全新与旧版缺键配置都由归一化补成开启，不改写显式用户值。"""
+    fresh = Config(base=tmp_path / "fresh")
+    assert fresh.get("dynamic_island")["enabled"] is True
+
+    legacy_dir = tmp_path / "legacy" / config_mod.APP_DIR_NAME
+    legacy_dir.mkdir(parents=True)
+    legacy_path = legacy_dir / "config.json"
+    legacy_path.write_text(json.dumps({"version": 3}), encoding="utf-8")
+    migrated = Config(base=tmp_path / "legacy")
+    assert migrated.get("dynamic_island")["enabled"] is True
+
+    false_dir = tmp_path / "explicit-false" / config_mod.APP_DIR_NAME
+    false_dir.mkdir(parents=True)
+    (false_dir / "config.json").write_text(json.dumps({
+        "version": 4, "dynamic_island": {"enabled": False},
+    }), encoding="utf-8")
+    explicit_false = Config(base=tmp_path / "explicit-false")
+    assert explicit_false.get("dynamic_island")["enabled"] is False
 
 
 def test_unhashable_enum_keys_fall_back_to_default(tmp_path):
@@ -1242,3 +1336,32 @@ def test_reload_retracts_the_trust_mode_when_the_key_is_missing_or_null(tmp_path
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     assert cfg.reload() is True
     assert cfg.get(TRUST_MODE_KEY) == "confirm", "键被删掉后仍拿着旧授权（fail-open）"
+
+
+# ---------------------------------------------------------------- PR #270 撤出（text-avoid）
+@pytest.mark.parametrize("legacy", [None, False, True, "yes"])
+def test_legacy_text_avoid_key_is_inert(tmp_path, legacy):
+    """旧开发配置里的 ``text_avoid``（缺键 / False / True / 坏值）一律惰性。
+
+    PR #270（自动避字）用户明确不采纳，接线与专属实现已完整撤出。这里钉住撤出的
+    **配置面**口径：这个键不是默认值、不在 reload 白名单，所以旧配置带进来的那份
+    值进不了内存（四输入都不崩），也不可能覆盖同一份文件里的其他键；保存后仍一致。
+    注意判据是「不是有效配置键」而不是「默认 False」——若将来真要做惰性未知值保留，
+    这个断言是那道要显式重审的闸门。
+    """
+    cfg_dir = tmp_path / config_mod.APP_DIR_NAME
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 4, "no_move": True, "bubble_click_through": True}
+    if legacy is not None:
+        payload["text_avoid"] = legacy
+    path = cfg_dir / "config.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    cfg = Config(base=tmp_path)                      # 四输入都不得把加载打崩
+    assert cfg.get("text_avoid") is None             # 惰性：没有消费者，也就没有开关
+    assert cfg.get("no_move") is True                # 同文件其他键不被覆盖
+    assert cfg.get("bubble_click_through") is True
+    assert cfg.save() is True
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["no_move"] is True                  # 保存这条链也不回头覆盖别的键
+    assert saved["bubble_click_through"] is True

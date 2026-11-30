@@ -30,7 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import platform_facts
 from .updater import _safe_filename, _trusted_https_url, trusted_urlopen
+
+logger = logging.getLogger(__name__)
 
 SCHEMA = 1
 PART_SUFFIX = ".part"
@@ -90,6 +93,24 @@ class DownloadCancelled(DownloadError):
     """
 
 
+class _UnsatisfiedRange(DownloadError):
+    """服务端回 416（``Range`` 不满足）：本地半成品与服务端对不上。
+
+    带上服务端声明的总长（``Content-Range: bytes */N``）与本地已有字节，由
+    :func:`_download_locked` 判定"其实已经下完"还是"丢掉半成品从零重下一次"。
+    """
+
+    def __init__(self, existing: int, total: int | None):
+        super().__init__(f"服务端拒绝续传区间（416）：本地 {existing} 字节"
+                         + (f"，服务端声明 {total} 字节" if total is not None else ""))
+        self.existing = int(existing)
+        self.total = None if total is None else int(total)
+
+    def is_complete(self, expected: int) -> bool:
+        """本地长度已经到头了（上次崩在"下完、改名之前"）。"""
+        return self.existing == int(expected) or self.total == self.existing
+
+
 @dataclass(frozen=True)
 class Part:
     name: str
@@ -133,7 +154,23 @@ def _int(value, field: str) -> int:
 
 
 def parse_registry(data) -> tuple[Pack, ...]:
-    """解析角色包注册表（``packs`` 数组）。非法即抛 :class:`RegistryError`。"""
+    """解析角色包注册表（``packs`` 数组）；只返回**合法**条目。
+
+    坏条目**逐条跳过并汇总**（见 :func:`parse_registry_report`），只有全部条目都坏
+    才整体失败——一个手误的版本号不该让整个素材清单消失。
+    """
+    packs, _skipped = parse_registry_report(data)
+    return packs
+
+
+def parse_registry_report(data) -> tuple[tuple[Pack, ...], tuple[str, ...]]:
+    """解析注册表，返回 ``(合法条目, 被跳过的条目说明)``。
+
+    逐条跳过而不是整份抛：实测用户看到的症状是"清单里一个包写错了，整个
+    「可下载」区块变成『暂时拉不到素材清单』"——坏的那条不该连带吞掉其它的。
+    每条跳过都留下 ``packs[i]: 原因``，调用方据此汇总显示（不再只有一句"读取失败"）。
+    顶层结构（``schema``/``packs`` 数组）仍然严格：那说明整份清单不可信。
+    """
     if not isinstance(data, dict):
         raise RegistryError("注册表顶层必须是对象")
     schema = _int(data.get("schema"), "schema")
@@ -144,63 +181,79 @@ def parse_registry(data) -> tuple[Pack, ...]:
         raise RegistryError("packs 必须是非空数组")
 
     packs: list[Pack] = []
+    skipped: list[str] = []
     #: 去重键含**分辨率**：同一版本号的 640 与 720 是两条独立产品线，不是重复包
     seen: set[tuple[str, str, str, int, int]] = set()
     for i, raw in enumerate(raw_packs):
-        if not isinstance(raw, dict):
-            raise RegistryError(f"packs[{i}] 必须是对象")
-        canvas = raw.get("canvas") or raw.get("resolution")
-        if (not isinstance(canvas, (list, tuple)) or len(canvas) != 2
-                or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in canvas)):
-            raise RegistryError(f"packs[{i}].canvas 必须是两个正整数: {canvas!r}")
-        raw_parts = raw.get("parts")
-        if not isinstance(raw_parts, (list, tuple)) or not raw_parts:
-            raise RegistryError(f"packs[{i}].parts 必须是非空数组")
-        parts: list[Part] = []
-        for j, rp in enumerate(raw_parts):
-            if not isinstance(rp, dict):
-                raise RegistryError(f"packs[{i}].parts[{j}] 必须是对象")
-            urls = rp.get("urls") or ([rp.get("url")] if rp.get("url") else [])
-            if not isinstance(urls, (list, tuple)) or not urls:
-                raise RegistryError(f"packs[{i}].parts[{j}] 缺少 url")
-            urls = tuple(_str(u, f"packs[{i}].parts[{j}].urls[]") for u in urls)
-            bad = [u for u in urls if not _trusted_https_url(u)]
-            if bad:
-                raise RegistryError(f"packs[{i}].parts[{j}] 含不受信任的地址: {bad[0]}")
-            size = _int(rp.get("bytes"), f"packs[{i}].parts[{j}].bytes")
-            if size <= 0 or size > _MAX_PART_BYTES:
-                raise RegistryError(f"packs[{i}].parts[{j}].bytes 越界: {size}")
-            sha = _str(rp.get("sha256"), f"packs[{i}].parts[{j}].sha256").lower()
-            if not _SHA_RE.match(sha):
-                raise RegistryError(f"packs[{i}].parts[{j}].sha256 非法: {sha!r}")
-            unpacked = _int(rp.get("unpacked_bytes", 0),
-                            f"packs[{i}].parts[{j}].unpacked_bytes")
-            if unpacked < 0:
-                raise RegistryError(f"packs[{i}].parts[{j}].unpacked_bytes 越界: {unpacked}")
-            parts.append(Part(name=_str(rp.get("name"), f"packs[{i}].parts[{j}].name"),
-                              urls=urls, bytes=size, sha256=sha,
-                              unpacked_bytes=unpacked))
-        key = (_character_id(_str(raw.get("id"), f"packs[{i}].id"), f"packs[{i}].id"),
-               _safe_component(_str(raw.get("variant", "base"), f"packs[{i}].variant"),
-                               f"packs[{i}].variant"),
-               _safe_component(_str(raw.get("version"), f"packs[{i}].version"),
-                               f"packs[{i}].version"))
-        key = key + (int(canvas[0]), int(canvas[1]))
-        if key in seen:
-            raise RegistryError(f"注册表里重复的包: {key}")
-        seen.add(key)
-        packs.append(Pack(
-            id=key[0],
-            name=_str(raw.get("name", key[0]), f"packs[{i}].name"),
-            variant=key[1],
-            version=key[2],
-            canvas=(int(canvas[0]), int(canvas[1])),
-            pipeline=_str(raw.get("pipeline"), f"packs[{i}].pipeline"),
-            format=_str(raw.get("format"), f"packs[{i}].format"),
-            app_min=_str(raw.get("app_min", "0"), f"packs[{i}].app_min"),
-            parts=tuple(parts),
-        ))
-    return tuple(packs)
+        try:
+            pack = _parse_pack_entry(raw, i, seen)
+        except RegistryError as exc:
+            skipped.append(f"packs[{i}]: {exc}")
+            continue
+        packs.append(pack)
+    if skipped:
+        logger.warning('角色包注册表跳过 %d 条（共 %d 条）：%s',
+                       len(skipped), len(raw_packs), '；'.join(skipped[:8]))
+        if not packs:
+            raise RegistryError(
+                '注册表里没有可用条目：'
+                + '；'.join(skipped[:5])
+                + (f'（共 {len(skipped)} 条）' if len(skipped) > 5 else ''))
+    return tuple(packs), tuple(skipped)
+
+
+def _parse_pack_entry(raw, i: int, seen: set) -> Pack:
+    """解析**一条** pack 条目；任何问题抛 :class:`RegistryError`（由上层跳过并汇总）。"""
+    if not isinstance(raw, dict):
+        raise RegistryError("必须是对象")
+    canvas = raw.get("canvas") or raw.get("resolution")
+    if (not isinstance(canvas, (list, tuple)) or len(canvas) != 2
+            or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in canvas)):
+        raise RegistryError(f"canvas 必须是两个正整数: {canvas!r}")
+    raw_parts = raw.get("parts")
+    if not isinstance(raw_parts, (list, tuple)) or not raw_parts:
+        raise RegistryError("parts 必须是非空数组")
+    parts: list[Part] = []
+    for j, rp in enumerate(raw_parts):
+        if not isinstance(rp, dict):
+            raise RegistryError(f"parts[{j}] 必须是对象")
+        urls = rp.get("urls") or ([rp.get("url")] if rp.get("url") else [])
+        if not isinstance(urls, (list, tuple)) or not urls:
+            raise RegistryError(f"parts[{j}] 缺少 url")
+        urls = tuple(_str(u, f"parts[{j}].urls[]") for u in urls)
+        bad = [u for u in urls if not _trusted_https_url(u)]
+        if bad:
+            raise RegistryError(f"parts[{j}] 含不受信任的地址: {bad[0]}")
+        size = _int(rp.get("bytes"), f"parts[{j}].bytes")
+        if size <= 0 or size > _MAX_PART_BYTES:
+            raise RegistryError(f"parts[{j}].bytes 越界: {size}")
+        sha = _str(rp.get("sha256"), f"parts[{j}].sha256").lower()
+        if not _SHA_RE.match(sha):
+            raise RegistryError(f"parts[{j}].sha256 非法: {sha!r}")
+        unpacked = _int(rp.get("unpacked_bytes", 0), f"parts[{j}].unpacked_bytes")
+        if unpacked < 0:
+            raise RegistryError(f"parts[{j}].unpacked_bytes 越界: {unpacked}")
+        parts.append(Part(name=_str(rp.get("name"), f"parts[{j}].name"),
+                          urls=urls, bytes=size, sha256=sha,
+                          unpacked_bytes=unpacked))
+    key = (_character_id(_str(raw.get("id"), "id"), "id"),
+           _safe_component(_str(raw.get("variant", "base"), "variant"), "variant"),
+           _safe_component(_str(raw.get("version"), "version"), "version"))
+    key = key + (int(canvas[0]), int(canvas[1]))
+    if key in seen:
+        raise RegistryError(f"注册表里重复的包: {key}")
+    seen.add(key)
+    return Pack(
+        id=key[0],
+        name=_str(raw.get("name", key[0]), "name"),
+        variant=key[1],
+        version=key[2],
+        canvas=(int(canvas[0]), int(canvas[1])),
+        pipeline=_str(raw.get("pipeline"), "pipeline"),
+        format=_str(raw.get("format"), "format"),
+        app_min=_str(raw.get("app_min", "0"), "app_min"),
+        parts=tuple(parts),
+    )
 
 
 def _hash_file(path: Path) -> str:
@@ -225,7 +278,8 @@ def download_part(part: Part, target_dir: str | os.PathLike, *,
 
     续传协议：已存在 ``<name>.part`` 时，用 ``Range: bytes=<已收字节>-`` 请求剩余
     部分；服务端不支持 Range（回 200 而非 206）时，**丢弃已收字节从头下**——
-    宁可从零重来，也不把整段内容追加到半截文件上。
+    宁可从零重来，也不把整段内容追加到半截文件上。服务端回 416（区间不满足）
+    时同样丢掉半成品从零重下一次（**只一次**，见 :func:`_download_locked`）。
 
     ``cancel``（可选）：返回 True 时抛 :class:`DownloadCancelled` 中止本次下载，
     **半成品原样保留**（下次从这里续传）——用户点「暂停」走这条路，不是失败。
@@ -256,14 +310,27 @@ def _download_locked(part: Part, final: Path, partial: Path, *,
     让人点第二次才续传 = 看着像"没反应"）。网络层错误与截短（字节数不符）
     在同一个地址上重试 ``_TRANSIENT_RETRIES`` 次——半成品留着，Range 从断点续；
     只有 sha256 不符（内容不可信）才删半成品并直接换下一个地址。
+
+    **416 有界从零重启一次**：续传区间被服务端拒（本地半成品与服务端对不上——典型
+    是上次下到一半的服务端换了内容、或本地文件被别的进程截短）时，丢掉半成品从 0
+    重下一次，**只允许一次**；第二次 416 就如实失败并留下可读原因（服务端声明的
+    总长与本地字节数），不许无限重来、也不许把 416 当成"已下完"。
     """
     errors: list[str] = []
     for url in part.urls:
         last_error = ""
-        for attempt in range(1, _TRANSIENT_RETRIES + 1):
+        restarted = False       # 本地址上"从零重来"还用没用掉
+        attempt = 0
+        while attempt < _TRANSIENT_RETRIES:
+            attempt += 1
             try:
-                _download_one(url, partial, part, timeout=timeout, progress=progress,
-                              cancel=cancel)
+                try:
+                    _download_one(url, partial, part, timeout=timeout, progress=progress,
+                                  cancel=cancel)
+                except _UnsatisfiedRange as exc:
+                    if not exc.is_complete(part.bytes):
+                        raise           # 交给下面的 416 处理（重启/失败）
+                    # 本地长度已经到头（上次崩在"下完、改名之前"）：不下载，直接复核
                 if partial.stat().st_size != part.bytes:
                     raise DownloadError(
                         f"字节数不符: 期望 {part.bytes} 实收 {partial.stat().st_size}")
@@ -274,6 +341,18 @@ def _download_locked(part: Part, final: Path, partial: Path, *,
                 return final
             except DownloadCancelled:
                 raise                       # 用户暂停：立刻收口，半成品留给续传
+            except _UnsatisfiedRange as exc:
+                if restarted:
+                    last_error = str(exc) + "（已从零重下过一次，仍被拒绝）"
+                    break
+                restarted = True
+                logger.warning('%s：丢弃半成品从零重下一次（%s 字节）',
+                               Path(partial).name, exc.existing)
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                attempt -= 1           # 从零重来不占瞬断重试次数（它自己有界一次）
             except urllib.error.HTTPError as exc:
                 # 永久 HTTP 错误（404/403/410…）：同址重试无意义，立即换下一个
                 # 地址（P2：原来按瞬断重试 10 次，白等 ~32s 才换源）
@@ -324,6 +403,31 @@ def _download_one(url: str, partial: Path, part: Part, *,
     if have:
         headers["Range"] = f"bytes={have}-"
     req = urllib.request.Request(url, headers=headers)
+    try:
+        _stream_into_partial(url, req, partial, part, have=have,
+                             timeout=timeout, progress=progress, cancel=cancel)
+    except urllib.error.HTTPError as exc:
+        if int(getattr(exc, "code", 0) or 0) != 416:
+            raise
+        total = _unsatisfied_total(exc)
+        raise _UnsatisfiedRange(have, total) from exc
+
+
+def _unsatisfied_total(exc) -> int | None:
+    """从 416 的 ``Content-Range: bytes */N`` 里取服务端声明的总长（没有就 None）。"""
+    try:
+        raw = exc.headers.get("Content-Range") if getattr(exc, "headers", None) else None
+    except (AttributeError, TypeError, ValueError):
+        raw = None
+    match = re.match(r"\Abytes\s+\*/(\d+)\Z", str(raw or "").strip(), re.IGNORECASE)
+    return int(match.group(1)) if match else None
+
+
+def _stream_into_partial(url: str, req, partial: Path, part: Part, *,
+                         have: int, timeout: float,
+                         progress: Callable[[int, int], None] | None,
+                         cancel: Callable[[], bool] | None) -> None:
+    """把响应体写进 ``.part``（从 ``have`` 开始续）；非 416 的失败原样上抛。"""
     with trusted_urlopen(req, timeout=timeout) as response:
         status = getattr(response, "status", 200)
         if have and status != 206:
@@ -448,7 +552,7 @@ def _try_os_lock(fh) -> bool:
     年龄启发式接管"的问题（七轮终审：那条链加多少次复核都不是原子的）。
     """
     try:
-        if os.name == "nt":
+        if platform_facts.is_windows():
             import msvcrt
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
@@ -462,7 +566,7 @@ def _try_os_lock(fh) -> bool:
 
 def _release_os_lock(fh) -> None:
     try:
-        if os.name == "nt":
+        if platform_facts.is_windows():
             import msvcrt
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)

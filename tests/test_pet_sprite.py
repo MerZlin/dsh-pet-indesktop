@@ -105,6 +105,14 @@ class NoFinishedClip(QObject):
     def stop(self):
         pass
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
+
 
 class FakeLibrary:
     def __init__(self, clip):
@@ -240,7 +248,7 @@ def test_flight_anim_speed_scales_user_playback_speed():
 
 
 def test_reset_playback_speed_restores_user_rate():
-    """落地必须复位：_clip_duration 除 playback_speed（webm_clip.py:1387-1390）。"""
+    """落地必须复位：_clip_duration 除 playback_speed（``webm_clip.py::WebMClip.duration``）。"""
     clip = FakeClip()
     sprite = _make_sprite(clip)
     sprite.playback_speed = 1.2

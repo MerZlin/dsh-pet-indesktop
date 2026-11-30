@@ -3,6 +3,7 @@ from pet.menu_layout import (
     materialize_implicit_separators,
     resolve_menu_layout,
 )
+from pet.music import players as player_registry
 
 
 def test_modern_default_v1_has_compact_root_and_safety_actions():
@@ -307,62 +308,13 @@ def test_layout_restores_required_settings_and_exit_actions():
 
 
 def test_missing_user_layout_resolves_versioned_default():
-    registered = {
-        "ojingjing",
-        "chat",
-        "assistant",
-        "look_screen",
-        "screen_capture",
-        "animations_hub",
-        "character",
-        "playback_speed",
-        "size",
-        "drag_physics",
-        "no_move",
-        "mouse_through",
-        "on_top",
-        "autostart",
-        "return_corner",
-        "hide_pet",
-        "spawn_pet",
-        "clear_spawned_pets",
-        "agent_cost",
-        "music",
-        "music_pause",
-        "music_next",
-        "music_prev",
-        "music_quit",
-        "music_lyric_align",
-        "music_open_netease",
-        "music_open_qqmusic",
-        "music_open_kugou",
-        "music_open_soda",
-        "golden_spin",
-        "edge_probe",
-        "quick_launch",
-        "balance",
-        "harness",
-        "deepseek_web",
-        "check_update",
-        "network_info",
-        "github_project",
-        "quark_download",
-        "agent_link",
-        "proactive_screen",
-        "todo_panel",
-        "scheduler_panel",
-        "quiet_mode",
-        "memory_trim",
-        "weather",
-        "weather_cities",
-        "voice_chime_now",
-        "voice_chime_toggle",
-        "festival_now",
-        "festival_toggle",
-        "divination_draw",
-        "modern_settings",
-        "quit",
-    }
+    # 用**真实注册表**当可用/已登记集合：这份清单此前是手抄的，注册表加一个动作
+    # （``music_open_soda`` 那次）就与默认模板对不上，模板里那条被当成 unknown-action
+    # 去掉、``source`` 变成 ``normalized``——红的是脚手架，不是产品。取真注册表之后，
+    # 这条断言的含义反而更硬：**出厂模板里的每一个动作都必须在注册表里**。
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    registered = set(MENU_ACTIONS.ids)
 
     result = resolve_menu_layout(
         None,
@@ -1099,14 +1051,15 @@ def test_voice_domain_owns_only_tts_rows(tmp_path, monkeypatch):
         # 2026-10-14 起两页各自**自建卡片**交给本域：语音报时整组占一张「语音报时」
         # （页内再分基础设置/合成后端/语音/台词歌词，见 test_voice_chime_settings_layout），
         # 节日提醒整组由 festival_settings.build_domain_page 现造卡片收走
-        # （何时提醒/提醒哪些日子/怎么提醒/你的生日/少用项）。本域不再按「一组行」
+        # （何时提醒/提醒哪些日子/怎么提醒/少用项）。本域不再按「一组行」
         # 拼小分组——那样页面容器会散架、分组标题会丢。
+        # 2026-10-31：「你的生日」整卡随它唯一的行撤除（死开关收口），清单同步去掉；
+        # 仍是精确相等断言，顺序照旧逐条可比。
         assert section_titles == [
             "语音报时",
             "何时提醒",
             "提醒哪些日子",
             "怎么提醒",
-            "你的生日",
             "少用项",
         ]
 
@@ -2872,12 +2825,13 @@ def test_screen_capture_menu_entry_keeps_shared_vector_icon():
 
 # --------------------------------------------------- 音乐：四播放器启动入口
 # 2026-10-16：原先菜单里只有「打开网易云 / QQ音乐并播放」两个入口，酷狗与汽水
-# 缺失（用户点名的缺口）。四个入口必须**同源**：同一个 ``_music_player_builder``
+# 缺失（用户点名的缺口）。每个入口必须**同源**：同一个 ``_music_player_builder``
 # 建造器 + 同一个 ``_launch_player_and_play`` worker，只有 player_key 不同；
 # 因此路径解析、冷缓存乐观启用、后台预热、负缓存置灰、手填路径失效提示这几条语义
 # 由共享代码一次性给出，新键不该各写一遍。
 
-_PLAYER_KEYS = ("netease", "qqmusic", "kugou", "soda")
+#: 播放器键取自注册表（唯一真源）：以后加播放器，本文件的用例自动覆盖到它。
+_PLAYER_KEYS = player_registry.player_keys()
 
 
 def _player_entry_labels() -> dict[str, str]:
@@ -2988,22 +2942,24 @@ def _restore_player_cache(saved) -> None:
 
 
 def test_music_submenu_registers_and_places_every_known_player():
-    """四播放器各有一个「打开…并播放」入口，且模板与注册表同时到位。
+    """注册表里每个播放器都有一个「打开…并播放」入口，且模板与注册表同时到位。
 
     两头缺一都不行：**模板**决定默认树形状（老用户布局由
     ``_merge_future_default_actions`` 按模板锚点补进同一位置），**注册表**决定 id
     能不能渲染——只补注册表就是"老用户永远看不到"，只补模板则节点被当
     unknown-action 丢掉（旧版扁平菜单绕开注册表的历史形态）。
+
+    断言改成「按注册表逐键核菜单」：以后加播放器不用再改这张期望清单，只有"注册表
+    加了而菜单/模板漏了"才红。
     """
     from pet.music import players as music_players
     from pet.context_menus.registry import ACTION_ICONS, ACTION_LABELS, MENU_ACTIONS
 
+    player_keys = music_players.player_keys()
     # 注册表里登记过的播放器都必须有菜单入口：后端再加播放器时不会漏掉菜单一侧。
-    assert {
-        f"music_open_{key}" for key in music_players.PLAYERS
-    } <= MENU_ACTIONS.ids
+    assert {f"music_open_{key}" for key in player_keys} <= MENU_ACTIONS.ids
 
-    for key in _PLAYER_KEYS:
+    for key in player_keys:
         action_id = f"music_open_{key}"
         assert action_id in MENU_ACTIONS.ids, f"注册表缺 {action_id}"
         assert ACTION_LABELS.get(action_id), (
@@ -3012,18 +2968,19 @@ def test_music_submenu_registers_and_places_every_known_player():
 
     layout = load_default_menu_layout("modern-default-v1")
     music = next(node for node in layout["nodes"] if node.get("id") == "music")
-    assert [node["id"] for node in music["children"]] == [
+    children = [node["id"] for node in music["children"]]
+    # 控制项在前、分隔线一处、启动项按注册表序垫底（只核形状与成员，不手抄键表）。
+    launch = [child for child in children if child.startswith("music_open_")]
+    assert launch == [f"music_open_{key}" for key in player_keys], (
+        f"启动项的成员/次序必须与注册表一致：{launch}")
+    assert children[:len(children) - len(launch) - 1] == [
         "music_pause",
         "music_next",
         "music_prev",
         "music_quit",
         "music_lyric_align",
-        "music.separator-launch",
-        "music_open_netease",
-        "music_open_qqmusic",
-        "music_open_kugou",
-        "music_open_soda",
     ]
+    assert children[len(children) - len(launch) - 1] == "music.separator-launch"
 
 
 def test_new_player_entries_click_routes_its_own_key_through_the_shared_worker(monkeypatch):
@@ -3078,7 +3035,7 @@ def test_new_player_entries_click_routes_its_own_key_through_the_shared_worker(m
 def test_new_player_entry_labels_follow_the_player_registry(monkeypatch):
     """新入口文案取自播放器注册表的显示名，不另抄一份标签。
 
-    注入受控注册表（而不是依赖本机装了哪个播放器）：四个入口的文案一一对应各自的
+    注入受控注册表（而不是依赖本机装了哪个播放器）：每个入口的文案一一对应各自的
     key，抄错 key 或写死显示名都会红。
     """
     from pet.music import players as music_players
@@ -3099,8 +3056,8 @@ def test_new_player_entry_labels_follow_the_player_registry(monkeypatch):
         assert expected in entries, f"{key} 的入口缺失或文案错位：{sorted(entries)}"
 
 
-def test_cold_cache_keeps_all_four_entries_optimistic_and_warms_each_once(monkeypatch):
-    """冷缓存：四个入口乐观启用（不置灰），并各自幂等触发一次后台预热。"""
+def test_cold_cache_keeps_every_entry_optimistic_and_warms_each_once(monkeypatch):
+    """冷缓存：每个入口都乐观启用（不置灰），并各自幂等触发一次后台预热。"""
     from pet.music import players as music_players
 
     saved = _save_player_cache()
@@ -3119,7 +3076,8 @@ def test_cold_cache_keeps_all_four_entries_optimistic_and_warms_each_once(monkey
         assert action.isEnabled() is True, f"冷缓存应乐观启用：{label}"
         assert "找不到" not in action.toolTip(), (
             f"冷缓存不等于「找不到」，不该挂禁用理由：{action.toolTip()}")
-    assert warms == list(_PLAYER_KEYS), "冷缓存下每个播放器各触发一次幂等预热"
+    assert warms == list(_PLAYER_KEYS), (
+        f"冷缓存下每个播放器各触发一次幂等预热（期望 {len(_PLAYER_KEYS)} 个）")
 
 
 def test_inflight_warm_keeps_entry_enabled_and_stays_idempotent(monkeypatch):
@@ -3226,23 +3184,25 @@ def test_saved_user_layout_gains_the_new_player_entries_beside_their_siblings():
     )
 
     music = next(node for node in result.nodes if node.get("id") == "music")
-    # 老布局里缺的默认动作一并按模板锚点补回（这是通用机制）：五个音乐控制在前，
-    # 两个新入口紧跟同组的两条启动项。
+    # 老布局里缺的默认动作一并按模板锚点补回（这是通用机制）：音乐控制在前，
+    # 缺的启动入口按模板次序跟在同组已有的两条后面（这里按注册表逐键核，加播放器
+    # 不用改这条期望清单）。
     assert [child["id"] for child in music["children"]] == [
         "music_pause",
         "music_next",
         "music_prev",
         "music_quit",
         "music_lyric_align",
-        "music_open_netease",
-        "music_open_qqmusic",
-        "music_open_kugou",
-        "music_open_soda",
+        *[f"music_open_{key}" for key in _PLAYER_KEYS],
     ]
-    assert "default-action-added:music_open_kugou" in result.diagnostics
-    assert "default-action-added:music_open_soda" in result.diagnostics
+    preset = {"netease", "qqmusic"}  # 老布局里已经有的两条
+    for key in _PLAYER_KEYS:
+        if key in preset:
+            continue
+        assert f"default-action-added:music_open_{key}" in result.diagnostics, (
+            f"{key} 的入口没被补回老布局")
     # 补出来的入口只进音乐子菜单，不会掉到根菜单
     root_ids = [node.get("id") for node in result.nodes]
     assert "music" in root_ids
-    assert "music_open_kugou" not in root_ids
-    assert "music_open_soda" not in root_ids
+    for key in sorted(set(_PLAYER_KEYS) - preset):
+        assert f"music_open_{key}" not in root_ids

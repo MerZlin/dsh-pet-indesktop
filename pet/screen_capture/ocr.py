@@ -48,6 +48,7 @@ from PySide6.QtGui import QImage
 # 识别子进程也要用同一份、却不许 import PySide（见该模块说明）。这里整组再导出：
 # 构建期硬门（``scripts/verify_rapidocr_models.py``）与既有测试继续从 ``ocr.MODEL_*``
 # 取判据，判据不会因为这次搬家变成两份。
+from .. import platform_facts
 from .ocr_models import (  # noqa: F401  -- 刻意的 re-export，见上
     MODEL_FILES,
     MODEL_RELATIVE_DIR,
@@ -289,7 +290,7 @@ def spawn_worker(argv: list[str]):
     识别就会在屏幕上闪一下黑色控制台窗口——**这就是用户看得见的故障**。
     """
     kwargs: dict[str, Any] = {}
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return subprocess.Popen(
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs,
@@ -448,6 +449,41 @@ def blocks_from_payload(raw: Iterable) -> list[TextBlock]:
     return reading_order(_parse_blocks(raw))
 
 
+#: 工作端的批次开关：``--frames N`` 表示这个进程要读 N 帧、逐帧写一行结果
+#: （W14-D3；不带这个参数时行为与"一次识别一个进程"逐字节一致）。
+BATCH_FRAMES_FLAG = "--frames"
+
+
+def _batch_lines(
+    returncode: int, stdout: bytes, stderr: bytes, wanted: int
+) -> list[list[TextBlock]]:
+    """一批识别的 ``(退出码, stdout, stderr)`` → 每张图的行。
+
+    判据与单张的 :func:`interpret` 同一条：退出码先说"成没成"，行数是协议的另一半。
+    行数 ≠ 请求张数时**不猜**哪一行对应哪张图——少一行就整批当故障，因为把第 3 页的
+    文字算到第 2 页头上，比"这次没读到"坏得多。
+    """
+    stage, error = parse_stderr(stderr)
+    if returncode not in (EXIT_TEXT, EXIT_NO_TEXT):
+        message = error or _FAILURE_MESSAGES.get(returncode)
+        if not message:
+            message = (
+                f"本地 OCR 工作进程异常退出（退出码 {returncode}）：{_clip(_as_text(stderr))}"
+            )
+        raise _FAILURE_TYPES.get(returncode, OcrRecognitionError)(message)
+    lines = [line for line in _as_text(stdout).splitlines() if line.strip()]
+    if len(lines) != wanted:
+        raise OcrRecognitionError(
+            f"本地 OCR 工作进程回答了 {len(lines)} 行结果，这次请求了 {wanted} 张图"
+            f"（{_stage_phrase(stage)}）——行数与张数对不上时不能把某一页的文字算到"
+            "另一页头上"
+        )
+    out: list[list[TextBlock]] = []
+    for line in lines:
+        out.append(lines_from_payload(parse_result(line)))
+    return out
+
+
 #: 退出码 → 异常类型（**成功码不在这里**，见 :func:`interpret`）。
 _FAILURE_TYPES: dict[int, type[OcrError]] = {
     EXIT_PROTOCOL: OcrRecognitionError,
@@ -590,6 +626,53 @@ class OcrEngine:
             )
         _, blocks = interpret(process.returncode, stdout, stderr)
         return lines_from_payload(blocks)
+
+    def recognize_many(self, images: list[QImage]) -> list[list[TextBlock]]:
+        """一批图走**同一个**识别进程，返回每张图的行列表（W14-D3）。
+
+        为什么不是循环 ``recognize``：一次识别 = 一个子进程，而每个子进程都要重新
+        import onnxruntime/cv2 并加载三个模型。作者实测单次识别 2.9–3.4 s、冷启另
+        1.7 s（``docs/design/FEIYU-T0-AGENT-DESIGN.md`` 引用的量测）——一份 20 页扫描件
+        按"每页一进程"要多付三十多秒，而多付的那部分**完全是重复劳动**。这里让工作端
+        读 N 帧、加载一次引擎、逐帧识别、逐帧写结果；协议仍是同一套帧格式、同一个
+        :func:`worker_command`、同一个 :func:`lines_from_payload`。
+
+        取消/超时的语义与单张完全一致：一个进程，杀它就是停掉整批，``finally`` 里
+        确保它被回收。**不做**常驻协议：进程仍然在批次结束时退出，所以"用完就丢"
+        （内存归还操作系统）这条产品约束没有被改写。
+        """
+        frames_wanted = len(images)
+        if frames_wanted == 0:
+            return []
+        payloads: list[bytes] = []
+        for image in images:
+            if not isinstance(image, QImage):
+                raise TypeError(f"recognize_many() 需要 QImage，收到 {type(image).__name__}")
+            if image.isNull() or image.width() <= 0 or image.height() <= 0:
+                raise ValueError("待识别的图像为空（宽高为 0 或 QImage.isNull()）")
+            # 编码在起进程之前：编码失败时还没有子进程要收尸。
+            payloads.append(frame_bytes(encode_png(image)))
+        argv = self.command + [BATCH_FRAMES_FLAG, str(frames_wanted)]
+        try:
+            process = self._spawn(argv)
+        except OSError as exc:
+            raise OcrUnavailableError(
+                f"起不了本地 OCR 工作进程（{' '.join(argv)}）：{exc}"
+                "——依赖随安装包分发，缺失说明安装不完整，请重新安装"
+            ) from exc
+        _register_worker(process)
+        try:
+            stdout, stderr = self._exchange(process, b"".join(payloads))
+        except BaseException:
+            kill_worker(process)
+            raise
+        finally:
+            _unregister_worker(process)
+        if getattr(process, "_dsh_ocr_abandoned", False):
+            raise OcrRecognitionError(
+                "这次本地识别已被中止（会话已收口或宿主正在释放），没有结果"
+            )
+        return _batch_lines(process.returncode, stdout, stderr, frames_wanted)
 
     def _exchange(self, process, frame: bytes) -> tuple[bytes, bytes]:
         """把**已经按协议拼好的一帧**喂进去、把两条输出读回来（超时即杀进程并报人话）。

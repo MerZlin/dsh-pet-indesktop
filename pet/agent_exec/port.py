@@ -236,6 +236,8 @@ class RecipeRequestPort:
 
         layout = self._sandbox(_CANDIDATE_ID)
         env_map = self._environment(layout)
+        # 分模块配方的单次上限按模块取（`py_module` 的 ruff 不需要 pytest 的 600 秒）。
+        timeout_s = recipe.timeout_for(values)
         fingerprint = dedupe_fingerprint(
             recipe_id=recipe.recipe_id,
             recipe_version=recipe.recipe_version,
@@ -243,7 +245,7 @@ class RecipeRequestPort:
             final_argv=final_argv,
             cwd_role=recipe.cwd_role,
             workspace_real_root=self.workspace_root,
-            timeout_s=recipe.timeout_cap,
+            timeout_s=timeout_s,
             output_budget=recipe.output_budget.as_tuple(),
             env_map=env_map,
             sandbox_root=layout.root,
@@ -263,7 +265,7 @@ class RecipeRequestPort:
             content_digests=content_digests,
             dir_identity=dir_digest,
             fingerprint=fingerprint,
-            timeout_s=recipe.timeout_cap,
+            timeout_s=timeout_s,
             output_budget=recipe.output_budget,
             session_id=str(getattr(submission, "session_id", "") or ""),
             turn_uid=str(getattr(submission, "turn_uid", "") or ""),

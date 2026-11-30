@@ -239,22 +239,29 @@ def test_app_shell_assembly_injects_the_audio_channel():
     assert injected[0].value.attr == "audio_channel", "注入的是 AppShell 的通道读取"
 
 
-# ------------------------------------------------- 缺陷 3：legacy 拓扑静默失效
+# ---------------------------- 缺陷 3：legacy 拓扑静默失效（4.5.0 收口已接线，置灰撤除）
 def _settings_dialog(tmp_path, monkeypatch, *, overlay: bool):
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     monkeypatch.setattr(pet_controls, "_is_overlay_topology", lambda: overlay)
     return settings_mod.ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
 
 
-def test_legacy_topology_greys_out_the_action_sound_switch(tmp_path, monkeypatch):
-    """legacy / 直播捕获拓扑没有起播缝：如实置灰 + 说明，不留活开关。"""
+def test_legacy_topology_keeps_the_action_sound_controls_usable(tmp_path, monkeypatch):
+    """legacy / 直播捕获拓扑也接线了（`PetWindow._switch` 是起播点）⇒ 两行都是活的。
+
+    D 表 #344a：先把 legacy 接上同一条决策链，才允许把置灰撤掉；两行必须**配对**
+    解开（只解开关会留一个"调了没有任何效果"的活音量行）。
+    """
     dialog = _settings_dialog(tmp_path, monkeypatch, overlay=False)
     try:
         toggle = dialog.action_sound_check
-        assert toggle.isEnabled() is False, "开了也不会有声音 ⇒ 不许留着可开"
-        assert toggle.toolTip() == "仅单合成窗（overlay）拓扑生效"
+        volume = dialog.action_sound_volume_spin
+        assert toggle.isEnabled() is True, "legacy 已接线 ⇒ 不许再置灰"
+        assert volume.isEnabled() is True, "音量行与开关同一口径，必须配对解开"
+        assert "仅单合成窗" not in toggle.toolTip()
+        assert "仅单合成窗" not in volume.toolTip()
         row = dialog.findChild(SettingRow, "settingRow_action_sound_enabled")
-        assert row is not None, "置灰不等于隐藏：行与说明照旧在"
+        assert row is not None, "行与说明照旧在"
         assert row.control is toggle
     finally:
         dialog.close()
@@ -264,6 +271,7 @@ def test_overlay_topology_keeps_the_action_sound_switch_usable(tmp_path, monkeyp
     dialog = _settings_dialog(tmp_path, monkeypatch, overlay=True)
     try:
         assert dialog.action_sound_check.isEnabled() is True
+        assert dialog.action_sound_volume_spin.isEnabled() is True
     finally:
         dialog.close()
 

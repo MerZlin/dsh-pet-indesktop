@@ -435,7 +435,8 @@ def test_oversized_semantic_container_is_rejected_not_truncated():
 # --------------------------------------------------------------------------
 # 根级 message：两个消费端在 failure 非 dict 时读它当错误消息
 #
-# model_access_tracker.py:52-54 与 agent_link/event_normalizer.py:107-108 都是
+# model_access_tracker.py::ModelAccessTracker.is_model_access 与
+# agent_link/event_normalizer.py::normalize_event 都是
 # `failure = data if not isinstance(data.get("failure"), dict) else data["failure"]`，
 # 然后读 `failure.get("message")`——failure 不是 dict 时读到的就是**根级 message**。
 # 它不是展示内容（展示走 text/content），是限流/超时正则的输入。

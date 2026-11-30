@@ -70,7 +70,7 @@ D:\dsh-pet\
 │   ├── app.py                    # AppShell / PetInstance：进程级与每窗装配（3258 行）
 │   ├── window.py                 # 桌宠主窗口（组合根，4599 行，预算 4632）
 │   ├── config.py                 # 配置读取/清洗/迁移/持久化（1555 行）
-│   ├── modern_settings_dialog.py # 现代设置主对话框（2347 行，预算 2347）
+│   ├── modern_settings_dialog.py # 现代设置主对话框（2621 行，预算 2671）
 │   ├── settings_widgets.py       # 设置控件库（ToggleSwitch / SettingRow / ModernSelect …）
 │   ├── speech_bubble.py          # 气泡绘制与交互（1491 行）
 │   ├── speech_bubble_text.py     # 气泡分页/定位纯函数（408 行）
@@ -189,12 +189,15 @@ modern_settings_dialog.py
 
 | 文件 | 预算常量 | 当前预算 | 当前实测 |
 |---|---|---|---|
-| `pet/window.py` | `WINDOW_PY_LINE_BUDGET` | **4671** | 4529 |
-| `pet/modern_settings_dialog.py` | `MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET` | **2535** | 2535 |
+| `pet/window.py` | `WINDOW_PY_LINE_BUDGET` | **4671** | 4529（2026-10-17 快照；2026-11-29 实测 4643） |
+| `pet/modern_settings_dialog.py` | `MODERN_SETTINGS_DIALOG_PY_LINE_BUDGET` | **2671** | **2621**（2026-11-29） |
 
 （2026-10-17 按实测校正：原表写 4632 / 2347 是更早分支的快照，`tests/test_architecture.py`
 里的常量与文件实测都已前进。**这张表只是快照，真值以测试常量为准**——改预算后记得回来
-同步这一行，否则本表会再次漂移。）
+同步这一行，否则本表会再次漂移。
+2026-11-29 再校一次：`modern_settings_dialog.py` 因「C 线第三刀」把「桌宠」「菜单」两域装配搬进
+`pet/settings_domains/deskpet.py` / `menu.py`，实测 2621，预算同批按「实测 + 50 行余量」由 2694 下调为
+**2671**（余量 50）；本行原来写的 2535 / 2535 是 2026-09 的读数。）
 
 **触发预算时的正确动作（优先级从高到低）**：
 

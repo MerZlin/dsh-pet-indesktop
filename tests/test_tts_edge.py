@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -154,6 +155,177 @@ def test_preflight_keeps_live_voice_and_silent_when_unavailable(monkeypatch):
     monkeypatch.setattr(edge_mod, "_EDGE_TTS_AVAILABLE", False)
     values, note = edge_mod.PROVIDER.preflight({"voice": "zh-CN-XiaohanNeural"})
     assert values["voice"] == "zh-CN-XiaohanNeural" and note == ""
+
+
+#: issue #450 报告者用的音色：微软在线表里确实有，但**不在我们内置的清单里**。
+UNBUNDLED_LIVE_VOICE = "ja-JP-NanamiNeural"
+
+
+def _age_live_table(monkeypatch, seconds_ago: float) -> None:
+    """把在线表的取回时刻拨老（不联网、不睡觉：时钟就是那个常量本身）。"""
+    monkeypatch.setattr(edge_mod, "_live_fetched_at", time.time() - seconds_ago)
+
+
+def test_preflight_keeps_unknown_voice_when_live_list_absent(monkeypatch):
+    """在线音色表还没取到、音色又不在内置清单里：**不许**改用户设定（issue #450）。
+
+    「我们的小清单里没有」不等于「微软下架了」：开机首次报时发生在任何合成之前，
+    那一刻在线表必然还没取到，内置清单是唯一的知识。旧实现把它当权威，静默改成
+    晓晓，还给了错误归因——报告者的 ja-JP 音色就是这样失效的。
+    """
+    _install_fake_edge_tts(monkeypatch)  # 装了 edge-tts，但一次也没拉过在线表
+    assert edge_mod.known_voices() == edge_mod.bundled_voices(), "前提：没有在线表"
+
+    values, note = edge_mod.PROVIDER.preflight(
+        {"voice": UNBUNDLED_LIVE_VOICE, "rate": 10, "pitch": 29}
+    )
+
+    assert values["voice"] == UNBUNDLED_LIVE_VOICE, "未知音色必须原样保留，不得静默换默认"
+    assert values["rate"] == 10 and values["pitch"] == 29, "只判音色，别的参数不动"
+    assert "下架" not in note and "已不在" not in note, (
+        f"没有证据就不能说它被下架了：{note}"
+    )
+    assert "默认音色" in note, f"说明里要交代真失败了会兜底成什么：{note}"
+
+
+def test_preflight_keeps_unknown_voice_absent_from_live_list(monkeypatch):
+    """在线表在手但是**空的**：等于没有可用知识，仍按未知处理，不换音色。
+
+    空清单不是权威——``known_voices()`` 本来就在在线表取不到时退回内置清单
+    （判据是 ``live_voice_list()`` 返回 ``None``，空集合算"没取到"）。preflight 必须用
+    同一条判据，否则任何一次只拿到半截/空表的刷新都会把清单外的音色全判成已下架。
+    """
+    _install_fake_edge_tts(monkeypatch)
+    monkeypatch.setattr(edge_mod, "_live_voices", frozenset())
+    assert edge_mod.known_voices() == edge_mod.bundled_voices(), "前提：空表退回内置清单"
+
+    values, note = edge_mod.PROVIDER.preflight({"voice": UNBUNDLED_LIVE_VOICE})
+
+    assert values["voice"] == UNBUNDLED_LIVE_VOICE, "空表不能当作「确认下架」的依据"
+    assert "下架" not in note and "已不在" not in note, f"不许给出下架归因：{note}"
+
+
+def test_preflight_swaps_voice_missing_from_the_live_table(monkeypatch):
+    """在线表**确实在手**且不含它：这才是「已知不可用」，照旧换默认音色并说明。
+
+    这一条守住本批没有把"换音色"整条路径也一起放宽掉：真下线的音色（在线表在手
+    却查不到它）仍然换成默认音色，用户不至于对着静音干等。
+    """
+    _install_fake_edge_tts(monkeypatch, live_voices=["zh-CN-XiaoxiaoNeural", "en-US-AriaNeural"])
+    assert edge_mod.refresh_voice_list(force=True) == frozenset(
+        {"zh-CN-XiaoxiaoNeural", "en-US-AriaNeural"}
+    ), "前提：在线表在手"
+
+    values, note = edge_mod.PROVIDER.preflight(
+        {"voice": UNBUNDLED_LIVE_VOICE, "rate": 0, "pitch": 0}
+    )
+
+    assert values["voice"] == edge_mod.DEFAULT_VOICE
+    assert "已不在微软在线音色表里" in note
+    assert edge_mod.voice_label(edge_mod.DEFAULT_VOICE) in note, "说明要说改成哪一个（说人话）"
+
+
+# ============================================================ 在线表过期：只算未知
+
+
+def test_live_voice_list_goes_unknown_at_the_ttl_boundary():
+    """TTL 是**判据权**的时限：表还在内存里，到点也不再算"知道"。
+
+    判据只有一处（``live_voice_list()``），``known_voices()`` / ``refresh_voice_list()``
+    / ``preflight()`` 全读它；``now`` 让用例直接注入时钟，不睡觉、不联网。
+    """
+    edge_mod._store_live_voices(frozenset({"zh-CN-XiaoxiaoNeural"}))  # autouse fixture 会清
+    stamp = edge_mod._live_fetched_at
+    ttl = edge_mod.VOICE_LIST_TTL_S
+
+    assert edge_mod.live_voice_list(now=stamp) == frozenset({"zh-CN-XiaoxiaoNeural"})
+    assert edge_mod.live_voice_list(now=stamp + ttl - 1) is not None, "TTL 内仍然有效"
+    assert edge_mod.live_voice_list(now=stamp + ttl) is None, "到点即失效（>= 就是过期）"
+
+
+def test_expired_live_table_is_unknown_not_authoritative(monkeypatch):
+    """6 小时前取到的那份表过期后只算未知：**不许**据此把音色判成已下架。
+
+    微软往表里加新音色时，我们手上可能还是半天前那份；拿它判「不在表里 = 已下架」
+    会把**刚上线**的音色静默换成默认音色，与 issue #450 把 ja-JP 判死是同一类错。
+    同一条用例先钉"表新时它确实是权威"（真下架路径没被放宽），再钉"过期后不是"。
+    """
+    _install_fake_edge_tts(monkeypatch, live_voices=["zh-CN-XiaoxiaoNeural", "en-US-AriaNeural"])
+    assert edge_mod.refresh_voice_list(force=True) is not None, "前提：在线表取到且新鲜"
+
+    values, note = edge_mod.PROVIDER.preflight({"voice": UNBUNDLED_LIVE_VOICE})
+    assert values["voice"] == edge_mod.DEFAULT_VOICE, "新鲜的表仍然是权威"
+    assert "已不在微软在线音色表里" in note
+
+    _age_live_table(monkeypatch, edge_mod.VOICE_LIST_TTL_S + 1)
+    assert edge_mod.live_voice_list() is None, "过期表不算知识"
+    assert edge_mod.known_voices() == edge_mod.bundled_voices(), "过期后退回内置清单"
+
+    values, note = edge_mod.PROVIDER.preflight(
+        {"voice": UNBUNDLED_LIVE_VOICE, "rate": 10, "pitch": 29}
+    )
+    assert values["voice"] == UNBUNDLED_LIVE_VOICE, "过期表不得把音色判成已下架"
+    assert values["rate"] == 10 and values["pitch"] == 29, "只判音色，别的参数不动"
+    assert "下架" not in note and "已不在" not in note, f"没有权威就不能给下架归因：{note}"
+    assert "过期" in note, f"说明要交代真实原因（表过期），不是含糊一句「还没取到」：{note}"
+
+
+def test_expired_live_table_is_refetched_instead_of_reused(monkeypatch):
+    """「要不要重拉」与「能不能当权威」是同一条 TTL 判据，不许各算一套。"""
+    calls: list[int] = []
+    module = _install_fake_edge_tts(monkeypatch, live_voices=["zh-CN-XiaoxiaoNeural"])
+
+    async def counting_list_voices(proxy=None):
+        calls.append(1)
+        return [{"ShortName": "zh-CN-XiaoxiaoNeural"}]
+
+    module.list_voices = counting_list_voices
+
+    assert edge_mod.refresh_voice_list() is not None
+    assert len(calls) == 1, "首次必须真的拉一次"
+    assert edge_mod.refresh_voice_list() is not None
+    assert len(calls) == 1, "TTL 内复用缓存，不重复联网"
+
+    _age_live_table(monkeypatch, edge_mod.VOICE_LIST_TTL_S + 1)
+    assert edge_mod.refresh_voice_list() is not None, "过期后必须重拉"
+    assert len(calls) == 2
+
+
+def test_deprecated_voice_is_still_swapped_while_the_table_is_expired(monkeypatch):
+    """下线名单是硬知识：在线表过期不影响它（#450 已绿的三态语义不许被本批放宽）。"""
+    _install_fake_edge_tts(monkeypatch, live_voices=["zh-CN-XiaoxiaoNeural"])
+    assert edge_mod.refresh_voice_list(force=True) is not None
+    _age_live_table(monkeypatch, edge_mod.VOICE_LIST_TTL_S + 1)
+
+    values, note = edge_mod.PROVIDER.preflight({"voice": "zh-CN-XiaohanNeural"})
+
+    assert values["voice"] == edge_mod.DEFAULT_VOICE, "名单内音色必须换掉，与表新旧无关"
+    assert "已不在微软在线音色表里" in note
+    assert "晓涵" in note and "晓晓" in note, "提示仍要说人话"
+
+
+# ============================================================ 单一真源：chime 只再导出
+
+
+def test_chime_reexports_the_provider_voice_knowledge():
+    """音色知识只有一份：``pet/voice/chime.py`` 的同名符号必须是 provider 的同一个对象。
+
+    两份拷贝一旦漂移就会自相矛盾——提示里说「晓涵」、preflight 的判据却不认晓涵。
+    用 ``is`` 而不是 ``==``：值相等但各自一份拷贝，正是这条要挡住的东西。
+    """
+    from pet.voice import chime
+
+    assert chime.VOICE_OPTIONS is edge_mod.VOICE_OPTIONS
+    assert chime.DEPRECATED_VOICE_LABELS is edge_mod.DEPRECATED_VOICE_LABELS
+    assert chime.voice_label is edge_mod.voice_label
+    assert chime.clean_voice is edge_mod.clean_voice
+    assert chime.clean_rate is edge_mod.clean_rate
+    assert chime.clean_pitch is edge_mod.clean_pitch
+    assert chime.edge_rate_arg is edge_mod.edge_rate_arg
+    assert chime.edge_pitch_arg is edge_mod.edge_pitch_arg
+    assert chime.DEFAULT_VOICE == edge_mod.DEFAULT_VOICE
+    assert chime.DEFAULT_RATE == edge_mod.DEFAULT_RATE
+    assert chime.DEFAULT_PITCH == edge_mod.DEFAULT_PITCH
 
 
 # ============================================================ synth 重试与兜底
@@ -308,3 +480,36 @@ def test_service_announces_voice_substitution_once(monkeypatch):
     assert len(bubbles) == 1, "同一条提示每个进程只弹一次"
     assert "晓涵" in bubbles[0]
     assert second[0].values["voice"] == edge_mod.DEFAULT_VOICE
+
+
+def test_service_hands_the_unbundled_voice_to_synthesis_when_live_list_absent(monkeypatch):
+    """在线表还没取到时，真正交给合成的是**用户选的那把嗓子**（issue #450）。
+
+    ``_usable_attempts()`` 的 values/plan 就是 ``_fire`` 与预合成实际传给 ``synth()``
+    的东西，所以这条钉的是用户可见行为本身（而不是 preflight 的返回值）：静默换成
+    晓晓的话，这里第一个断言就会红。也顺带钉住"只如实说一句、不限次数刷屏"。
+    """
+    import pet.voice.chime_service as svc_mod
+    from pet.voice.chime import normalize_chime_config
+    from pet.voice.chime_service import VoiceChimeService
+
+    _install_fake_edge_tts(monkeypatch)  # 装了 edge-tts，但一次也没拉过在线表
+    monkeypatch.setattr(svc_mod, "_ANNOUNCED_NOTES", set())
+
+    service = VoiceChimeService.__new__(VoiceChimeService)
+    service._cfg = normalize_chime_config({
+        "voice_chime_tts_backend": "edge",
+        "voice_chime_voice": UNBUNDLED_LIVE_VOICE,
+    })
+    service._secret_values = lambda: {}
+    bubbles: list[str] = []
+    service._bubble = lambda note: bubbles.append(note)
+
+    attempts = service._usable_attempts()
+
+    assert attempts, "edge 后端必须仍是可用的尝试"
+    assert attempts[0].plan["voice"] == UNBUNDLED_LIVE_VOICE, (
+        "交给合成的音色被换掉了：用户设定的 ja-JP 没走到 synth"
+    )
+    assert len(bubbles) == 1, "如实说一句「还没确认」，每个进程只弹一次"
+    assert UNBUNDLED_LIVE_VOICE in bubbles[0]

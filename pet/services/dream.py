@@ -59,8 +59,15 @@ class DreamAssembly:
             return chat_memory.memory_path(
                 config.dir, getattr(config, "instance_id", ""), character)
 
+        from ..chat import memory_binding
+
         def _run_once(*, path, now, trigger):
-            mem = chat_memory.ChatMemory(path)
+            mem = chat_memory.ChatMemory(
+                path,
+                service=memory_binding.current(),
+                persona_id=memory_binding.persona_scope(
+                    config.get("character") or ""),
+            )
             return dream.run_once(mem, config=config, now=now, trigger=trigger)
 
         def _any_inflight():

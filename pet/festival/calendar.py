@@ -121,18 +121,22 @@ def nth_weekday(year: int, month: int, weekday: int, nth: int) -> _dt.date:
 def statutory_holiday_name(day: _dt.date) -> str | None:
     """该公历日是否为中国法定放假日；是则返回节假日名（如「国庆节」），否则 None。
 
-    数据来自 ``lunar_python.util.HolidayUtil`` 内嵌的国务院节假日安排表
-    （覆盖 2001-12-29 ~ 2026-10-10）。三条语义必须分清：
+    数据来自 ``lunar_python.util.HolidayUtil`` 内嵌的国务院节假日安排表。**覆盖
+    范围随库版本变化，不要写死年份**：实测 1.4.8 到 2026-10-10 为止，1.4.9 起
+    含 2027 全年（同一年份在旧版是「表外」、新版是「有安排」）。要判断某年有
+    没有数据，用 :func:`holiday_table_covers`，不要用「某天返回 None」推断。
+
+    三条语义必须分清：
 
     1. **放假日**：``getHoliday()`` 非空且 ``isWork()`` 为假（如 2026-10-01
        国庆节）——返回名字。
     2. **调休补班**：安排表里 ``isWork()`` 为真（如 2026-10-10 周六补班）。
        它是上班日、**不是**放假日，故返回 None；周末是否高峰由调用方自己的
        星期规则决定，这里不做判断。
-    3. **表外日期**：``getHoliday()`` 返回 None（2026-10-11 起，含 2027 及
-       以后）——返回 None 表示**未知**，调用方必须降级成「非放假日」（即只按
-       星期规则处理）。不要把 None 读成「已确认上班」，也不要为了补数据在这里
-       硬编码年份表：安排表每年由国务院另行发布，写死即过期。
+    3. **表外日期**：``getHoliday()`` 返回 None——返回 None 表示**未知**，调用方
+       必须降级成「非放假日」（即只按星期规则处理）。不要把 None 读成「已确认
+       上班」，也不要为了补数据在这里硬编码年份表：安排表每年由国务院另行发布，
+       写死即过期。
 
     ``lru_cache`` 的实测理由：内嵌表是只读常量，函数是纯查询（~10µs/次，实测
     本机 CPython 3.13）；而余额峰谷的切换扫描同一天要问 4 次、并且它落在
@@ -143,3 +147,19 @@ def statutory_holiday_name(day: _dt.date) -> str | None:
     if holiday is None or holiday.isWork():
         return None
     return str(holiday.getName() or '') or None
+
+
+def holiday_table_covers(year: int) -> bool:
+    """内嵌安排表是否覆盖该公历年（表里有任一条目即算覆盖）。
+
+    为什么要这个探针：:func:`statutory_holiday_name` 对**非节假日**同样返回
+    None，所以「某天返回 None」判不出「这一年表里没有」与「有表但那天不放假」
+    ——2027 的测试红项正是这么来的：lunar-python 1.4.9 补了 2027 安排表后，旧
+    断言 ``statutory_holiday_name(2027-01-01) is None`` 把「元旦」当成了「无数据」，
+    于是一条本来锁降级语义的用例变成了锁错误行为。
+
+    用途限于**测试与诊断**（区分「有数据就断言真实行为」与「无数据才断言降级」）；
+    产品判定路径不需要它：`None` 在两条语义下的处理完全一致（按星期规则），
+    这正是第 3 条语义要保住的性质。
+    """
+    return bool(HolidayUtil.getHolidays(int(year)))

@@ -36,6 +36,8 @@ Bridge 验收采用真实插件源码上的 Node contract 测试，并结合桌�
 - `tests/test_bridge_question_callid.js`：question 写盘的 callId 身份管理（会话隔离复合键、register/forget 幂等）；
 - `tests/test_bridge_user_action_guard.js`：tool/result 兜底只走 resolveQuestion，不再写恒不可达的 user_action；
 - `tests/test_bridge_manifest.js`：插件可独立加载（inject 契约）+ 清单零依赖红线；
+- `tests/test_bridge_channel_isolation.js`：v2 可选外部后端通道（`channel.js`）——默认不监听、每 profile 独立端口/state/token、header-only 鉴权、审批闸 fail closed、未启用服务时 503、绝不写 petcmd 命令文件；
+- `tests/test_bridge_petcmd_not_ingested.py` / `tests/test_agent_link_dsh_channel.py`：命令文件不进状态 tailer；只读投影客户端（回环/端口一致/token 不进日志/401 不重试/SSE reset 补拉/断连 outcome_unknown 不自动重发）；
 - `integrations/dsh-pet-bridge/verify_import.mjs`：hermetic 零依赖冒烟（无 node_modules 隔离目录 import + 已删机制/明文字符串静态禁令）；
 - `tests/test_agent_link.py`：真实 `AgentLinkManager`、tailer、事件映射、请求生命周期和交互队列；
 - `tests/test_dsh_state.py`：真实 DSH JSONL 状态读取与状态转换。
@@ -44,10 +46,10 @@ Bridge 验收采用真实插件源码上的 Node contract 测试，并结合桌�
 
 ```powershell
 node --check integrations/dsh-pet-bridge/index.js
-node --test tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js
+node --test tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js tests/test_bridge_channel_isolation.js
 node integrations/dsh-pet-bridge/verify_import.mjs
 $env:QT_QPA_PLATFORM = "offscreen"
-python -m pytest -q tests/test_agent_link.py tests/test_dsh_state.py
+python -m pytest -q tests/test_agent_link.py tests/test_dsh_state.py tests/test_bridge_petcmd_not_ingested.py tests/test_agent_link_dsh_channel.py
 ```
 
 ## Qt 生命周期与最终全量验收

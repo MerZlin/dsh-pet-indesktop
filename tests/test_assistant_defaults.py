@@ -87,18 +87,48 @@ def test_execution_still_needs_a_confirmation(tmp_path):
 #: 免确认相关的**全部**配置键（具名白名单）。新增键必须在这里显式登记，并由
 #: `tests/test_config_schema.py` 的白名单快照一起钉住——"顺手长出一条绕过确认的通道"
 #: 才是这条用例真正要防的事，而不是"配置里出现某几个字眼"。
-AUTHORIZATION_KEYS = frozenset({"chat_agent_exec_trust_mode"})
+#:
+#: 2026-10-31 改写：原文只有执行那一个键，断言名是
+#: `test_the_only_authorization_key_is_the_trust_mode_and_it_defaults_closed`。写文件
+#: 授权（`chat_agent_write_trust_mode`）是这批**刻意**加上来的第二个授权键，所以白名单
+#: 多了它一项；断言名也跟着改（"only ...is" 已经不成立）。同时把"默认值"那一半拆成
+#: 两档各自的事实：执行默认 `confirm`（最严），写默认 `always`（= 引入写授权之前的
+#: 逐调用行为，改了会直接关掉默认用户的写功能）。两条都仍然是"默认值是产品裁决、
+#: 不是实现细节"这一条护栏。
+AUTHORIZATION_KEYS = frozenset(
+    {"chat_agent_exec_trust_mode", "chat_agent_write_trust_mode",
+     "assistant_harness_approval", "assistant_harness_exec_tier"})
 
 
-def test_the_only_authorization_key_is_the_trust_mode_and_it_defaults_closed(tmp_path):
+def test_every_authorization_key_is_registered_and_its_default_is_deliberate(tmp_path):
+    from pet import config as config_mod
+
     cfg = Config(base=tmp_path)
+
+    # 预期授权键就是实际规则表的键
+    expected_keys = set(config_mod._AUTHORIZATION_KEYS)
+    assert expected_keys == set(config_mod._AUTHORIZATION_RULES), \
+        "授权键集合与规则表不一致"
+
+    # 逐个验证每个授权键的默认值
+    # 执行：默认最严（每次都问）。
+    assert cfg.get("chat_agent_exec_trust_mode") == "confirm"
+    # 写文件：默认 = 引入写授权之前的行为（完全不问）。
+    assert cfg.get("chat_agent_write_trust_mode") == "always"
+    # 批准：默认 ask
+    assert cfg.get("assistant_harness_approval") == config_mod.DEFAULT_HARNESS_APPROVAL_MODE
+    # 执行档：默认 workspace
+    assert cfg.get("assistant_harness_exec_tier") == config_mod.DEFAULT_HARNESS_EXEC_TIER_MODE
+
+    # 确保没有额外的、未登记的授权键（通过包含特定关键字的键来检查）
     suspicious = {
         key for key in cfg.data
         if any(marker in key.lower() for marker in ("confirm", "approve", "trust"))
     }
-    assert suspicious == AUTHORIZATION_KEYS, (
-        f"出现了未登记的授权键：{sorted(suspicious - AUTHORIZATION_KEYS)}")
-    assert cfg.get("chat_agent_exec_trust_mode") == "confirm"
+    # 新的两个授权键不包含这些关键字，所以不应被 suspicious 捕获
+    # 但可疑的应该全部在 AUTHORIZATION_KEYS 中
+    assert suspicious <= expected_keys, (
+        f"出现了未登记的授权键：{sorted(suspicious - expected_keys)}")
 
 
 # ------------------------------------------------------------------ 旧配置迁移

@@ -17,8 +17,8 @@
 ``pet/voice/chime_tts_panel.py``——它在「语音」域把行搬进平卡之后仍然成立（详见该模块文档）。
 
 密码类字段（``kind="secret"``）单独进「要你自己去拿的凭据」组：值只写系统钥匙串
-（``pet/tts_secrets``），**不落 config.json**；行提示只说「已保存 / 还没设置 /
-没能保存上」与「只在本进程内存」，存放位置由组标题那句统一交代。钥匙串写失败时
+（``pet/tts_secrets`` → 共用 SecretStore），**不落 config.json**；行提示区分「已保存 / 还没设置 /
+仅本进程内存 / 无法读取状态」，存放位置由组标题那句统一交代。钥匙串写失败时
 除了行状态还要弹一次提示：设置页默认跑在独立进程里，进程内存兜底对主程序（真正
 合成的那个进程）等于没存，不许说成「已保存」或「本次运行有效」。
 
@@ -30,7 +30,9 @@ _write_config 保存。
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+import logging
+
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLineEdit,
@@ -69,6 +71,36 @@ from .chime_tts_panel import (
     notice_row,
 )
 
+# 设置窗构造期是否把「凭据状态」的读取推迟到窗口显示之后。
+#
+# 读状态走 ``tts_secrets.get`` → 惰性 ``import keyring``（Windows 上连带
+# win32ctypes）；本模块构造期读它 = 每次开窗先等这段导入，而这几行提示只是
+# 「已保存 / 还没设置」的展示细节，晚一拍补齐没有任何功能影响。
+# :func:`build_deferred_page` 打开这个开关造页，对话框 ``showEvent`` 里调
+# :meth:`VoiceChimeSettingsPage.refresh_secrets_after_show` 补读；
+# 直接 ``VoiceChimeSettingsPage(...)``（测试、其它入口）默认 False，
+# 行为与改动前逐位一致。
+_DEFER_SECRET_HINTS = False
+
+
+def set_defer_secret_hints(defer: bool) -> None:
+    """打开/关闭构造期的凭据状态延迟读取（见 ``_DEFER_SECRET_HINTS``）。"""
+    global _DEFER_SECRET_HINTS
+    _DEFER_SECRET_HINTS = bool(defer)
+
+
+def build_deferred_page(config, parent: QWidget | None = None) -> "VoiceChimeSettingsPage":
+    """构造语音报时设置页，并把凭据状态读取推迟到窗口显示之后。
+
+    只给设置对话框构造期用（它拿到窗口后会在 ``showEvent`` 里补读）；单独构造
+    本页的地方仍走 ``VoiceChimeSettingsPage(...)``，构造完行里立刻有状态。
+    """
+    set_defer_secret_hints(True)
+    try:
+        return VoiceChimeSettingsPage(config, parent)
+    finally:
+        set_defer_secret_hints(False)
+
 
 class VoiceChimeSettingsPage(QWidget):
     """自含语音报时设置页（后端参数行由 provider 声明生成）。"""
@@ -79,6 +111,11 @@ class VoiceChimeSettingsPage(QWidget):
     def __init__(self, config, parent: QWidget | None = None):
         super().__init__(parent)
         self.config = config
+        # 凭据状态要读系统钥匙串（惰性 import keyring，Windows 上连带
+        # win32ctypes）。设置窗构造期可以先不读、等窗口显示后再补
+        # （对话框用 build_deferred_page + refresh_secrets_after_show 走这条路）；
+        # 单独构造本页时默认就是改动前的行为：构造完行里立刻有状态。
+        self._secret_hints_ready = not _DEFER_SECRET_HINTS
 
         # 字段控件/行：按 (provider_id, 字段名) 与配置键索引，供显隐与读写使用
         self._field_widgets: dict[str, QWidget] = {}
@@ -381,11 +418,42 @@ class VoiceChimeSettingsPage(QWidget):
                 row_visible[spec.name] = show
             visible[provider.id] = row_visible
         self._tts_panel.apply(backend, visible)
-        self._refresh_secret_hints()
+        if self._secret_hints_ready:
+            self._refresh_secret_hints()
 
-    def refresh_backend_rows(self) -> None:
-        """行被「语音」域搬进平卡后重新编排一次折叠与行序（域构建完由对话框调用）。"""
+    def refresh_backend_rows(self, *, with_secrets: bool = True) -> None:
+        """行被「语音」域搬进平卡后重新编排一次折叠与行序（域构建完由对话框调用）。
+
+        ``with_secrets=False``：只排布局，不读凭据状态。设置窗构造期走这条——
+        读状态要 import keyring，等窗口显示后再补（见
+        :meth:`refresh_secrets_after_show`）。
+        """
+        # 走到这里要么是正常构造（早就 ready），要么是构造期推迟了、现在补读——
+        # 补完就不再推迟。
+        if with_secrets:
+            self._secret_hints_ready = True
         self._refresh_backend_controls()
+
+    def refresh_secrets_after_show(self) -> None:
+        """窗口显示后补读一次凭据状态（构造期推迟的那次读取）。
+
+        用零延迟定时器而不是同步调用：``showEvent`` 里同步读钥匙串等于把导入
+        时间又压回开窗那一刻。只排一次——``showEvent`` 可能被反复触发。
+        定时器带 ``self`` 作 context：窗口在回调前就被销毁时回调自动作废，不必
+        指望下面那个 ``except`` 去接「碰到已删控件」。
+        """
+        if getattr(self, "_secret_hints_scheduled", False):
+            return
+        self._secret_hints_scheduled = True
+        QTimer.singleShot(0, self, self._refresh_secrets_after_show_now)
+
+    def _refresh_secrets_after_show_now(self) -> None:
+        """定时器回调：把推迟的那次读取补上（失败不影响开窗）。"""
+        self._secret_hints_ready = True
+        try:
+            self._refresh_secret_hints()
+        except Exception:  # noqa: BLE001 —— 提示文案刷新失败不该影响开窗
+            logging.exception("语音报时凭据状态延迟刷新失败")
 
     def _current_field_values(self, provider) -> dict:
         """读当前控件值（已按 provider 规则清洗），供依赖显隐判断。"""
@@ -411,8 +479,15 @@ class VoiceChimeSettingsPage(QWidget):
         return widget.text()
 
     def _on_secret_clear(self, spec: tts.TtsField) -> None:
-        """清除已保存的凭据：立即生效（服务下一次合成即读不到）。"""
-        tts_secrets.clear(spec.secret_ref)
+        """清除已保存的凭据；删除失败时保留输入并如实展示存储状态。"""
+        if not tts_secrets.clear(spec.secret_ref):
+            QMessageBox.warning(
+                self,
+                "凭据删除失败",
+                "系统钥匙串未确认删除，旧凭据仍可能存在并被后续合成读取。请检查系统钥匙串后重试。",
+            )
+            self._refresh_secret_hints()
+            return
         edit = self._secret_edits.get(spec.key)
         if edit is not None:
             edit.clear()
@@ -430,13 +505,14 @@ class VoiceChimeSettingsPage(QWidget):
 
     @staticmethod
     def _secret_state(spec: tts.TtsField) -> str:
-        if not tts_secrets.get(spec.secret_ref):
-            return "还没设置"
-        if tts_secrets.persisted(spec.secret_ref):
+        state = tts_secrets.status(spec.secret_ref)
+        if state == "working":
             return "已保存"
-        # 写失败时值只在**写它的那个进程**的内存里：设置页默认是独立进程，主程序
-        # 读不到，所以既不能说「已保存」也不能说「本次运行有效」。
-        return "没能保存上（只在本进程内存，重启就没了）"
+        if state == "missing":
+            return "还没设置"
+        if state == "memory-only":
+            return "没能保存上（只在本进程内存，重启就没了）"
+        return "无法读取凭据存储状态"
 
     # ------------------------------------------------------------ 配置读写
     def apply_to_config(self) -> None:
@@ -481,8 +557,8 @@ class VoiceChimeSettingsPage(QWidget):
                 QMessageBox.warning(
                     self,
                     "凭据没能保存上",
-                    "系统钥匙串不可用：这个 Key 没能保存上，只留在本进程的内存里——"
-                    "重启就没了，其他进程读不到它。",
+                    "这个 Key 未能确认写入系统钥匙串。当前进程可能保留临时副本；重启后能否读取取决于"
+                    "钥匙串实际写入结果。若读取状态也无法确认，请检查系统钥匙串后重试。",
                 )
             edit.clear()
             self._secret_cleared.discard(spec.key)

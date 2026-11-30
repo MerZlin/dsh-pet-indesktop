@@ -55,6 +55,22 @@ def _args_block(text: str) -> str:
     return text[start : text.index(")\n", start)]
 
 
+def _chat_conditional(text: str) -> str:
+    """``if [[ "$name" == *-chat ]]`` 那段分支体；分支整块不存在时返回空串。
+
+    判据是「keyring 不许挂在 *-chat 条件分支里」，而这条要求的终局之一正是那个分支
+    自己消失（keyring 进了无条件的 args 数组，见 ``scripts/build_linux.sh`` 的
+    ``--collect-all keyring``）。早先写成 ``text[text.index(...):]`` 会把「分支不存在」
+    判成 ``ValueError``——那等于要求产品永远留着那段条件才能证明它没被用上。
+    """
+    anchor = 'if [[ "$name" == *-chat ]]'
+    start = text.find(anchor)
+    if start < 0:
+        return ""
+    end = text.find("\nfi\n", start)
+    return text[start:] if end < 0 else text[start:end]
+
+
 def _pyinstaller_command(text: str) -> str:
     """Windows 脚本里真正交给 PyInstaller 的那段命令（不认注释里的字样）。"""
     return text[text.index("python -m PyInstaller") : text.index("$entry\n")]
@@ -82,10 +98,34 @@ def test_every_variant_offers_paid_backends_that_need_the_keyring():
     assert "pet.chat" not in page and "from .chat" not in page, (
         "语音报时设置页刻意不依赖 pet.chat（no-chat 变体也要能打开），别把它接回 chat 链"
     )
-    dialog = (REPO / "pet" / "modern_settings_dialog.py").read_text(encoding="utf-8")
-    assert "self.voice_chime_page = VoiceChimeSettingsPage(self.config, self)" in dialog, (
-        "语音报时页必须在设置对话框里无条件构造（不是 chat 分支里）"
+    dialog_lines = (REPO / "pet" / "modern_settings_dialog.py").read_text(encoding="utf-8").splitlines()
+    # 构造点必须走 ``build_deferred_page``（R5 之后对话框不再直接调构造函数：
+    # 凭据状态推迟到 showEvent 补读），但「无条件」这条性质与延迟读无关，照旧钉住。
+    assigns = [
+        i
+        for i, line in enumerate(dialog_lines)
+        if line.strip().startswith("self.voice_chime_page = ") and "voice_chime_page = None" not in line
+    ]
+    assert len(assigns) == 1, f"语音报时页只该构造一次，实际 {len(assigns)} 处构造点"
+    build_line = dialog_lines[assigns[0]]
+    assert "build_deferred_page(self.config, self)" in build_line, (
+        f"语音报时页要经 build_deferred_page 构造（构造期不读钥匙串），实际：{build_line.strip()}"
     )
+    # 唯一的守卫条件只能是「语音模块激活」；一旦变成 chat 分支，no-chat 变体就再没有
+    # 这个页面，keyring 也随之失去用武之地——这正是本条断言的原始理由。
+    # 向上找缩进更浅的第一个 ``if``：那就是这条赋值真正挂着的条件。
+    build_indent = len(build_line) - len(build_line.lstrip())
+    guard = ""
+    for prev in reversed(dialog_lines[: assigns[0]]):
+        if not prev.strip() or prev.lstrip().startswith("#"):
+            continue
+        indent = len(prev) - len(prev.lstrip())
+        if indent < build_indent:
+            guard = prev.strip()
+            break
+    assert guard.startswith("if "), f"语音报时页应挂在模块激活门上，实际外层语句：{guard!r}"
+    assert "chat" not in guard.lower(), f"语音报时页不能挂在 chat 分支下：{guard!r}"
+    assert 'is_active("voice")' in guard, f"语音报时页应只受语音模块激活门控制：{guard!r}"
 
 
 def test_windows_build_collects_keyring_for_every_variant():
@@ -149,7 +189,7 @@ def test_shell_builds_collect_keyring_for_every_variant(name):
         "keyring 一旦被排除，no-chat 变体的收费后端凭据就只能留在设置进程内存里"
     )
     assert "pet.chat,keyring" not in text, "no-chat 变体只该排除 pet.chat"
-    assert "--collect-all keyring" not in text[text.index('if [[ "$name" == *-chat ]]') :], (
+    assert "--collect-all keyring" not in _chat_conditional(text), (
         "keyring 不许再挂在 *-chat 条件分支里"
     )
 

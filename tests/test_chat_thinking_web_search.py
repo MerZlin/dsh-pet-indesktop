@@ -189,7 +189,7 @@ def test_web_search_runs_tool_then_injects_results_into_answer(monkeypatch):
 
     seen = []
 
-    def fake_search(query, settings, *, timeout, verify_ssl):
+    def fake_search(query, settings, *, timeout, verify_ssl, **_kw):
         seen.append(query)
         return [ws.SearchResult("国庆放假通知", "https://example.gov/notice", "10月1日至8日放假")]
 
@@ -435,18 +435,28 @@ def test_ai_settings_page_persists_thinking_and_web_search(tmp_path, monkeypatch
     monkeypatch.setattr(models.SecretStore, "get", lambda self, ref: stored.get(ref, ""))
     app = _qapp()
     cfg = Config(tmp_path)
-    page = _AiSettingsPage(cfg)
+    # B3（C2）：常规面只剩 4 个引擎（自动 / 百度 / DuckDuckGo / Bing），`bocha` 这类要另配
+    # Key 的引擎不再摆在下拉里。配置里**残留**的取值仍用合成项回显、原样写回，所以这里把
+    # 它写进配置再开页——这正是"旧配置一个字节都不丢"的那条路径。
+    chat = dict(cfg.get("chat") or {})
+    chat["web_search"] = {**dict(chat.get("web_search") or {}),
+                          "enabled": False, "engine": "bocha"}
+    cfg.set("chat", chat)
+    assert cfg.save() is True
+    # 页面要拿**自己那个** Config 实例（`save()` 把草稿写回它，再由调用方落盘）
+    page_cfg = Config(tmp_path)
+    page = _AiSettingsPage(page_cfg)
     assert page._reasoning_effort_row.isHidden()
     page.thinking_mode.setCurrentData("enabled")
     page.reasoning_effort.setCurrentData("max")
     page.web_search_enabled.setChecked(True)
-    page.web_search_engine.setCurrentData("bocha")
+    assert page.web_search_engine.currentData() == "bocha", "残留引擎要以合成项回显"
     page.web_search_key.setText("bocha-key")
     page.web_search_results.setValue(3)
     assert not page._reasoning_effort_row.isHidden()
     assert not page._web_key_row.isHidden()
     page.save()
-    assert cfg.save()
+    assert page_cfg.save()
 
     reloaded = Config(tmp_path).chat_settings()
     assert reloaded.active_config.thinking == "enabled"

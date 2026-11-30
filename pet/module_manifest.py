@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """目录包自带的模块声明（``<包>/module.toml``）：注册机制的雏形。
 
-4.4.0 的 16 个内置模块登记在 ``pet/features.py`` 的静态清单里。本模块把登记面
-往外挪一层：**一个功能包自己带 ``module.toml``**，声明它的 id、显示名、分组、
-依赖、入口和配置键；``pet/features.py`` 扫描包目录把声明读成 :class:`FeatureSpec`。
+4.4.0 时登记着 16 个内置模块，4.5 起是 17 个——都在 ``pet/features.py`` 的静态清单里。
+本模块把登记面往外挪一层：**一个功能包自己带 ``module.toml``**，声明它的 id、显示名、
+分组、依赖、入口和配置键；``pet/features.py`` 扫描包目录把声明读成 :class:`FeatureSpec`。
 验证的是「目录放进来就能跑」的装载路径，为将来的真插件体系打地基。
 
 三条边界（B-2 的收口口径）：
@@ -20,8 +20,18 @@
   归档、磁盘上没有对应文件，存在性改查**冻结模块表**（``find_spec``，同样不执行）。
   这条承诺只在 ``entry`` **恰好两段**时成立：``find_spec("pet.weather.child")``
   发现父包没加载就先 ``__import__("pet.weather")``，把父包 ``__init__`` 执行掉
-  （真实 PyInstaller 产物里复现过）。所以入口就是功能包自己（``pet.<包名>``），
-  声明不描述包内子模块、也不描述嵌套包。
+  （真实 PyInstaller 产物里复现过）。所以入口只能是 ``pet.`` 的**直接子模块**
+  （``pet.<模块名>``），声明不描述包内子模块、也不描述嵌套包。
+
+**只放 ``module.toml`` 的声明目录是有意形态，不是半成品包**。有的功能实现没有以 id
+命名的包（单文件的 ``pet/vision.py``，或散在既有包里的 ``pet/island/`` /
+``pet/context_menus/`` / ``pet/overlay_shell.py`` 等），它们的 ``pet/<id>/`` 目录里就
+只有这一份声明，``entry`` 指向真正实现的那支模块。这类目录**永远不许出现
+``__init__.py``**：``FileFinder`` 解析包目录优先于同名 ``.py``，一个空的
+``pet/vision/__init__.py`` 会把 ``pet.vision`` 静默换成空包——模块被藏起来，没有任何
+报错。谁是可声明目录（名册）与「每条 ``entry`` 解析到哪支真模块」这两件事由
+``tests/test_module_manifest.py`` 守着（``DECLARATION_ONLY`` + 入口落点用例，两个
+方向都红：名册外的只声明目录、名册内长出 ``__init__.py`` 的目录）。
 
 schema（``schema_version = 1``，顶层只许这两个键）::
 
@@ -38,11 +48,40 @@ schema（``schema_version = 1``，顶层只许这两个键）::
     requires = []              # 可选，硬依赖（缺一个模块就不可运行）
     optional_deps = ["voice"]  # 可选，可选增强（缺了只是少一块能力）
     menu_action_ids = ["divination_draw"]   # 可选，右键菜单动作 id
-    config_keys = ["divination_enabled"]    # 可选，该模块拥有的配置键
+    config_keys = ["divination_enabled"]    # 可选，该模块拥有的**活**配置键
+    # 可选，配置兼容键：零运行时读点、只为不丢旧用户的值而保留（见下）
+    legacy_config_keys = ["festival_birthday"]
     needs_network = false      # 可选，运行期发网络请求
     needs_paid = false         # 可选，主路径要自备付费凭据
     needs_external_process = false          # 可选，拉起子进程/外部程序
     entry_names = ["「抽支签」"]  # 可选，用户能认出来的入口名
+    # 可选，包目录**之外**、由本模块拥有的随包数据根（仓根相对路径，见下）
+    bundled_data = ["assets/skills"]
+
+``bundled_data`` 是**打包面**的声明：模块的载荷默认就是它自己目录里除 ``.py``
+之外的一切（声明自身、样式表、``harness_contracts`` 这类数据子目录），那条规则由
+``scripts/packaging_datas.py`` 从磁盘派生，不需要在这里写。只有「数据不在包目录里、
+但确实属于这个模块」时才需要这一项——今天只有助手：它读的随包技能树在
+``assets/skills``（``pet/assistant/harness_session.py``），而不在 ``pet/assistant/``
+下面。写在声明里的好处是**归属与闸门一起走**：助手在 no-chat 变体里被整包排除，
+这份数据也就自动不随那个变体走，不需要构建脚本再记一条同条件的行。
+
+路径形状在装载期就校验（仓根相对、POSIX 分隔符、不许 ``..``/绝对路径/反斜杠）；
+**存在性不在这里查**——干净克隆上 ``assets/`` 本来就不全，那会让产品起不来，而
+「产物里缺了它」由 ``scripts/packaging_datas.py`` 的构建期告警与打包守卫盯着。
+
+``config_keys`` 与 ``legacy_config_keys`` 是**两个桶，一个键只进一个**：
+
+- ``config_keys``：模块拥有的**活**配置键——有运行时读点（或至少有一个配置层之外
+  的消费点：设置行、声明式字段表、归一化写点）。这些键代表模块当前的配置面。
+- ``legacy_config_keys``：**配置兼容键**。历史上是"有控件、零读点"的死开关，按
+  ``docs/SETTINGS-CHANGE-GATES.md`` 的死开关纪律撤掉了可见承诺，**键与默认值都
+  留着**（旧用户盘上的值原样保留、不丢不清）。它们没有任何消费者，所以不该冒充
+  模块的配置面——但删掉就是丢用户数据，也不行。这个桶就是给这种情况的。
+
+判据由 ``tests/test_feature_config_key_liveness.py`` 守着：``config_keys`` 的每个键
+必须在配置层（``pet/config.py`` 的出厂默认表与读回白名单）**之外**至少出现一次；
+``legacy_config_keys`` 不受这条约束，但必须仍然带出厂默认值（否则旧值读不回来）。
 
 **未知键一律报错**（不是忽略）：拼错的 ``requires``（例如写成 ``require``）如果
 被静默丢掉，声明就变成"看起来写了、实际没生效"，而依赖缺失的表现是模块点了没
@@ -53,8 +92,14 @@ schema（``schema_version = 1``，顶层只许这两个键）::
 ``module.toml`` 必须由构建脚本 ``--add-data`` 一起带上，否则产物里扫不到声明、
 自动回退到静态清单（行为一致，但声明层等于没跑）。带上之后入口校验走冻结产物
 自己的模块表（``sys.frozen`` + ``find_spec``），**不**再要求磁盘上存在 ``.py``：
-否则每份声明都会在 import 期被判成「入口不存在」，应用直接起不来。三端构建脚本
-的数据行由 ``tests/test_module_manifest.py`` 守着。
+否则每份声明都会在 import 期被判成「入口不存在」，应用直接起不来。
+
+那份 ``--add-data`` 清单**由声明层派生**，不再在三个构建脚本里各抄一份：
+``scripts/packaging_datas.py`` 用 :func:`discover` 拿名册、按「包目录里除 ``.py``
+之外的一切 + 本文件的 ``bundled_data``」生成参数，no-chat 变体的闸门直接复用
+``scripts/dynamic_hidden_imports.py`` 的 ``EXCLUDED_IN_NO_CHAT``（同一个判据的两个
+投影，不可能对不上）。守卫在 ``tests/test_module_manifest.py``（缺声明 / 漂移 /
+no-chat / 三端布局）；构建脚本里手写的 ``module.toml`` 数据行已经归零。
 """
 from __future__ import annotations
 
@@ -94,11 +139,17 @@ _SEQ_KEYS = (
     "optional_deps",
     "menu_action_ids",
     "config_keys",
+    "legacy_config_keys",
     "entry_names",
+    "bundled_data",
 )
 
 #: ``[module]`` 表允许出现的全部键（任何其它键都算拼错）。
 ALLOWED_KEYS = frozenset(_REQUIRED_KEYS + _BOOL_KEYS + _SEQ_KEYS)
+
+#: ``bundled_data`` 每项的形状：仓根相对的 POSIX 路径。反斜杠在这里被拒——同一份
+#: 声明要供三端构建使用，写死某一种平台分隔符必然在另外两端读成文件名的一部分。
+_PATH_SEPARATOR = "/"
 
 #: id 的形状：小写字母开头，只含小写字母/数字/下划线（与 ``config.json`` 里的
 #: ``feature_activation.enabled`` 元素、目录名共用同一套字符，避免大小写歧义）。
@@ -127,9 +178,11 @@ class ModuleManifestError(ValueError):
 class ModuleManifest:
     """一份 ``module.toml`` 的解析结果（形状层，不含与静态清单的一致性判断）。
 
-    字段与 :class:`pet.features.FeatureSpec` 一一对应，只有 ``entry`` / ``path``
-    两个是声明层独有的：``entry`` 是入口模块的点号路径（校验存在性，今天不执行），
-    ``path`` 是这份声明的来源文件（报错与诊断用，合成用例可为 ``None``）。
+    字段与 :class:`pet.features.FeatureSpec` 一一对应，只有 ``entry`` / ``path`` /
+    ``bundled_data`` 三个是声明层独有的：``entry`` 是入口模块的点号路径（校验存在性，
+    今天不执行），``path`` 是这份声明的来源文件（报错与诊断用，合成用例可为
+    ``None``），``bundled_data`` 是包目录之外、由该模块拥有的随包数据根（只供打包面
+    读，见模块头的 schema 说明）。
     """
 
     id: str
@@ -143,14 +196,36 @@ class ModuleManifest:
     optional_deps: tuple[str, ...] = ()
     menu_action_ids: tuple[str, ...] = ()
     config_keys: tuple[str, ...] = ()
+    legacy_config_keys: tuple[str, ...] = ()
     needs_network: bool = False
     needs_paid: bool = False
     needs_external_process: bool = False
     entry_names: tuple[str, ...] = ()
+    bundled_data: tuple[str, ...] = ()
     path: Path | None = None
 
 
 # ---------------------------------------------------------------- 形状校验
+def _bundled_data_shape_problems(roots: Iterable[str]) -> list[str]:
+    """``bundled_data`` 每项必须是**仓根相对的 POSIX 路径**。
+
+    三条都拒绝：绝对路径（``D:/x`` 换成别人的机器就不存在）、反斜杠（同一份声明要供
+    三端构建读，写死一种平台分隔符会让另外两端把它当成文件名的一部分）、``..``
+    （能走出仓根，等于让声明决定去打仓外的目录）。存在性不在这里查，理由见模块头。
+    """
+    problems: list[str] = []
+    for root in roots:
+        if "\\" in root:
+            problems.append(
+                f"bundled_data 的 {root!r} 用了反斜杠：三端共用同一条声明，"
+                f"只认 POSIX 分隔符 {_PATH_SEPARATOR!r}")
+        elif root.startswith(_PATH_SEPARATOR) or ":" in root.split(_PATH_SEPARATOR)[0]:
+            problems.append(f"bundled_data 的 {root!r} 是绝对路径：必须是仓根相对路径")
+        elif ".." in root.split(_PATH_SEPARATOR):
+            problems.append(f"bundled_data 的 {root!r} 含 '..'：数据根不许走出仓根")
+    return problems
+
+
 def _entry_shape_problems(entry: str) -> list[str]:
     """``entry`` 必须是 ``pet.<包名>``：点号路径、每段合法标识符、**恰好两段**。
 
@@ -269,6 +344,8 @@ def _manifest_from_document(
     if isinstance(entry, str):
         problems.extend(_entry_shape_problems(entry))
 
+    problems.extend(_bundled_data_shape_problems(values.get("bundled_data", ())))
+
     if problems:
         raise ModuleManifestError(path, problems)
     return ModuleManifest(path=path, **values)
@@ -372,18 +449,18 @@ def entry_problems(manifest: ModuleManifest, root: str | Path) -> tuple[str, ...
         return tuple(shape)
     parts = manifest.entry.split(".")
     if parts[0] != root.name:
-        return [f"entry {manifest.entry!r} 不在 {root.name} 包下（必须以 {root.name}. 开头）"]
+        return (f"entry {manifest.entry!r} 不在 {root.name} 包下（必须以 {root.name}. 开头）",)
     if _is_frozen_bundle():
         if module_present(manifest.entry):
-            return []
-        return [
+            return ()
+        return (
             f"entry {manifest.entry!r} 不在冻结产物的模块表里"
-            f"（构建脚本漏了 {manifest.entry.rsplit('.', 1)[-1]} 这个模块，或没有任何代码引用它）"
-        ]
+            f"（构建脚本漏了 {manifest.entry.rsplit('.', 1)[-1]} 这个模块，或没有任何代码引用它）",
+        )
     package = root.joinpath(*parts[1:])
     if (package / "__init__.py").is_file() or package.with_suffix(".py").is_file():
-        return []
-    return [f"entry {manifest.entry!r} 找不到对应模块（{package} 既不是包也不是模块文件）"]
+        return ()
+    return (f"entry {manifest.entry!r} 找不到对应模块（{package} 既不是包也不是模块文件）",)
 
 
 def discover(root: str | Path) -> tuple[ModuleManifest, ...]:
@@ -456,6 +533,7 @@ def spec_from_manifest(manifest: ModuleManifest):
         optional_deps=manifest.optional_deps,
         menu_action_ids=manifest.menu_action_ids,
         config_keys=manifest.config_keys,
+        legacy_config_keys=manifest.legacy_config_keys,
         needs_network=manifest.needs_network,
         needs_paid=manifest.needs_paid,
         needs_external_process=manifest.needs_external_process,

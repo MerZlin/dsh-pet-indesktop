@@ -51,11 +51,11 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess  # 只用纯函数 list2cmdline 序列化命令行，绝不派生进程（§1.1）
-import sys
 from ctypes import wintypes
 
+from .. import platform_facts
+
 __all__ = [
-    "IS_WINDOWS",
     "CLEANUP_LIMIT_S",
     "INVALID_HANDLE_VALUE",
     "JobError",
@@ -71,8 +71,6 @@ __all__ = [
     "token_is_elevated",
 ]
 
-IS_WINDOWS = sys.platform == "win32"
-
 #: 清理上限（§2.4.3 J11 / §2.7.5「清理 ≤10s 且占槽」）。
 CLEANUP_LIMIT_S = 10.0
 
@@ -81,6 +79,12 @@ CREATE_SUSPENDED = 0x00000004
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 STARTF_USESTDHANDLES = 0x00000100
+#: **windowed 父进程起 console 子进程必须带这一位**（2026-10-26 实机）：
+#: 桌宠是 no-console 进程，不带它时 Windows 会给 cmd.exe 新建一个控制台窗口——
+#: 用户看到黑窗一闪，实测无控制台父进程下探针从 21ms 涨到 863ms，且 conhost 在
+#: 继承管道句柄时会以 0x800700E8（ERROR_NO_DATA，管道正在被关闭）报错弹窗。
+#: 我们的 stdout/stderr 全走自己的管道、stdin 是 NUL，本来就不需要控制台。
+CREATE_NO_WINDOW = 0x08000000
 
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1
@@ -238,7 +242,7 @@ def _token_api():
     global _advapi32
     if _advapi32 is not None:
         return _advapi32
-    if not IS_WINDOWS:
+    if not platform_facts.is_windows():
         raise JobError("platform_unsupported", "本平台没有 Win32 令牌接口")
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     advapi32.OpenProcessToken.restype = wintypes.BOOL
@@ -262,7 +266,7 @@ def _api():
     global _kernel32
     if _kernel32 is not None:
         return _kernel32
-    if not IS_WINDOWS:
+    if not platform_facts.is_windows():
         raise JobError("platform_unsupported", "本平台没有 Job Object（只有 Windows 有）")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -339,7 +343,7 @@ def platform_available() -> bool:
     这里只回答「这个平台有没有 Job Object 这套保证」，不看单次创建成功与否；
     单次创建失败的结论是 J2 的 `job_create`，由启用探针落成 latch。
     """
-    if not IS_WINDOWS:
+    if not platform_facts.is_windows():
         return False
     try:
         _api()
@@ -776,7 +780,8 @@ def spawn_suspended(
 
         command_line = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(argv)))
         environment = ctypes.create_unicode_buffer(env_block)
-        flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT
+        flags = (CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
+                 | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW)
         created = api.CreateProcessW(
             argv[0],
             command_line,

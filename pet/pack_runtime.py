@@ -57,16 +57,19 @@
 """
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
 # 目录口径复用 config 的既有解析（``app.main`` 的
 # ``config_dir = _default_base() / APP_DIR_NAME`` 同源）。模块级导入是有意的：
 # 测试要把这条解析钉到临时目录，函数内 ``from .config import ...`` 会绕开注入。
+from . import platform_facts
 from .config import APP_DIR_NAME, _default_base
 
 logger = logging.getLogger(__name__)
@@ -143,7 +146,7 @@ def _process_alive(pid) -> bool:
 
 def _pid_alive_stdlib(pid: int) -> bool:
     """没有 psutil 时的存活判定（不新增依赖，也不误杀：Windows 用 OpenProcess）。"""
-    if os.name != "nt":
+    if not platform_facts.is_windows():
         import errno
 
         try:
@@ -237,18 +240,198 @@ def in_use_reason(pack_dir, *, config_dir=None) -> str:
 
 
 # --------------------------------------------------------------- 角色根（安装目录）
-def characters_root() -> Path:
-    """角色包安装根目录（与 ``character_packs_page.characters_root`` 同一优先级）。
+#: 安装根落在哪里（设置页据此如实写"装到哪"，而不是一律说"用户数据目录"）。
+ROOT_SOURCE_ENV = "env"
+ROOT_SOURCE_PROGRAM = "program"
+ROOT_SOURCE_FALLBACK = "fallback"
 
-    优先级：``PET_PACK_DIR`` 环境变量（测试/自定义）→ 用户数据目录下的
-    ``characters/``（``catalog.user_characters_dir()``）。角色根可以覆盖，
-    主程序的**锁目录**不会（见模块 docstring），两者刻意分开。
+#: 角色根目录名（与 ``catalog.external_character_dirs`` 的 ``<基>/characters`` 同形）。
+CHARS_DIRNAME = "characters"
+
+#: 探测写入用的临时文件名前缀（名里带 pid + 自增序号，见 ``_writable_dir``）。
+_PROBE_PREFIX = ".write-probe-"
+_PROBE_ATTEMPTS = 3
+_PROBE_SEQ = itertools.count()
+
+#: 本进程的根判定缓存：``(覆盖值, 是否冻结, 程序目录) -> (根, 来源)``。
+#:
+#: **缓存是契约的一部分**，不是省开销的小聪明：判定若在运行中漂移（先写程序目录、
+#: 后写用户目录），同一个角色就会分裂到两个根，清点/删除/发现各看一边。所以一个
+#: 进程只判一次；键里带着判定用到的全部输入，换了环境自然重判（测试据此隔离）。
+_ROOT_CACHE: dict[tuple, tuple[Path, str]] = {}
+_ROOT_CACHE_MAX = 16
+
+
+def _root_key() -> tuple:
+    """判定缓存键：只读**便宜**的输入（不做 ``resolve()``，那是 syscall）。
+
+    键必须覆盖判定的全部输入，否则缓存会答旧答案；但键的读取本身要在稳态路径上
+    尽量便宜——冻结态读 ``sys.executable`` 原串（同串必然解析到同一目录），开发态
+    读 ``os.getcwd()``（一次 syscall，比 ``resolve()`` 的两三次便宜）。
     """
-    override = os.environ.get("PET_PACK_DIR", "").strip()
+    frozen = bool(getattr(sys, "frozen", False))
+    if frozen:
+        place = str(getattr(sys, "executable", "") or "")
+    else:
+        try:
+            place = os.getcwd()
+        except OSError:
+            place = ""
+    return (os.environ.get("PET_PACK_DIR", "").strip(), frozen, place)
+
+
+def _program_dir() -> Path | None:
+    """程序所在目录：冻结态 = exe 所在目录，开发态 = 当前工作目录。
+
+    解析不了（cwd 被删、exe 路径不可解析）返回 ``None``，由调用方回落。
+    """
+    if getattr(sys, "frozen", False):
+        try:
+            return Path(sys.executable).resolve().parent
+        except (OSError, RuntimeError, ValueError):
+            return None
+    try:
+        return Path.cwd()
+    except (OSError, RuntimeError):
+        return None
+
+
+def _open_exclusive(path: Path):
+    """OS 边界：独占创建探针文件（撞名抛 ``FileExistsError``，无权限抛 ``OSError``）。
+
+    单独成函数是为了让测试能在**这一个操作系统边界**上注入 ``PermissionError``
+    （"目录能建、文件写不进去"这种 ACL 形态在自动测试里造不出来）。
+    """
+    return open(path, "xb")
+
+
+def _writable_dir(path: Path) -> bool:
+    """**真的**能在 ``path`` 建目录并写文件吗？（不可写 → 调用方回落）
+
+    为什么不用 ``os.access``：Windows 上它只看文件的只读属性，对 ``Program Files``
+    这类 ACL 保护目录会谎报可写，等用户下了几个 GB 才在解包时炸。所以这里真建一次
+    目录、真写一个临时文件再删掉——失败就是失败，当场换根。
+
+    **为什么不用 ``tempfile.mkstemp``**（本机实测踩过）：``mkstemp`` 撞
+    ``PermissionError`` 时会 ``continue`` 重试（它把 Windows 的"目录已存在"和
+    "没权限"混在一起，用同样会谎报的 ``os.access(W_OK)`` 判），而 Windows 的
+    ``os.TMP_MAX`` 是 2**31-1——在 ACL 拒绝写入的目录上它会**一直转**，桌宠启动
+    就卡死在那里。这里只重试"文件名撞车"这一种，且有上限。
+
+    探针名带 pid + 自增序号：主程序与设置进程同时启动时各写各的，谁都不会把对方
+    的探针当成"写不进去"。
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return False
+    for _ in range(_PROBE_ATTEMPTS):
+        probe = path / f"{_PROBE_PREFIX}{os.getpid()}-{next(_PROBE_SEQ)}"
+        try:
+            _open_exclusive(probe).close()
+        except FileExistsError:
+            continue      # 罕见：pid 复用撞上上次崩溃残留的同名探针，换个名再来
+        except OSError:
+            return False
+        try:
+            os.unlink(probe)
+        except OSError:
+            logging.getLogger(__name__).debug("写入探测文件删不掉（不影响判定）: %s", probe)
+        return True
+    return False
+
+
+def _resolve_root() -> tuple[Path, str]:
+    """判定安装根（每进程一次，见 ``_ROOT_CACHE``）。"""
+    key = _root_key()
+    cached = _ROOT_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    override = key[0]
     if override:
-        return Path(override)
-    from .catalog import user_characters_dir
-    return user_characters_dir()
+        result = (Path(override), ROOT_SOURCE_ENV)
+    else:
+        program = _program_dir()
+        candidate = None if program is None else program / CHARS_DIRNAME
+        if candidate is not None and _writable_dir(candidate):
+            result = (candidate, ROOT_SOURCE_PROGRAM)
+        else:
+            from .catalog import user_characters_dir
+            logging.getLogger(__name__).info(
+                "程序目录写不进去，角色包改装用户数据目录: %s", candidate)
+            result = (user_characters_dir(), ROOT_SOURCE_FALLBACK)
+
+    if len(_ROOT_CACHE) >= _ROOT_CACHE_MAX:
+        _ROOT_CACHE.clear()      # 键里带路径，测试进程会累积；有界即可
+    _ROOT_CACHE[key] = result
+    return result
+
+
+def characters_root() -> Path:
+    """角色包安装根目录（与 ``character_packs_page.characters_root`` 同一个实现）。
+
+    优先级：
+
+    1. ``PET_PACK_DIR`` 环境变量（测试/自定义；**不探测**，覆盖说了算）；
+    2. 程序所在目录下的 ``characters/``——冻结态 ``<exe 目录>``、开发态 ``<cwd>``，
+       与 ``catalog.external_character_dirs`` 的第一项同一个算法，装好即被发现；
+    3. 上面那个目录**真写不进去**（受保护/只读/位置被占）时回落用户数据目录
+       （``catalog.user_characters_dir()``）。
+
+    为什么首选程序目录：用户把桌宠装在 D 盘，素材却默默堆进 C 盘用户目录，
+    既看不见也不好自己搬。为什么保留回落：装在 ``Program Files`` 下时非管理员
+    确实写不进去——那时宁可落回用户目录，也不要"装到一半失败"。
+
+    角色根可以覆盖，主程序的**锁目录**不会（见模块 docstring），两者刻意分开。
+    """
+    return _resolve_root()[0]
+
+
+def characters_root_source() -> str:
+    """安装根的来源（``env`` / ``program`` / ``fallback``）——只给文案用。"""
+    return _resolve_root()[1]
+
+
+def reset_characters_root_cache() -> None:
+    """丢掉本进程的根判定（测试用它模拟"另一个进程/另一台机器"）。
+
+    产品路径不需要调用：一个进程只该有一次判定（见 ``_ROOT_CACHE``）。
+    """
+    _ROOT_CACHE.clear()
+
+
+def install_roots() -> list[Path]:
+    """枚举**所有可能放着角色包的根**：写入根在前，其后是发现链里的其它根。
+
+    为什么需要多根而不是一个：写入根从「用户数据目录」改成「程序所在目录」以后，
+    **老用户那套装在用户数据目录里的包仍要被列出、被删除**——否则升级一次就等于
+    素材在设置页里凭空消失（运行时靠发现链还看得见，界面却空了，用户只会以为坏了）。
+
+    排序纪律：``[写入根] + catalog.external_character_dirs()``，按 ``resolve()`` 后的
+    真实路径去重（junction/短路径/大小写只算一次）；解析不了的原样保留，由各自
+    使用方去判"不可用"。
+
+    覆盖即隔离：``PET_PACK_DIR`` 设了的时候**只返回那一个根**——它本来就是
+    "测试/自定义，覆盖说了算"，这时候再去扫真实用户目录会把开发机上的素材卷进
+    测试（去重是按真实路径的，测试临时目录挡不住这一条）。
+    """
+    if os.environ.get("PET_PACK_DIR", "").strip():
+        return [characters_root()]
+    from .catalog import external_character_dirs
+
+    out: list[Path] = []
+    seen: set[str] = set()
+    for candidate in [characters_root(), *external_character_dirs()]:
+        try:
+            key = str(Path(candidate).resolve())
+        except (OSError, RuntimeError, ValueError):
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(Path(candidate))
+    return out
 
 
 # ------------------------------------------------------- 「下次启动删除」标记
@@ -424,10 +607,30 @@ def cleanup_requested(root=None) -> list[str]:
     - 标记之后这套又被设成了活动包，或活动指针读不懂 → 跳过删除并保留标记；
     - 目标/标记解析不了或越界 → 跳过并保留标记（不动根外任何东西）；
     - 包已经不在了（明确解析不到、且不是坏链接）→ 清掉孤儿标记。
+
+    ``root`` 给了就只清那一个根（测试与显式调用）；没给就**逐个**清
+    :func:`install_roots` 里的每个根——写入根换到程序目录以后，老用户留在用户
+    数据目录里的待删标记否则永远不会被清（设置页能安排、启动时没人管，标记成了
+    黑洞）。每个根各自跑同一套边界检查，**没有跨根的目标推导**：删的永远是
+    "某个根内部的 ``<id>/<版本>``"。
     """
-    base_raw = Path(root) if root is not None else characters_root()
+    if root is not None:
+        return _cleanup_root(Path(root))
+    removed: list[str] = []
+    for candidate in install_roots():
+        removed.extend(_cleanup_root(candidate))
+    return removed
+
+
+def _cleanup_root(base_raw: Path) -> list[str]:
+    """在**一个**根里执行待删清理（``cleanup_requested`` 的实体）。"""
     removed: list[str] = []
     orphans = 0
+    # 根**根本不存在**是最常见的情况（发现链里带着"旧变体目录""用户数据目录"这类
+    # 候选，绝大多数机器上它们从未被创建过）：没有目录就没有标记可清，静默跳过。
+    # 只有"路径在、但解析不出来"才是真异常，那种仍要留一条 warning。
+    if not _lexists(base_raw):
+        return removed
     try:
         base = base_raw.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -511,8 +714,21 @@ def list_requested(root=None) -> list[dict]:
     只靠已安装卡片。返回项按 ``<id>/<版本>`` 排序：
 
     ``{"id", "folder", "path", "requested_at", "pid", "pack_exists"}``
+
+    ``root`` 给了就只列那一个根；没给就列 :func:`install_roots` 里的每个根——
+    与 :func:`cleanup_requested` 同一个根集合，否则"能安排但列表里看不见"或
+    反过来（列表里有、启动时没人清）。
     """
-    base_raw = Path(root) if root is not None else characters_root()
+    if root is not None:
+        return _list_requested_in(Path(root))
+    out: list[dict] = []
+    for candidate in install_roots():
+        out.extend(_list_requested_in(candidate))
+    out.sort(key=lambda row: (row["id"], row["folder"]))
+    return out
+
+
+def _list_requested_in(base_raw: Path) -> list[dict]:
     out: list[dict] = []
     try:
         markers = sorted(base_raw.glob(f"*/{REQUEST_DIR}/*{REQUEST_SUFFIX}"))

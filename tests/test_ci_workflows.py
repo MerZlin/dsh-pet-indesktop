@@ -28,8 +28,10 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -430,7 +432,10 @@ class TestBuildWorkflowStructure:
         assert "git rev-parse HEAD" in text
         assert "GITHUB_STEP_SUMMARY" in text
         assert "pip freeze" in text
-        assert "node --version" in text
+        # node 只在宿主 runner 上有：Linux 构建跑在 ubuntu:22.04 容器里（issue
+        # #432，见 TestLinuxBuildBaseline），容器无 node 且构建链不用它。
+        if name != "linux":
+            assert "node --version" in text
 
     @pytest.mark.parametrize("name", sorted(BUILDS))
     def test_frameseq_prepare_runs_once_before_build_with_cache(self, name):
@@ -456,6 +461,29 @@ class TestBuildWorkflowStructure:
         assert "|" not in step
 
     @pytest.mark.parametrize("name", sorted(BUILDS))
+    def test_slim_step_matches_the_build_script_category_list(self, name):
+        """三端 CI 的素材裁剪类目必须与 build_onedir.ps1 的类目表逐项一致（2026-10-31）。
+
+        CI 删的是源码树里的目录，本机构建裁的是产物 —— 两边各写一遍类目名，正是最容易
+        漂移的地方：CI 加一类（比如以后再有 `festival`），本机就会默默多带几百 MB，
+        而且要等到严格口径的安装验收才暴露。所以这里直接从两个文件里把类目取出来对账。
+        """
+        text = _text(BUILDS[name])
+        step = _step_block(text, "Slim bundled assets to core closure")
+        ci_cats = set(re.findall(r"assets/characters/[^/\s]+/(?:videos|frameseq)/([A-Za-z0-9_]+)", step))
+        assert ci_cats, f"build-{name}.yml 的裁剪步骤没解析出类目：{step}"
+        build_text = _text(ROOT / "scripts" / "build_onedir.ps1")
+        match = re.search(r"\$devActionCats = @\(([^)]*)\)", build_text)
+        assert match is not None, "build_onedir.ps1 里找不到 $devActionCats 类目表"
+        script_cats = set(re.findall(r"'([A-Za-z0-9_]+)'", match.group(1)))
+        assert script_cats == ci_cats, (
+            f"build-{name}.yml 裁剪 {sorted(ci_cats)}，而 build_onedir.ps1 裁 "
+            f"{sorted(script_cats)}：两处必须逐项一致"
+        )
+        # 裁剪必须排在构建之前（源码树删晚了，PyInstaller 早就拷完了）
+        assert text.index("Slim bundled assets to core closure") < text.index(BUILD_MARKERS[name])
+
+    @pytest.mark.parametrize("name", sorted(BUILDS))
     def test_upload_artifact_needs_tag_or_explicit_optin(self, name):
         step = _step_block(_text(BUILDS[name]), "Upload artifact")
         assert "upload-artifact@v4" in step
@@ -475,6 +503,35 @@ class TestBuildWorkflowStructure:
         # `--uninstall-cleanup` 会动 hooks/registry，不许当启动冒烟用
         for path in (PR_TEST, BUILDS[name]):
             assert "--uninstall-cleanup" not in _text(path), path.name
+
+
+class TestLinuxBuildBaseline:
+    """Linux 构建基线守卫（issue #432）：22.04 容器 + uv Python，缺一即红。
+
+    事故复盘：`ubuntu-latest` 别名整体漂到 24.04（glibc 2.38）没人察觉，叠加
+    setup-python 的 CPython 工件也换到 24.04 基线重编——PyInstaller 把构建机
+    的系统库整份拷进包，Ubuntu 22.04 用户启动即 GLIBC not found，从第一个
+    Linux 包起如此。下面两条守卫防的就是"有人把容器行简化掉 / 换回
+    setup-python"这两个静默复发入口；产物地板本身由
+    scripts/check_elf_symbol_floor.py 在 build_linux.sh 里逐变体硬门
+    （接线由 tests/test_elf_symbol_floor.py 守）。
+    """
+
+    def test_linux_job_pins_2204_container(self):
+        job = _block(_text(BUILDS["linux"]), "build-linux:")
+        assert "container: ubuntu:22.04" in _without_comments(job), (
+            "Linux 构建必须钉在 ubuntu:22.04 容器上（issue #432 的发布基线）；"
+            "拿掉容器 = 基线跟着会漂移/退役的托管镜像走，产物地板立刻失控"
+        )
+
+    def test_linux_build_uses_uv_python_not_setup_python(self):
+        body = _without_comments(_text(BUILDS["linux"]))
+        assert "setup-python" not in body, (
+            "setup-python 的 CPython 工件已换到 24.04 基线（libpython 要求 "
+            "GLIBC_2.38），在 22.04 容器里连启动都过不了（issue #432）"
+        )
+        assert "uv python install 3.11" in body
+        assert "uv pip install" in body and "requirements.txt" in body
 
 
 # ------------------------------------------------- 产物上传 / Release 事件边界
@@ -554,31 +611,59 @@ class TestReleaseBoundary:
 
 # ------------------------------------------------------------ Windows 安装器
 
+WINDOWS_BUILD_SCRIPT = ROOT / "scripts" / "build_onedir.ps1"
+
 
 class TestWindowsInstaller:
-    """Windows 安装器两处真实不一致（三端读数报告 E6）。"""
+    """Windows 安装包：CI 只准走构建脚本的单一身份出口（2026-10-31 收口）。
 
-    def test_webm_installer_uses_documented_app_id(self):
-        text = _text(BUILDS["windows"])
-        webm_args = _block(text, "$webm = @(")
-        # 与 docs/ONEDIR_PACKAGING.md 记载的 webm 唯一标识一致：两个安装包
-        # 共用 AppId 会互装覆盖对方卸载登记
-        assert "{{ED2590E4-A968-4E8D-B7C4-75DFE012D0E9}" in webm_args
-        assert "{{3424d6cc-af3c-4383-8797-ab520b923aa6}" not in webm_args
-        # 文档是这条唯一标识的出处，两边必须一致（改一处即红）
-        doc = (ROOT / "docs" / "ONEDIR_PACKAGING.md").read_text(encoding="utf-8")
-        assert "ED2590E4-A968-4E8D-B7C4-75DFE012D0E9" in doc
+    CI 曾经在 workflow 里手抄一份 `$chat` / `$webm` 的 `/D` 参数表，等于把
+    「短名 / exe 名 / onedir / AppId / 显示名 / 版本号」写成第二份，与
+    `scripts/build_onedir.ps1` 的 `$variants` 表各自演化——「提示指向一个从不存在的
+    `.iss`」正是同一类脱节漂出来的。现在 CI 只传开关，身份与版本都由脚本算，本组
+    判据因此从「CI 抄得对不对」改成「CI 还抄不抄 + 传的开关脚本认不认」。
+    """
 
-    def test_chat_installer_gets_version_from_single_source(self):
+    def test_installers_are_compiled_through_the_build_script(self):
         text = _text(BUILDS["windows"])
-        # webm-chat 走 .iss 默认定义，但版本不能漏传：.iss 里 MyAppVersion 是
-        # 硬编码默认值，不传即与 pet/__init__.py 单一来源漂移
-        chat_args = _block(text, "$chat = @(")
-        assert "MyAppVersion" in chat_args
-        assert "$version" in chat_args
-        assert "ISCC.exe @chat" in text
-        # 版本仍从 pet/__init__.py 读，不许改成第二处硬编码
-        assert "__version__ = '([^']+)'" in text
+        run = _run_text(_step_block(text, "Build onedir variants"))
+        assert "build_onedir.ps1" in run, run
+        assert "-Installer" in run, (
+            "安装包必须由 build_onedir.ps1 -Installer 编译：参数表（含逐变体 AppId）"
+            "只有 $variants 一份"
+        )
+        # 手抄身份的第二份：任何 /D 定义或直接调 ISCC 都是新的漂移入口
+        assert "/DMyApp" not in text, "CI 不许再手抄安装包身份（只在 $variants 一份）"
+        # 定位编译器是 CI 的事（choco 装在哪它最清楚），**调用**它编译不是
+        assert "& ISCC" not in text and "@chat" not in text and "@webm" not in text, (
+            "CI 不许自己拼参数调 ISCC：参数表由构建脚本生成"
+        )
+
+    def test_build_step_flags_exist_in_the_script_param_block(self):
+        """CI 传的开关必须在脚本 param() 里真实存在（凭印象写会静默变成位置参数）。"""
+        run = _run_text(_step_block(_text(BUILDS["windows"]), "Build onedir variants"))
+        assert "build_onedir.ps1" in run, run
+        # 只看脚本路径之后的那一条调用语句（`_run_text` 把整个 run: 拉成一行，
+        # 后面还有 Get-ChildItem 的 `-setup.exe` 这类非开关词，必须切掉）
+        tail = run.split("build_onedir.ps1", 1)[1]
+        statement = re.split(r"[;}]", tail, maxsplit=1)[0]
+        # PowerShell 的比较运算符同样以 `-` 开头，不能当成传给脚本的开关
+        operators = {"ne", "eq", "lt", "gt", "le", "ge", "and", "or", "not", "match"}
+        used = {m.lower() for m in re.findall(r"(?<![\w.$])-([A-Za-z]\w*)", statement)} - operators
+        assert used, statement
+        param_block = _block(WINDOWS_BUILD_SCRIPT.read_text(encoding="utf-8"), "param(")
+        declared = {
+            name.lower()
+            for name in re.findall(r"\[(?:string|switch|int|bool)\]\s*\$(\w+)", param_block)
+        }
+        assert declared, "没能从 param() 块里解析出参数名"
+        missing = used - declared
+        assert not missing, f"CI 传了脚本没有的开关: {missing}（脚本声明了: {sorted(declared)}）"
+
+    def test_ci_does_not_read_the_app_version_itself(self):
+        # 版本号只有一个来源（pet/__init__.py 的 __version__，由构建脚本注入）；
+        # CI 自己再读一次就是第二条注入路径，漂移时两边都"看起来对"
+        assert "__version__" not in _text(BUILDS["windows"])
 
 
 # ------------------------------------------------------------ YAML 语法（可选）
@@ -632,9 +717,52 @@ class TestWindowsShardRunner:
 
     背景：Windows CI 单进程整跑在 ~2/3 处反复 access violation（堆腐蚀签名，
     漂移崩点；mac/Linux/本机不复现），分片（四个独立进程）两轮诊断零崩。
+    故意崩族再进一步（2026-11-29）：整族一个进程时仍有 2/5 轮次等到子进程 AV，
+    且崩点在族内三条用例之间漂移，所以隔离粒度下移到**用例**——每条 node 一个
+    pytest 进程，进程内的 Qt 状态（conftest 的 autouse 夹具 import PySide6、族内
+    子进程起 QApplication）不跨用例共享。
     """
 
     SHARD_STEP = "Pytest (main suite, Windows shards)"
+
+    @staticmethod
+    def _ci_shards():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "ci_shards", ROOT / "scripts" / "ci_shards.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    @classmethod
+    def _files(cls, mod):
+        """960 个文件的收集序，故意崩族落在第一块里（与真实收集序同形）。"""
+        files = [f"tests/test_{i:03d}.py" for i in range(mod.SHARDS * 240)]
+        files[191] = mod.ISOLATED_FAMILIES[0][0]
+        return files
+
+    @classmethod
+    def _nodes(cls, mod):
+        """上面的文件序展开成 node 序：崩族文件给 3 条用例（与 k6b1 三条同形）。
+
+        用例级隔离才看得出"一文件一进程"和"一用例一进程"的区别；只给 1 条用例时
+        两种做法的调用次数一样，守卫就形同虚设。
+        """
+        nodes = [f"{path}::case" for path in cls._files(mod)]
+        crash = mod.ISOLATED_FAMILIES[0][0]
+        at = cls._files(mod).index(crash)
+        nodes[at:at + 1] = [f"{crash}::case_{index}" for index in (1, 2, 3)]
+        return nodes
+
+    @staticmethod
+    def _nodes_under(nodes, paths):
+        """把一组文件路径展开成它名下的 node（分片按文件跑，对账要落到用例上）。"""
+        wanted = set(paths)
+        return [node for node in nodes if node.split("::", 1)[0] in wanted]
+
+    @staticmethod
+    def _refuse_child(*_args, **_kwargs):
+        raise AssertionError("收集失败时不许再起任何 pytest 子进程")
 
     def test_shard_step_exists_windows_only_and_runs_script(self):
         step = _step_block(_text(PR_TEST), self.SHARD_STEP)
@@ -649,13 +777,142 @@ class TestWindowsShardRunner:
 
     def test_shard_script_ignores_parity_with_main_suite(self):
         # 分片脚本里的忽略清单必须与主套件步骤同源同内容——漂移=漏跑一族
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "ci_shards", ROOT / "scripts" / "ci_shards.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
+        mod = self._ci_shards()
         run = _run_text(_step_block(
             _text(PR_TEST), TestPrTestCaptureAndFailureDiagnostics.MAIN_SUITE))
         for path in mod.IGNORES:
             assert f"--ignore={path}" in run, f"主套件步骤缺 {path}"
         assert len(mod.IGNORES) == 4 and len(set(mod.IGNORES)) == 4
+
+    def test_partition_keeps_every_collected_node_exactly_once(self):
+        """调度核账：分片 + 隔离族 == 收集清单，不重复、不遗漏，边界也不动。
+
+        隔离族只从它所在的那一块里摘出去（240 → 239），第二块起点仍是收集序第 240
+        个文件——历史日志里"shard N 覆盖哪一段"这个归因坐标继续能逐字对照。
+        账目按 **node** 核而不是文件：用例级隔离之后，一条用例被跑两次、或某条被
+        挤掉，文件粒度都看不出来。
+        """
+        mod = self._ci_shards()
+        nodes = self._nodes(mod)
+        files = self._files(mod)
+        isolated = {path for family in mod.ISOLATED_FAMILIES for path in family}
+        shards, families = mod.partition(nodes)
+        planned_files = [path for shard in shards for path in shard]
+        assert sorted(planned_files + sorted(isolated)) == sorted(files)
+        assert len(planned_files) == len(set(planned_files)) == len(files) - len(isolated)
+        assert [len(shard) for shard in shards] == [239, 240, 240, 240]
+        assert families == [[f"{mod.ISOLATED_FAMILIES[0][0]}::case_{index}"
+                             for index in (1, 2, 3)]]
+        assert shards[0] == [path for path in files[:240] if path not in isolated]
+        assert shards[1][0] == files[240], "隔离族不该挪动分片边界"
+        planned_nodes = self._nodes_under(nodes, planned_files)
+        planned_nodes += [node for family in families for node in family]
+        assert sorted(planned_nodes) == sorted(nodes)
+        assert len(planned_nodes) == len(set(planned_nodes)) == len(nodes) == 962
+
+    def test_partition_refuses_a_family_file_that_was_not_collected(self):
+        """隔离族名字失效（拼错/文件改名）必须当场炸：门禁不许安静地缩小覆盖面。"""
+        mod = self._ci_shards()
+        with pytest.raises(SystemExit) as excinfo:
+            mod.partition([f"tests/test_{i}.py::case" for i in range(mod.SHARDS)])
+        assert mod.ISOLATED_FAMILIES[0][0] in str(excinfo.value)
+
+    def test_node_discovery_failure_is_fatal_not_a_zero_test_run(self, monkeypatch):
+        """收集命令非零（导入炸、参数错）必须当场停：不许退化成"跑 0 条也绿"。"""
+        mod = self._ci_shards()
+        monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+            returncode=3, stdout="ERROR tests/test_x.py - RuntimeError: boom"))
+        monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
+        with pytest.raises(SystemExit) as excinfo:
+            mod.main()
+        assert "收集失败" in str(excinfo.value)
+        assert "3" in str(excinfo.value), "退出码要写进消息，否则现场只剩一句'收集失败'"
+
+    def test_node_discovery_with_zero_nodes_is_fatal(self, monkeypatch):
+        """收集成功但一条用例都没有 = 结构坏了：不许当成"全绿"。"""
+        mod = self._ci_shards()
+        monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+            returncode=0, stdout="no tests ran in 0.01s\n"))
+        monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
+        with pytest.raises(SystemExit) as excinfo:
+            mod.main()
+        assert "0 条用例" in str(excinfo.value)
+
+    def test_node_discovery_refuses_duplicated_nodes(self, monkeypatch):
+        """同一条用例在清单里出现两次 = 会被跑两次：计数门禁必须当场拒绝。"""
+        mod = self._ci_shards()
+        node = "tests/test_dup.py::case"  # citation-exempt
+        monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
+            returncode=0, stdout=f"{node}\ntests/test_other.py::case\n{node}\n"))  # citation-exempt
+        with pytest.raises(SystemExit) as excinfo:
+            mod._collect_nodes({})
+        assert "重复节点" in str(excinfo.value) and node in str(excinfo.value)
+
+    def test_isolated_family_runs_one_process_per_node_and_nonzero_is_red(self, monkeypatch):
+        """故意崩族：每条用例各自一个 pytest 进程，任一条非零就是门红。
+
+        老做法（整族一个进程）在这份清单上只会产生 1 次调用，断言立刻红——它就是
+        "隔离粒度真的下移到用例"的机器判据；三条用例全跑完才收工，不是遇红即停。
+        """
+        mod = self._ci_shards()
+        nodes = self._nodes(mod)
+        crash = mod.ISOLATED_FAMILIES[0][0]
+        crash_nodes = self._nodes_under(nodes, [crash])
+        calls: list[list[str]] = []
+
+        def collect(_args, *, env, **_kwargs):
+            return SimpleNamespace(returncode=0, stdout="".join(f"{node}\n" for node in nodes))
+
+        def run(args, *, env):
+            calls.append(list(args))
+            return 1 if args[-1] == crash_nodes[1] else 0
+
+        monkeypatch.setattr(mod.subprocess, "run", collect)
+        monkeypatch.setattr(mod.subprocess, "call", run)
+        assert mod.main() == 1
+        crash_runs = [args[args.index("-q") + 1:] for args in calls
+                      if any(node in args for node in crash_nodes)]
+        assert crash_runs == [[node] for node in crash_nodes], (
+            "隔离族必须一条用例一个进程：不许合并（老做法），也不许漏跑某条")
+
+    def test_green_run_executes_every_collected_node_once(self, monkeypatch):
+        """绿路径同样核账：分片调用 + 隔离族调用合起来，每条用例恰好被执行一次。"""
+        mod = self._ci_shards()
+        nodes = self._nodes(mod)
+        calls: list[list[str]] = []
+
+        def collect(_args, *, env, **_kwargs):
+            return SimpleNamespace(returncode=0, stdout="".join(f"{node}\n" for node in nodes))
+
+        def run(args, *, env):
+            calls.append(list(args))
+            return 0
+
+        monkeypatch.setattr(mod.subprocess, "run", collect)
+        monkeypatch.setattr(mod.subprocess, "call", run)
+        assert mod.main() == 0
+        targets = [target for args in calls for target in args[args.index("-q") + 1:]]
+        executed = [node for target in targets
+                    for node in ([target] if "::" in target
+                                 else self._nodes_under(nodes, [target]))]
+        assert sorted(executed) == sorted(nodes)
+        assert len(executed) == len(set(executed)) == len(nodes)
+        assert len(calls) == mod.SHARDS + len(self._nodes_under(
+            nodes, [mod.ISOLATED_FAMILIES[0][0]])), "四个分片 + 每条隔离用例一个进程"
+
+    def test_shard_parent_process_imports_no_qt_and_no_product_code(self):
+        """父进程不许 import Qt / 产品代码：「父进程也不共享 Qt」的机器判据。
+
+        执行器只做收集 + 起子进程。它一旦把 PySide6 或 pet 拉进来，就多了一个在全部
+        子进程之外持有 Qt 状态的进程，用例级隔离的最小面（每条用例一个新进程）不成立。
+        """
+        source = (ROOT / "scripts" / "ci_shards.py").read_text(encoding="utf-8")
+        imported: set[str] = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                imported.add(node.module.split(".")[0])
+        assert imported, "没解析出任何 import，守卫本身失效"
+        assert "PySide6" not in imported and "pet" not in imported, imported
+

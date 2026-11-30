@@ -264,6 +264,23 @@ def _sweep_orphan_temp_files(cache_dir: Path) -> None:
         logger.debug("合成临时文件清扫失败：%s", cache_dir)
 
 
+def _default_output_device():
+    """当前默认输出设备（``QAudioDevice``）；Qt 不可用/没有输出设备时返回 None。
+
+    ``QAudioOutput`` 在**构造那一刻**解析默认设备、之后不会跟随系统默认设备
+    变化（issue #315：切蓝牙耳机后语音仍从扬声器出）。这里给它一个起播前的
+    对账点；失败返回 None 表示"不知道"，调用方一律让路——绝不影响播放。
+
+    模块级函数是测试替换点：注入设备替身，不枚举真实声卡。
+    """
+    try:
+        from PySide6.QtMultimedia import QMediaDevices
+
+        return QMediaDevices.defaultAudioOutput()
+    except Exception:            # noqa: BLE001 - 探测失败按"不知道"处理
+        return None
+
+
 class _TTSWorker(threading.Thread):
     """后台线程：按尝试链逐个合成，第一个成功的写盘并回调返回。
 
@@ -1238,6 +1255,7 @@ class VoiceChimeService:
         try:
             from PySide6.QtCore import QUrl
 
+            self._sync_output_device()
             self._audio_out.setVolume(self._cfg["volume"] / 100.0)
             self._player.setSource(QUrl.fromLocalFile(path))
             self._player.play()
@@ -1265,6 +1283,7 @@ class VoiceChimeService:
         try:
             from PySide6.QtCore import QUrl
 
+            self._sync_output_device()
             self._audio_out.setVolume(self._cfg["volume"] / 100.0)
             self._player.setSource(QUrl.fromLocalFile(path))
             self._player.play()
@@ -1443,6 +1462,39 @@ class VoiceChimeService:
             return
         self._fire(pending, datetime.now(), None, show_bubble=False, role="speak",
                    respect_quiet=respect_quiet)
+
+    def _sync_output_device(self) -> None:
+        """起播前对一次默认输出设备；变了就把 ``QAudioOutput`` 指过去（issue #315）。
+
+        为什么是"起播前对账"而不是 ``IMMNotificationClient`` 订阅：本模块只有一条
+        音频通道，切默认设备是分钟级的人工动作，起播时比一次 id 就是零常驻成本；
+        订阅则是常驻 COM 回调 + 跨线程 marshal，8 宠场景白付。
+
+        让路纪律（三条都不影响播放）：
+        - 读不到当前默认设备（Qt 不可用/无输出设备）→ 不动；
+        - 输出对象报不出自己的设备（测试替身、旧 Qt）→ 不动；
+        - 设过去抛异常 → 只记 debug，这一段照旧播（宁可旧设备出声也不能没声）。
+        """
+        audio = getattr(self, "_audio_out", None)
+        getter = getattr(audio, "device", None)
+        setter = getattr(audio, "setDevice", None)
+        if not callable(getter) or not callable(setter):
+            return
+        target = _default_output_device()
+        if target is None:
+            return
+        is_null = getattr(target, "isNull", None)
+        if callable(is_null) and is_null():
+            return
+        try:
+            current = getter()
+            if current is not None and bytes(current.id()) == bytes(target.id()):
+                return
+            setter(target)
+        except Exception:            # noqa: BLE001 - 对账失败不许打断这一段播放
+            logger.debug("默认输出设备对账失败，沿用当前输出", exc_info=True)
+            return
+        logger.info("默认音频输出设备已切换，语音通道改指新设备")
 
     def _ensure_player(self) -> bool:
         if self._player is not None:

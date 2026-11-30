@@ -242,12 +242,70 @@ def test_the_cache_does_not_outlive_its_application(monkeypatch):
 
 # ------------------------------------------------------------------ 三、脚本语法
 
+#: WSL / 商店装的 bash 启动器所在目录（``%SystemRoot%\System32\bash.exe``、
+#: ``…\Microsoft\WindowsApps\bash.exe``）。它们把参数原样丢给 Linux 侧、**不做**
+#: Windows→POSIX 路径转换，``bash -n C:\…\build_linux.sh`` 会在 Linux 侧变成
+#: ``F:dsh-pet-indesktop…`` 并以 127 退出——与脚本语法无关（issue #407）。
+_WSL_LAUNCHER_MARKERS = ("\\system32\\", "\\windowsapps\\")
+
+
+def _is_wsl_launcher(path) -> bool:
+    """这个 bash 是不是 WSL / 商店启动器（不能用于 Windows 路径的语法检查）。"""
+    lowered = str(path).replace("/", "\\").lower()
+    return any(marker in lowered for marker in _WSL_LAUNCHER_MARKERS)
+
+
+def _windows_bash_candidates() -> list:
+    """Windows 上真 POSIX bash 的典型位置（按优先级；不要求存在）。"""
+    bases = []
+    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        value = os.environ.get(var)
+        if value:
+            bases.append(Path(value) / "Git")
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        bases.append(Path(local) / "Programs" / "Git")
+    bases.append(Path("C:/msys64"))
+    return [base / sub for base in bases for sub in (Path("bin") / "bash.exe",
+                                                     Path("usr") / "bin" / "bash.exe")]
+
+
+def _posix_bash(platform=None, which=shutil.which, candidates=None):
+    """返回 ``(bash 路径, None)`` 或 ``(None, 跳过原因)``——平台确定、可复现。
+
+    单看 ``shutil.which("bash")`` 在启用 WSL 的 Windows 上会命中
+    ``%SystemRoot%\\System32\\bash.exe``：那是个**启动器**而不是能读 Windows 路径的
+    POSIX bash（issue #407）。所以：
+
+    - 非 Windows：``which`` 命中的就是 POSIX bash，照旧（没有 = 这台机器没有）；
+    - Windows：只认 Git for Windows / MSYS2 里的真 bash，并显式排除
+      System32 / WindowsApps 下的启动器。一个都没有 = 语法门在这台机器上不适用
+      （跳过原因里点名命中的启动器），绝不拿启动器去跑出一条 127 的假失败。
+    """
+    platform = sys.platform if platform is None else platform
+    if platform != "win32":
+        found = which("bash")
+        if found:
+            return found, None
+        return None, "这台机器没有 bash（脚本语法门在 Linux/macOS 上生效）"
+    for candidate in (_windows_bash_candidates() if candidates is None else candidates):
+        if Path(candidate).is_file():
+            return str(candidate), None
+    found = which("bash")
+    if found and not _is_wsl_launcher(found):
+        return found, None
+    if found:
+        return None, (f"命中 {found} 是 WSL/商店的 bash 启动器：它不做 Windows→POSIX "
+                      "路径转换，没法用于脚本语法门（issue #407）")
+    return None, ("这台机器没有 Git for Windows / MSYS2 的 bash"
+                  "（脚本语法门在装了 POSIX bash 的机器上生效）")
+
 
 @pytest.mark.parametrize("name", sorted(SHELLS))
 def test_shell_build_scripts_stay_syntactically_valid(name):
-    bash = shutil.which("bash")
+    bash, why = _posix_bash()
     if bash is None:
-        pytest.skip("这台机器没有 bash（脚本语法门在 Linux/macOS 上生效）")
+        pytest.skip(why)
 
     completed = subprocess.run([bash, "-n", str(SHELLS[name])], capture_output=True, text=True,
                                timeout=120)
@@ -258,7 +316,91 @@ def test_shell_build_scripts_stay_syntactically_valid(name):
     if completed.returncode == 256 and "CreateFileMapping" in (completed.stderr or ""):
         pytest.skip("当前沙箱的 Git Bash 无法创建共享内存（CreateFileMapping Win32 error 5）")
 
-    assert completed.returncode == 0, completed.stderr
+    # 127 = bash 根本没打开脚本（路径没转换/找不到），不是语法错误（语法错误是 2）；
+    # 断言口径不变（必须 0），但消息里带上解释器与返回码，别让人再猜一轮。
+    assert completed.returncode == 0, \
+        f"{bash} -n {SHELLS[name]} → rc={completed.returncode}: {completed.stderr}"
+
+
+def test_a_wsl_launcher_alone_is_not_a_usable_bash():
+    """#407：只有 WSL 启动器时必须判成"没有可用 bash"，不许拿它跑出假失败。"""
+    bash, why = _posix_bash(
+        platform="win32",
+        which=lambda name: r"C:\Windows\System32\bash.exe",
+        candidates=())
+
+    assert bash is None
+    assert "WSL" in why and "System32" in why, why
+
+
+def test_the_store_bash_launcher_is_rejected_too():
+    """商店版的 ``…\\WindowsApps\\bash.exe`` 与 System32 那个同性质（都是启动器）。"""
+    bash, why = _posix_bash(
+        platform="win32",
+        which=lambda name: r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\bash.exe",
+        candidates=())
+
+    assert bash is None
+    assert "WindowsApps" in why, why
+
+
+def test_no_bash_at_all_still_skips_with_a_plain_reason():
+    """一台既没 Git Bash 也没 MSYS2 的机器：照旧跳过（不是失败），原因要说清装什么。"""
+    bash, why = _posix_bash(platform="win32", which=lambda name: None, candidates=())
+
+    assert bash is None
+    assert "Git for Windows" in why, why
+
+
+def test_windows_prefers_a_real_git_bash_over_the_wsl_launcher(tmp_path):
+    """PATH 里只有 WSL 启动器、但装了 Git for Windows → 用 Git 那份真 bash。"""
+    git_bash = tmp_path / "Git" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("", encoding="utf-8")
+
+    bash, why = _posix_bash(
+        platform="win32",
+        which=lambda name: r"C:\Windows\System32\bash.exe",
+        candidates=[git_bash])
+
+    assert why is None
+    assert bash == str(git_bash)
+
+
+def test_a_non_shim_bash_on_path_is_accepted(tmp_path):
+    """PATH 上就是真 bash（非 System32/WindowsApps）→ 照旧用它，不因平台判定丢功能。"""
+    real_bash = tmp_path / "msys" / "usr" / "bin" / "bash.exe"
+    real_bash.parent.mkdir(parents=True)
+    real_bash.write_text("", encoding="utf-8")
+
+    bash, why = _posix_bash(platform="win32", which=lambda name: str(real_bash),
+                            candidates=())
+
+    assert (bash, why) == (str(real_bash), None)
+
+
+def test_posix_resolution_still_uses_path(monkeypatch):
+    """非 Windows 侧口径不变：``which`` 命中即用、没有就按原话跳过。"""
+    assert _posix_bash(platform="linux", which=lambda name: "/bin/bash") == ("/bin/bash", None)
+
+    bash, why = _posix_bash(platform="darwin", which=lambda name: None)
+    assert bash is None and "没有 bash" in why, why
+
+
+def test_windows_candidates_cover_git_and_msys2(monkeypatch):
+    """候选表来自安装位置而不是 PATH：Git 的两级 bin 与 MSYS2 都要在里面。"""
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setenv("ProgramW6432", r"C:\Program Files")
+    monkeypatch.setenv("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
+
+    listed = " ".join(str(path) for path in _windows_bash_candidates()).lower()
+
+    for expected in (r"c:\program files\git\bin\bash.exe",
+                     r"c:\program files\git\usr\bin\bash.exe",
+                     r"c:\users\me\appdata\local\programs\git\bin\bash.exe",
+                     r"c:\msys64\usr\bin\bash.exe"):
+        assert expected in listed, f"{expected} 不在候选表里：{listed}"
 
 
 def test_windows_build_script_stays_syntactically_valid():

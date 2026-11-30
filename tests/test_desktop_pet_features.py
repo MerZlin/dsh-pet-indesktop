@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import sys
+
 import importlib.util
 import json
-import sys
+import os
+import re
 from pathlib import Path
+
+from tests.test_module_manifest import load_packaging_datas
 
 
 def _slot0_config(tmp_path):
@@ -1037,6 +1042,7 @@ def test_context_menu_always_applies_the_modern_style():
     from PySide6.QtWidgets import QApplication, QMenu, QStyle, QWidget
 
     from pet.context_menu import populate_context_menu
+    from pet.context_menus.menu_styles.common import install_responsive_menu_style
 
     class Config:
         def get(self, key, default=None):
@@ -1061,6 +1067,9 @@ def test_context_menu_always_applies_the_modern_style():
             return lambda *args, **kwargs: None
 
     app = QApplication.instance() or QApplication([])
+    # 子菜单交互参数在 QMenu 构造时缓存：必须在建菜单之前装到 QApplication 上，
+    # 建完再 setStyle 实测无效（见 tests/test_menu_response.py）。
+    install_responsive_menu_style(app)
     menu = QMenu()
     populate_context_menu(menu, Pet())
     assert menu.objectName() == "modernContextMenu"
@@ -1404,10 +1413,11 @@ def test_modern_settings_panel_uses_sidebar_and_includes_ai_settings(tmp_path, m
         "模型与连接", "视觉能力",
         # 「语音」总域只收 TTS 类设置（2026-09-17 定稿口径）：语音报时 + 节日提醒。
         # 2026-10-14 起两页各自**自建卡片**交给本域（语音报时 = 基础设置/合成后端/
-        # 语音/台词歌词，节日提醒 = 何时提醒/提醒哪些日子/怎么提醒/你的生日/少用项）：
+        # 语音/台词歌词，节日提醒 = 何时提醒/提醒哪些日子/怎么提醒/少用项）：
         # 不再由本域按「一组行」拼小分组，因此这里钉的是各页自己的卡片标题。
+        # 2026-10-31：「你的生日」整卡随它唯一的行撤除（死开关收口），清单同步去掉。
         "语音报时", "基础设置", "合成后端", "语音", "台词/歌词",
-        "何时提醒", "提醒哪些日子", "怎么提醒", "你的生日", "少用项",
+        "何时提醒", "提醒哪些日子", "怎么提醒", "少用项",
     }.issubset(set(section_titles))
     if hasattr(dialog, "pro_enabled_check"):
         # 「自动化与联动」的「主动识屏」不再是一张压平的大卡（同上）。
@@ -1471,7 +1481,7 @@ def test_modern_settings_panel_uses_sidebar_and_includes_ai_settings(tmp_path, m
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_scale")) == 1
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_chat_ui_style")) == sidebar_index("AI 与对话")
     assert page_index(dialog.findChild(settings_mod.SettingRow, "settingRow_api_url")) == sidebar_index("AI 与对话")
-    if settings_mod.sys.platform != "win32":
+    if sys.platform != "win32":
         assert dialog.auto_hide_fullscreen_check is None
         assert dialog.stream_capture_check is None
     assert "台词风格" not in [dialog.sidebar.item(i).text() for i in range(dialog.sidebar.count())]
@@ -1701,6 +1711,27 @@ def test_click_only_self_talk_exposes_the_shared_content_rows(tmp_path, monkeypa
     app.processEvents()
 
 
+def test_modern_settings_preserves_explicit_dynamic_island_false(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    import pet.modern_settings_dialog as settings_mod
+    from pet.config import Config
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    config = Config(tmp_path)
+    island = dict(config.get("dynamic_island"))
+    island["enabled"] = False
+    config.set("dynamic_island", island)
+    assert config.save()
+
+    dialog = settings_mod.ModernSettingsDialog(config, include_ai=True)
+
+    assert dialog.island_enabled_check.isChecked() is False
+    dialog.close()
+    app.processEvents()
+
+
 def test_modern_settings_toggle_dependencies_hide_complete_setting_groups(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 
@@ -1710,6 +1741,7 @@ def test_modern_settings_toggle_dependencies_hide_complete_setting_groups(tmp_pa
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     dialog = settings_mod.ModernSettingsDialog(Config(tmp_path), include_ai=True)
+    assert dialog.island_enabled_check.isChecked() is True
 
     def row(key):
         result = dialog.findChild(settings_mod.SettingRow, f"settingRow_{key}")
@@ -1774,7 +1806,7 @@ def test_windows_proactive_master_and_idle_toggles_hide_dependent_rows(tmp_path,
     from pet.config import Config
 
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(settings_mod.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     dialog = settings_mod.ModernSettingsDialog(Config(tmp_path), include_ai=True)
 
@@ -1987,7 +2019,7 @@ def test_macos_tool_window_stays_visible_when_application_deactivates(monkeypatc
         def setAttribute(self, attribute, enabled=True):
             attributes.append((attribute, enabled))
 
-    monkeypatch.setattr(window_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     window_mod._keep_macos_tool_window_visible(FakeWindow())
     assert attributes == [(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)]
     source = Path("pet/window.py").read_text(encoding="utf-8")
@@ -2188,10 +2220,16 @@ def test_windows_build_regenerates_the_icon_before_pyinstaller():
     pyinstaller = build_script.index("python -m PyInstaller")
     assert make_icon < pyinstaller
     assert "assets\\big_blue_fat_fish;assets\\big_blue_fat_fish" in build_script
-    assert "pet\\menu_templates;pet\\menu_templates" in build_script
     mac_build_script = Path("scripts/build_macos.sh").read_text(encoding="utf-8")
     assert 'assets/big_blue_fat_fish:assets/big_blue_fat_fish' in mac_build_script
-    assert "pet/menu_templates:pet/menu_templates" in mac_build_script
+    # 菜单模板是数据文件（PyInstaller 看不见），必须随包；条目由
+    # scripts/packaging_datas.py 从 pet/ 派生，三端取同一份输出（不再手写在脚本里）。
+    datas = load_packaging_datas()
+    for variant in ("webm-chat", "webm"):
+        pairs = datas.add_data_args(variant, "windows")[1::2]
+        assert any(pair.startswith("pet\\menu_templates\\") for pair in pairs), variant
+    mac_pairs = datas.add_data_args("webm-chat", "macos")[1::2]
+    assert any(pair.startswith("pet/menu_templates/") for pair in mac_pairs)
 
 
 def test_modern_animation_leaf_icons_are_loaded_only_when_category_opens(monkeypatch):
@@ -2383,10 +2421,10 @@ def test_long_submenus_enable_qt_scrolling():
     from pet.context_menus.menu_styles.common import install_responsive_menu_style
 
     app = QApplication.instance() or QApplication([])
+    install_responsive_menu_style(app)
     menu = QMenu()
     for index in range(100):
         menu.addAction(f"动作 {index}")
-    install_responsive_menu_style(menu)
     assert menu.style().styleHint(QStyle.StyleHint.SH_Menu_Scrollable, None, menu) == 1
     app.processEvents()
 
@@ -2752,7 +2790,7 @@ def test_dock_icon_visibility_defaults_on_and_is_saved_by_modern_settings(tmp_pa
     from pet.config import Config
 
     app = QApplication.instance() or QApplication([])
-    monkeypatch.setattr(settings_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     config = Config(tmp_path)
     assert config.get("show_dock_icon") is True
@@ -2764,6 +2802,49 @@ def test_dock_icon_visibility_defaults_on_and_is_saved_by_modern_settings(tmp_pa
     app.processEvents()
 
 
+def _exempt_from_brand_ban(path):
+    """Files whose external-brand mentions are repository evidence, not product copy."""
+    return (
+        path.name in {"test_agent_link.py"}
+        or path.as_posix().endswith("pet/agent_link/__init__.py")
+        # Competitive research records source names by design; they are
+        # evidence, not user-facing product copy. The date suffix is part of
+        # the naming convention (`…-RESEARCH-2026-11-21.md`), so match the
+        # stem rather than the extension.
+        or "-RESEARCH" in path.stem
+        # Internal design references and redesign proposals record *what we
+        # borrowed* from another product's UI: naming the reference is their
+        # whole purpose. They are repository evidence, never rendered in the
+        # product, so the brand ban (which is about user-facing copy) does
+        # not apply — same class as the research records above.
+        or path.name.startswith(("UI-REDESIGN-", "KIMICODE-UI-", "WORKING-CONTEXT-"))
+        # Contributor/change reports are repository evidence, not
+        # user-facing product copy and may mention external brands.
+        or path.name.startswith("README-CHANGE-")
+        # Issue/PR triage records quote upstream branch names, PR titles
+        # and issue bodies verbatim — the brand is what the author named
+        # their own branch, and rewriting it would make the verdicts
+        # unverifiable. Evidence, not product copy.
+        or path.name.startswith(("PR-TRIAGE-", "ISSUE-TRIAGE-"))
+        # `docs/BACKLOG.md` is the deferred-work ledger: every entry names
+        # the upstream PR it comes from (the same reason as the triage
+        # records above), so it quotes those PR titles verbatim. It is
+        # repository evidence, never rendered in the product.
+        or path.name == "BACKLOG.md"
+        # `docs/INDEX.md` is the "one line per document" entry index (see its own
+        # 「新文档入场规则」). An index line is that document's own one-line summary
+        # copied verbatim, and the indexed document — `AGENT-UI-RESEARCH-…`, the
+        # agent-UI research record — is itself exempt by the `-RESEARCH` rule above.
+        # `docs/` never ships: none of the four `*.spec` `datas` lists nor
+        # `packaging/dsh-pet.iss` carries it, so the index is maintainer-only reading.
+        # The exemption stays precise instead of becoming a hole: the companion
+        # `test_the_doc_index_only_names_brands_in_exempt_entries` requires every
+        # brand-bearing line of that index to link to a document this same predicate
+        # exempts.
+        or path.as_posix().endswith("docs/INDEX.md")
+    )
+
+
 def test_product_copy_has_no_external_brand_reference():
     forbidden = ("co" + "dex").lower()
     roots = [Path("pet"), Path("tests"), Path("docs"), Path("README.md")]
@@ -2773,20 +2854,32 @@ def test_product_copy_has_no_external_brand_reference():
         for path in paths:
             if not path.is_file() or path.suffix.lower() not in {".py", ".qss", ".md", ".json"}:
                 continue
-            # Competitive research records source names by design; they are
-            # evidence, not user-facing product copy.
-            if (
-                path.name in {"test_agent_link.py"}
-                or path.as_posix().endswith("pet/agent_link/__init__.py")
-                or path.name.endswith("-RESEARCH.md")
-                # Contributor/change reports are repository evidence, not
-                # user-facing product copy and may mention external brands.
-                or path.name.startswith("README-CHANGE-")
-            ):
+            if _exempt_from_brand_ban(path):
                 continue
             if forbidden in path.read_text(encoding="utf-8", errors="ignore").lower():
                 hits.append(str(path))
     assert hits == []
+
+
+def test_the_doc_index_only_names_brands_in_exempt_entries():
+    """`docs/INDEX.md` 的豁免是**精确**的，不是整份文件不看。
+
+    索引行是各文档摘要的逐字搬运，所以它可能重复一份已被排除的文档里的品牌名；但一行
+    索引只有在**它链到的那份文档本身也被排除**时才允许出现这个名字。否则索引就成了
+    "往任意文档的摘要里塞品牌、再由索引复述一遍"的后门。
+    """
+    forbidden = ("co" + "dex").lower()
+    index = Path("docs/INDEX.md")
+    offenders = []
+    for line in index.read_text(encoding="utf-8").splitlines():
+        if forbidden not in line.lower():
+            continue
+        targets = re.findall(r"\]\(([^)#]+)\)", line)
+        if not targets or not all(
+            _exempt_from_brand_ban(index.parent / target.strip()) for target in targets
+        ):
+            offenders.append(line.strip())
+    assert offenders == [], offenders
 
 
 def test_return_corner_cancels_all_position_writers_before_move():
@@ -2892,6 +2985,7 @@ def test_macos_dock_icon_policy_tracks_the_saved_visibility_setting():
 def test_pet_app_binds_about_to_quit_once_to_current_window(tmp_path, monkeypatch):
     """aboutToQuit 只绑定一次，且触发时保存「当前」有效窗口位置（非已销毁的旧窗口）。"""
     monkeypatch.setenv("PET_RENDER_TOPOLOGY", "legacy")  # PetWindow 路径测试
+    from PySide6.QtCore import QObject
     from PySide6.QtWidgets import QApplication
 
     import pet.app as app_mod
@@ -2900,9 +2994,15 @@ def test_pet_app_binds_about_to_quit_once_to_current_window(tmp_path, monkeypatc
 
     QApplication.instance() or QApplication([])
 
-    class FakeApp:
+    class FakeApp(QObject):
         def __init__(self):
+            super().__init__()
             self.connections = []
+            self.filters = []
+
+        def installEventFilter(self, event_filter):
+            super().installEventFilter(event_filter)
+            self.filters.append(event_filter)
 
         @property
         def aboutToQuit(self):
@@ -2935,6 +3035,7 @@ def test_pet_app_binds_about_to_quit_once_to_current_window(tmp_path, monkeypatc
     shell_connections = [c for c in owner.app.connections
                          if c == owner._on_about_to_quit]
     assert len(shell_connections) == 1, "AppShell 重复 start 不得叠加 aboutToQuit 接线"
+    assert owner.app.filters == [owner._quit_filter]
 
     current = FakeWin()
     owner.instance.win = current
@@ -3326,16 +3427,18 @@ def test_clear_proactive_memory_reports_failure_when_probe_fails(tmp_path, monke
     )
     before = mem_file.read_bytes()
 
-    real_stat = Path.stat
-    targets = {mem_file, mem_file.resolve()}
+    real_stat = os.stat
+    targets = {os.fspath(mem_file), os.fspath(mem_file.resolve())}
 
-    def denied_probe(self, *args, **kwargs):
-        # 只让记忆文件的探测失败（EACCES/WinError 5 这类 is_file 会原样上抛的错误）
-        if Path(self) in targets:
+    def denied_probe(file, *args, **kwargs):
+        # 只让记忆文件的探测失败（EACCES/WinError 5 这类 is_file 会原样上抛的错误）。
+        # 桩打在 os.stat（系统调用边界）：3.14 的 is_file()/exists() 直连 os.stat、
+        # 绕过 Path.stat（issue #406），3.13 的 Path.stat 也转调 os.stat——两版都命中。
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) in targets:
             raise OSError(5, "Access is denied", None, 5)
-        return real_stat(self, *args, **kwargs)
+        return real_stat(file, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "stat", denied_probe)
+    monkeypatch.setattr(os, "stat", denied_probe)
 
     shown: list[tuple[str, str, str]] = []
     monkeypatch.setattr(

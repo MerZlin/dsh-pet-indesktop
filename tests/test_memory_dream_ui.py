@@ -116,25 +116,29 @@ def test_e2_save_round_trip_and_reload(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- E3 依赖显隐
-def test_e3_dream_rows_follow_memory_toggle(tmp_path, monkeypatch):
+def test_e3_dream_has_no_settings_entry_at_all(tmp_path, monkeypatch):
+    """E3 反向：批 10C W4 撤掉 dream 整组入口，所以"依赖灰显"这套呈现逻辑不存在了。
+
+    旧断言盯的是「总开关关掉 → dream 五行灰掉 + 文案写明依赖」；入口整组撤掉后，
+    事实变成：普通设置里既没有 dream 行（没有可灰的控件），也没有那句依赖文案，
+    而**控件对象与配置写回仍在**（E1/E2 的键与 round trip 不受影响，见
+    ``test_memory_weighting.py::test_settings_page_keeps_the_controls_the_save_path_writes``）。
+    """
     config, page = _page(tmp_path, monkeypatch)
     try:
-        assert page.chat_memory_enabled.isChecked() is True
-        assert page.chat_memory_dream_idle_hours.isEnabled() is True
-        page.chat_memory_enabled.setChecked(False)
-        assert page.chat_memory_dream_enabled.isEnabled() is False
-        assert page.chat_memory_dream_idle_hours.isEnabled() is False
-        assert page.chat_memory_dream_min_interval_hours.isEnabled() is False
-        assert page.chat_memory_dream_fact_archive_days.isEnabled() is False
-        assert page.chat_memory_dream_manage_btn.isEnabled() is False
-        # 文案写明依赖
         from pet.settings_widgets import SettingRow
 
-        row = page.findChild(SettingRow, "settingRow_chat_memory_dream_enabled")
-        assert row is not None
-        assert "依赖「记住用户的事」" in row.hint_label.text()
-        page.chat_memory_enabled.setChecked(True)
-        assert page.chat_memory_dream_enabled.isEnabled() is True
+        for key in ("chat_memory_dream_enabled", "chat_memory_dream_idle_hours",
+                    "chat_memory_dream_min_interval_hours",
+                    "chat_memory_dream_fact_archive_days",
+                    "chat_memory_dream_manage", "chat_memory_enabled"):
+            assert page.findChild(SettingRow, f"settingRow_{key}") is None, key
+        labels = [label.text() for label in page.findChildren(QLabel)]
+        assert not any("依赖「记住用户的事」" in text for text in labels)
+        assert not any("空闲时自动整理记忆" in text for text in labels)
+        # 控件仍在、并跟着配置走（save 的写回来源）
+        assert page.chat_memory_dream_idle_hours.value() == 3
+        assert page.chat_memory_dream_enabled.isChecked() is False
     finally:
         page.deleteLater()
 
@@ -279,6 +283,14 @@ def test_e8_conflict_group_actions(tmp_path, monkeypatch):
             _entry("c2", "我每天晚上11点整就上床睡觉休息"),
         ])
         (dialog.memory.dream_dir / "dream-decisions.json").unlink(missing_ok=True)
+        # 「保留左/右」现在先过二次确认（本用例测的是"删掉没保留的那条"这条语义，
+        # 确认面由 test_chat_memory_delete_confirm.py 用真模态框钉住），这里替用户点「是」。
+        from PySide6.QtWidgets import QMessageBox
+
+        monkeypatch.setattr(
+            "pet.chat.ai_settings_page.QMessageBox.question",
+            lambda *a, **k: QMessageBox.StandardButton.Yes,
+        )
         dialog._keep_side("c2")
         assert [entry["id"] for entry in dialog.memory.load_raw()] == ["c1"]
     finally:
@@ -307,14 +319,26 @@ def test_e9_archived_group_covers_fact_and_topic(tmp_path):
 
 # ---------------------------------------------------------------- E10 文案诚实性
 def test_e10_copy_never_promises_manual_is_never_deleted(tmp_path, monkeypatch):
-    from pet.chat import ai_settings_page as page_module
+    """E10：文案不许承诺「手钉记忆永不删除」。
 
-    source = (page_module.__file__)
-    with open(source, encoding="utf-8") as handle:
-        text = handle.read()
-    # P3 是「优先保留」，不是「永不删除」：那句绝对化的话不许出现
-    assert "不会改写或删除你手动钉的记忆" not in text
-    assert "空间不够时才会最后淘汰它们" in text
+    W4 撤掉 dream 整组设置文案后，那句「空间不够时才会最后淘汰它们」也随行消失，
+    所以这条用例改成两半：① 普通设置页源码里既没有绝对化承诺、也没有其它记忆
+    文案；② 「优先保留而不是永不删除」这条口径仍然写在实现里（``_is_priority_
+    protected`` 的 docstring），不是靠删除文案顺手丢掉约束。强度不放宽：仍然是
+    "这句话不许出现"，只是"该出现的那句话"换了正确的位置。
+    """
+    from pet.chat import ai_settings_page as page_module
+    from pet.chat import memory as memory_module
+
+    with open(page_module.__file__, encoding="utf-8") as handle:
+        page_text = handle.read()
+    # P3 是「优先保留」，不是「永不删除」：那种绝对化的话不许出现
+    assert "不会改写或删除你手动钉的记忆" not in page_text
+    assert "空间不够时才会最后淘汰它们" not in page_text
+    with open(memory_module.__file__, encoding="utf-8") as handle:
+        memory_text = handle.read()
+    assert "优先保留" in memory_text and "永不删除" in memory_text
+    # 整理页自身的文案（记忆管理窗里那一句）口径不变
     assert page_module.DREAM_TEXT_MANUAL_NOTE == (
         "整理想动你的手动记忆时只会合并进它自己或加提示，不会改写原文")
 

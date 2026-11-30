@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
 from pathlib import Path
 
@@ -68,6 +67,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import platform_facts
 from . import __version__
 from . import autostart as autostart_mod
 from . import catalog
@@ -100,6 +100,7 @@ from .menu_layout import (
 )
 from . import settings_close_flow
 from .application_icon import load_application_icon
+from .agent_link.channel_dialog import build_channel_row
 from .settings_slot_config import route_settings_config
 from .speech_bubble import BUBBLE_STYLE_PRESETS
 from .update_settings import UpdatePage
@@ -174,6 +175,10 @@ from .persona_template import (
 )
 from . import settings_default_marks
 from .settings_domains import ai as settings_domains_ai
+from .settings_domains import deskpet as settings_domains_deskpet
+from .settings_domains import menu as settings_domains_menu
+from .settings_domains import cross_screen_size_mode
+from .settings_domains import island_icon as settings_domains_island_icon
 from .file_interpret import settings as settings_file_interpret
 from . import settings_interaction
 from .music import settings as settings_music
@@ -184,6 +189,7 @@ from .divination import settings as settings_divination
 from . import settings_hotkeys
 from .weather import settings as settings_weather
 from . import settings_pet_controls
+from . import settings_memory
 from . import settings_quiet
 from . import settings_reset_defaults
 from . import settings_search
@@ -419,7 +425,7 @@ class ModernSettingsDialog(QDialog):
         if not isinstance(island_cfg, dict):
             island_cfg = {}
         self.island_enabled_check = ToggleSwitch(self)
-        self.island_enabled_check.setChecked(bool(island_cfg.get("enabled", False)))
+        self.island_enabled_check.setChecked(island_cfg["enabled"])
         self.island_icon_check = ToggleSwitch(self)
         self.island_icon_check.setChecked(bool(island_cfg.get("show_icon", True)))
         self.island_name_check = ToggleSwitch(self)
@@ -464,24 +470,11 @@ class ModernSettingsDialog(QDialog):
         ):
             self.island_accent_select.addItem(label, value)
         self.island_accent_select.setCurrentData(str(island_cfg.get("accent") or "blue"))
-        self.island_icon_select = ModernSelect(self, width=160)
-        # 标签用中文而不是 emoji 字符：下拉框自己也会渲染 emoji，一样要付
-        # DirectWrite 彩色字体栈的一次性税额（约 33MB），data 才是存的图标值
-        self.island_icon_select.addItem("鱼本体头像（推荐）", "auto")
-        for label, emoji in (
-            ("鲸鱼", "🐳"),
-            ("小鱼", "🐟"),
-            ("章鱼", "🐙"),
-            ("海豹", "🦭"),
-            ("企鹅", "🐧"),
-            ("小猫", "🐱"),
-            ("小狗", "🐶"),
-            ("星星", "🌟"),
-            ("闪电", "⚡"),
-            ("爱心", "❤️"),
-        ):
-            self.island_icon_select.addItem(label, emoji)
-        self.island_icon_select.setCurrentData(str(island_cfg.get("icon") or "auto"))
+        # 图标下拉的项清单、未列项取值的「自定义图片（当前设置）」合成项与回填语义在
+        # pet/settings_domains/island_icon.py（issue #400：设置页不许把用户配的
+        # img:/裸路径冲成 auto，下拉还要如实把它显示成选中项）。
+        self.island_icon_select = settings_domains_island_icon.build_select(
+            self, island_cfg.get("icon"))
         self.island_custom_text_edit = _line_edit(str(island_cfg.get("custom_text") or ""), width=220)
         self.island_click_action_select = ModernSelect(self, width=160)
         for label, value in (
@@ -524,7 +517,7 @@ class ModernSettingsDialog(QDialog):
                 "harness_autostart",
                 "随桌宠启动 dsh 服务",
                 "桌宠启动后自动拉起下面「自启目标」：dsh web 时在后台静默起服务（不开浏览器、不弹窗口），桌面端界面时直接打开桌面端应用。"
-                "本项要同时开着 DSH 联动才会自启——联动关着时 dsh web 没有消费者，拉起只是白占一个进程。"
+                "本项要三个条件同时成立才会自启：①「系统工具」功能模块处于启用状态（模块关掉时不生效，也不会有提示）；② DSH 联动开着——联动关着时 dsh web 没有消费者，拉起只是白占一个进程；③ 本开关打开。"
                 "关闭本项后不再自动拉起；已经跑起来的 dsh web 不因此退出，例外是刚在拉起探测期间关掉本项——"
                 "那一次刚拉起的实例会被立刻收掉。稳态下要等桌宠退出或关闭 DSH 联动时才收口。"
                 "桌面端是你自己的应用，桌宠退出或关闭本项都不会结束它。此设置影响所有桌宠。",
@@ -537,7 +530,7 @@ class ModernSettingsDialog(QDialog):
                 self.harness_launch_target_select,
             ),
         ]
-        if sys.platform == "darwin":
+        if platform_facts.is_macos():
             launch_rows.append(
                 SettingRow(
                     "dock_icon",
@@ -550,7 +543,7 @@ class ModernSettingsDialog(QDialog):
         window_rows = [
             SettingRow("on_top", "窗口置顶", "始终将桌宠保持在其他窗口上方。", self.on_top_check),
         ]
-        if sys.platform == "win32":
+        if platform_facts.is_windows():
             window_rows.extend(
                 [
                     SettingRow("auto_hide_fullscreen", "全屏时自动隐藏", "全屏游戏或视频期间自动隐藏桌宠。", self.auto_hide_fullscreen_check),
@@ -578,6 +571,8 @@ class ModernSettingsDialog(QDialog):
                     self.cross_screen_check,
                 )
             )
+            # 跨屏尺寸策略（4.5 小项）：父开关下的缩进二级行，实现在 settings_domains
+            cross_screen_size_mode.install(self, window_rows)
             # 混合缩放跨屏（试验、默认关）：紧跟在父开关之后——它只解释
             # "缩放不一致时跨屏还能不能用"，放到别处就成了孤立开关。
             window_rows.append(
@@ -954,7 +949,7 @@ class ModernSettingsDialog(QDialog):
         menu_page_layout.setContentsMargins(0, 0, 0, 0)
         menu_page_layout.setSpacing(18)
         menu_available_actions = set(MENU_ACTIONS.ids)
-        if sys.platform != "win32":
+        if not platform_facts.is_windows():
             menu_available_actions.discard("proactive_screen")
         if not self.include_ai:
             menu_available_actions.difference_update({"chat", "look_screen", "balance", "proactive_screen"})
@@ -1008,7 +1003,7 @@ class ModernSettingsDialog(QDialog):
         launcher_layout.addStretch(1)
         self._add_page("快捷启动", "application", self._page_shell("快捷启动", launcher_content))
 
-        if sys.platform == "win32" and self.include_ai:
+        if platform_facts.is_windows() and self.include_ai:
             self._add_page("主动识屏", "screen", self._page_shell("主动识屏", self._proactive_page_content()))
 
         # AI rows are composed directly into the final capability domain by
@@ -1020,9 +1015,11 @@ class ModernSettingsDialog(QDialog):
         # 语音模块未激活：整页不构造（「语音」域随之只剩节日组/整个隐藏）
         self.voice_chime_page = None
         if _fa.is_active("voice"):
-            from .voice.chime_settings import VoiceChimeSettingsPage
+            from .voice import chime_settings as _chime_settings
 
-            self.voice_chime_page = VoiceChimeSettingsPage(self.config, self)
+            # build_deferred_page：构造期只排布局，凭据状态（要 import keyring）
+            # 等窗口显示后由 showEvent 补读，别让一行提示挡住开窗。
+            self.voice_chime_page = _chime_settings.build_deferred_page(self.config, self)
             self.voice_chime_page.preview_requested.connect(self._on_voice_chime_preview)
 
         # 节日提醒设置页（行在 _rebuild_domain_navigation 中拾入「语音」总域）
@@ -1244,9 +1241,9 @@ class ModernSettingsDialog(QDialog):
     def _do_pro_add_foreground(self) -> None:
         self.pro_add_btn.setEnabled(True)
         self.pro_add_btn.setText("从当前前台窗口添加…")
-        from . import vision
+        from . import desktop_facts
 
-        info = vision.foreground_window_info()
+        info = desktop_facts.foreground_window_info()
         if not info:
             QMessageBox.information(self, "添加前台窗口", "未能检测到有效的前台窗口，请将目标软件置顶后再试。")
             return
@@ -1379,13 +1376,13 @@ class ModernSettingsDialog(QDialog):
         独立开关的后续项，见 :meth:`_update_click_self_talk_controls`。绑在一起会让
         「只想点击听声」的用户在设置页里连开关都看不到。
 
-        节奏项（最短/最长间隔、配图大小）只属于周期链路，仍只跟本开关；内容项
+        节奏项（朗读/最短/最长间隔、配图大小）只属于周期链路，仍只跟本开关；内容项
         （显示时间/候选内容/图片目录/配图概率）两条链路**共读同一份配置**——点击
         自言自语落地的 ``window_alerts.show_click_self_talk`` 读的正是这批键——所以
         它们跟 :meth:`_update_self_talk_content_controls` 走「任一开启」。
         """
         self._set_setting_rows_visible(
-            ("self_talk_min", "self_talk_max", "self_talk_image_scale"),
+            ("self_talk_periodic_speak", "self_talk_min", "self_talk_max", "self_talk_image_scale"),
             enabled,
             dependency="self_talk",
         )
@@ -1755,6 +1752,9 @@ class ModernSettingsDialog(QDialog):
         if not getattr(self, "_initial_focus_assigned", False):
             self._initial_focus_assigned = True
             self.sidebar.setFocus(Qt.FocusReason.OtherFocusReason)
+        page = getattr(self, "voice_chime_page", None)
+        if page is not None:
+            page.refresh_secrets_after_show()
 
     def _move_away_from(self, pet_geo: QRect) -> None:
         """首次显示时把窗口移到不与桌宠相交的位置（右侧优先，再左侧/下方/上方）"""
@@ -1872,7 +1872,11 @@ class ModernSettingsDialog(QDialog):
                 ("应用启动", claim("autostart")),
                 # 「光标隐藏时自动穿透」回主组：它也是窗口旗标类偏好（与置顶/全屏隐藏同族），
                 # 用户找它会先看这一组；原先跟「直播捕获」一起塞进"Windows 兼容"是埋掉了它。
-                ("窗口与系统", claim("dock_icon", "on_top", "auto_hide_fullscreen", "cursor_hidden_passthrough", "cross_screen", "mixed_cross_screen")),
+                ("窗口与系统", claim("dock_icon", "on_top", "auto_hide_fullscreen", "cursor_hidden_passthrough", "cross_screen", "cross_screen_size_mode", "mixed_cross_screen")),
+                # 「回收内存」两行（阈值 / 跳过前台）：行与控件由 settings_memory 自建
+                # （行数预算）。系统工具模块未激活时整组不出现——行未构造 ⇒ 不写回。
+                *([("回收内存", settings_memory.build_memory_rows(self))]
+                  if _fa.is_active("system_tools") else []),
                 # 「直播捕获兼容」单独进一层折叠：行说明有四段（重启级切换、OBS 捕获方式、
                 # 平台限制、作用域），平铺在首屏就是逼用户读完。组描述只写一句"这一项做什么"，
                 # 重启/平台限制/作用域全部留在行内（展开即见全文），搜索照旧可达。
@@ -1885,103 +1889,28 @@ class ModernSettingsDialog(QDialog):
                 # 「多开」分组已随拓扑收口 Phase A 隐藏（见上方注释）
             ]
         )
-        # 碰撞音效 2 行按 2026-09-17 定稿口径留在「桌宠」：开关紧跟碰撞开关，
-        # 音量随物理参数进「碰撞参数（高级）」。
-        collision_primary = claim("collision_enabled", "collision_sound_enabled")
-        collision_advanced = claim(
-            "collision_restitution",
-            "collision_friction",
-            "collision_mass_scale",
-            "collision_impulse_cap",
-            "collision_sound_volume",
+        # 「桌宠」域的装配在本模块之外（settings_domains/deskpet.py，C 线第二刀）：
+        # 这里只剩接线。认领/排布闭包由本函数提供（读的是本地 all_rows 与 claimed，
+        # 在域模块里重建就是第二份真值），调用位置决定认领顺序，故原地不动。
+        pet = settings_domains_deskpet.build_desk_pet_domain(
+            self,
+            claim=claim,
+            page_content=page_content,
         )
-        # 音乐关联的故障恢复参数（标题格式 + 播放器路径）另立高级组：组名直说用途。
-        # 组序裁定：高频组按使用频率递减（标签 1 内音乐关联第 2），高级组垫底其标签页。
-        music_advanced = (
-            claim("foobar_title_format") + settings_music.build_music_player_rows(self))
-        # 音乐模块未激活：等价于 todo 组形态——两组的行**照常 claim**（防掉「待分类」
-        # 并保有控件），但不挂进标签页、保存也不写回；重新激活后原样回来。
-        music_rows = claim("music_sing", "music_lyric", "music_lyric_lead", "music_browser_media", "foobar_lyrics")
-        music_on = _fa.is_active("music")
-        # 「桌宠」域（2026-10-08 第二刀）：域内是两个**互斥任务**——「它长什么样 /
-        # 唱不唱歌」与「它怎么动 / 怎么撞」，页内切成两个标签，首屏只管一个任务。
-        # 侧栏域清单是外部契约（深链/搜索跳域语义不变）；搜索命中另一标签的行时由
-        # _search_settings 的 activate_for_descendant 自动切标签。
-        pet = SettingsTabContainer(self)
-        pet.addTab(
-            "display_music",
-            "显示与音乐",
-            page_content(
-                [
-                    ("显示", claim("scale", "bubble_text_scale", "pet_opacity")),
-                    # 音乐模块未激活：两组的行已 claim（上面），这里不挂出
-                    *([("音乐关联", music_rows)] if music_on else []),
-                    *([(settings_music.advanced_group_title(self), music_advanced, True)]
-                      if music_on else []),
-                ]
-            ),
-        )
-        pet.addTab(
-            "motion_collision",
-            "动作与碰撞",
-            page_content(
-                [
-                    ("动画与移动", claim("playback_speed", "animation_gap", "idle_low_fps", "no_move")),
-                    ("拖拽与弹射", claim("drag_physics", "drop_gravity", "throw_strength", "slingshot_enabled", "lock_position", "shift_drag")),
-                    ("边缘探头", claim("edge_probe")),
-                    ("生小肥鱼", claim("spawn_inherit_size", "spawn_scale", "clear_spawned_pets")),
-                    ("多开碰撞", collision_primary),
-                    ("碰撞参数（高级）", collision_advanced, True),
-                ]
-            ),
-        )
-        # 「角色与素材」：角色包清单与分件下载（内容本体在 pet/character_packs_page.py，
-        # 本文件有硬行数预算，只许接线）。放最后一张标签页：进「桌宠」域默认仍是
-        # 「显示与音乐」，不把素材清单顶到最前面。
-        from .character_packs_page import build_content as _build_packs_content
-        pet.addTab("character_packs", "角色与素材", _build_packs_content(self))
         # 「互动」域（2026-09-22 分页）：整页在本模块构建（settings_interaction，
         # 行数预算原因），页内用任务标签分成「点击与音效 / 自言自语」两个同级任务；
         # 行不进 all_rows 快照，因此不需要 claim，也不会掉进「待分类（开发期）」。
         interaction = settings_interaction.build_interaction_domain(self)
         # 点击音效 4 行与 click_self_talk / click_balance / click_talk_bindings
         # 同享 click_ 前缀，按 2026-09-17 定稿口径整组留在 interaction 域。
-        menu = SettingsTabContainer(self)
-        menu.addTab(
-            "layout",
-            "菜单编排",
-            page_content(
-                [
-                    ("内容与布局", claim("context_menu_layout") + settings_network.build_menu_rows(self)),
-                ]
-            ),
+        # 「菜单」域的装配同样在模块之外（settings_domains/menu.py，C 线第二刀）：
+        # 认领顺序与页面栈的接线位置原样不动，这里只剩一行委派。
+        menu = settings_domains_menu.build_menu_domain(
+            self,
+            claim=claim,
+            claim_prefix=claim_prefix,
+            page_content=page_content,
         )
-        quick_launch_rows = claim("quick_launch_apps")  # 模块未激活也走这里：claim 防「待分类」
-        if _fa.is_active("quick_launch"):
-            menu.addTab("launcher", "快捷启动", page_content([("已配置应用", quick_launch_rows)]))
-        menu.addTab(
-            "appearance",
-            "外观",
-            page_content(
-                [
-                    ("菜单外观", claim("menu_theme", "menu_density", "menu_radius", "menu_font", "menu_font_size", "menu_translucent", "menu_opacity")),
-                    (
-                        "高级配色",
-                        claim(
-                            "light_background",
-                            "light_foreground",
-                            "light_hover",
-                            "dark_background",
-                            "dark_foreground",
-                            "dark_hover",
-                        ),
-                        True,
-                    ),
-                    ("彩蛋入口", claim_prefix("egg_")),
-                ]
-            ),
-        )
-        menu.setProperty("contentMaxWidth", 1240)
         island_rows = settings_page_guide.rows_in_layout_order(old_pages.get("灵动岛", QWidget()))  # 布局顺序，不是创建顺序
         claimed.update(island_rows)
         # 网络延迟检测（高级）只能在**最终域装配处**拆：旧岛页整节会被摊平进同一个
@@ -2060,6 +1989,10 @@ class ModernSettingsDialog(QDialog):
                        self.agent_cost_check),
         ]
         agent_box.add_group("提示音效", claim_prefix("agent_sound_"))
+        # DSH 外部对话（B2/A10）：控件与文案都在 channel_dialog，这里只挂一行。
+        dsh_channel_row = build_channel_row(self)
+        agent_box.add_group("DSH 外部对话", [dsh_channel_row])
+        claimed.add(dsh_channel_row)
         # 默认折叠：6 行提示音效不该首屏铺开；消费统计是独立一级分组，留在框外。
         agent_box.set_expanded(False)
         self.agent_link_box = agent_box
@@ -2114,7 +2047,8 @@ class ModernSettingsDialog(QDialog):
             # 语音报时的行刚被搬进这张平卡（容器散架、行序即创建序）：让设置页按当前
             # 后端重新排一遍——当前后端平铺在最上面，其余后端各占一行折叠头。
             if self.voice_chime_page is not None:
-                self.voice_chime_page.refresh_backend_rows()
+                # 构造期只排布局：凭据状态（要 import keyring）等窗口显示后补读。
+                self.voice_chime_page.refresh_backend_rows(with_secrets=False)
             if self.festival_page is not None:
                 # 节日提醒的行同样被搬进这张平卡：摆正「常用项在前 + 少用项折叠」的行序。
                 self.festival_page.refresh_backend_rows()
@@ -2344,8 +2278,7 @@ class ModernSettingsDialog(QDialog):
                 menu_validation.diagnostics)
             return False
         self.config.reload()
-        minimum = min(self.min_spin.value(), self.max_spin.value())
-        maximum = max(self.min_spin.value(), self.max_spin.value())
+        minimum, maximum = settings_pet_controls.self_talk_intervals(self)
         texts = [line.strip()[:120] for line in self.texts_edit.toPlainText().splitlines() if line.strip()]
         self.config.set("scale", float(self.scale_combo.currentData()))
         self.config.set("spawn_inherit_size", self.spawn_inherit_size_check.isChecked())
@@ -2405,7 +2338,7 @@ class ModernSettingsDialog(QDialog):
             "style": str(self.island_style_select.currentData() or "dark"),
             "opacity": float(self.island_opacity_spin.value()),
             "accent": str(self.island_accent_select.currentData() or "blue"),
-            "icon": str(self.island_icon_select.currentData() or "auto"),
+            "icon": self.island_icon_select.value(),
             "click_action": str(self.island_click_action_select.currentData() or "expand"),
             "hidden_chat": self.island_hidden_chat_check.isChecked(),
             "event_effects": self.island_event_effects_check.isChecked(),
@@ -2420,8 +2353,10 @@ class ModernSettingsDialog(QDialog):
             self.config.set("click_show_balance", self.click_balance_check.isChecked())
         self.config.set("click_show_self_talk", self.click_self_talk_check.isChecked())
         if _fa.is_active("voice"):
-            # 「读出来」两键是语音模块的增强：模块未激活时不写回（行未挂出）
+            # 「读出来」三键是语音模块的增强：模块未激活时不写回（行未挂出）。
+            # 周期气泡朗读与点击朗读**分开**（周期 20–60 秒一拍，默认关）。
             self.config.set("self_talk_speak_enabled", self.click_self_talk_speak_check.isChecked())
+            self.config.set("self_talk_periodic_speak", self.self_talk_periodic_speak_check.isChecked())
             self.config.set("self_talk_voice_precache_enabled",
                             self.self_talk_voice_precache_check.isChecked())
         if _fa.is_active("music"):
@@ -2457,12 +2392,17 @@ class ModernSettingsDialog(QDialog):
                 and _fa.is_active("cross_screen")):
             self.config.set("allow_cross_screen_mixed_dpr",
                             self.mixed_cross_screen_check.isChecked())
+        # 跨屏尺寸策略：唯一写点（父开关隐藏时也原样写回，"关闭再打开记住选择"）。
+        if _fa.is_active("cross_screen"):
+            cross_screen_size_mode.write_size_mode(self)
         # 「单进程多开」键不落盘控件值：开关已隐藏（拓扑收口 Phase A），
         # 配置字典里加载的原值随 config.save() 原样回写（兼容保留）。
         if self.cursor_hidden_passthrough_check is not None:
             self.config.set("cursor_hidden_passthrough", self.cursor_hidden_passthrough_check.isChecked())
         if self.stream_capture_check is not None and _fa.is_active("stream_capture"):
             self.config.set("stream_capture_mode", self.stream_capture_check.isChecked())
+        # 「回收内存」两行（阈值 / 跳过前台）：行未构造时本函数内部直接返回
+        settings_memory.save_memory_settings(self)
         self.config.set("playback_speed", float(self.speed_select.currentData()))
         self.config.set("animation_gap_seconds", self.gap_spin.value())
         self.config.set("idle_low_fps_enabled", self.idle_low_fps_check.isChecked())
@@ -2476,6 +2416,7 @@ class ModernSettingsDialog(QDialog):
         self.config.set("self_talk_image_scale", self.self_talk_image_scale_spin.value())
         self.config.set("self_talk_image_chance", self.self_talk_image_chance_spin.value())
         self.config.set("bubble_text_scale", self.bubble_text_scale_spin.value())
+        settings_pet_controls.write_bubble_click_through(self)
         # Agent 联动：自定义 thinking 文案与音效（合并写回，不覆盖 agent_link 其他开关）
         self.config.set("dialogue_mode", str(self.dialogue_mode_select.currentData() or "legacy"))
         # 统一预设：编辑区当前层 flush 后，global 层 + agents delta 分层写回
@@ -2576,7 +2517,7 @@ class ModernSettingsDialog(QDialog):
         if _fa.is_active("divination"):
             settings_divination.save_divination_settings(self)
         settings_hotkeys.save_hotkey_settings(self)
-        if sys.platform == "win32" and self.include_ai and hasattr(self, "pro_enabled_check") \
+        if platform_facts.is_windows() and self.include_ai and hasattr(self, "pro_enabled_check") \
                 and _fa.is_active("proactive"):
             from .proactive import PRESET_DEFAULTS
 

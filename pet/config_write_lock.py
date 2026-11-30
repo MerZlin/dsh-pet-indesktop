@@ -44,6 +44,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Iterator
 
+from . import platform_facts
 from .config import atomic_replace_with_retry
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ _LOCK_BUSY_ERRNOS = frozenset(
     if code is not None
 )
 
-if os.name == "nt":
+if platform_facts.is_windows():
     import msvcrt
 
     def _os_try_lock(fd: int) -> bool:

@@ -7,6 +7,8 @@ __pycache__/
 # 运行时产物
 tmp_appdata/
 tests/_tmp_*/
+# 开发态的角色包安装根（cwd/characters）：用户装的素材按 GB 计，不入库
+/characters/
 
 # 素材：只提交 assets/characters（角色动画），其他 assets 内容不入库
 assets/*
@@ -87,3 +89,7 @@ dist-android/
 
 # 素材包构建产物（发布门输出，发布到 Release 后即可删）
 dist-packs/
+
+# 离线素材增强的超分权重（tools/upscale_assets.py 会从这里取模型）：第三方大文件，
+# 不随仓库分发，也不进任何构建产物。
+resources/upscale_models/

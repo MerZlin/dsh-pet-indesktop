@@ -506,20 +506,39 @@ def test_reject_notice_separates_credential_from_lock():
     assert CREDENTIAL_REJECT_NOTICE != lock_text
 
 
-@pytest.mark.parametrize("relative", ["pet/chat/widgets.py", "pet/chat/legacy_widgets.py"])
-def test_remember_and_pin_call_sites_route_through_reject_notice(relative):
-    """B7：两个窗口的「记住命令 / 钉为记忆」都按拒绝码分派文案，且保留锁冲突原文案。
+@pytest.mark.parametrize("module_name", ["widgets", "legacy_widgets"])
+def test_remember_and_pin_call_sites_route_through_reject_notice(tmp_path, monkeypatch, module_name):
+    from importlib import import_module
 
-    源码级守卫（同 ``test_memory_dream_inject`` 的 grep 口径）：这两处是 GUI 方法，
-    真起 Qt 只测得到信号连线，测不到"文案从哪来"——而这里要钉住的正是那句措辞。
-    """
-    source = (REPO / relative).read_text(encoding="utf-8")
-    assert "reject_notice" in source.split("def _handle_remember_command")[1][:900]
-    assert "reject_notice" in source.split("def _pin_bubble")[1][:900]
-    # 锁冲突的原文案还在（作为 fallback 参数），没有被删掉或改写
-    assert "记忆文件正被占用" in source
-    # 凭据文案只从公用常量来，不在 UI 里另写一版
-    assert "像密码或密钥" not in source
+    from PySide6.QtWidgets import QApplication
+
+    from pet.chat.session_controller import SessionController
+    from pet.config import Config
+
+    app = QApplication.instance() or QApplication([])
+    window = import_module(f"pet.chat.{module_name}").ChatWindow(Config(tmp_path), "shenshen")
+    assert type(window._controller) is SessionController
+    notices = []
+    monkeypatch.setattr(window, "_show_memory_pin_notice", notices.append)
+    try:
+        for reject in (REJECT_CREDENTIAL, ""):
+            def rejected(self, text, source="manual", *, layer=None):
+                self.last_reject = reject
+                return None
+
+            monkeypatch.setattr(ChatMemory, "add", rejected)
+            window.input.setPlainText("记住：我不吃辣")
+            window.send_message()
+            assert window.session.messages[-1].content == (
+                CREDENTIAL_REJECT_NOTICE if reject else "这条我没存下来（记忆文件正被占用），稍后再试一次？"
+            )
+            window._pin_bubble(window._bubbles[-2])
+            assert notices[-1] == (
+                CREDENTIAL_REJECT_NOTICE if reject else "这条没钉上（记忆文件正被占用），稍后再试"
+            )
+    finally:
+        window.close()
+        app.processEvents()
 
 
 # ---------------------------------------------------------------- P2-4 FORGET 可逆

@@ -16,9 +16,10 @@ import time
 import psutil
 import pytest
 
+from pet import platform_facts
 from pet.agent_exec import job
 
-pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="Job Object 仅 Windows")
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="Job Object 仅 Windows")
 
 
 # --------------------------------------------------------------------------

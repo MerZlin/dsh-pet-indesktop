@@ -8,8 +8,9 @@
 两层，默认只跑第一层：
 
 * **A 层（`--layer offline`，默认）**：确定性离线门禁。用脚本化的模型/端点驱动**真实**
-  的工具循环、注册表、执行器、调度器；临时 HOME + 临时白名单目录；网络只在传输边界被
-  替换（外部主机一律默认拒绝，只有 127.0.0.1 的回环假端点放行）。**无外网、无真 LLM。**
+  的工具循环、注册表、执行器、调度器；临时 HOME + 临时白名单目录；网络在出网缝被
+  替换（`pet/chat/network_policy.py` 的解析/拨号两缝 + socket 兜底；外部主机一律默认
+  拒绝，只有 127.0.0.1 的回环假端点放行）。**无外网、无真 LLM。**
 * **B 层（`--layer live`）**：显式 opt-in 的真端点 runner。需要 `FEIYU_ACCEPT_LIVE=1`
   与 `FEIYU_ACCEPT_BASE_URL` / `FEIYU_ACCEPT_API_KEY` / `FEIYU_ACCEPT_MODEL`，或
   `--config-dir` 指向既有配置目录（只读）。**绝不打印/提交 key**；任务仍然只碰临时目录；
@@ -856,7 +857,7 @@ def run_offline(args, *, secrets: SecretRegistry | None = None) -> tuple[dict, l
         layer="offline",
         environment=environment_info(
             "offline",
-            network="回环假端点（无外网；外部主机在传输边界默认拒绝）",
+            network="回环假端点（无外网；外部主机在出网缝（network_policy 解析/拨号两缝 + socket 兜底）默认拒绝）",
             llm="脚本化端点（非真模型）",
         ),
         live={"status": "not_run", "reason": "本轮只跑 A 层（--layer offline）"},

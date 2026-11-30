@@ -25,7 +25,7 @@ import os
 from ctypes import wintypes
 from dataclasses import dataclass
 
-from .job import IS_WINDOWS
+from .. import platform_facts
 
 __all__ = [
     "OBSERVATION_MISSING",
@@ -72,7 +72,7 @@ def _api():
     global _api_cache
     if _api_cache is not None:
         return _api_cache
-    if not IS_WINDOWS:
+    if not platform_facts.is_windows():
         raise OSError("本平台没有 Win32 进程观察能力（只有 Windows 有）")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.restype = wintypes.HANDLE

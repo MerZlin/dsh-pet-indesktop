@@ -21,11 +21,12 @@ from . import catalog
 
 
 def _discover_click_names(character_id: str) -> list[str]:
-    """从当前角色的有效素材目录发现点击动画名；目录缺失时回退 catalog 常量。
+    """从当前角色的有效素材目录发现点击动画名，兼容名单仅作缺目录回退。
 
     走 catalog.resolve_character_video_dir（外部 DLC 目录 > 内置 webm >
     内置 gif），不读死内置路径；webm/gif 都识别。"""
-    click_dir = catalog.resolve_character_video_dir(str(character_id)) / "click"
+    asset_dir = catalog.resolve_character_video_dir(str(character_id))
+    click_dir = asset_dir / "click"
     if click_dir.is_dir():
         names = sorted(
             {p.stem for p in click_dir.glob("*.webm")}
@@ -33,7 +34,10 @@ def _discover_click_names(character_id: str) -> list[str]:
         )
         if names:
             return names
-    return list(catalog.CLICKS)
+    available = {
+        p.stem for pattern in ("*.webm", "*.gif") for p in asset_dir.rglob(pattern)
+    } if asset_dir.is_dir() else set()
+    return [name for name in catalog.CLICKS if name in available]
 
 
 class ClickTalkBindingsDialog(QDialog):

@@ -43,13 +43,13 @@ from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QInputDialog, QMenu
 
 from . import catalog
+from . import clip_protocol
 from .context_menus import build_modern_menu
 from .context_menus.menu_styles import (
     apply_modern_menu_style,
     install_modern_check_indicators,
 )
 from .context_menus.menu_styles.common import (
-    install_responsive_menu_style,
     install_stay_open_interaction,
 )
 from .context_menus.shared import add_action as _add_action
@@ -204,8 +204,9 @@ class SpriteMenuFacade:
         if pm is not None and not pm.isNull():
             return QPixmap(pm)
         clip = getattr(sprite, "_clip", None)
-        current = getattr(clip, "currentImage", None)
-        image = current() if callable(current) else None
+        # 零拷贝通道是声明的能力面（``ImageFrameClip``），不再按成员名探测。
+        image = (clip.currentImage()
+                 if isinstance(clip, clip_protocol.ImageFrameClip) else None)
         if image is None or image.isNull():
             return QPixmap()
         return QPixmap.fromImage(image)
@@ -511,9 +512,11 @@ class SpriteMenuFacade:
         sprite = self.sprite
         if sprite.playback_speed != value:
             sprite.playback_speed = value
-            setter = getattr(getattr(sprite, "_clip", None), "set_playback_speed", None)
-            if callable(setter):
-                setter(value)
+            # ``set_playback_speed`` 是 ``ClipProtocol`` 核心成员：只有"还没绑 clip"
+            # 需要判空，成员本身不再探测。
+            clip = getattr(sprite, "_clip", None)
+            if clip is not None:
+                clip.set_playback_speed(value)
         return True
 
     # ---------------------------------------------------------------- 窗口能力
@@ -612,6 +615,11 @@ class SpriteMenuFacade:
             return
         self.cfg.set_character_alias(cid, name)
         self._bubble(f"角色名：{self.cfg.character_display_name(cid)}")
+        # 已打开的聊天窗即时跟随新名字（issue #370）：legacy 入口经注入的
+        # ``PetWindow.on_character_renamed``，overlay 这只直接扇到同一个刷新点。
+        refresh = getattr(self._instance, "_refresh_chat_windows", None)
+        if callable(refresh):
+            refresh()
 
     def on_spawn_pet(self) -> None:
         self._shell.spawn_pet()
@@ -736,6 +744,15 @@ class SpriteMenuFacade:
         if on:
             self._bubble(f"已开启 {agent_key.upper()} 状态联动监听～", 4000)
 
+    def open_dsh_channel_dialog(self):
+        """「Agent 联动 → 外部对话…」：打开 DSH 外部对话弹窗（B2/A10）。
+
+        与 PetWindow 同名入口（右键菜单对两种壳一视同仁）。打开不等于启用。
+        """
+        from .agent_link.channel_dialog import open_dsh_channel_dialog
+
+        return open_dsh_channel_dialog(self._shell)
+
 
     # ---------------------------------------------------------------- 音乐（歌词）宿主
     def _music_host(self):
@@ -832,7 +849,6 @@ def build_sprite_full_menu(shell, sprite=None) -> QMenu:
         menu, cfg.get("context_menu_appearance", {}) or {})
     build_modern_menu(menu, facade)
     install_modern_check_indicators(menu)
-    install_responsive_menu_style(menu)
     install_stay_open_interaction(menu)
     if not facade.music_service_available:
         # 音乐服务宿主不可达 → 整组隐藏（注册表不按宿主能力过滤，在这里收口）

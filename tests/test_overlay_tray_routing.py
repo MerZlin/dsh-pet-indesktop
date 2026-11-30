@@ -406,7 +406,7 @@ def test_tray_survives_menu_build_failure(tmp_path, monkeypatch):
 
 
 def test_tray_menu_has_mouse_through_and_autostart(tmp_path):
-    """托盘菜单补「鼠标穿透」「开机自启」（legacy app.py:3333-3343 两项）。
+    """托盘菜单补「鼠标穿透」「开机自启」（legacy ``app.py`` 的两项）。
 
     穿透开关只在托盘/设置页有取消入口；开机自启此前只有右键菜单有勾选项。
     """
@@ -533,12 +533,19 @@ def test_command_watch_torn_down_on_stop_and_quit(tmp_path):
         shell.stop()
         assert shell._command_watcher is None
         assert not shell._command_timer.isActive()
-        # 退出收口（aboutToQuit）同样停表
-        shell._install_settings_command_watch()
-        shell._on_about_to_quit()
-        assert not shell._command_timer.isActive()
     finally:
         _teardown(shell)
+
+    # 退出收口与普通 stop 分别用活壳，避免向已退出实例重新装 watcher。
+    exiting, _ = _make_persistent_shell(tmp_path)
+    try:
+        exiting.start()
+        assert exiting._command_timer.isActive()
+        for _label, step in exiting.exit_steps():
+            step()
+        assert not exiting._command_timer.isActive()
+    finally:
+        _teardown(exiting)
 
 
 # ================================================================ 右键菜单：目标透传

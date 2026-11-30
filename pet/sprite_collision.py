@@ -85,7 +85,7 @@ def capsule_circles(left: float, top: float, width: float, height: float,
     step = span / (n - 1)
     return [[x0 + i * step, axis_y, r] for i in range(n)]
 
-# 真撞击阈值（语义对齐 window.py:147-150 与已退役碰撞客户端的判定分支）
+# 真撞击阈值（语义对齐 ``window.py::COLLISION_HIT_MIN_DV`` 与已退役碰撞客户端的判定分支）
 HIT_MIN_DV = 300.0          # COLLISION_HIT_MIN_DV：普通对 |dv| 阈值 (px/s)
 STATIC_HIT_MIN_DV = 60.0    # 撞静态布景放宽（岛的语义就是"撞上去会弹"）
 CONTACT_DV_FLOOR = 50.0     # 已 thrown 成员继续吸收冲量的下限 (px/s)
@@ -132,6 +132,51 @@ class CollisionEvent:
     ny: float
     contact_x: float    # 接触点（世界/overlay 局部坐标）
     contact_y: float
+    probe_exits: tuple[str, ...] = ()
+
+
+def _swept_bounds(circles, prev):
+    """一段位移（**上一拍 + 这一拍**两条圆链）的外接框，宽相位早退用。
+
+    为什么取并集而不是只看当前位置：高速 crossing 的那一拍，两只宠的**当前**位置可能
+    已经互不重叠（甚至相距很远），真正的接触发生在**途中**。把上一拍与这一拍的圆链
+    一起框进来，整段轨迹都被覆盖，因此"框不相交 ⇒ 本拍不可能接触"是**保守且完备**的
+    判据（扫掠求根用的正是这两条圆链）。
+
+    代价：每成员每拍算一次（3 个圆 × 2 拍 = 6 次加减），比扫掠求根便宜两个数量级；
+    只在 `_swept_collisions` 里按 pair 复用，不做缓存（成员位置每拍都变）。
+
+    返回 ``(min_x, min_y, max_x, max_y)``；无圆时返回 ``None``（调用方视为"必须求解"）。
+    """
+    xs_min = ys_min = xs_max = ys_max = None
+    for chain in (prev, circles):
+        for circle in chain or ():
+            cx = float(circle[0])
+            cy = float(circle[1])
+            r = float(circle[2])
+            left, right = cx - r, cx + r
+            top, bottom = cy - r, cy + r
+            if xs_min is None:
+                xs_min, ys_min, xs_max, ys_max = left, top, right, bottom
+            else:
+                if left < xs_min:
+                    xs_min = left
+                if top < ys_min:
+                    ys_min = top
+                if right > xs_max:
+                    xs_max = right
+                if bottom > ys_max:
+                    ys_max = bottom
+    if xs_min is None:
+        return None
+    return (xs_min, ys_min, xs_max, ys_max)
+
+
+def _bounds_may_touch(a: tuple, b: tuple) -> bool:
+    """两个外接框是否可能相交（**含相切**：相切仍进窄相位）。"""
+    if a is None or b is None:
+        return True                      # 判不出来就老老实实求解
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
 
 
 class SpriteCollisionWorld:
@@ -197,6 +242,7 @@ class SpriteCollisionWorld:
         # 位置差分采样点：member_id -> (x, y, 时刻)
         self._prev_sprite_pos: Dict[str, Tuple[float, float, float]] = {}
         self._listeners: List[Callable[[CollisionEvent], None]] = []
+        self.on_probe_separation: Callable[[object, float], bool] | None = None
         # 静态成员自定义圆链（岛 stadium 口径，member_id -> circles）
         self._static_member_circles: Dict[str, list] = {}
         # 静止豁免（P1/③-1）：上 tick 的运动签名 + 静态成员脏标记。
@@ -492,19 +538,29 @@ class SpriteCollisionWorld:
         if not prev:
             return {}
         ordered = sorted(members, key=lambda m: m.runtime_id)
+        # **宽相位**（R3）：每成员每拍只算一次"上一拍 ∪ 这一拍"的外接框；两个框不相交
+        # 的 pair 直接跳过扫掠求根。实测 8 宠稳态 85.1% 的 pair 属于这一类，而扫掠是
+        # GUI 线程里 `ScreenHost.tick` 的主体（1.02 ms/拍）。判据取**位移并集**，所以
+        # 高速 crossing（当前已错开、途中才接触）与拖拽大跳都照样命中。
+        bounds = {}
+        for member in ordered:
+            if member.circles is None:
+                continue
+            prev_member = prev.get(member.runtime_id)
+            if prev_member is None:
+                continue
+            bounds[member.runtime_id] = _swept_bounds(member.circles, prev_member)
         swept: Dict[str, tuple] = {}
         for i, a in enumerate(ordered):
-            if a.circles is None:
+            if a.runtime_id not in bounds:
                 continue
-            prev_a = prev.get(a.runtime_id)
-            if prev_a is None:
-                continue
+            prev_a = prev[a.runtime_id]
             for b in ordered[i + 1:]:
-                if b.circles is None:
+                if b.runtime_id not in bounds:
                     continue
-                prev_b = prev.get(b.runtime_id)
-                if prev_b is None:
+                if not _bounds_may_touch(bounds[a.runtime_id], bounds[b.runtime_id]):
                     continue
+                prev_b = prev[b.runtime_id]
                 hit = collision.swept_circle_chain_collision(
                     prev_a, a.circles, prev_b, b.circles)
                 if hit[0]:
@@ -620,6 +676,7 @@ class SpriteCollisionWorld:
                     if not already_thrown:
                         # 真撞击 → 抛掷态：抛掷物理控制器接管后续重力/反弹/
                         # 落地，落地后由它切回 "normal"
+                        sprite.user_throw = False
                         sprite.interaction_state = INTERACTION_THROWN
 
             if real_hit:
@@ -632,6 +689,7 @@ class SpriteCollisionWorld:
         # body_box 钳制（非线性）逐次截断，累计口径与求解器记账不符。拖拽中
         # 位置由光标驱动 → 跳过；被去抖抑制的 pair 从累计里扣掉（该 pair 的
         # 位移不许进写回，逐 pair 时代它整条被跳过，语义保持）。
+        probe_exits = None
         for member_id, (_dvx, _dvy, total_dx, total_dy) in combined.items():
             sprite = sprite_by_id.get(member_id)
             if sprite is None or self._is_dragging(sprite):
@@ -640,6 +698,11 @@ class SpriteCollisionWorld:
             if cut is not None:
                 total_dx -= cut[0]
                 total_dy -= cut[1]
+            if (self.on_probe_separation is not None and getattr(sprite, "probe_active", False)
+                    and self.on_probe_separation(sprite, total_dx)):
+                if probe_exits is None:
+                    probe_exits = set()
+                probe_exits.add(member_id)
             self._translate(sprite, total_dx, total_dy)
 
         # 速度写回 + 软限速（对齐旧实现：超过 cap 才过软膝曲线）
@@ -656,10 +719,14 @@ class SpriteCollisionWorld:
 
         if self._listeners:
             for res in fired:
+                exits = ()
+                if probe_exits:
+                    exits = tuple(mid for mid in (res.a, res.b) if mid in probe_exits)
+                    probe_exits.difference_update(exits)
                 event = CollisionEvent(
                     tick=res.tick, pair=res.pair, a=res.a, b=res.b, j=res.j,
                     nx=res.nx, ny=res.ny,
-                    contact_x=res.contact_x, contact_y=res.contact_y)
+                    contact_x=res.contact_x, contact_y=res.contact_y, probe_exits=exits)
                 for listener in list(self._listeners):
                     listener(event)
 
@@ -714,6 +781,7 @@ class SpriteCollisionWorld:
                 snap = getattr(sprite, "_snap_into_screen_if_needed", None)
                 if callable(snap):
                     snap()
+                sprite.user_throw = False
                 sprite.interaction_state = INTERACTION_NORMAL
             else:
                 self._support_streak[member.runtime_id] = streak

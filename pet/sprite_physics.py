@@ -131,7 +131,7 @@ class ThrowPhysicsController:
         bounced_any = False
         speed = math.hypot(vx, vy)
 
-        # 子步积分（≤8ms/步，对齐 window.py:4419-4435）：单步积分整个
+        # 子步积分（≤8ms/步，对齐 ``window.py::PetWindow._tick_throw_physics``）：单步积分整个
         # dt 会把反弹延迟到 tick 末尾才结算（穿透后的位置被钳回、剩余
         # 飞行时间丢失）；子步保证反弹发生在正确时刻，剩余时间按反弹后
         # 速度继续积分。
@@ -155,9 +155,10 @@ class ThrowPhysicsController:
             self._snap_into_screen_if_needed(sprite)
             sprite.set_velocity(QPointF(0, 0))
             # F4：速率必须先复位——duration() 除以 playback_speed
-            # （webm_clip.py:1387-1390），留着飞行倍率会让落地后的第一次
+            # （``webm_clip.py::WebMClip._reap_retired``），留着飞行倍率会让落地后的第一次
             # _plan_move 按加速后的时长量化位移（步态与墙钟失配）
             self._reset_flight_speed(sprite)
+            sprite.user_throw = False
             sprite.interaction_state = INTERACTION_NORMAL
         else:
             sprite.set_velocity(QPointF(vx, vy))
@@ -165,7 +166,7 @@ class ThrowPhysicsController:
 
     @staticmethod
     def _apply_flight_speed(sprite, speed: float) -> None:
-        """飞行期动画随速度加速（F4，window.py:4328-4340）。
+        """飞行期动画随速度加速（F4，``window.py::PetWindow._tick_throw_physics``）。
 
         倍率叠加在用户播放速率之上（叠加在 PetSprite 侧完成，倍率口径唯一
         来源 = 纯函数 physics.flight_anim_speed）。sprite 缺该接口时静默

@@ -749,7 +749,12 @@ messages = [system] + 历史（用户消息带时间戳）+ [本轮用户消息]
   `pet/assistant/assistant_styles.qss`（只在取色时 import `themes`）。打包时该 qss 必须进 `--add-data`
   （与 `pet/chat/*.qss` 同一纪律，`scripts/build_onedir.ps1:242-244`）。
 
-### 7.7 视觉方向：蓝白工作台 / 带桌宠本人【事实】
+### 7.7 视觉方向：蓝白工作台 / 带桌宠本人【历史；已被第四版取代】
+
+> **2026-10-25 更新**：本节描述的是第三版视觉，已被
+> `.scratch/assistant-redesign/SPEC.md` 的第四版（图标原生灰蓝、去工作单水线/每轮状态签/
+> 用时/三卡空态、输入区可增高并带附件入口）取代。IA 与配置键仍然有效；色值与控件外观
+> 以第四版 SPEC 和 `pet/assistant/theme.py` 为准。
 
 §7.2 的 ASCII 布局是**首版信息架构**（裁决 6 的五个保留面 + 一个抽屉，不变）；本节只换
 **呈现**，不改 IA、不改任何配置键、不改授权面。

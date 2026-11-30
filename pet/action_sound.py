@@ -47,7 +47,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 log = logging.getLogger("pet.action_sound")
 
@@ -61,10 +61,18 @@ MANIFEST_NAME = "manifest.json"
 SCHEMA = 1
 #: 只收无损 PCM 容器：不转码、不落缓存、不拉起 QtMultimedia/ffmpeg
 AUDIO_SUFFIX = ".wav"
+#: 明确不支持的音频容器（**不是**静默忽略名单，而是"要点名告诉用户为什么"的名单）：
+#: 压缩源要走 QAudioDecoder 转码链 + 一份转码缓存，而"音效一响就常驻约 40MB
+#: ffmpeg 后端"是本仓既有的实测教训。放在这里的后缀一旦出现在素材目录里，
+#: 索引 ``problems`` 会点名那个文件（见 :func:`unsupported_audio_problem`）。
+UNSUPPORTED_AUDIO_SUFFIXES = (".mp3", ".ogg", ".flac", ".m4a", ".wma", ".aac", ".opus")
 #: 任意两段动作音效的最小间隔（秒）：碰撞/连续动作不至于连珠炮
 MIN_GAP_S = 0.35
 #: 同一段动作的冷却（秒）：idle/移动这类会循环重播的动画不重复响
 CLIP_COOLDOWN_S = 8.0
+#: 索引缓存的保鲜期（秒）：素材目录的变化没有通知链（用户直接放/换 wav），
+#: 过了这个时限自动重扫一遍 = issue #344 的「热加载生效、无需重启」
+INDEX_TTL_S = 5.0
 
 _SHA_RE_LEN = 64
 
@@ -133,6 +141,10 @@ class SoundIndex:
     entries: Mapping[str, SoundEntry] = field(default_factory=dict)
     #: 空态/坏条目的可读原因（设置页与日志显示，不甩堆栈给用户）
     problems: tuple[str, ...] = ()
+    #: 本次解析依赖的路径（两个素材目录 + 两个清单文件 + 清单声明的映射目标与其
+    #: 父目录；不存在的也列着）：播放器拿它算"便宜的变更戳"（几次 stat），不必为了
+    #: 发现新素材把整份目录重扫一遍（106 段 ≈ 22ms，落在起播路径上就是掉帧）。
+    sources: tuple[Path, ...] = ()
 
     def path_for(self, clip: Any) -> Path | None:
         entry = self.entries.get(normalize_clip_name(clip))
@@ -148,22 +160,31 @@ class SoundIndex:
         return bool(self.entries)
 
 
-def _load_manifest(mappings_dir: Path) -> tuple[dict[str, Path], list[str]]:
-    """读显式映射文件（坏文件 → 空表 + 原因，不抛）。"""
+def _load_manifest(mappings_dir: Path) -> tuple[dict[str, Path], list[str], tuple[Path, ...]]:
+    """读显式映射文件（坏文件 → 空表 + 原因，不抛）。
+
+    只认 ``schema`` 与 ``mappings``：其它顶层键（历史上出现过的 ``pack{id,version}``
+    这类来源块）一律**惰性忽略**——多一个键既不降级、也不迁移、不拿来当判据。
+
+    第三个返回值 = **声明的全部目标路径**（含盘上还不存在的那些）。索引把它交给
+    ``watch_paths``：映射可以指向子目录里的文件，那时顶层目录的 ``mtime`` 看不见
+    那次新增，不盯目标就会一直续期一份空索引（P2-02）。
+    """
     path = mappings_dir / MANIFEST_NAME
     if not path.is_file():
-        return {}, []
+        return {}, [], ()
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        return {}, [f"{MANIFEST_NAME} 读不开（按同名映射兜底）: {exc}"]
+        return {}, [f"{MANIFEST_NAME} 读不开（按同名映射兜底）: {exc}"], ()
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
-        return {}, [f"{MANIFEST_NAME} 结构不符（要求 schema={SCHEMA}）"]
+        return {}, [f"{MANIFEST_NAME} 结构不符（要求 schema={SCHEMA}）"], ()
     raw = doc.get("mappings")
     if not isinstance(raw, dict):
-        return {}, [f"{MANIFEST_NAME} 缺 mappings 对象"]
+        return {}, [f"{MANIFEST_NAME} 缺 mappings 对象"], ()
     out: dict[str, Path] = {}
     problems: list[str] = []
+    targets: list[Path] = []
     for clip, rel in raw.items():
         name = normalize_clip_name(clip)
         safe = _safe_rel(rel)
@@ -174,51 +195,79 @@ def _load_manifest(mappings_dir: Path) -> tuple[dict[str, Path], list[str]]:
         if target.suffix.lower() != AUDIO_SUFFIX:
             problems.append(f"{MANIFEST_NAME} 条目不是 {AUDIO_SUFFIX}: {clip!r} → {rel!r}")
             continue
+        targets.append(target)
         if not target.is_file():
             problems.append(f"{MANIFEST_NAME} 条目指向的文件不存在: {clip!r} → {safe}")
             continue
         out[name] = target
-    return out, problems
+    return out, problems, tuple(targets)
 
 
-def _same_name_scan(directory: Path, skip: set[str]) -> dict[str, Path]:
-    """同名映射兜底：``<dir>/<动画名>.wav``（``skip`` 里的文件名不再当映射用）。"""
+def unsupported_audio_problem(path: Path) -> str:
+    """一条"这个文件不会被播放"的可读原因（进 ``SoundIndex.problems``）。
+
+    修前这些文件是被**静默跳过**的：用户按契约往 ``sounds/actions/`` 里拖一首
+    ``.mp3``，界面上只会显示"0 段"或"少了这一段"，没有任何一句说明为什么。
+    """
+    suffix = Path(path).suffix.lower()
+    return (f"{Path(path).name} 不会被播放：动作音效只收 {AUDIO_SUFFIX}"
+            f"（当前是 {suffix}；压缩音频要转码链与缓存目录，本版不做）")
+
+
+def _same_name_scan(directory: Path, skip: set[str]) -> tuple[dict[str, Path], list[str]]:
+    """同名映射兜底：``<dir>/<动画名>.wav``（``skip`` 里的文件名不再当映射用）。
+
+    第二个返回值 = "看见了但不收"的可读原因（只认音频后缀；``README.txt`` /
+    封面图这类非音频文件不算噪音，静默掠过）。
+    """
     out: dict[str, Path] = {}
+    problems: list[str] = []
     if not directory.is_dir():
-        return out
+        return out, problems
     try:
         for child in sorted(directory.iterdir()):
-            if not child.is_file() or child.suffix.lower() != AUDIO_SUFFIX:
+            if not child.is_file():
+                continue
+            if child.suffix.lower() != AUDIO_SUFFIX:
+                if child.suffix.lower() in UNSUPPORTED_AUDIO_SUFFIXES:
+                    problems.append(unsupported_audio_problem(child))
                 continue
             if child.name in skip:
                 continue
             out[child.stem.strip()] = child
     except OSError:
-        return {}
-    return out
+        return {}, problems
+    return out, problems
 
 
-def _installed_sounds(asset_dir: Path) -> tuple[dict[str, SoundEntry], list[str], bool]:
+def _installed_sounds(
+        asset_dir: Path) -> tuple[dict[str, SoundEntry], list[str], bool, tuple[Path, ...]]:
     """安装侧 ``character.json`` 的 ``sounds`` 清单（有它就以它为准，失败关闭）。
 
     第三个返回值 = 索引里**声明过**音效：声明了就绝不回退到同名扫描——清单说
     "这一版有这几段音效"，而盘上的同名文件可能正是被改坏的那批（摘要不符），
     回退过去等于用未校验内容顶替校验结论。
+
+    第四个返回值 = **声明了但盘上缺**的文件路径（只收缺的那些）。补回它们不需要
+    重启：变更戳盯这几处即可。只收缺的而不是全部，是因为一份 106 段的清单全收会
+    让每 5 秒一次的变更戳从 5 次 ``stat`` 涨到 111 次；健康的安装正常情况下一条都
+    没有，代价是 0。
     """
     index_path = asset_dir / "character.json"
     if not index_path.is_file():
-        return {}, [], False
+        return {}, [], False, ()
     try:
         doc = json.loads(index_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}, [], False      # 索引坏不是音效的事：交给素材索引自己的诊断
+        return {}, [], False, ()  # 索引坏不是音效的事：交给素材索引自己的诊断
     if not isinstance(doc, dict):
-        return {}, [], False
+        return {}, [], False, ()
     declared = doc.get("sounds")
     if not isinstance(declared, list) or not declared:
-        return {}, [], False
+        return {}, [], False, ()
     out: dict[str, SoundEntry] = {}
     problems: list[str] = []
+    missing: list[Path] = []
     for i, raw in enumerate(declared):
         if not isinstance(raw, dict):
             problems.append(f"音效清单第 {i + 1} 条不是对象")
@@ -231,6 +280,7 @@ def _installed_sounds(asset_dir: Path) -> tuple[dict[str, SoundEntry], list[str]
         target = asset_dir / SOUNDS_DIRNAME / safe
         if not target.is_file():
             problems.append(f"音效清单声明的文件不在盘上: {name} → {safe}")
+            missing.append(target)
             continue
         declared_sha = str(raw.get("sha256") or "").strip().lower()
         if len(declared_sha) == _SHA_RE_LEN:
@@ -244,56 +294,127 @@ def _installed_sounds(asset_dir: Path) -> tuple[dict[str, SoundEntry], list[str]
                 continue
         out[name] = SoundEntry(clip=name, path=target, source="pack",
                                bytes=int(raw.get("bytes") or 0))
-    return out, problems, True
+    return out, problems, True, tuple(missing)
 
 
-def scan_pack_sounds(asset_dir: Path | str) -> tuple[dict[str, SoundEntry], list[str]]:
-    """角色包内可用的动作音效（安装清单 > manifest 显式映射 > 同名）。"""
+def scan_pack_sounds(
+        asset_dir: Path | str) -> tuple[dict[str, SoundEntry], list[str], tuple[Path, ...]]:
+    """角色包内可用的动作音效（安装清单 > manifest 显式映射 > 同名）。
+
+    第三个返回值 = 变更戳要额外盯的路径（声明了却不在盘上的音效、显式映射声明的
+    目标），交给 ``watch_paths``。
+    """
     base = Path(asset_dir)
     sounds_dir = base / SOUNDS_DIRNAME
-    installed, problems, declared = _installed_sounds(base)
+    installed, problems, declared, missing = _installed_sounds(base)
     if declared:
-        return installed, problems
-    manifest, manifest_problems = _load_manifest(sounds_dir)
+        return installed, problems, missing
+    manifest, manifest_problems, targets = _load_manifest(sounds_dir)
     problems.extend(manifest_problems)
     out = {name: SoundEntry(clip=name, path=path, source="pack")
            for name, path in manifest.items()}
-    for name, path in _same_name_scan(sounds_dir, {MANIFEST_NAME}).items():
+    same_name, same_problems = _same_name_scan(sounds_dir, {MANIFEST_NAME})
+    problems.extend(same_problems)
+    for name, path in same_name.items():
         out.setdefault(name, SoundEntry(clip=name, path=path, source="pack"))
-    return out, problems
+    return out, problems, targets
 
 
-def scan_custom_sounds(data_dir: Path | str | None) -> tuple[dict[str, SoundEntry], list[str]]:
+def scan_custom_sounds(
+        data_dir: Path | str | None) -> tuple[dict[str, SoundEntry], list[str], tuple[Path, ...]]:
     """用户自定义覆盖（最高优先）。"""
     if data_dir is None:
-        return {}, []
+        return {}, [], ()
     base = Path(data_dir)
     for part in OVERRIDE_SUBDIR:
         base = base / part
-    manifest, problems = _load_manifest(base)
+    manifest, problems, targets = _load_manifest(base)
     out = {name: SoundEntry(clip=name, path=path, source="custom")
            for name, path in manifest.items()}
-    for name, path in _same_name_scan(base, {MANIFEST_NAME}).items():
+    same_name, same_problems = _same_name_scan(base, {MANIFEST_NAME})
+    problems.extend(same_problems)
+    for name, path in same_name.items():
         out.setdefault(name, SoundEntry(clip=name, path=path, source="custom"))
-    return out, problems
+    return out, problems, targets
+
+
+def _watch_target(target: Path) -> tuple[Path, ...]:
+    """一个显式映射目标的监测路径：目标本身 + 它最近的**存在**上级目录。
+
+    只盯顶层 ``sounds/`` 是不够的：映射可以指向子目录里的文件
+    （``{"涮火锅": "huoguo/涮火锅.wav"}``）。文件后来被补进那个**已经存在**的子目录
+    时，顶层目录的 ``mtime`` 纹丝不动 ⇒ 变更戳永远一样 ⇒ 空索引被一直续期，用户
+    看到"放进去了还是没声音"（P2-02）。目标自己那一格 ``stat`` 负责"从无到有"，
+    父目录那一格负责"目标被改名/删掉"；整条父目录链都不存在时退到最近的存在祖先
+    （链路被建出来时它的 ``mtime`` 才会变）。
+    """
+    out = [target]
+    parent = target.parent
+    while True:
+        if parent.is_dir():
+            out.append(parent)
+            break
+        if parent.parent == parent:         # 已经到盘符/根，仍不存在：只剩目标那一格
+            break
+        parent = parent.parent
+    return tuple(out)
+
+
+def watch_paths(asset_dir: Path | str,
+                data_dir: Path | str | None = None,
+                targets: Iterable[Path | str] = ()) -> tuple[Path, ...]:
+    """索引依赖的"会变的东西"：素材目录 + 清单文件 + 映射目标（**都不要求存在**）。
+
+    目录与清单那几处覆盖绝大多数变化——目录的 ``mtime`` 在文件被**新增/删除/改名**
+    时必变，清单的 ``mtime`` 覆盖"就地改写映射"这一路。它们覆盖不到的是**子目录里**
+    的变化，所以 ``targets``（清单里声明的映射目标）连同父目录一起交给
+    ``_watch_target``。同名文件换内容的路径不变，播放时直接读那个文件，不需要逐条目
+    ``stat``。结果去重：同一条路径只 ``stat`` 一遍。
+
+    **扁平目标不单独盯**（2026-11-18，导入落地后补的口径）：目标直接落在被扫的目录里
+    （``sounds/x.wav`` / ``sounds/actions/x.wav``）时，它的新增/改名/删除**本来就会改
+    那个目录的 mtime**——目录已经在戳里了，再逐条盯文件是白付钱。这条不只是省几微秒：
+    导入（``action_sound_pack``）会把每一段都写成显式映射，一份 20 段的包若逐条进戳，
+    5 秒一次的开销就从 5 次 ``stat`` 涨到 25 次（实测中位 0.23 ms → 1.14 ms）；106 段
+    时是 111 次——正是 ``_installed_sounds`` 当初刻意避开的那条规模。
+    子目录里的目标仍然逐条盯（顶层目录的 mtime 看不见子目录里的新增，见 ``_watch_target``）。
+    """
+    base = Path(asset_dir)
+    sounds = base / SOUNDS_DIRNAME
+    paths: list[Path] = [sounds, base / "character.json", sounds / MANIFEST_NAME]
+    scanned = {sounds}
+    if data_dir is not None:
+        custom = Path(data_dir)
+        for part in OVERRIDE_SUBDIR:
+            custom = custom / part
+        paths.extend((custom, custom / MANIFEST_NAME))
+        scanned.add(custom)
+    for target in targets:
+        path = Path(target)
+        if path.parent in scanned:
+            continue                        # 扁平目标：目录 mtime 已覆盖，见 docstring
+        paths.extend(_watch_target(path))
+    return tuple(dict.fromkeys(paths))
 
 
 def load_sound_index(asset_dir: Path | str, data_dir: Path | str | None = None) -> SoundIndex:
     """合并三层来源（自定义 > 包）。空态返回空索引 + 可读原因，绝不抛。"""
     try:
-        pack, pack_problems = scan_pack_sounds(asset_dir)
+        pack, pack_problems, pack_targets = scan_pack_sounds(asset_dir)
     except OSError as exc:                  # noqa: BLE001 - 扫描失败 = 空态
-        pack, pack_problems = {}, [f"音效目录读不开: {exc}"]
+        pack, pack_problems, pack_targets = {}, [f"音效目录读不开: {exc}"], ()
     try:
-        custom, custom_problems = scan_custom_sounds(data_dir)
+        custom, custom_problems, custom_targets = scan_custom_sounds(data_dir)
     except OSError as exc:                  # noqa: BLE001 - 自定义目录坏不该炸播放链
-        custom, custom_problems = {}, [f"自定义音效目录读不开: {exc}"]
+        custom, custom_problems, custom_targets = {}, [f"自定义音效目录读不开: {exc}"], ()
     entries = dict(pack)
     entries.update(custom)                  # 自定义覆盖优先
     problems = tuple(pack_problems + custom_problems)
     if not entries and not problems:
         problems = ("当前角色没有动作音效（角色包未提供，且自定义目录为空）",)
-    return SoundIndex(entries=entries, problems=problems)
+    return SoundIndex(entries=entries, problems=problems,
+                      sources=watch_paths(asset_dir, data_dir,
+                                          pack_targets + custom_targets))
 
 
 # ------------------------------------------------------------------ 优先级判定
@@ -379,7 +500,11 @@ class ActionSoundPlayer:
     真正发声前按同一份优先级再复核一遍（见 ``_safe_play``）。
 
     索引缓存：按 ``key_for(sprite)``（缺省 = sprite 身份）缓存，
-    ``refresh()`` 清空（切角色/装完新素材后调用）。
+    ``refresh()`` 清空（切角色/装完新素材后调用）。缓存**自己保鲜**：
+    素材目录的内容变化没有通知链（用户直接往 ``sounds/actions/`` 拖 wav），
+    所以每条缓存过了 ``INDEX_TTL_S`` 就先比一次变更戳（几次 stat），真的变了
+    才重扫——issue #344 要的是"热加载生效、无需重启"，而 ``refresh()`` 只是
+    "要立刻生效"的主动出口。
     """
 
     def __init__(
@@ -404,6 +529,10 @@ class ActionSoundPlayer:
         self.click_busy: Callable[[], bool] | None = None
         self.quiet: Callable[[], bool] | None = None
         self._index_cache: dict[Any, SoundIndex] = {}
+        #: 每条缓存最近一次解析的时刻（``INDEX_TTL_S`` 保鲜期比对用）
+        self._index_checked: dict[Any, float] = {}
+        #: 每条缓存最近一次解析时的变更戳（TTL 过期后先比它，一样就不重扫）
+        self._index_stamp: dict[Any, tuple] = {}
         self._last_play_at: float | None = None
         self._clip_played: dict[str, float] = {}
         self.last_reason: str = ""
@@ -437,21 +566,57 @@ class ActionSoundPlayer:
             return id(sprite)
 
     def index(self, sprite=None) -> SoundIndex:
+        """这只宠物当前可用的音效索引（带保鲜期的缓存）。
+
+        ``INDEX_TTL_S`` 之内复用缓存：起播路径在毫秒链上，不许每一拍都扫盘 +
+        校验摘要。过期后先算一次**便宜的变更戳**（``SoundIndex.sources`` 那几处
+        stat），只有真的变了才重扫——素材目录的变化没有任何通知链（用户自己往
+        ``sounds/actions/`` 拖 wav），缓存不自己保鲜就等于要求重启。
+        """
         key = self._key(sprite)
+        now = self._clock()
         cached = self._index_cache.get(key)
         if cached is not None:
-            return cached
+            if now - self._index_checked.get(key, now) < INDEX_TTL_S:
+                return cached
+            if cached.sources and self._stamp(cached) == self._index_stamp.get(key):
+                self._index_checked[key] = now      # 什么都没变：只续期，不重扫
+                return cached
         index: SoundIndex
         if self._index_for is None:
             index = SoundIndex(entries={}, problems=("未接线：没有音效素材来源",))
         else:
             try:
-                index = self._index_for(sprite) or SoundIndex()
+                # **不用 ``or``**：``SoundIndex.__bool__`` 按"有没有条目"取真值，
+                # 空的合法索引会被换成裸 SoundIndex()，连同 problems（空态原因、
+                # 摘要不符这类可执行提示）一起丢掉——诊断面就只剩"0 段"。
+                index = self._index_for(sprite)
+                if index is None:
+                    index = SoundIndex()
             except Exception:               # noqa: BLE001 - 扫描失败 = 空态
                 log.warning("动作音效索引解析失败（按空态处理）", exc_info=True)
                 index = SoundIndex(entries={}, problems=("音效目录解析失败（见日志）",))
         self._index_cache[key] = index
+        self._index_checked[key] = now
+        self._index_stamp[key] = self._stamp(index)
         return index
+
+    @staticmethod
+    def _stamp(index: SoundIndex) -> tuple:
+        """变更戳：依赖路径的 ``(路径, mtime_ns, size)``；缺失记 ``None``。
+
+        只 stat，不读内容也不列目录（106 段的整扫实测 ≈ 22ms；基础那五处 ≈ 0.3ms，
+        清单里每多一条显式映射多一次 ``stat``——这是"子目录里的变化"看得见所付的
+        价钱，仍然比整扫便宜两个数量级）。
+        """
+        stamp = []
+        for path in index.sources:
+            try:
+                stat = path.stat()
+                stamp.append((str(path), stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                stamp.append((str(path), None, None))
+        return tuple(stamp)
 
     def warm(self, sprite=None) -> None:
         """预热索引（启动期调用）：把首次扫描/摘要校验的成本挪出动画起播路径。
@@ -463,8 +628,14 @@ class ActionSoundPlayer:
         self.index(sprite)
 
     def refresh(self) -> None:
-        """清空索引缓存（切角色 / 装完新素材 / 自定义目录变化后调用）。"""
+        """立刻作废索引缓存（切角色 / 装完新素材 / 自定义目录变化后调用）。
+
+        与 ``INDEX_TTL_S`` 的分工：TTL 是"没人通知也要自己发现变化"的兜底，
+        这里是"我知道刚变了"的即时出口。
+        """
         self._index_cache.clear()
+        self._index_checked.clear()
+        self._index_stamp.clear()
 
     # ---------------------------------------------------------------- 播放
     def _decide(self, *, clip: str = "", last_play_at: float | None = None,

@@ -21,6 +21,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 import gc
 import math
 import threading
@@ -30,6 +32,7 @@ import weakref
 import pytest
 
 from pet.music import detect as music_detect
+from pet.music import recognize as music_recognize
 
 # 测试用节奏：把模块常量调到毫秒级，避免用真实 1s/8s 期限拖慢套件。
 # 探针循环每次都按名字读这些常量，所以 patch 立即生效。
@@ -50,7 +53,7 @@ DEFAULT_PROBE_CONSTANTS = (
 @pytest.fixture(autouse=True)
 def _fast_probe(monkeypatch):
     """Windows 分支 + 毫秒级期限 + 每个用例前后清掉探针（防跨用例串味）。"""
-    monkeypatch.setattr(music_detect.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(music_detect, "PEAK_PROBE_INTERVAL_SECONDS", FAST_INTERVAL)
     monkeypatch.setattr(music_detect, "PEAK_PROBE_IDLE_EXIT_SECONDS", FAST_IDLE)
     monkeypatch.setattr(music_detect, "PEAK_VERDICT_STALE_SECONDS", FAST_STALE)
@@ -76,6 +79,20 @@ def _install(monkeypatch, *, meter_value=0.5, records=None):
 
     monkeypatch.setattr(music_detect, "_get_meter", _get_meter)
     return records
+
+
+def _stub_session_evidence(monkeypatch, state: str):
+    """把会话证据钉成给定档位（判定层的取数缝，不是判定本身）。
+
+    修复前这里桩的是 ``session_vetoed``（"会不会被否决"的布尔读法）；判定层统一后
+    会话证据是**四档 + 原因**，桩点随之移动到 ``session_evidence``。断言一字未改：
+    本文件钉的是峰值探针的线程与生命周期契约，不是会话规则。
+    """
+    monkeypatch.setattr(
+        music_detect,
+        "session_evidence",
+        lambda allow_browser=None: (state, "测试替身：会话证据已钉死。"),
+    )
 
 
 def _wait_until(predicate, *, timeout=5.0, interval=0.01):
@@ -116,10 +133,15 @@ def test_com_call_happens_on_probe_thread_not_the_caller(monkeypatch):
 
     消融可判别：把 ``peak_value`` 换回"当场同步读 GetPeakValue"，调用线程名
     就会出现在记录里，本用例立即红——这正是主线程阻塞窗口那条红线的守门人。
-    首拍没有采样结果，门必须按"没有声音"处理（宁可晚一拍唱，也不在主线程读）。
+    首拍没有采样结果、也没有会话事实（冷启动），门必须按"没有声音"处理
+    （宁可晚一拍唱，也不在主线程读）。
+
+    「峰值读不到、但会话明确说在播」是另一条判定行（读不到 ≠ 没在放），
+    单独由 ``test_unavailable_peak_falls_back_to_session`` 钉住；本用例刻意
+    用"什么都没读到"的冷启动姿势，不把两件事混成一个断言。
     """
     records = _install(monkeypatch)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: False)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_UNKNOWN)
     caller = threading.current_thread().name
 
     assert music_detect.is_music_playing() is False, "首拍无数据 → 按没有声音处理"
@@ -131,7 +153,7 @@ def test_com_call_happens_on_probe_thread_not_the_caller(monkeypatch):
 def test_fresh_cache_read_never_touches_the_com(monkeypatch):
     """契约 2：缓存新鲜时门读峰值是纯缓存读，零 COM 调用。"""
     records = _install(monkeypatch)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: False)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_PLAYING)
     music_detect.refresh_peak_once()
     records.clear()
 
@@ -191,13 +213,17 @@ def test_probe_restarts_after_exit(monkeypatch):
 
 
 def test_stale_cache_is_treated_as_no_sound(monkeypatch):
-    """缓存过期后门按"没有声音"处理——探针停摆时唱歌应自行退出，而不是拿旧值唱。
+    """缓存过期后**旧读数**不许冒充"现在有声音"。
 
     这里把 ``_ensure_peak_probe`` 换成 no-op 模拟"探针停摆、没人补数"：否则
     过期时门会拉起探针，而探针启动即采一拍，用例自己就会和它抢时序。
+
+    会话证据用冷启动姿势（没有事实）：这一行的判决是"不在播"，所以断言仍是
+    ``False``——本用例钉的是"不许拿旧值唱"。"峰值读不到但会话明确说在播"走的是
+    另一行（读不到 ≠ 没在放），由 ``test_unavailable_peak_falls_back_to_session`` 覆盖。
     """
     _install(monkeypatch)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: False)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_UNKNOWN)
     monkeypatch.setattr(music_detect, "_ensure_peak_probe", lambda: None)
     music_detect.refresh_peak_once()
     with music_detect._peak_lock:
@@ -207,10 +233,27 @@ def test_stale_cache_is_treated_as_no_sound(monkeypatch):
     assert music_detect.is_music_playing() is False
 
 
+def test_unavailable_peak_falls_back_to_session(monkeypatch):
+    """峰值读数不可用 + 会话说在播 → **按会话判在播**（读不到 ≠ 没在放）。
+
+    为什么必须有这一条：修复前"没有声音"与"读不到"不可区分，两次降级都折叠成
+    ``False``，于是换掉默认输出设备后峰值恒 0、桌宠**静默**再也不唱（没有日志）。
+    判定表把它写成"交回会话状态"，这条用例守的就是那一行。
+    """
+    _install(monkeypatch)  # meter 还没产出读数
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_PLAYING)
+    monkeypatch.setattr(music_detect, "_ensure_peak_probe", lambda: None)
+
+    decision = music_detect.decide()
+    assert decision.audio == music_recognize.AUDIO_UNAVAILABLE
+    assert decision.playing is True, decision.reasons
+    assert music_detect.is_music_playing() is True
+
+
 def test_silent_system_is_not_music(monkeypatch):
     """峰值在阈值以下（数字静音）不算音乐。"""
     _install(monkeypatch, meter_value=0.0)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: False)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_PLAYING)
     music_detect.refresh_peak_once()
 
     assert music_detect.is_music_playing() is False
@@ -219,7 +262,7 @@ def test_silent_system_is_not_music(monkeypatch):
 def test_session_veto_still_beats_peak(monkeypatch):
     """否决叠加：峰值再高，当前会话被否决（视频/浏览器）也不唱。"""
     _install(monkeypatch)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: True)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_VETOED)
     music_detect.refresh_peak_once()
 
     assert music_detect.is_music_playing() is False
@@ -227,7 +270,7 @@ def test_session_veto_still_beats_peak(monkeypatch):
 
 def test_non_windows_short_circuits_without_starting_probe(monkeypatch):
     """非 Windows：恒 false，且不拉起探针线程（不留无意义的常驻线程）。"""
-    monkeypatch.setattr(music_detect.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
 
     assert music_detect.peak_value() is None
     assert music_detect.is_music_playing() is False
@@ -307,7 +350,7 @@ def test_probe_exit_releases_the_com_meter(monkeypatch):
 def test_probe_restart_recreates_the_com_meter(monkeypatch):
     """重启后的探针要在自己的 apartment 里重建接口，而不是复用旧的。"""
     refs, stats = _install_fake_com(monkeypatch)
-    monkeypatch.setattr(music_detect, "session_vetoed", lambda: False)
+    _stub_session_evidence(monkeypatch, music_recognize.SESSION_PLAYING)
 
     music_detect.peak_value()
     assert _wait_until(lambda: stats["made"] == 1)

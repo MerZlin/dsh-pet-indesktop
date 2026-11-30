@@ -61,12 +61,20 @@ def _in_thread(target) -> threading.Thread:
     return thread
 
 
-def _schedule_dialogs() -> list[QWidget]:
-    """当前**可见**的确认卡（关掉的卡在 deleteLater 之前仍留在 topLevelWidgets 里）。"""
+def _schedule_dialogs(*, exclude=frozenset()) -> list[QWidget]:
+    """当前**可见**的确认卡（关掉的卡在 deleteLater 之前仍留在 topLevelWidgets 里）。
+
+    `exclude` 传**开工前**的顶层窗口集合：只认"这次新出现的那些"。仅有
+    `isinstance` + `isVisible()` 还不够——别人留下的同类型卡同样是可见的，
+    实测在污染下第一条用例会拿到遗留卡（`Esc` 打给它 ⇒ 本次请求没人回答，
+    非确定性翻红：同一命令连跑两次 1 红 1 绿）。
+    """
     return [
         widget
         for widget in QApplication.topLevelWidgets()
-        if isinstance(widget, create_confirm.ScheduleConfirmDialog) and widget.isVisible()
+        if isinstance(widget, create_confirm.ScheduleConfirmDialog)
+        and widget.isVisible()
+        and widget not in exclude
     ]
 
 
@@ -113,11 +121,15 @@ def test_schedule_confirm_shows_with_a_qobject_parent(qt_app):
         box["decision"] = confirmer.confirm(_card())
         box["elapsed"] = time.monotonic() - started
 
+    before = frozenset(QApplication.topLevelWidgets())
     thread = _in_thread(worker)
     try:
-        assert _pump(qt_app, lambda: bool(_schedule_dialogs())), "QObject 父窗下确认卡没建出来"
+        assert _pump(qt_app, lambda: bool(_schedule_dialogs(exclude=before))), (
+            "QObject 父窗下确认卡没建出来")
         assert "decision" not in box, "卡已出现，worker 却已经先返回了"
-        dialog = _schedule_dialogs()[0]
+        mine = _schedule_dialogs(exclude=before)
+        assert len(mine) == 1, f"前置条件：本次只该建一张卡，实际 {len(mine)} 张"
+        dialog = mine[0]
         assert dialog.parent() is None
         QTest.keyClick(dialog, Qt.Key.Key_Escape)  # Esc = 保留任务（拒绝）
         thread.join(10)
@@ -127,7 +139,7 @@ def test_schedule_confirm_shows_with_a_qobject_parent(qt_app):
         )
     finally:
         thread.join(5)
-        for leftover in _schedule_dialogs():
+        for leftover in _schedule_dialogs(exclude=before):
             leftover.close()
             leftover.deleteLater()
         qt_app.processEvents()

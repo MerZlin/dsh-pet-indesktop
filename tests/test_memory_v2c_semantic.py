@@ -404,12 +404,18 @@ def test_memory_tools_are_action_tools(tool):
     """写记忆也是写操作（2026-10-23 主线裁定）：两条记忆工具都在动作集合里。
 
     `fs_move` 在 4.5.0 加入动作集合：它会**真删掉源文件**，属于不可逆落盘动作。
+
+    这份清单是**显式**的（不跟着实现自动推导），改动作面就必须同步改这里：
+    K3 的 `todo_write`、K4B 的五个目录工具、K4C 的两个 Office/PDF 写工具都在
+    动作集合里，红线闸与审计才能覆盖到它们。
     """
     assert tool in at._ACTION_TOOL_NAMES
     assert set(at._ACTION_TOOL_NAMES) == {
         "fs_write", "fs_edit", "fs_undo", "fs_move",
+        "fs_mkdir", "fs_copy", "fs_delete", "fs_restore", "fs_batch",
+        "fs_office_edit", "fs_pdf_create",
         "memory_remember", "memory_forget",
-        "exec_shell",
+        "exec_shell", "todo_write",
     }
 
 

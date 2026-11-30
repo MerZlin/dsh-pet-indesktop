@@ -24,6 +24,7 @@ on ⇒ 通道需要"这一行为事实逐条断言；次序断言读登记表本
 from __future__ import annotations
 
 import ast
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,8 @@ from PySide6.QtWidgets import QApplication
 
 from pet.app import AppShell
 from pet.config import Config
+from pet.festival import festivals_on, normalize_festival_config
+from pet.festival import service as festival_service
 from pet.services import chime_consumers
 from pet.services.divination import DivinationAssembly
 from pet.services.festival import FestivalAssembly
@@ -188,16 +191,57 @@ def test_declaration_is_the_only_way_a_consumer_reaches_the_union(tmp_path, monk
 
 # --------------------------------------- 行为：节日开关变化经通道侧收口收敛
 
-def test_festival_speak_change_converges_through_the_channel_seam(tmp_path):
+#: 冻结「现在」的两个样本：一个平常日、一个命中节日的万圣节（原失败现场）。
+#: 两个都跑，是为了让「结论与日历无关」由用例持续看守，而不是一次性核对。
+_FROZEN_NOW = (
+    datetime(2026, 1, 2, 10, 0),
+    datetime(2026, 10, 31, 10, 0),
+)
+
+
+@pytest.fixture(params=_FROZEN_NOW, ids=lambda moment: moment.strftime("%Y-%m-%d"))
+def frozen_now(request, monkeypatch):
+    """把节日服务看到的「现在」钉死；10:00 有意晚于次数模式的首个提醒点 09:00。
+
+    10:00 不是为了让用例好过，而是为了让「当天真有节日」这种情况也照样被跑到：
+    那时 ``start()`` 的启动补提醒（``FestivalReminderService._catch_up``）会当场播报，
+    而播报走的是通道的**另一条合法入口** ``ensure_audio_channel()``（为本次调用懒
+    创建）。那和本用例要证的「使用者变了只能经 ``_chime_consumers_changed`` 收敛」
+    是两件事，混在一起就等于让「今天是几号」决定结论。
+    """
+    moment = request.param
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return moment
+
+    monkeypatch.setattr(festival_service, "datetime", _FrozenDatetime)
+    return moment.date()
+
+
+def test_festival_speak_change_converges_through_the_channel_seam(tmp_path, frozen_now):
     """创建与释放都必须经过 ``_chime_consumers_changed``——没有第二条暗路。
 
     两段：挡住这条缝 ⇒ 通道不建/不停（证明它是唯一通路）；放行同一动作 ⇒ 当场
     收敛（证明同步语义仍在，没有被改成排队）。
+
+    前提是**与日期无关**的：节日服务「有开关、没内容」——三类节日分类全关，任何
+    一天都没有命中，启动补提醒与 30s tick 都无事可做。若不关，撞上节日当天（2026-10-31
+    万圣节实测）它会经 ``ensure_audio_channel()`` 直接把通道建出来，第一段断言就随
+    日历漂移。关分类不影响本用例的判据：``_festival_speak_wanted`` 只看总开关与
+    ``festival_reminder_speak``。
     """
     cfg = Config(base=tmp_path)
     cfg.set("voice_chime_enabled", False)
     cfg.set("festival_reminder_enabled", True)
     cfg.set("festival_reminder_speak", False)
+    cfg.set("festival_reminder_cn", False)
+    cfg.set("festival_reminder_solar_terms", False)
+    cfg.set("festival_reminder_west", False)
+    # 前提自检：本配置下「今天」不可能有可播的节日（与日期无关）。有人重新打开
+    # 分类开关时这里先红，避免那层日历依赖被悄悄放回来。
+    assert festivals_on(frozen_now, normalize_festival_config(cfg)) == ()
     shell = AppShell(_qapp(), cfg, enable_chat=False)
     try:
         assert shell.voice_chime_service is None

@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import logging
 import math
-import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal,
@@ -42,7 +42,18 @@ from . import (
 from .. import (
     catalog, gpu_monitor, net_monitor, quiet_mode, sys_monitor,
 )
-from ..config import _clean_island_coordinate
+from .. import platform_facts
+# 自定义图标的相对路径要按「用户数据目录」（与 config.json 同源）解析。这里刻意
+# **模块级**绑定 _default_base：与 pet/overlay_settings_command.py / pet/pack_runtime.py
+# 同一手法，测试才能 monkeypatch.setattr(模块, "_default_base", ...) 把用户数据目录
+# 钉到临时目录（函数内 import 会绕开这层注入，读到开发者本机的真实 %APPDATA%）。
+from ..config import (
+    APP_DIR_NAME,
+    _clean_island_coordinate,
+    _default_base,
+    island_icon_looks_like_path,
+)
+from ..fun_image_popup import bundled_assets_root
 from ..agent_link.dsh_state import DshState
 from .layout import (
     _BASELINE_DY, _CHIP_ALERT_DOT_PX, _CHIP_H_PX, _CHIP_RADIUS_PX, _CONTENT_PAD_PX,
@@ -126,6 +137,9 @@ _ACCENT_PRESETS = {
 _DEFAULT_ACCENT = "blue"
 
 # 图标模式："auto"=鱼本体头像位图（默认）；"img:<路径>"=用户自定义图片；
+# **裸路径**（绝对路径 / 含分隔符 / 图片扩展名）同样按自定义图片处理——issue #400 的
+# 原始填法就不带前缀，落进文字模式会取路径前 8 个字符画成字母头像。判据只有
+# `pet.config.island_icon_looks_like_path` 一份（本模块带 Qt，反向 import 它）；
 # 其他字符串=文字/emoji 图标（用户主动选择，愿意付 emoji 字体栈的一次性税）。
 _ICON_AUTO = "auto"
 _ICON_IMG_PREFIX = "img:"
@@ -372,13 +386,76 @@ def _cfg_dict(config) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+def _icon_path_of(spec: str) -> str:
+    """从图标规格里取出自定义图片的路径；不是图片规格时返回空串。
+
+    ``img:<路径>`` 与**裸路径**（issue #400）都算，后者交给
+    :func:`pet.config.island_icon_looks_like_path` 判断，避免把 emoji / 短文本卷进
+    图片模式。判据**只有 config 那一份**（本模块带 Qt，配置层不能反向 import 它），
+    所以配置归一化与这里对"是不是路径"永远同一个答案。
+    """
+    if spec.startswith(_ICON_IMG_PREFIX):
+        return spec[len(_ICON_IMG_PREFIX):].strip()
+    return spec if island_icon_looks_like_path(spec) else ""
+
+
+def _icon_path_candidates(path: str) -> tuple[Path, ...]:
+    """自定义图片的候选绝对路径（**纯函数**，不碰文件系统）。
+
+    绝对路径只有一个候选；相对路径按 ``assets/`` 口径解析，根有两个、按顺序找：
+
+    - **用户数据目录**（``_default_base()/APP_DIR_NAME``，与 ``config.json`` 同源）——
+      issue #400 的复现正是把手选图片放进 ``%APPDATA%/<变体目录>/assets/`` 后把
+      ``assets/island-icon.png`` 写进配置，所以这里按原样拼（路径自带 ``assets/``）；
+    - **随包分发的 assets**（``fun_image_popup.bundled_assets_root`` 既有的
+      源码树 / PyInstaller ``_MEIPASS`` 解析）——取不到用户那份时才用，前缀
+      ``assets/`` 去掉一层再用同一个根，所以 ``assets/x.png`` 与 ``x.png`` 都能命中。
+    """
+    candidate = Path(str(path or "").strip()).expanduser()
+    if candidate.is_absolute():
+        return (candidate,)
+    parts = candidate.parts
+    bundled_rel = candidate
+    if len(parts) > 1 and parts[0].lower() == "assets":
+        bundled_rel = Path(*parts[1:])
+    return (
+        Path(_default_base()) / APP_DIR_NAME / candidate,
+        bundled_assets_root() / bundled_rel,
+    )
+
+
+def _circular_icon_pixmap(source: QPixmap, edge: int, dpr: float) -> QPixmap:
+    """把任意图片裁成 ``edge``×``edge`` 的圆形位图（issue #400：按圆形裁切显示）。
+
+    先按短边**中心裁**成正方形（非方图不拉扁：两侧多出来的部分裁掉），再
+    ``SmoothTransformation`` 缩放到目标边长，最后按内切椭圆裁剪绘制。设备像素比
+    原样带上，hi-dpi 下不糊。返回的位图四角是透明的。
+    """
+    side = max(1, min(source.width(), source.height()))
+    square = source.copy(
+        (source.width() - side) // 2, (source.height() - side) // 2, side, side)
+    scaled = square.scaled(edge, edge, Qt.AspectRatioMode.IgnoreAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+    cropped = QPixmap(edge, edge)
+    cropped.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(cropped)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    clip = QPainterPath()
+    clip.addEllipse(QRectF(0.0, 0.0, float(edge), float(edge)))
+    painter.setClipPath(clip)
+    painter.drawPixmap(0, 0, scaled)
+    painter.end()
+    cropped.setDevicePixelRatio(dpr)
+    return cropped
+
+
 def _native_reassert_topmost(window) -> bool:
     """Windows：把窗口原生重插到 topmost 带最上（不激活/不移动/不改大小）。
 
     非 Windows 一律返回 ``False``。macOS 的 NSWindow level 与 Windows 的
     topmost 带不是一回事，不能把 Qt ``raise_()`` 当成安全回退。
     """
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return False
     try:
         from ..platform_win import _set_windows_topmost
@@ -589,11 +666,18 @@ class DynamicIsland(QWidget):
         self._hover_scale_target = 1.0
         # bump 动效剩余动画时间（s）：每次撞击重置（见 _BUMP_ANIM_MAX_S）
         self._bump_anim_left = 0.0
-        # 图标位图状态（icon="auto"/"img:<路径>" 时用；emoji 模式不碰）
+        # 图标位图状态（icon="auto"/"img:<路径>"/裸路径 时用；emoji 模式不碰）
         self._icon_provider = None  # 头像取图回调，AppShell 注入
         self._identity_provider = None  # 角色身份取源，AppShell 注入（见 set_identity_provider）
         self._icon_pixmap_cache: QPixmap | None = None
-        self._icon_img_failed = False  # img: 加载失败也记住，免每帧重试磁盘 IO
+        self._icon_img_failed = False  # img:/裸路径 加载失败也记住，免每帧重试磁盘 IO
+        #: 缓存里那张图是不是**用户自定义图片**：只有它按圆形裁切（auto 角色头像
+        #: 自带透明轮廓，裁圆会改既有外观）
+        self._icon_pixmap_from_file = False
+        #: 自定义图片的**出图**缓存 ``(逻辑尺寸, DPR, 换代计数) → 圆形位图``：
+        #: 停靠细条的 paintEvent 每帧都会来要 16px 那一张，裁切本身是两次位图
+        #: 分配 + 一次 QPainter（本机实测 ~0.9ms/次），不能每帧现裁。
+        self._icon_scaled_cache: dict[tuple[float, float, int], QPixmap] = {}
         self._icon_pixmap_token = 0  # 头像换代计数：内容层缓存按它判失效
         # 内容层位图缓存（paintEvent 的文字绘制是实测大头，见 _content_cache）
         self._content_pixmap: QPixmap | None = None
@@ -789,8 +873,7 @@ class DynamicIsland(QWidget):
         那个分支用的都是 ``_mode == "docked" and not _hover_peek``。hover 滑出的
         完整胶囊**不算**：那是内容可见、读数在画，采样照跑。
 
-        用途是采样闸门（P2 Slice E6）：看不见的段不采样是性能契约，细条态是
-        "全部看不见"的极端，所以它整条收口（退订口径与折叠态同一套）。
+        细条态停止读取内容，普通指标退订，FPS 保留订阅并延迟停采。
         """
         return self._mode == "docked" and not self._hover_peek
 
@@ -885,7 +968,7 @@ class DynamicIsland(QWidget):
         # macOS 上 QWidget.raise_() 会激活 accessory 应用，把用户正在输入的
         # 主窗口切走；WindowStaysOnTopHint 已由 Cocoa 负责维持，不再用 Qt
         # raise_() 重排窗口。这个分支必须在真实 macOS 上保持无副作用。
-        if sys.platform == "darwin":
+        if platform_facts.is_macos():
             return True
         # Linux：保留既有 Qt 层兜底。
         self.raise_()
@@ -1562,8 +1645,7 @@ class DynamicIsland(QWidget):
     def _fps_active(self) -> bool:
         """帧率段的**有效**开关：还有这一段要采，且信息槽可见、不是停靠细条。
 
-        与 ``_sys_active`` 同口径（细条态内容一个像素都不画 = 全停采样）：帧率段独
-        占一整场 ETW 采集会话，比设备槽更该守"看不见就不采"。
+        只控制岛侧读表。细条期间暂停读表，ETW 会话由 FPS 宿主延迟收口。
         """
         if self._strip_hidden():
             return False
@@ -1580,26 +1662,18 @@ class DynamicIsland(QWidget):
                 str(self.config.get("game_fps_process") or ""))
 
     def _sync_fps_slot(self) -> None:
-        """按配置与可见性驱动帧率段（幂等）。
-
-        与 ``_sync_sys_slot`` 的三条纪律逐条对齐：① 段不在列表里 / 被折 / 细条 /
-        信息槽关 → 退订收口（看不见的段不该继续烧 ETW）；② 岛不可见只是停线程、
-        保留订阅（隐藏→显示按同一路径恢复）；③ 恢复时先清旧值，且**只认新序列的
-        第一份新读数**（屏障在 ``FpsSlot`` 里）。
-
-        段自己的状态机全在 ``pet/island/fps.py``：这里既不管订阅计数，也不管"哪一
-        份快照该拒收"——多宠共用一个采集器，那些账必须集中在一处。
-        """
+        """折叠或禁用时退订。细条和窗口隐藏走同一条可见性防抖路径。"""
         mode, process = self._fps_target()
-        self._fps.sync(enabled=self._fps_active(), visible=self.isVisible(),
-                       mode=mode, process=process)
-        if self.isVisible() and self._fps_active():
+        enabled = self._fps_metric_enabled() and bool(self._visible_parts()[2])
+        visible = self.isVisible() and not self._strip_hidden()
+        self._fps.sync(enabled=enabled, visible=visible, mode=mode, process=process)
+        if enabled and visible:
             self._fps_timer.start()
         else:
             self._fps_timer.stop()
 
     def _pause_fps_slot(self) -> None:
-        """隐藏即休眠：停读表与采集线程，**保留订阅**（显示回来幂等恢复）。"""
+        """隐藏时立即停读表，保留订阅并请求延迟停采。"""
         self._fps_timer.stop()
         self._fps.pause()
 
@@ -2614,7 +2688,7 @@ class DynamicIsland(QWidget):
             self._geo_to = None
             self._set_free_geometry(self._target_rect())
             self._apply_fixed_size()
-        self._sync_content_sampling()    # 收进细条 = 内容全不画 → 全停采样
+        self._sync_content_sampling()    # 收进细条后常规采样停转，FPS 保留订阅并请求延迟停采
         self._sync_sonar_ring()          # 收到 normal 才可能重新播（见 _sonar_eligible）
 
     # ------------------------------------------------------------ 动效核心
@@ -3124,18 +3198,32 @@ class DynamicIsland(QWidget):
         return source.character_alias(character_id) or character_id
 
     def _icon_spec(self) -> str:
-        """图标配置原值（auto / img:<路径> / 文字或 emoji）。"""
+        """图标配置原值（auto / img:<路径> / 裸路径 / 文字或 emoji）。"""
         return str(self._cfg.get("icon") or _ICON_AUTO).strip()
 
+    def _icon_path(self) -> str:
+        """自定义图片的路径取值；不是图片规格时返回空串。"""
+        return _icon_path_of(self._icon_spec())
+
     def _icon_image_mode(self) -> bool:
-        """当前图标是否走图片路径（auto / img:）——只有文字模式才允许画字符。"""
+        """当前图标是否走图片路径（auto / img: / 裸路径）——只有文字模式才允许画字符。
+
+        ``img:`` 前缀即使路径部分为空也算图片模式（沿用旧口径：那时只画底圈，
+        不许退化成字母头像——issue #400 的另一半就是这个退化）。
+        """
         spec = self._icon_spec()
-        return spec == _ICON_AUTO or spec.startswith(_ICON_IMG_PREFIX)
+        return (
+            spec == _ICON_AUTO
+            or spec.startswith(_ICON_IMG_PREFIX)
+            or island_icon_looks_like_path(spec)
+        )
 
     def _clear_icon_cache(self) -> None:
         """丢弃头像位图与内容层位图；换代计数自增让缓存 key 必然失配。"""
         self._icon_pixmap_cache = None
         self._icon_img_failed = False
+        self._icon_pixmap_from_file = False
+        self._icon_scaled_cache.clear()
         self._icon_pixmap_token += 1
         self._content_pixmap = None
         self._content_cache_key = None
@@ -3150,28 +3238,45 @@ class DynamicIsland(QWidget):
         """
         return str(self._cfg.get("icon") or "").strip()[:8]
 
+    def _load_icon_file(self, path: str) -> QPixmap | None:
+        """按候选路径读自定义图片；读到第一张能解的图就返回，都不行返回 None。
+
+        候选规则见 :func:`_icon_path_candidates`（绝对路径 / 用户数据目录 /
+        随包 assets）。目录、非图片文件、权限失败都由 ``QPixmap`` 返回空图这一条
+        统一收口——不额外碰 ``is_file()`` 之外的判断，也不抛异常。
+        """
+        for candidate in _icon_path_candidates(path):
+            if not candidate.is_file():
+                continue
+            pm = QPixmap(str(candidate))
+            if not pm.isNull():
+                return pm
+        return None
+
     def _icon_pixmap(self) -> QPixmap | None:
         """图片模式的图标位图；文字/emoji 模式返回 None。
 
         auto：provider 命中缓存直接返回；未命中才回调取图，成功即缓存，失败
         （帧未就绪）不缓存——下次重建内容层时重试。
-        img:：读文件并缓存，**失败结果也缓存**（否则每帧都去碰磁盘）。
+        img:/裸路径：读文件并缓存，**失败结果也缓存**（否则每帧都去碰磁盘），
+        且失败后**回退 auto 角色头像**——issue #400：用户填错路径时看到的是默认
+        头像，而不是一个像是"配置写坏了"的字母头像或一个空底圈。
         """
         spec = self._icon_spec()
-        if spec.startswith(_ICON_IMG_PREFIX):
+        path = _icon_path_of(spec)
+        if path:
             if self._icon_pixmap_cache is not None:
                 return self._icon_pixmap_cache
-            if self._icon_img_failed:
-                return None
-            path = spec[len(_ICON_IMG_PREFIX):].strip()
-            pm = QPixmap(path) if path else QPixmap()
-            if pm.isNull():
+            if not self._icon_img_failed:
+                pm = self._load_icon_file(path)
+                if pm is not None:
+                    self._icon_pixmap_cache = pm
+                    self._icon_pixmap_from_file = True
+                    self._icon_pixmap_token += 1
+                    return pm
                 self._icon_img_failed = True
-                logger.warning("灵动岛自定义图标加载失败：%s", path)
-                return None
-            self._icon_pixmap_cache = pm
-            self._icon_pixmap_token += 1
-            return pm
+                logger.warning("灵动岛自定义图标加载失败，回退角色头像：%s", path)
+                spec = _ICON_AUTO  # 落到下面的 auto 分支取角色头像
         if spec != _ICON_AUTO or not callable(self._icon_provider):
             return None
         if self._icon_pixmap_cache is not None:
@@ -3184,16 +3289,29 @@ class DynamicIsland(QWidget):
         if not isinstance(pm, QPixmap) or pm.isNull():
             return None
         self._icon_pixmap_cache = pm
+        self._icon_pixmap_from_file = False
         self._icon_pixmap_token += 1
         return pm
 
     def _icon_pixmap_scaled(self, logical_px: float) -> QPixmap | None:
-        """头像按逻辑尺寸出图（乘 DPR + SmoothTransformation，防 hi-dpi 糊）。"""
+        """头像按逻辑尺寸出图（乘 DPR + SmoothTransformation，防 hi-dpi 糊）。
+
+        用户自定义图片按**圆形**裁切（issue #400），并缓存出图结果——停靠细条的
+        paintEvent 每帧都要 16px 那一张；auto 角色头像与 emoji/文字模式口径一字
+        不变（头像自带透明轮廓，裁圆只会改它的既有外观）。
+        """
         pm = self._icon_pixmap()
         if pm is None:
             return None
         dpr = self.devicePixelRatioF()
         edge = max(1, round(logical_px * dpr))
+        if self._icon_pixmap_from_file:
+            key = (logical_px, dpr, self._icon_pixmap_token)
+            cached = self._icon_scaled_cache.get(key)
+            if cached is None:
+                cached = _circular_icon_pixmap(pm, edge, dpr)
+                self._icon_scaled_cache[key] = cached
+            return cached
         scaled = pm.scaled(edge, edge, Qt.AspectRatioMode.KeepAspectRatio,
                            Qt.TransformationMode.SmoothTransformation)
         scaled.setDevicePixelRatio(dpr)
@@ -3418,12 +3536,9 @@ class DynamicIsland(QWidget):
         self._sync_fps_slot()
 
     def _sync_content_sampling(self) -> None:
-        """停靠细条态变化 → 采样订阅跟着走（细条态内容全不画 = 全停采样）。
+        """细条态变化时同步采样：网络和设备槽退订，FPS 延迟停采。
 
-        P2 Slice E6（P1 D2 的越界发现转正）。退订口径与折叠态**完全一致**
-        （``_sync_*_slot`` 的收口分支：网络段整条 close、设备槽按 id unsubscribe，
-        0 订阅零 syscall）；出细条按同一条路径恢复订阅，首轮按四态报 ``--``——
-        细条期间的陈旧读数不许被端出来假装"它一直在采"。
+        出细条后按同一条路径恢复，细条期间的陈旧读数不作为实时值。
 
         调用点 = **所有会翻 ``_mode`` / ``_hover_peek`` 的地方**（两处标志一变，
         细条态就可能翻转）：``_apply_position``（构造与设置保存到停靠边）、
@@ -4541,7 +4656,7 @@ class DynamicIsland(QWidget):
                 return
             self._hover_peek = False
             self._animate_to(self._target_rect())
-            self._sync_content_sampling()   # 收回细条 = 内容全不画 → 全停采样
+            self._sync_content_sampling()   # 收回细条 → 同步各采样槽
 
     # ------------------------------------------------------------ 鼠标
     def mousePressEvent(self, event) -> None:  # noqa: N802
@@ -4650,7 +4765,7 @@ class DynamicIsland(QWidget):
         self._press_global = None
         self._drag_offset = None
         self._dragging = False
-        # 分支决定完模式再同步采样：细条单击 → 滑出（恢复）、拖拽落定 → 停靠（全停）
+        # 模式确定后同步采样。滑出时恢复，停靠成细条时 FPS 保留订阅并请求延迟停采。
         self._sync_content_sampling()
         self._sync_sonar_ring()          # 拖拽落定可能停靠（细条不播环）
         self._emit_geometry_changed()

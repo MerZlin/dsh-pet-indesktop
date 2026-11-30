@@ -308,7 +308,7 @@ class ScreenHosts:
         属唯一世界的一份。
         """
         host.behavior.on_flight_changed = self._on_sprite_flight_changed
-        # 唱歌续播判据（window.py:2595-2601）：行为层不查音频，只问这一面。缺它
+        # 唱歌续播判据（``window.py::PetWindow._on_anim_ended``）：行为层不查音频，只问这一面。缺它
         # 则唱歌 clip 播完走掷骰链——约 60% 概率被切到随机动作，唱歌循环碎裂。
         host.behavior.sing_continue_provider = lambda: self._music_sing_active
         # 动作专属音效（issue #344）：动画起播出口。未接线 = 无声（默认关闭）。
@@ -320,6 +320,7 @@ class ScreenHosts:
         # edge_probe_enabled（默认 False）世界内每次进入判定前热读，设置页即切即生效
         from ..sprite_edge_probe import create_edge_probe_world
         host.probe = create_edge_probe_world(self._config, self._probe_bounds(host))
+        host.collision.on_probe_separation = host.probe.on_collision_separation
         # throw_egg 彩蛋：探头被撞飞头部跟随速度（extras 尾段，读物理结算后的
         # 速度——落地兜底依赖 physics 已切回 normal，顺序天然满足）
         from ..sprite_throw_egg import create_throw_egg_world
@@ -575,21 +576,34 @@ class ScreenHosts:
     # 判据与算式在 `geometry.py`（`_mixed_cross_screen_live` / `_cross_screen_activity`），
     # 本层只负责"什么时候补一次"与"对用户说一句话"。
     def _settle_mixed_cross_screen(self) -> None:
-        """建壳收口（**全部**宿主窗就位之后）：重挂跨屏可站立域 + 一次性说明。
+        """建壳收口（**全部**宿主窗就位之后）：重挂可站立域 + 探头域 + 一次性说明。
 
-        必须在所有宿主建完之后补一次：混合 DPI 跨屏的可站立域要含**别的屏**换算
-        到本窗的矩形，而第一张宿主建出来的时候那些窗还不存在（``_create_host``
-        里的 ``set_activity`` 只能拿到自己那块）。运行期的补窗/拆窗走
-        ``_sync_host_geometry``，那边本来就逐宿主重算，不需要再调这里。
+        必须在所有宿主建完之后补一次，两处都是同一个原因——``_create_host`` 里算
+        它们时后面的窗还不存在：
 
-        关闭时（默认）一个字节都不做：不重挂、不打日志。
+        - 混合 DPI 跨屏的可站立域要含**别的屏**换算到本窗的矩形（第一张宿主建出来
+          的时候那些窗还没有，``set_activity`` 只能拿到自己那块）；
+        - 探头域（``_probe_bounds``）是同一套换算基准下的整张桌面并集：家窗建出来
+          时它只含自己那块屏，缝会被当成屏幕边缘（宠在缝上探头/被拉直）。真实机器
+          上这第一拍就有人在看，不能等下一次几何事务（宠停在原位时根本没有下一次）。
+
+        运行期的补窗/拆窗走 ``_sync_host_geometry``，那边本来就逐宿主重算，不需要
+        再调这里。混合 DPI 关着时（默认）活动区与日志一个字节都不动，但探头域照样
+        要补——"哪块是屏幕边缘"与跨屏开关无关，缝在开关关着时同样是缝。
         """
-        if not self._mixed_dpr():
-            return
-        if self._mixed_cross_screen_live():
-            for host in list(self._hosts):
-                host.set_activity(self._host_activity(host))
-        self._notice_mixed_cross_screen()
+        if self._mixed_dpr():
+            if self._mixed_cross_screen_live():
+                for host in list(self._hosts):
+                    host.set_activity(self._host_activity(host))
+            self._notice_mixed_cross_screen()
+        self._refresh_probe_bounds()
+
+    def _refresh_probe_bounds(self) -> None:
+        """按当前宿主集合给每张窗重挂探头域（建壳收口一次；单窗形态是空操作）。"""
+        for host in list(self._hosts):
+            probe = getattr(host, "probe", None)
+            if probe is not None:
+                probe.set_bounds(self._probe_bounds(host))
 
     def _notice_mixed_cross_screen(self) -> None:
         """混合 DPI 跨屏（试验）的一次性说明：生效说生效，回退说清原因。

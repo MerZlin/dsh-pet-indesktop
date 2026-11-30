@@ -64,7 +64,7 @@ def test_absolute_drive_unc_device_paths_all_take_the_same_branch(value):
 @pytest.mark.parametrize(
     "value",
     [
-        "x.py:stream",  # ADS
+        "x.py:stream",  # ADS  # citation-exempt
         "a:b.py",
         "dir/x.py:$DATA",
     ],
@@ -430,7 +430,7 @@ def test_extension_must_be_exactly_py(workspace):
 
 
 # --------------------------------------------------------------------------
-# 未使用的三种参数类型（enum / version / short_text）——严格校验，产品不声明
+# 三种参数类型：enum / short_text 已有产品使用者，version 仍无——三者的严格校验照旧
 # --------------------------------------------------------------------------
 
 
@@ -477,10 +477,109 @@ def test_short_text_param_is_length_and_operand_safe():
     _rejects("schema_invalid", validate_params, recipe, {"label": 1})
 
 
-def test_unused_param_types_are_not_declared_by_any_product_recipe():
-    # §1.2 / §2.2：首版产品只用 int 与 relpath；enum/version/short_text 不预留空面。
+#: 产品参数面闭集：逐配方的参数类型**顺序**（没有参数的配方不进这张表——它们出现
+#: 参数时同样会红）。新配方带参数、或既有配方加参数位，都要先在这里过一遍：
+#: 参数类型是按实际用途声明的，不是预留空面。
+_PARAM_KINDS_BY_RECIPE = {
+    "git_log_oneline": ("int",),
+    "py_run_file": ("relpath",),
+    "py_pytest": ("relpath", "short_text"),
+    "py_module": ("enum", "relpath", "short_text"),
+}
+
+
+def test_product_recipes_only_declare_the_types_they_really_use():
+    """§1.2 / §2.2：参数类型面按**实际用途**声明，不预留空面。
+
+    Harness P0 之后：`int`（git log 条数）、`relpath`（目标/脚本）、`enum`
+    （`py_module.module` 的白名单）、`short_text`（受控 `-k` 表达式）。
+    `version` 仍然没有任何产品配方声明——精确版本号由 `--version` 的输出承担。
+    """
+    declared = {
+        recipe.recipe_id: tuple(spec.kind for spec in recipe.params)
+        for recipe in recipes.RECIPES
+        if recipe.params
+    }
+    assert declared == _PARAM_KINDS_BY_RECIPE, (
+        "参数类型闭集变了：新增参数位要先想清楚它替代了什么自由，再同步这张表"
+    )
     kinds = {spec.kind for recipe in recipes.RECIPES for spec in recipe.params}
-    assert kinds == {"int", "relpath"}
+    assert kinds == {"int", "relpath", "enum", "short_text"}
+    assert "version" not in kinds, "没有配方需要模型填版本号：不许把空类型面挂上去"
+
+
+def _free_text_sites():
+    """所有 `short_text` 的**声明位**（配方级 + 逐模块变体级）。
+
+    分模块配方的 `recipe.params` 是从各变体参数推导出的并集，只按 `recipe.params`
+    枚举就看不见「只写在某个变体里的那一份」；声明位要按真实来源枚举。
+    """
+    sites = []
+    for recipe in recipes.RECIPES:
+        sites.extend(
+            (recipe.recipe_id, spec) for spec in recipe.params if spec.kind == "short_text"
+        )
+        sites.extend(
+            (f"{recipe.recipe_id}/{variant.module}", spec)
+            for variant in recipe.variants
+            for spec in variant.params
+            if spec.kind == "short_text"
+        )
+    return sites
+
+
+def test_the_only_free_text_param_is_one_bounded_select():
+    """自由文本只有 `select` 一个，而且必须带字符面白名单，否则它的自由就是自由命令。
+
+    `py_pytest` 与 `py_module(module=pytest)` 是**同一条 argv 的两个入口**（见
+    `recipes._PYTEST_ARGV_TAIL`），所以声明位有三个、参数名只有一个，且必须是
+    同一个 `ParamSpec` 对象：一边被放宽、另一边没跟上时，这里必须先红。
+    """
+    sites = _free_text_sites()
+    assert {owner for owner, _spec in sites} == {"py_pytest", "py_module", "py_module/pytest"}
+    assert {spec.name for _owner, spec in sites} == {"select"}
+    assert len({id(spec) for _owner, spec in sites}) == 1, "select 只有一份声明，两处引用同一个对象"
+    for owner, spec in sites:
+        assert spec.pattern, f"{owner}: short_text 必须声明 pattern（缺了它就是自由命令）"
+        assert spec.required is False, f"{owner}: select 可选——不给就是跑整个目标"
+        assert 0 < spec.max_chars <= 200, f"{owner}: 短文本上限必须是有界的小值"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a; rm -rf /",  # 合法前缀之后的注入：`re.search` 口径会放过它
+        "a && b",
+        "a || b",
+        "a | tee out.txt",
+        "$(id)",
+        "`id`",
+        "a > out.txt",
+        "a < in.txt",
+        "a\nb",
+        'a"b',
+        "a\\b",
+        "a%b",
+        "a!b",
+        "a^b",
+        "a{b}",
+    ],
+)
+def test_free_text_whitelist_screens_the_whole_value_not_a_substring(value):
+    """字符面白名单是 `re.fullmatch` 口径：值里**任何**位置出现不放行的字符都整条拒。"""
+    spec = recipes.PY_PYTEST.spec("select")
+    assert spec.validate("a and b") == "a and b", "前提：合法表达式本身必须是绿的"
+    _rejects("schema_invalid", spec.validate, value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["a", "a and b", "a or not b", "test_x", "TestClass::test_a", "a[0]", "pkg(a or b)", "a?*"],
+)
+def test_free_text_whitelist_keeps_the_pytest_k_grammar_usable(value):
+    # 白名单收得太死会把正常 `-k` 表达式一起杀掉：合法语法必须逐字通过。
+    spec = recipes.PY_PYTEST.spec("select")
+    assert spec.validate(value) == value
 
 
 def test_output_budget_rejects_incoherent_values():

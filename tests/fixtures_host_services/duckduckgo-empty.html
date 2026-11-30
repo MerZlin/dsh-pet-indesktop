@@ -1,0 +1,22 @@
+<!doctype html>
+<!--
+  受控本地 HTML（X2 §16.8，2026-11-18）：DuckDuckGo 的**明确空态**页。
+
+  页面自己写了 `no-results` 与 "No results."，所以"没有结果"是页面说的，不是解析器猜的。
+  与 `baidu-unknown-layout*.html` 成对：同样是"解析出 0 条"，一个有正证据、一个没有，
+  两者必须给出不同的 outcome（后者降级成 `parse_error`）。
+
+  注意：这份夹具的注释里**不写**解析器的容器标记原文（`result results_links`）——夹具注释
+  也是夹具内容，`result_candidates` 会把注释里的标记当成真容器数出来。
+-->
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>zzz-no-such-string at DuckDuckGo</title>
+</head>
+<body>
+<div id="links" class="results">
+  <div class="no-results">No results.</div>
+</div>
+</body>
+</html>

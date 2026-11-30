@@ -20,6 +20,9 @@ from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 
 from pet.chat.activity_view import ExecCardPresenter, ThinkingPanel
 from pet.chat.agent_exec_tool import CardSnapshot
+
+#: 换行符：写成表达式而不是字面量，免得被外层工具链吃掉反斜杠。
+SEP = chr(10)
 from pet.chat.widgets import MessageBubble
 
 
@@ -97,6 +100,44 @@ def test_thinking_panel_shows_summarises_and_collapses(qt_app):
     assert "已联网搜索" in panel.toggle.text()
     assert "思考过程" in panel.toggle.text()
     assert panel.record == ("先看看搜索结果", ["🔍 正在搜索：天气"])
+
+
+def test_live_preview_window_keeps_only_the_tail_while_streaming(qt_app):
+    """流式期间只露最后 N 行（上游 thinking.ts:151-156），定格后 / 关掉开关时逐字返回。
+
+    这是「工作面板上整段思考实时铺开＝一条越来越长的灰墙」那条抱怨的机器判据：
+    助手面板开 ``live_preview_lines=2``，聊天窗默认 0（全文，行为一位不变）。
+    """
+    from pet.chat.activity_view import ThinkingPanel
+
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(0)
+    panel = ThinkingPanel(host, layout, live_preview_lines=2)
+    host.show()
+    panel.add_activity("🔍 正在搜索")
+    panel.append_reasoning(SEP.join(["第一行", "第二行", "第三行", "第四行"]))
+    panel.refresh()
+    _pump()
+    text = panel.body.text()
+    assert "第三行" in text and "第四行" in text
+    assert "第一行" not in text and "第二行" not in text
+
+    # 定格之后（面板收起成一行标题）不再裁：用户亲手展开就该看全文。
+    panel.finish()
+    panel.toggle.setChecked(True)
+    panel.refresh()
+    _pump()
+    assert "第一行" in panel.body.text()
+
+    # 0 = 全文：聊天窗那条路径逐字节不变。
+    _host2 = QWidget()
+    _layout2 = QVBoxLayout(_host2)
+    plain = ThinkingPanel(_host2, _layout2)
+    plain.append_reasoning(SEP.join(["第一行", "第二行", "第三行", "第四行"]))
+    plain.refresh()
+    assert "第一行" in plain.body.text() and "第四行" in plain.body.text()
 
 
 def test_thinking_panel_restore_starts_collapsed(qt_app):

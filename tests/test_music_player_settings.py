@@ -2,7 +2,7 @@
 """设置页「音乐播放器路径」（pet/settings_music.py）的聚焦回归。
 
 产品契约：
-- **四个播放器**（网易云 / QQ音乐 / 酷狗 / 汽水）各一行，写回
+- **注册表里每个播放器各一行**（写这条时是网易云 / QQ音乐 / 酷狗 / 汽水），写回
   ``music_player_paths``（空 = 删掉该键，回到自动搜索）；
 - 路径变化时清掉播放器路径缓存，让右键菜单下次拿到确定态；
 - 「自动检测」在后台预热 + 只读缓存轮询回填，**绝不在 GUI 线程扫盘**；
@@ -13,6 +13,8 @@
 """
 
 from __future__ import annotations
+
+import sys
 
 import pytest
 
@@ -52,9 +54,12 @@ def dialog(tmp_path, monkeypatch):
     app.processEvents()
 
 
-#: 契约：四个播放器的**控件属性名**与**行键**。在这里逐字钉住（而不是从
+#: 契约：播放器的**控件属性名**与**行键**。在这里逐字钉住（而不是从
 #: ``settings_music`` 反查），否则产品侧把某个播放器漏掉时用例会跟着一起漏。
-PLAYER_ORDER = ("netease", "qqmusic", "kugou", "soda")
+#: 加减播放器**不必**改这里：``PLAYER_ORDER`` 取自注册表，属性名/行键按
+#: ``music_player_<key>[_picker]`` 派生（见 ``_picker`` / ``_row``）；每一条对
+#: 注册表逐键遍历的用例因此自动覆盖新播放器。
+PLAYER_ORDER = music_players.player_keys()
 PLAYER_ATTRS = {
     "netease": "music_player_netease_picker",
     "qqmusic": "music_player_qqmusic_picker",
@@ -67,7 +72,8 @@ PLAYER_ROWS = {
     "kugou": "music_player_kugou",
     "soda": "music_player_soda",
 }
-#: 用户搜这四个播放器时会打的词（设置页搜索是子串匹配，行标题里必须有它）。
+#: 用户搜这些播放器时会打的词（设置页搜索是子串匹配，行标题里必须有它）。新播放器
+#: 不在这张表里就只查"行标题里有注册表显示名"，不额外要求手写的搜索词。
 PLAYER_QUERIES = {
     "netease": "网易云",
     "qqmusic": "QQ音乐",
@@ -76,9 +82,18 @@ PLAYER_QUERIES = {
 }
 
 
+def _attr_name(key: str) -> str:
+    return PLAYER_ATTRS.get(key) or f"music_player_{key}_picker"
+
+
+def _row_name(key: str) -> str:
+    return PLAYER_ROWS.get(key) or f"music_player_{key}"
+
+
 def _picker(dialog, key):
-    picker = getattr(dialog, PLAYER_ATTRS[key], None)
-    assert picker is not None, f"缺少控件 {PLAYER_ATTRS[key]}"
+    attr = _attr_name(key)
+    picker = getattr(dialog, attr, None)
+    assert picker is not None, f"缺少控件 {attr}"
     return picker
 
 
@@ -119,7 +134,7 @@ def _search_row_keys(dialog, query: str) -> list[str]:
 
 
 def test_rows_sit_in_the_pet_domain_music_group(dialog):
-    """四行 + 检测按钮落在「桌宠 · 音乐关联」组里（掉进「待分类」就等于没做）。"""
+    """每个播放器一行 + 检测按钮落在「桌宠 · 音乐关联」组里（掉进「待分类」就等于没做）。"""
     from PySide6.QtWidgets import QWidget
 
     keys = tuple(PLAYER_ROWS[key] for key in PLAYER_ORDER) + ("music_player_detect",)
@@ -137,16 +152,20 @@ def test_rows_sit_in_the_pet_domain_music_group(dialog):
     assert "待分类（开发期）" not in [row.objectName() for row in rows]
 
 
-def test_saving_paths_persists_for_all_four_players_and_clears_cache(dialog, monkeypatch):
+def test_saving_paths_persists_for_every_registered_player_and_clears_cache(dialog, monkeypatch):
     cleared: list[bool] = []
     monkeypatch.setattr(settings_music.music_players, "clear_cache", lambda: cleared.append(True))
 
+    # 有实测证据的安装位置照旧列出来；注册表里其余键按键名补一条，于是**每个**播放器
+    # 都走一遍保存与回读（新增播放器不用再改这条用例）。
     saved = {
         "netease": r"D:\CloudMusic\cloudmusic.exe",
         "qqmusic": r"D:\QQ音乐\QQMusic\QQMusic.exe",
         "kugou": r"D:\Kugou\kugou.exe",
         "soda": r"D:\SodaMusic\soda.exe",
     }
+    for key in music_players.player_keys():
+        saved.setdefault(key, rf"D:\{key}\{key}.exe")
     for key, path in saved.items():
         _picker(dialog, key).setText(path)
     dialog._save()
@@ -159,7 +178,7 @@ def test_key_set_matches_the_backend_player_registry():
     """不漏也不多：设置页的播放器集 == 注册表（``music_players`` 是唯一真源）。
 
     注册表里多一个而设置页少一个 = "用户没地方填这个播放器的路径"（本次报的正是这个：
-    注册表有四个、设置页只有两个）；设置页多一个 = 写出一条没人读的路径。后端把键表
+    注册表有多个、设置页只有两个）；设置页多一个 = 写出一条没人读的路径。后端把键表
     收敛到 ``player_keys()`` 之后，这条用例同时钉住"设置页没有另抄一份固定键表"。
     """
     assert set(settings_music.PLAYER_KEYS) == set(music_players.player_keys())
@@ -185,7 +204,11 @@ def test_every_registered_player_has_a_picker_a_row_and_its_own_label(dialog):
 
 
 def test_rows_follow_the_registry_order_before_the_detect_button(dialog):
-    """行序 = 注册表序（网易云 / QQ音乐 / 酷狗 / 汽水），检测按钮垫底。"""
+    """行序 = 注册表序（网易云 / QQ音乐 / 酷狗 / 汽水），检测按钮垫底，「识别诊断」最后。
+
+    「识别诊断」（4.5 D4.5-B1）与这两块同属故障恢复入口、同在一个高级组，所以它
+    排在检测按钮之后——顺序本身是产品语义（先填路径、再自动检测、最后才是排障）。
+    """
     from pet.modern_settings_dialog import SettingRow
 
     card = _row(dialog, "music_player_netease").parentWidget()
@@ -197,11 +220,14 @@ def test_rows_follow_the_registry_order_before_the_detect_button(dialog):
         if isinstance(layout.itemAt(index).widget(), SettingRow)
     ]
     expected = [f"music_player_{key}" for key in music_players.player_keys()]
-    assert ordered[-len(expected) - 1:] == expected + ["music_player_detect"], ordered
+    assert ordered[-len(expected) - 2:] == expected + [
+        "music_player_detect",
+        "music_diagnostics",
+    ], ordered
 
 
-def test_the_four_rows_and_the_detect_button_share_the_advanced_player_group(dialog):
-    """归属唯一：四行与检测按钮同属「播放器路径…」高级折叠组（不散落、不掉「待分类」）。
+def test_every_player_row_and_the_detect_button_share_the_advanced_player_group(dialog):
+    """归属唯一：每个播放器一行 + 检测按钮同属「播放器路径…」高级折叠组（不散落、不掉「待分类」）。
 
     组名随「标题格式」行在不在而退化（那行只在 Windows 建：窗口标题源走 Win32 枚举），
     所以期望值走**平台 contract**（``advanced_group_title`` + 平台支持的
@@ -212,7 +238,7 @@ def test_the_four_rows_and_the_detect_button_share_the_advanced_player_group(dia
 
     group = settings_music.advanced_group_title(dialog)
     for key in PLAYER_ORDER:
-        assert _section_title(dialog, PLAYER_ROWS[key]) == group
+        assert _section_title(dialog, _row_name(key)) == group
     assert _section_title(dialog, "music_player_detect") == group
 
     has_title_row = dialog.findChild(SettingRow, "settingRow_foobar_title_format") is not None
@@ -226,27 +252,30 @@ def test_the_four_rows_and_the_detect_button_share_the_advanced_player_group(dia
 
 
 def test_every_player_is_findable_by_the_name_users_type(dialog):
-    """搜索不漏：网易云 / QQ音乐 / 酷狗 / 汽水四个词各自命中自己的那一行。"""
+    """搜索不漏：每个播放器的用户常用叫法都命中它自己那一行。"""
     for key, query in PLAYER_QUERIES.items():
         hits = _search_row_keys(dialog, query)
-        assert PLAYER_ROWS[key] in hits, f"「{query}」应命中 {PLAYER_ROWS[key]}，实际 {hits[:5]}"
+        assert _row_name(key) in hits, f"「{query}」应命中 {_row_name(key)}，实际 {hits[:5]}"
 
 
 def test_rows_say_the_paths_only_drive_the_context_menu_launch(dialog):
     """文案必须写清代价与边界：路径只影响右键菜单启动，歌词显示与它无关。"""
     for key in PLAYER_ORDER:
-        hint = _row(dialog, PLAYER_ROWS[key]).hint_label.text()
-        assert "右键菜单" in hint, f"{PLAYER_ROWS[key]} 没写清路径只作用于右键菜单启动"
+        hint = _row(dialog, _row_name(key)).hint_label.text()
+        assert "右键菜单" in hint, f"{_row_name(key)} 没写清路径只作用于右键菜单启动"
         assert "歌词" in hint and "与本路径无关" in hint, (
-            f"{PLAYER_ROWS[key]} 没写明歌词显示不依赖这个路径（用户会以为歌词坏了是没填路径）"
+            f"{_row_name(key)} 没写明歌词显示不依赖这个路径（用户会以为歌词坏了是没填路径）"
         )
     detect_hint = _row(dialog, "music_player_detect").hint_label.text()
-    assert "上面四行" in detect_hint, "检测行还在说「上面两行」就等于没补酷狗 / 汽水"
+    # 行数是文案里唯一会随注册表变的事：写死「四行」时加了第五个播放器就变假，
+    # 所以按注册表长度核对（这条断言本身不随新增播放器改动）。
+    assert f"上面 {len(music_players.player_keys())} 行" in detect_hint, (
+        f"检测行的行数与注册表的 {len(music_players.player_keys())} 个播放器对不上：{detect_hint[:60]}")
     assert "与本路径无关" in detect_hint
 
 
 def test_saved_paths_come_back_after_reopening_the_settings(dialog, tmp_path, monkeypatch):
-    """保存重开：新开的设置窗要按盘上的值回填（四项都走一遍读回路径）。"""
+    """保存重开：新开的设置窗要按盘上的值回填（每个注册播放器都走一遍读回路径）。"""
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
 
@@ -295,8 +324,8 @@ def test_partial_config_fills_only_that_picker_and_survives_saving(tmp_path, mon
         _qapp().processEvents()
 
 
-def test_malformed_config_value_leaves_all_four_pickers_empty(tmp_path, monkeypatch):
-    """错误输入：内存态里不是 dict 的值不能让设置页炸，也不能泄漏进控件。"""
+def test_malformed_config_value_leaves_every_picker_empty(tmp_path, monkeypatch):
+    """错误输入：内存态里不是 dict 的值不能让设置页炸，也不能泄漏进控件（每个播放器都查）。"""
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
 
@@ -340,8 +369,8 @@ def test_whitespace_only_paths_are_dropped_like_an_empty_row(dialog, monkeypatch
     assert dialog.config.get("music_player_paths") == {}
 
 
-def test_no_chat_variant_builds_and_saves_all_four_paths(tmp_path, monkeypatch):
-    """打包变体（excludes=['pet.chat']）：不依赖 chat 页，四行照建、照存。"""
+def test_no_chat_variant_builds_and_saves_every_path(tmp_path, monkeypatch):
+    """打包变体（excludes=['pet.chat']）：不依赖 chat 页，每行照建、照存。"""
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
 
@@ -353,6 +382,8 @@ def test_no_chat_variant_builds_and_saves_all_four_paths(tmp_path, monkeypatch):
         assert dialog.ai_page is None
         saved = {"netease": "D:/a.exe", "qqmusic": "D:/b.exe",
                  "kugou": "D:/c.exe", "soda": "D:/d.exe"}
+        for index, key in enumerate(music_players.player_keys()):
+            saved.setdefault(key, f"D:/player{index}.exe")
         for key, path in saved.items():
             _picker(dialog, key).setText(path)
         dialog._save()
@@ -368,8 +399,6 @@ def test_path_rows_are_not_platform_gated(tmp_path, monkeypatch):
     非 Windows 上``music_players`` 自己会拒服务（``_search_filesystem`` 直接返回 None），
     设置页不该跟着消失——否则跨平台用户连"手动指定"的入口都没有。
     """
-    import sys
-
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
 
@@ -443,7 +472,7 @@ def test_detect_fills_pickers_and_stops_the_timer(dialog, monkeypatch):
     for key in PLAYER_ORDER:
         assert _picker(dialog, key).text() == found.get(key, ""), key
     assert sorted(warmed) == sorted((key, "") for key in PLAYER_ORDER), (
-        "四个播放器都要触发一次后台搜索"
+        f"注册表里每个播放器（{len(PLAYER_ORDER)} 个）都要触发一次后台搜索"
     )
     assert dialog._music_detect_timer.isActive() is False, "出结果后必须停掉轮询"
     assert dialog.music_player_detect_btn.isEnabled() is True
@@ -458,7 +487,7 @@ def test_detect_fills_pickers_and_stops_the_timer(dialog, monkeypatch):
 
 
 def test_detect_result_dialog_lists_every_player_even_when_nothing_is_found(dialog, monkeypatch):
-    """缺项：四个都搜不到时，弹窗也要逐项说"未找到"（不是一句"没找到播放器"）。"""
+    """缺项：全都搜不到时，弹窗也要逐项说"未找到"（不是一句"没找到播放器"）。"""
     messages = _Messages()
     monkeypatch.setattr(settings_music, "QMessageBox", messages)
     monkeypatch.setattr(settings_music.music_players, "warm_cache_async", lambda *a, **k: True)
@@ -472,7 +501,8 @@ def test_detect_result_dialog_lists_every_player_even_when_nothing_is_found(dial
     assert title == "自动检测播放器"
     for key in PLAYER_ORDER:
         assert f"{music_players.player_label(key)}：未找到" in text
-    assert text.count("未找到") == len(PLAYER_ORDER), "四项各一行，不许合并成一句"
+    assert text.count("未找到") == len(PLAYER_ORDER), (
+        f"注册表里 {len(PLAYER_ORDER)} 个播放器要各一行，不许合并成一句")
 
 
 def test_detect_keeps_waiting_while_cache_is_cold(dialog, monkeypatch):
@@ -493,7 +523,7 @@ def test_detect_keeps_waiting_while_cache_is_cold(dialog, monkeypatch):
 
 
 def test_detect_budget_covers_every_serialized_player_scan(dialog, monkeypatch):
-    """四个 key 的扫描是**串行**的：总预算必须按播放器数放大。
+    """多个 key 的扫描是**串行**的：总预算必须按播放器数放大。
 
     回归的是一个真机测出来的缺陷：总预算写死 20s 时，本机四个 key 串行要 24.95s 才
     全部出结果 ⇒ 第三个还没扫完就超时收尾，把找得到的播放器（酷狗）报成「未找到」。
@@ -514,7 +544,7 @@ def test_detect_budget_covers_every_serialized_player_scan(dialog, monkeypatch):
     # 单个播放器的预算用尽（20s）时**还必须等**——后面的播放器还没轮到扫。
     clock["now"] += per_player + 0.5
     settings_music.poll_detect(dialog)
-    assert messages.calls == [], "四播放器串行时按旧的两键预算收尾会把结果丢一半"
+    assert messages.calls == [], "多播放器串行时按旧的两键预算收尾会把结果丢一半"
     assert dialog._music_detect_timer.isActive() is True
 
     # 全部预算用尽才收尾（兜底仍在：不会留一个永远转的定时器）。
@@ -548,11 +578,12 @@ def test_detect_timeout_finishes_and_reports(dialog, monkeypatch):
 
     assert messages.calls and "未完成" in messages.calls[-1][1]
     assert dialog.music_player_detect_btn.isEnabled() is True
-    assert messages.calls[-1][1].count("：未完成（") == len(PLAYER_ORDER), "四项都要如实报告扫描未完成"
+    assert messages.calls[-1][1].count("：未完成（") == len(PLAYER_ORDER), (
+        f"注册表里 {len(PLAYER_ORDER)} 个播放器都要如实报告扫描未完成")
 
 
 def test_detected_path_is_written_to_config_on_save(dialog, monkeypatch):
-    """检测回填 → 保存 → 配置里真的有了（端到端最小链路，四项都在场）。"""
+    """检测回填 → 保存 → 配置里真的有了（端到端最小链路，每个播放器都在场）。"""
     messages = _Messages()
     monkeypatch.setattr(settings_music, "QMessageBox", messages)
     monkeypatch.setattr(settings_music.music_players, "warm_cache_async", lambda *a, **k: True)
@@ -617,7 +648,7 @@ def test_browser_media_widget_is_windows_only(monkeypatch, tmp_path):
     from pet.modern_settings_dialog import ModernSettingsDialog
 
     app = _qapp()
-    monkeypatch.setattr(settings_pet_controls.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     dialog = ModernSettingsDialog(Config(tmp_path), include_ai=False)
     assert dialog.music_browser_media_check is None, "非 Windows 不该建这个控件"
     # 缺控件时保存路径要安全跳过（不许抛，也不许把它写成 False）
@@ -678,7 +709,7 @@ def test_foobar_lyrics_widgets_are_windows_only(monkeypatch, tmp_path):
     from pet.modern_settings_dialog import ModernSettingsDialog
 
     app = _qapp()
-    monkeypatch.setattr(settings_pet_controls.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     dialog = ModernSettingsDialog(Config(tmp_path), include_ai=False)
     assert dialog.foobar_lyrics_check is None, "非 Windows 不该建这个控件"
     assert dialog.foobar_title_format_edit is None
@@ -749,7 +780,7 @@ def test_foobar_controls_are_editable_on_the_child_page(monkeypatch, tmp_path):
     from pet.modern_settings_dialog import ModernSettingsDialog
 
     app = _qapp()
-    monkeypatch.setattr(settings_music.sys, "platform", "win32")   # 两键仅在 Windows 建
+    monkeypatch.setattr(sys, "platform", "win32")   # 两键仅在 Windows 建
     master = ModernSettingsDialog(Config(tmp_path), include_ai=False)
     child = ModernSettingsDialog(Config(base=tmp_path, instance_id="slot-1"),
                                  include_ai=False)
@@ -785,7 +816,7 @@ def test_browser_media_control_is_editable_on_the_child_page(monkeypatch, tmp_pa
     from pet.modern_settings_dialog import ModernSettingsDialog
 
     app = _qapp()
-    monkeypatch.setattr(settings_music.sys, "platform", "win32")   # 控件仅在 Windows 建
+    monkeypatch.setattr(sys, "platform", "win32")   # 控件仅在 Windows 建
     master = ModernSettingsDialog(Config(tmp_path), include_ai=False)
     child = ModernSettingsDialog(Config(base=tmp_path, instance_id="slot-1"),
                                  include_ai=False)
@@ -809,7 +840,7 @@ def test_browser_media_control_is_editable_on_the_child_page(monkeypatch, tmp_pa
 
 
 def test_music_player_pickers_are_editable_on_the_child_page(tmp_path):
-    """子宠页：四条播放器路径与「自动检测」都可编辑，保存落主配置（右键菜单读它）。"""
+    """子宠页：每个播放器的路径与「自动检测」都可编辑，保存落主配置（右键菜单读它）。"""
     import json
 
     from pet.config import Config

@@ -17,6 +17,7 @@ import os
 
 import pytest
 
+from pet import platform_facts
 from pet.agent_exec import audit, env, job, observe
 from tests.agent_exec_harness import (
     FakeObserver,
@@ -27,7 +28,7 @@ from tests.agent_exec_harness import (
     read_events,
 )
 
-pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="执行器依赖 Windows Job Object")
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
 
 PIDS = {"pid": 4242, "creation_time": 131000000000000000, "image_path": r"C:\Windows\System32\python.exe"}
 

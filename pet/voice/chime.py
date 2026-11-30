@@ -12,7 +12,8 @@
   两套文本解耦生成；
 - 台词/歌词轮换：每天把库洗成一套新排列（按日期确定性洗牌），日内按序取用；
 - 自定义台词/歌词解析（留空回退内置库）；
-- edge-tts 参数格式化（rate / pitch）。
+- edge-tts 参数格式化（rate / pitch）：实现住在 provider 里，本模块只再导出
+  （见下文「edge 音色知识单一真源」）。
 """
 
 from __future__ import annotations
@@ -43,9 +44,9 @@ SCHEDULE_LABELS = {
     "custom": "自定义时间点",
 }
 
-DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
-DEFAULT_RATE = 0  # 语速偏移（%），edge-tts 范围约 -100 ~ +100
-DEFAULT_PITCH = 0  # 音调偏移（Hz），edge-tts 范围约 -50 ~ +50
+DEFAULT_VOICE = _edge_provider.DEFAULT_VOICE  # 见下文「edge 音色知识单一真源」
+DEFAULT_RATE = _edge_provider.DEFAULT_RATE  # 语速偏移（%），edge-tts 范围约 -100 ~ +100
+DEFAULT_PITCH = _edge_provider.DEFAULT_PITCH  # 音调偏移（Hz），edge-tts 范围约 -50 ~ +50
 DEFAULT_VOLUME = 80  # 播放音量（0-100）
 DEFAULT_SHOW_BUBBLE = True  # 报时气泡开关
 DEFAULT_SHOW_QUOTE = True  # 台词/歌词开关
@@ -97,78 +98,24 @@ mimo_messages = _mimo_provider.mimo_messages
 mimo_payload = _mimo_provider.mimo_payload
 parse_mimo_audio = _mimo_provider.parse_mimo_audio
 
-# edge-tts 中英文音色下拉列表（value=音色名，label=友好中文标签）。
-# 2026-09-22 按微软在线音色表（``edge_tts.list_voices()``，322 款）重建：老清单里
-# 有 10 款中文音色已被下架（晓涵/晓辰/晓梦/晓墨/晓秋/晓睿/晓双/晓萱/晓颜/晓悠），
-# 留着它们只会让用户选到「合成没有声音」；这里同时补上了在线的新音色。
-# 服务层另有「配置音色不在在线表里 → 自动改用默认音色并提示」的兜底（见
-# chime_service.resolve_voice），所以这份清单是快照而非唯一真相。
-VOICE_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("zh-CN-XiaoxiaoNeural", "晓晓（女 · 自然）"),
-    ("zh-CN-XiaoyiNeural", "晓伊（女 · 活泼）"),
-    ("zh-CN-YunjianNeural", "云健（男 · 浑厚）"),
-    ("zh-CN-YunxiNeural", "云希（男 · 阳光）"),
-    ("zh-CN-YunxiaNeural", "云夏（男 · 少年）"),
-    ("zh-CN-YunyangNeural", "云扬（男 · 新闻播报）"),
-    ("zh-CN-liaoning-XiaobeiNeural", "晓北（女 · 东北腔）"),
-    ("zh-CN-shaanxi-XiaoniNeural", "晓妮（女 · 陕西腔）"),
-    ("zh-TW-HsiaoChenNeural", "曉臻（女 · 台灣腔）"),
-    ("zh-TW-HsiaoYuNeural", "曉雨（女 · 台灣腔）"),
-    ("zh-TW-YunJheNeural", "雲哲（男 · 台灣腔）"),
-    ("zh-HK-HiuGaaiNeural", "曉佳（女 · 粵語）"),
-    ("zh-HK-HiuMaanNeural", "曉文（女 · 粵語）"),
-    ("zh-HK-WanLungNeural", "雲龍（男 · 粵語）"),
-    ("en-US-AriaNeural", "Aria（英文女声 · 自然）"),
-    ("en-US-JennyNeural", "Jenny（英文女声 · 甜美）"),
-    ("en-US-MichelleNeural", "Michelle（英文女声 · 温暖）"),
-    ("en-US-AnaNeural", "Ana（英文女声 · 童声）"),
-    ("en-US-AvaNeural", "Ava（英文女声 · 新一代）"),
-    ("en-US-EmmaNeural", "Emma（英文女声 · 新一代）"),
-    ("en-US-GuyNeural", "Guy（英文男声 · 沉稳）"),
-    ("en-US-ChristopherNeural", "Christopher（英文男声 · 沉稳）"),
-    ("en-US-EricNeural", "Eric（英文男声 · 年轻）"),
-    ("en-US-RogerNeural", "Roger（英文男声 · 成熟）"),
-    ("en-US-AndrewNeural", "Andrew（英文男声 · 新一代）"),
-    ("en-US-BrianNeural", "Brian（英文男声 · 新一代）"),
-    ("en-US-SteffanNeural", "Steffan（英文男声 · 沉稳）"),
-    ("en-US-AvaMultilingualNeural", "Ava（多语言女声）"),
-    ("en-US-EmmaMultilingualNeural", "Emma（多语言女声）"),
-    ("en-US-AndrewMultilingualNeural", "Andrew（多语言男声）"),
-    ("en-US-BrianMultilingualNeural", "Brian（多语言男声）"),
-    ("en-GB-SoniaNeural", "Sonia（英音女声）"),
-    ("en-GB-RyanNeural", "Ryan（英音男声）"),
-    ("en-GB-LibbyNeural", "Libby（英音女声）"),
-    ("en-GB-MaisieNeural", "Maisie（英音女童）"),
-    ("en-GB-ThomasNeural", "Thomas（英音男声）"),
-)
-
-#: 2026-09-22 实测已从微软在线音色表下线的音色（老清单里的 10 款）。只用于把
-#: 「你配的那个音色已经没了」说成人话——用户看到的应当是「晓涵」而不是音色 id。
-DEPRECATED_VOICE_LABELS = {
-    "zh-CN-XiaochenNeural": "晓辰",
-    "zh-CN-XiaohanNeural": "晓涵",
-    "zh-CN-XiaomengNeural": "晓梦",
-    "zh-CN-XiaomoNeural": "晓墨",
-    "zh-CN-XiaoqiuNeural": "晓秋",
-    "zh-CN-XiaoruiNeural": "晓睿",
-    "zh-CN-XiaoshuangNeural": "晓双",
-    "zh-CN-XiaoxuanNeural": "晓萱",
-    "zh-CN-XiaoyanNeural": "晓颜",
-    "zh-CN-XiaoyouNeural": "晓悠",
-}
-
-
-def voice_label(value) -> str:
-    """音色的中文名：内置清单 → 已下线映射 → 原样返回 id。给用户看的提示用它。"""
-    voice = str(value or "").strip()
-    for name, label in VOICE_OPTIONS:
-        if name == voice:
-            return label.split("（")[0]
-    return DEPRECATED_VOICE_LABELS.get(voice, voice)
+# ---------------------------------------------------------------- edge 音色知识单一真源
+# 音色清单 / 已下线名单 / 说人话的标签 / 默认音色 / rate·pitch 清洗与格式化，**唯一真源
+# 是 provider 自己**（``pet/tts/edge.py``）：它们同时是 ``preflight()`` 三态判据的输入，
+# 两份拷贝一旦漂移就会出现「提示说晓涵、判据不认晓涵」这种自相矛盾。
+#
+# 这里只保留**同名公开符号**（与上面 MiMo 那段同一套做法）：既有调用点、设置页与用例
+# 都不必改 import 路径，而定义只有一份。``VOICE_OPTIONS`` 的文案（"晓晓（女 · 自然）"
+# 这类标签）与 ``DEPRECATED_VOICE_LABELS`` 的中文名随 provider 走，本模块不再各存一份。
+VOICE_OPTIONS = _edge_provider.VOICE_OPTIONS
+DEPRECATED_VOICE_LABELS = _edge_provider.DEPRECATED_VOICE_LABELS
+voice_label = _edge_provider.voice_label
+clean_voice = _edge_provider.clean_voice
+clean_rate = _edge_provider.clean_rate
+clean_pitch = _edge_provider.clean_pitch
+edge_rate_arg = _edge_provider.edge_rate_arg
+edge_pitch_arg = _edge_provider.edge_pitch_arg
 
 _CUSTOM_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
-_RATE_RE = re.compile(r"^[+-]?\d+$")
-_PITCH_RE = re.compile(r"^[+-]?\d+$")
 
 # 中文时刻文本（12 小时制）。
 _HOUR_CN = (
@@ -288,12 +235,6 @@ def clean_custom_times(value) -> frozenset[str]:
     return frozenset(times)
 
 
-def clean_voice(value) -> str:
-    """清洗音色名：仅保留可见字符，超长截断。"""
-    text = str(value or "").strip()
-    return text[:64] if text else DEFAULT_VOICE
-
-
 def clean_custom_quotes(value) -> tuple[str, ...]:
     """清洗自定义台词/歌词：按行拆分（一行一条），去空行/去重/保序。
 
@@ -316,24 +257,6 @@ def clean_custom_quotes(value) -> tuple[str, ...]:
         if text and text not in quotes:
             quotes.append(text)
     return tuple(quotes)
-
-
-def clean_rate(value) -> int:
-    """清洗语速偏移（%）：钳制到 [-100, 100]。"""
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_RATE
-    return max(-100, min(100, number))
-
-
-def clean_pitch(value) -> int:
-    """清洗音调偏移（Hz）：钳制到 [-50, 50]。"""
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return DEFAULT_PITCH
-    return max(-50, min(50, number))
 
 
 def clean_volume(value) -> int:
@@ -577,20 +500,6 @@ def build_bubble_sentence(now: datetime, cfg: dict) -> str:
         return text
     quote = pick_quote(now, cfg)
     return f"{text}。{quote}" if quote else text
-
-
-def edge_rate_arg(rate) -> str:
-    """edge-tts rate 参数：如 +10% / -20% / +0%。"""
-    value = clean_rate(rate)
-    sign = "+" if value >= 0 else ""
-    return f"{sign}{value}%"
-
-
-def edge_pitch_arg(pitch) -> str:
-    """edge-tts pitch 参数：如 +5Hz / -10Hz / +0Hz。"""
-    value = clean_pitch(pitch)
-    sign = "+" if value >= 0 else ""
-    return f"{sign}{value}Hz"
 
 
 def cache_key(text: str, cfg: dict | None = None, provider_id: str | None = None,

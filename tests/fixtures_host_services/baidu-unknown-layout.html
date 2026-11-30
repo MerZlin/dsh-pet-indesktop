@@ -1,0 +1,35 @@
+<!doctype html>
+<!--
+  受控本地 HTML（X2 §16.8，2026-11-18）：**改版后 0 个已知结果容器、但页面自己写着"有结果"**
+  的百度结果页形状。
+
+  为什么需要这一页：旧判据是"解析出 0 条 + 已知容器 0 个 ⇒ empty"
+  （`pet/assistant/host_services.py::_attempt`）。这一页把那个判据的漏洞摆出来——页面上有
+  12,300 条结果的计数、有两条带目标地址的条目，但**没有一个** `result c-container`
+  （改版换成了 `sc-item`，地址也从 `mu` 换成了 `data-mu`）。于是解析器读不出东西、容器计数
+  也是 0，旧代码报 `empty` + 「页面正常，可能就是没有匹配的内容」——那句话没有任何证据。
+
+  这一页**不是**真实百度页面的复制，也不冒充它：它钉的是"某一种页面形状会被怎么判"这个输入
+  事实；真实页面今天是否仍长成这样只能由真实出网的验收回答（E3）。
+-->
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>小组件 最新版_百度搜索</title>
+</head>
+<body>
+<div id="head">
+  <span class="hint">百度为您找到相关结果约 12,300 个</span>
+</div>
+<div id="content_left">
+  <div class="sc-item" data-mu="https://www.example.com/docs/widget">
+    <div class="sc-title"><a href="https://www.baidu.com/link?url=eeee">小组件文档：版本与升级</a></div>
+    <div class="sc-text">当前稳定版与升级步骤写在页面顶部。</div>
+  </div>
+  <div class="sc-item" data-mu="https://www.example.org/release/notes">
+    <div class="sc-title"><a href="https://www.baidu.com/link?url=ffff">发布说明</a></div>
+    <div class="sc-text">本轮新增的能力清单与已知问题。</div>
+  </div>
+</div>
+</body>
+</html>

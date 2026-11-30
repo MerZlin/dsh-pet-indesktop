@@ -29,6 +29,9 @@ MUSIC_SING_GRACE_SECONDS = 6.0
 
 _log = logging.getLogger("dsh-pet-standalone")
 
+# 上一次的唱歌判定（None = 还没判过）：只在翻转时记日志，见 _note_music_verdict。
+_last_music_verdict: bool | None = None
+
 #: 待处理提醒条数上限（另有 1 条 current 展示位）。**有界是硬要求**：审批/提问这类
 #: 关键项同样在此限内——本地提示队列不是远程许可，丢弃只影响本地呈现（见
 #: ``docs/DSH-REQUEST-EVENT-CATALOG.md``「本地提示有界」一节）。
@@ -733,6 +736,7 @@ def show_random_self_talk(host) -> bool:
     if kind == "image":
         # 图片气泡没有可朗读的文本：显式记 None，点击路径据此保持安静。
         host._last_self_talk_text = None
+        host._self_talk_shared_display = False
         return host._speech_bubble.show_image(
             value,
             anchor,
@@ -742,7 +746,13 @@ def show_random_self_talk(host) -> bool:
         )
 
     host._last_self_talk_text = value
-    return host._show_self_talk_text(value)
+    shown = host._show_self_talk_text(value)
+    # 记账：这句文本是**本函数**落地的（周期朗读只认这条来源，见
+    # ``on_self_talk_timeout``）。overlay 拓扑的两只宿主各自覆写
+    # ``_show_random_self_talk``、根本不到这里，它们的周期朗读由
+    # ``self_talk.on_periodic_self_talk`` 负责——两处都念就是同一句念两遍。
+    host._self_talk_shared_display = bool(shown)
+    return shown
 
 
 def self_talk_speak_enabled(host) -> bool:
@@ -799,6 +809,9 @@ def show_click_self_talk(host, click_name: str) -> bool:
 
 def on_self_talk_timeout(host) -> None:
     from .window import time as _window_time  # 兼容 seam：与 HEAD 同读 pet.window.time
+    # 本拍朗读的记账位：只有**本拍**由共享显示函数（``show_random_self_talk``）落地的
+    # 句子才朗读，见下面 ``_speak_periodic_self_talk`` 与那里的记账。
+    host._self_talk_shared_display = False
     if _window_time.monotonic() < host._bubble_busy_until:
         # 重要气泡占用中：本次自言自语跳过，重新排队下一次
         host._schedule_self_talk()
@@ -807,6 +820,27 @@ def on_self_talk_timeout(host) -> None:
     if host._self_talk_enabled and host.isVisible():
         displayed = host._show_random_self_talk()
     host._schedule_self_talk(after_display=displayed)
+    if displayed and getattr(host, "_self_talk_shared_display", False):
+        _speak_periodic_self_talk(host)
+
+
+def _speak_periodic_self_talk(host) -> None:
+    """legacy 拓扑的周期这一拍也把**显示的那一句**念出来（issue #347 / #394）。
+
+    语义只有一份，在 ``pet/voice/self_talk.py``：开关 ``self_talk_periodic_speak``
+    （默认关、每宠键）、语音音量 0、免打扰、通道忙（忙就放弃、**不排队**）都由
+    ``periodic_yield_reason`` 判，落点仍是 ``host.on_self_talk_speak``（生产里由
+    ``services/window_wiring.py`` 接到 ``AppShell.speak_self_talk``，与点击朗读是
+    同一条进程级通道）。这里只做惰性转发：不在本模块新起通道、不碰气泡、不新增
+    网络或磁盘。
+
+    overlay 拓扑的等价入口是 ``self_talk.on_periodic_self_talk``，它已在自己的
+    ``_on_self_talk_timeout`` 里调过同一个函数；本函数只服务 legacy——那两只宿主
+    不走本模块的显示函数，``_self_talk_shared_display`` 也永远是 False。
+    """
+    from .voice.self_talk import speak_periodic_self_talk
+
+    speak_periodic_self_talk(host, getattr(host, "_last_self_talk_text", None))
 
 
 def start_music_sing_polling(host) -> None:
@@ -856,6 +890,10 @@ def check_music_sing(host) -> None:
     在这里另加一条立即退出的分支**：那会让"只桩 is_music_playing 的既有测试"
     绕过桩直接读到真实 SMTC（本机开着浏览器视频时用例就红），也把否决规则拆成
     两处。规则只留在 ``music_detect`` 一处。
+
+    判定本身不在这里：``is_music_playing`` 只是 ``pet/music/recognize.py`` 的
+    ``decide()`` 的读法，歌词控制器读的是同一次判定（修复前两边各判一次，系统
+    静音时"歌词照滚、桌宠不唱"）。
     """
     if not feature_activation.is_active("music"):
         # 音乐模块未激活：本拍直接收口——不调 music_detect、不拉峰值探针线程，
@@ -879,6 +917,7 @@ def check_music_sing(host) -> None:
     from .music import detect as music_detect
     _push_browser_media_setting(host, music_detect)
     playing = music_detect.is_music_playing()
+    _note_music_verdict(music_detect, playing)
     if host._music_sing_active:
         # 静音起点用 getattr 兜底读取：window.py 的行数预算已满，不新增字段。
         silent_since = getattr(host, "_music_sing_silent_since", None)
@@ -901,6 +940,24 @@ def check_music_sing(host) -> None:
         host._music_sing_active = True
         host._music_sing_silent_since = None
         host._switch(SING_ANIM)
+
+
+def _note_music_verdict(music_detect, playing: bool) -> None:
+    """唱歌判定**翻转**时记一条带理由的日志（修复前"静默不唱"没有任何线索）。
+
+    只在翻转时记：这一拍每秒一次，逐拍记等于没有日志。理由来自统一判定层
+    （``pet/music/recognize.py``），所以"为什么不唱"（系统没声音 / 会话被否决 /
+    音频读数不可用）在日志里能直接读到，不必再猜。
+    """
+    global _last_music_verdict
+    if playing == _last_music_verdict:
+        return
+    _last_music_verdict = playing
+    decision = getattr(music_detect, "last_decision", lambda: None)()
+    reasons = "；".join(getattr(decision, "reasons", ()) or ())
+    _log.debug(
+        "唱歌判定 → %s（%s）", "在唱" if playing else "不唱", reasons or "判定层没有给理由"
+    )
 
 
 def music_sing_grace_seconds(host) -> float:

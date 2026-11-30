@@ -4,9 +4,10 @@
 # 不一致会让 import 直接报错（不是告警）。
 #
 # 14 个 agent_link.* 子键 + agent_cost_enabled（消费统计线程直接拉余额，
-# needs_network 因此为 true）+ pnpm_bin。pnpm_bin 唯一归本模块（归属守卫：
-# 一键一主），系统工具的 Harness 复用同一个键但不登记。needs_external_process
-# 是装桥走 pnpm 子进程。
+# needs_network 因此为 true）。needs_external_process 为 false：装/卸桥接插件是
+# 本地复制 + 校验（pet/agent_link/bridge_install.py），不起任何子进程。
+# 4.5 曾短暂加过第五路 external（快照 + hook 安装链），已按范围复审整条撤出：
+# 内置通道回到四路，用户自己 key=external 的 custom_agents 条目照旧有效。
 schema_version = 1
 
 [module]
@@ -17,7 +18,8 @@ category = "联动"
 batch = 3
 entry = "pet.agent_link"
 
-search_aliases = ["Agent", "联动", "DSH", "Claude", "Cursor", "OpenCode", "harness"]
+search_aliases = ["Agent", "联动", "DSH", "Claude", "Cursor", "OpenCode", "自定义 Agent",
+                  "harness"]
 requires = []
 optional_deps = []
 menu_action_ids = ["agent_link", "agent_cost"]
@@ -37,9 +39,8 @@ config_keys = [
     "agent_link.sound_done_enabled",
     "agent_link.sound_error_enabled",
     "agent_cost_enabled",
-    "pnpm_bin",
 ]
 needs_network = true
 needs_paid = false
-needs_external_process = true
+needs_external_process = false
 entry_names = ["「Agent 联动」与状态气泡、「消费统计」"]

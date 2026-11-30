@@ -1,0 +1,164 @@
+# -*- coding: utf-8 -*-
+"""顶栏工作区选择器：一个输入框（回车生效）+ 一个「选择…」（选完立即生效）。
+
+2026-11-24 用户口径（原话）：「什么选择目录、使用这个目录意思太相近了，目录好像也
+不能手动来选」。原来两个按钮分段做了同一件事——「选择目录…」只把路径回填进输入框，
+用户还得再点「使用这个目录」才真的换成——一次切换要两步、而且两句都像"确定"。
+
+现在只有**一个**提交路径：输入框里回车，或点「选择…」选完立刻生效。
+手输本来就支持（`returnPressed` → `_apply`），保留并在占位文案里说出来。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton,
+    QVBoxLayout, QWidget, QWidgetAction,
+)
+
+from . import human_error, theme
+from .ai_settings_client import AiSettingsClient, Draft, PAGE_EXECUTION
+from .harness_config import workspace_display_path
+from .workspace_registry import workspace_after_path_edit
+
+
+class WorkspaceMenu(QMenu):
+    save_requested = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("assistant-workspace-menu")
+        holder = QWidget(self)
+        holder.setObjectName("assistant-more-workspace")
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(12, 8, 12, 10)
+        layout.setSpacing(8)
+        caption = QLabel("工作目录", holder)
+        caption.setObjectName("assistant-more-caption")
+        caption.setFont(theme.sans_font(theme.AUX_PX))
+        layout.addWidget(caption)
+
+        self.path_edit = QLineEdit(holder)
+        self.path_edit.setObjectName("assistant-more-path")
+        # 手输是**第一公民**：回车即生效，不用再去按第二颗按钮。
+        self.path_edit.setPlaceholderText("输入路径后回车，或点「选择…」")
+        self.path_edit.setClearButtonEnabled(True)
+        self.path_edit.setAccessibleName("工作目录（可直接输入路径，回车生效）")
+        self.path_edit.returnPressed.connect(self._apply)
+        layout.addWidget(self.path_edit)
+
+        self.fact_label = QLabel("", holder)
+        self.fact_label.setObjectName("assistant-more-fact")
+        self.fact_label.setFont(theme.sans_font(theme.AUX_PX))
+        self.fact_label.setWordWrap(True)
+        self.fact_label.hide()
+        layout.addWidget(self.fact_label)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.browse_button = QPushButton("选择…", holder)
+        self.browse_button.setObjectName("assistant-workspace-browse")
+        self.browse_button.setAutoDefault(False)
+        self.browse_button.setToolTip("直接从磁盘挑一个目录；选完立刻切换")
+        actions.addWidget(self.browse_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        self.holder = holder
+        action = QWidgetAction(self)
+        action.setDefaultWidget(holder)
+        self.addAction(action)
+        self.browse_button.clicked.connect(self._browse)
+
+    def _browse(self):
+        selected = QFileDialog.getExistingDirectory(
+            self, "选择工作目录", self.path_edit.text().strip(),
+            QFileDialog.Option.ShowDirsOnly | QFileDialog.Option.DontResolveSymlinks,
+        )
+        if selected:
+            self.path_edit.setText(workspace_display_path(selected))
+            # 选完就切：不再要求用户为了同一件事按第二次。
+            self._apply()
+
+    def _apply(self):
+        path = self.path_edit.text().strip()
+        if path:
+            self.save_requested.emit(path)
+
+
+def build(panel, parent) -> WorkspaceMenu:
+    menu = WorkspaceMenu(parent)
+    panel.workspace_path_edit = menu.path_edit
+    panel.workspace_fact_label = menu.fact_label
+    panel.workspace_holder = menu.holder
+    menu.save_requested.connect(lambda path: save_workspace(panel, path))
+    return menu
+
+
+def attach_rail(panel) -> None:
+    """把侧栏那排工作区组头接到工作区切换上（面板只留一行调用）。
+
+    为什么这件事住在这里：`save_workspace` 是工作区唯一的提交口（一次 `config.patch`
+    + CAS 回执 + 失败保留输入），组头点击只是它的第二个入口。把接线也放在同一模块里，
+    面板骨架既不用为自己的行数预算背一段转发方法，也不会有人在这里再写一条写入路径。
+
+    信号参数是**路径**（`chrome.GROUP_PATH_ROLE`），不是组名：组名为了同名消歧会被改写成
+    「父目录/名」、空工作区还会并成「其他对话」，拿它反查路径必然错。
+    """
+    sidebar = getattr(panel, "sidebar", None)
+    signal = getattr(sidebar, "workspace_group_activated", None)
+    if signal is None:                      # 没有侧栏的形态（无头/测试替身）：不接
+        return
+    signal.connect(lambda path: _activate(panel, path))
+
+
+def _activate(panel, path: str) -> None:
+    target = str(path or "").strip()
+    if not target:                          # 老数据/空工作区那一组没有路径：什么都不做
+        return
+    save_workspace(panel, target)
+
+
+def save_workspace(panel, path: str) -> bool:
+    """用同一配置服务提交工作区；失败保留用户输入，不改写第二份存储。"""
+    from .ai_settings_entry import connection_for
+
+    canonical = workspace_display_path(path)
+    if not canonical or not Path(canonical).is_dir():
+        panel._set_state("这个目录不存在，工作区没有切换")
+        return False
+    try:
+        client = AiSettingsClient(connection_for(panel), config=panel.config)
+        draft = client.load(PAGE_EXECUTION)
+        projection, registry_patch = workspace_after_path_edit(draft.document, canonical)
+        candidate = dict(draft.document)
+        candidate["workspace"] = projection
+        candidate.update(registry_patch)
+        candidate_draft = Draft(
+            PAGE_EXECUTION, candidate, draft.revision, mutation_id=draft.mutation_id)
+        result = client.save_with_receipt_retry(candidate_draft, attempts=2)
+        if not result.committed:
+            panel._set_state("另一个窗口刚改过工作区；你的路径还留着，请重试")
+            return False
+    except Exception as exc:  # noqa: BLE001 - 页内显示真实失败，不清空输入
+        panel._set_state(human_error.text(exc, hint="再选一次工作区"))
+        return False
+    panel.refresh_status()
+    host = getattr(panel, "settings_host", None)
+    window = getattr(host, "_ai_window", None)
+    if window is not None:
+        window._drafts[PAGE_EXECUTION] = candidate_draft
+        window._render_execution()
+
+    # 保存后检查是否需要重启：既有 Harness 实例仍固定在旧根上时（实例工作区 ≠ 写根），
+    # 这次保存只是「下一次启动用哪儿」。判据与顶栏同一份（`panel.workspace_facts_now`），
+    # 不在这里再写一遍路径比较。
+    facts = panel.workspace_facts_now()
+    if facts.restart_pending:
+        panel._set_state("工作区已保存，重启后生效（当前执行仍在旧根）")
+    else:
+        panel._set_state(f"工作区已切换为 {Path(canonical).name or canonical}")
+    panel.workspace_menu.hide()
+    return True

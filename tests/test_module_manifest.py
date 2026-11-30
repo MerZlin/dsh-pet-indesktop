@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import re
+import shutil
 import subprocess
 import sys
 import types
@@ -47,10 +49,14 @@ BUILD_SCRIPTS = {
     "linux": REPO / "scripts" / "build_linux.sh",
     "macos": REPO / "scripts" / "build_macos.sh",
 }
+#: 三端 ``--add-data`` 的唯一实现（名册来自 ``module_manifest.discover``）。
+PACKAGING_DATAS = REPO / "scripts" / "packaging_datas.py"
 
 #: 声明目录里**没有** ``__init__.py`` 的模块：它们的实现没有以 id 命名的包
 #: （单文件的 ``pet/vision.py``，或散在别的包里的 island/context_menus/… 等）。
 #: 这些目录只放 module.toml，靠 ``entry`` 指向真正的实现模块。
+#: **这是一份基线名册**：``test_the_declaration_only_roster_matches_the_disk`` 拿磁盘
+#: 逐目录对账，名册外新出现的只声明目录、名册内长出 ``__init__.py`` 的目录都红。
 DECLARATION_ONLY = {
     "dynamic_island",
     "quick_launch",
@@ -107,38 +113,6 @@ def _with(body: str, line: str) -> str:
     return "\n".join([*kept, line]) + "\n"
 
 
-def _enclosing_shell_if(lines: list[str], index: int) -> str:
-    """``index`` 那一行所在的最近一层 shell ``if`` 条件；不在任何块里返回空串。
-
-    往回扫，先遇到 ``fi`` 说明这一行在某个块**之外**（块已经关掉了），先遇到
-    ``if … then`` 说明在它里面。够用即可——要判的是「这条 --add-data 是不是只
-    挂在 chat 变体那个分支上」，不是解析 shell。
-    """
-    for line in reversed(lines[:index]):
-        stripped = line.strip()
-        if stripped.startswith("fi"):
-            return ""
-        if stripped.startswith("if "):
-            return stripped
-    return ""
-
-
-def _inside_windows_chat_data(lines: list[str], index: int) -> bool:
-    """``index`` 是否落在 ``$chatData = if ($noChat) { @() } else { … }`` 里。
-
-    PowerShell 的赋值块没有可读的块尾标记，按缩进判：从列 0 的 ``$chatData =``
-    起、到下一个列 0 的 ``}`` 止（块内每一行都缩进）。顺带把条件本身也钉住：
-    只有 ``if ($noChat) { @() }`` 这种写法才意味着「no-chat 变体拿到空数组」。
-    """
-    start = next(
-        (i for i, line in enumerate(lines) if line.startswith("$chatData = ")), None
-    )
-    if start is None or index <= start or "if ($noChat) { @() }" not in lines[start]:
-        return False
-    end = next((i for i in range(start + 1, len(lines)) if lines[i] == "}"), None)
-    return end is not None and index < end
-
-
 # ==================================================== 一、schema（形状校验）
 class TestSchema:
     def test_minimal_manifest_fills_defaults(self, tmp_path):
@@ -151,6 +125,7 @@ class TestSchema:
         assert manifest.requires == ()
         assert manifest.optional_deps == ()
         assert manifest.config_keys == ()
+        assert manifest.legacy_config_keys == ()
         assert manifest.entry_names == ()
         assert manifest.needs_network is False
         assert manifest.needs_external_process is False
@@ -166,6 +141,45 @@ class TestSchema:
         assert manifest.config_keys == ("demo_enabled",)
         assert manifest.entry_names == ("「示例入口」",)
         assert manifest.needs_paid is True
+
+    def test_legacy_config_keys_are_a_separate_bucket(self, tmp_path):
+        """配置兼容键与活配置键分两个桶：零读点的键不许冒充模块的配置面（审计 F14）。"""
+        body = _MINIMAL.format(feature_id="demo") + (
+            'config_keys = ["demo_enabled"]\n'
+            'legacy_config_keys = ["demo_legacy_switch"]\n'
+        )
+        manifest = module_manifest.parse_manifest(_write_package(tmp_path, "demo", body))
+        assert manifest.config_keys == ("demo_enabled",)
+        assert manifest.legacy_config_keys == ("demo_legacy_switch",)
+        # 不写这个键的老声明照读（schema 仍认 1：字段是可加的，不是新版本）；
+        # 空默认值由 test_minimal_manifest_fills_defaults 钉着。
+
+    def test_legacy_config_keys_reach_the_feature_spec(self, tmp_path):
+        """声明字段必须一路传到 :class:`pet.features.FeatureSpec`，不许在半路丢掉。"""
+        body = _MINIMAL.format(feature_id="demo") + 'legacy_config_keys = ["demo_legacy_switch"]\n'
+        manifest = module_manifest.parse_manifest(_write_package(tmp_path, "demo", body))
+        spec = module_manifest.spec_from_manifest(manifest)
+        assert spec.legacy_config_keys == ("demo_legacy_switch",)
+        assert spec.config_keys == ()
+
+    def test_bundled_data_accepts_a_repo_relative_posix_root(self, tmp_path):
+        """包目录之外的随包数据根：仓根相对 + POSIX 分隔符（三端共用同一条声明）。"""
+        body = _MINIMAL.format(feature_id="demo") + 'bundled_data = ["assets/skills"]\n'
+        manifest = module_manifest.parse_manifest(_write_package(tmp_path, "demo", body))
+        assert manifest.bundled_data == ("assets/skills",)
+
+    def test_bundled_data_paths_must_be_repo_relative_posix(self, tmp_path):
+        """反斜杠 / 绝对路径 / ``..`` 都在装载期拒掉（存在性不在这里查，见模块头）。"""
+        body = _MINIMAL.format(feature_id="demo")
+        path = _write_package(tmp_path, "demo", body)
+        for literal, marker in (
+            ('"assets\\\\skills"', "反斜杠"),
+            ('"D:/x"', "绝对路径"),
+            ('"../outside"', "'..'"),
+        ):
+            path.write_text(body + f"bundled_data = [{literal}]\n", encoding="utf-8")
+            problems = _problems(module_manifest.parse_manifest, path, expected_id="demo")
+            assert "bundled_data" in problems and marker in problems, (literal, problems)
 
     def test_missing_required_key(self, tmp_path):
         body = _MINIMAL.format(feature_id="demo").replace('desc = "一句话说明。"\n', "")
@@ -190,6 +204,7 @@ class TestSchema:
             ("needs_network = 1\n", "needs_network"),
             ('requires = "chat"\n', "requires"),
             ("config_keys = [1]\n", "config_keys"),
+            ('legacy_config_keys = "x"\n', "legacy_config_keys"),
             ('menu_action_ids = [""]\n', "menu_action_ids"),
             ('entry_names = "入口"\n', "entry_names"),
         ],
@@ -515,6 +530,42 @@ class TestStaticReconciliation:
             assert (package / module_manifest.MANIFEST_NAME).is_file(), feature_id
             assert not (package / "__init__.py").exists(), feature_id
 
+    def test_the_declaration_only_roster_matches_the_disk(self):
+        """F11：名册是**基线**，不是清单——磁盘上多一处、少一处都要红。
+
+        两个方向都要挡：① 新出现一个只放 ``module.toml`` 的声明目录（实现散在既有
+        包里），必须在 ``DECLARATION_ONLY`` 里点名，否则没人分得清它是"有意的声明
+        目录"还是"包忘了写 ``__init__.py``"；② 名册里的目录一旦长出 ``__init__.py``，
+        它就悄悄变成真包（``pet/vision/`` 会顶掉 ``pet/vision.py``），必须红。
+        """
+        on_disk = {
+            path.parent.name
+            for path in PACKAGE_ROOT.glob(f"*/{module_manifest.MANIFEST_NAME}")
+            if not (path.parent / "__init__.py").exists()
+        }
+        assert on_disk == DECLARATION_ONLY
+
+    def test_every_declared_entry_resolves_to_the_module_that_implements_it(self):
+        """F11：每条 ``entry`` 都落在一支真模块上——真包是它自己，声明目录是别处。
+
+        真包（目录里有 ``__init__.py``）的入口就是自己那个包；只放声明的目录里
+        ``entry`` 指向实现它的模块，而解析结果**不许**落在自己的声明目录里（那就
+        说明这个目录其实是个包，名册该改）。
+        """
+        for manifest in MANIFESTS:
+            assert module_manifest.entry_problems(manifest, PACKAGE_ROOT) == (), manifest.id
+            spec = importlib.util.find_spec(manifest.entry)
+            assert spec is not None and spec.origin is not None, manifest.id
+            origin = Path(spec.origin)
+            assert origin.is_file(), f"{manifest.id}: entry 解析到 {origin}（不是文件）"
+            package = PACKAGE_ROOT / manifest.id
+            if (package / "__init__.py").is_file():
+                assert origin == package / "__init__.py", manifest.id
+            else:
+                assert not origin.is_relative_to(package), (
+                    f"{manifest.id}: entry {manifest.entry!r} 解析到声明目录里的 {origin}"
+                    "——只放声明的目录不该同时是包")
+
     def test_single_file_module_is_not_shadowed_by_its_declaration_dir(self):
         # 声明的存在不许改变任何一条 import 的落点：pet.vision 仍是那个单文件模块。
         spec = importlib.util.find_spec("pet.vision")
@@ -692,51 +743,320 @@ class TestGatingEquivalence:
 
 
 # ==================================================== 五、打包面与零 Qt
-class TestPackaging:
-    def test_every_manifest_is_bundled_by_all_three_builds(self):
-        # 漏了 --add-data 不会报错：产物里扫不到声明，静默回退静态清单
+
+
+def load_packaging_datas():
+    """按路径加载构建期辅助脚本（``scripts/`` 不是包，import 不进来）。
+
+    三个测试文件都要这份派生结果，所以**只有这一处实现**、别处 import 它——
+    抄第二份加载器与抄第二份清单是同一个毛病。
+    """
+    cached = sys.modules.get("packaging_datas")
+    if cached is not None and Path(getattr(cached, "__file__", "")) == PACKAGING_DATAS:
+        return cached
+    spec = importlib.util.spec_from_file_location("packaging_datas", PACKAGING_DATAS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["packaging_datas"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _variants() -> tuple[str, ...]:
+    """四个变体——**不抄第二份**：直接取 ``dynamic_hidden_imports.KNOWN_VARIANTS``。"""
+    return tuple(_load_dynamic_targets().KNOWN_VARIANTS)
+
+
+def _load_dynamic_targets():
+    """``scripts/dynamic_hidden_imports.py``（no-chat 排除判据的单一来源）。"""
+    helper = REPO / "scripts" / "dynamic_hidden_imports.py"
+    cached = sys.modules.get("dynamic_hidden_imports")
+    if cached is not None and Path(getattr(cached, "__file__", "")) == helper:
+        return cached
+    spec = importlib.util.spec_from_file_location("dynamic_hidden_imports", helper)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["dynamic_hidden_imports"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def handwritten_add_data(script: Path, *tokens: str) -> list[str]:
+    """构建脚本里**手写**的 ``--add-data`` 行（含任给 token 的正文行；注释不算）。
+
+    这些行本该由 ``scripts/packaging_datas.py`` 派生：手写一份就是第二份真相，
+    改一处忘另一处不报错。四个测试文件共用这一份判据，别处 import 它。
+    """
+    found: list[str] = []
+    for line in script.read_text(encoding="utf-8-sig").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "--add-data" in stripped and all(token in stripped for token in tokens):
+            found.append(stripped)
+    return found
+
+
+def _no_chat_excludes(script: Path) -> set[str]:
+    """构建脚本里 no-chat 变体 ``--exclude-module`` 的包集合（三端写法各解析一遍）。"""
+    text = script.read_text(encoding="utf-8-sig")
+    if script.suffix == ".ps1":
+        line = next(line for line in text.splitlines()
+                    if "$excludes = if ($noChat)" in line)
+        return set(re.findall(r"'(pet\.[\w.]+)'", line))
+    names: set[str] = set()
+    for line in text.splitlines():
+        if 'excludes="' in line:
+            value = line.split('excludes="', 1)[1].split('"', 1)[0]
+            names.update(part for part in value.split(",") if part)
+    return names
+
+
+class TestPackagingDataDerivation:
+    """三端的 ``--add-data`` 由声明层派生（``scripts/packaging_datas.py``）。
+
+    守的是起「构建全绿、产物静默缺件」那一类事故：漏一条 ``--add-data`` 不报错，
+    后果只是产物里扫不到声明（静默回退静态清单）、少了样式表（退回默认观感）。
+    手写时代这条事实在三个脚本里各有一份抄本，现在只有一份实现、三端取参数。
+    """
+
+    def test_every_discovered_manifest_is_shipped_by_every_variant(self):
+        """缺声明：磁盘上有几份 ``module.toml``，产物里就该有几份。"""
+        datas = load_packaging_datas()
+        expected = {f"pet/{manifest.id}/module.toml" for manifest in MANIFESTS}
+        withheld = {entry.source for entry in datas.entries() if entry.gated}
+        assert withheld, "一份 chat 专属声明都没有——闸门可能被写死成常闭"
+        for variant in _variants():
+            shipped = {entry.source for entry in datas.entries_for(variant)
+                       if entry.source.endswith("/module.toml")}
+            wanted = expected if variant.endswith("-chat") else expected - withheld
+            assert shipped == wanted, (
+                f"{variant} 的声明集合不对：多 {sorted(shipped - wanted)}，"
+                f"少 {sorted(wanted - shipped)}")
+
+    def test_the_module_payload_beyond_the_manifest_is_shipped(self):
+        """样式表、``harness_contracts`` 这类同目录载荷也必须随包（漏了不报错）。"""
+        datas = load_packaging_datas()
+        shipped = {entry.source: entry for entry in datas.entries_for("webm-chat")}
+        for manifest in MANIFESTS:
+            package = PACKAGE_ROOT / manifest.id
+            for child in sorted(package.iterdir()):
+                if child.name == "__pycache__" or child.suffix in (".py", ".pyc"):
+                    continue
+                if child.is_dir() and not any(
+                        path.suffix not in (".py", ".pyc")
+                        for path in child.rglob("*") if path.is_file()):
+                    continue
+                source = f"pet/{manifest.id}/{child.name}"
+                assert source in shipped, (
+                    f"{manifest.id} 的载荷 {source} 没进 --add-data："
+                    "产物里会静默缺它")
+                # 文件落到它所在的包目录；子目录整树落到同名相对路径
+                expected = (f"pet/{manifest.id}" if child.is_file() else source)
+                assert shipped[source].destination == expected
+
+    def test_a_new_module_is_picked_up_without_touching_anything(self, tmp_path):
+        """派生而不是名册：造一个带载荷的新模块，条目自己出现。
+
+        这条是本批的核心承诺（不新增第二份目录名册）的**活性断言**：若有人把模块 id
+        列表抄进 ``packaging_datas.py``，这条对合成模块就会红。
+        """
+        datas = load_packaging_datas()
+        root = _root(tmp_path)
+        _write_package(tmp_path, "brandnew")
+        (root / "brandnew" / "brand_styles.qss").write_text("/* x */", encoding="utf-8")
+        (root / "brandnew" / "payload").mkdir()
+        (root / "brandnew" / "payload" / "shape.json").write_text("{}", encoding="utf-8")
+        sources = {entry.source for entry in datas.entries(root)}
+        assert {"pet/brandnew/module.toml", "pet/brandnew/brand_styles.qss",
+                "pet/brandnew/payload"} <= sources
+
+    def test_the_derivation_does_not_carry_a_second_module_roster(self):
+        """脚本里不许出现模块 id 字面量：名册只能来自 ``discover``。"""
+        text = PACKAGING_DATAS.read_text(encoding="utf-8")
+        copied = sorted(
+            manifest.id for manifest in MANIFESTS
+            if f'"{manifest.id}"' in text or f"'{manifest.id}'" in text
+        )
+        assert not copied, (
+            "scripts/packaging_datas.py 里出现了模块 id 字面量（"
+            + ", ".join(copied) + "）——名册只能来自 module_manifest.discover"
+        )
+
+    def test_the_shipped_datas_materialize_a_loadable_product(self, tmp_path, monkeypatch):
+        """把派生的条目真的铺成一个产物目录，再按冻结口径装载：声明集合必须完整。
+
+        这是「缺声明」的**产物侧**判据，不需要跑一次 PyInstaller：少带一份
+        ``module.toml`` ⇒ 那个模块在产物里等于没声明；带上了被排除包的声明 ⇒
+        装载期直接抛错（``load_declared`` 不宽恕坏声明）。
+        """
+        datas = load_packaging_datas()
+        withheld = set(_load_dynamic_targets().EXCLUDED_IN_NO_CHAT)
+        absent = set(datas.missing_sources())
+        # 先把四个变体的条目取全，再逐个冻结装载：`discover` 的入口检查会看
+        # `sys.frozen`，中途翻转它会让后面几次派生被判成「入口不在模块表里」。
+        plan = [(variant, datas.entries_for(variant)) for variant in _variants()]
+        for variant, shipped in plan:
+            product = tmp_path / f"product-{variant}" / "pet"
+            product.parent.mkdir(parents=True)
+            product.mkdir()
+            for entry in shipped:
+                source = REPO / entry.source
+                if not source.exists():
+                    assert entry.source in absent, entry.source
+                    continue
+                # 文件落进目的地目录（目的地是**目录**），子目录整树落到同名位置。
+                target = tmp_path / f"product-{variant}" / entry.destination
+                if source.is_dir():
+                    shutil.copytree(source, target, dirs_exist_ok=True)
+                else:
+                    target.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target / source.name)
+            if variant.endswith("-chat"):
+                table = {manifest.entry for manifest in MANIFESTS}
+            else:
+                table = {manifest.entry for manifest in MANIFESTS
+                         if manifest.entry not in withheld}
+            monkeypatch.setattr(sys, "frozen", True, raising=False)
+            monkeypatch.setattr(
+                module_manifest, "_FIND_SPEC",
+                lambda name, table=table: types.SimpleNamespace(origin=f"{name}/__init__.py")
+                if name in table else None)
+            loaded, specs = features.load_declared(STATIC_FEATURES, product)
+            want = {manifest.id for manifest in MANIFESTS
+                    if variant.endswith("-chat") or manifest.entry not in withheld}
+            assert {manifest.id for manifest in loaded} == want
+            assert set(specs) == want
+
+    def test_a_declared_data_root_that_is_missing_is_reported(self, tmp_path):
+        """``bundled_data`` 指向不存在的路径：仍旧生成条目（今天的 PyInstaller 行为），
+        但要在构建日志里点名——否则「产物里没有技能」只能靠用户报上来。"""
+        datas = load_packaging_datas()
+        root = _root(tmp_path)
+        path = _write_package(tmp_path, "needy")
+        original = path.read_text(encoding="utf-8")
+        path.write_text(original + 'bundled_data = ["assets/not-there"]\n',
+                        encoding="utf-8")
+        assert "assets/not-there" in {entry.source for entry in datas.entries(root)}
+        assert datas.missing_sources(root) == ("assets/not-there",)
+
+
+class TestChatGating:
+    """no-chat 变体不许带 chat/助手的声明与载荷（2026-10-24 构建阻断的根因）。"""
+
+    def test_no_chat_variants_withhold_the_excluded_packages(self):
+        datas = load_packaging_datas()
+        excluded = tuple(_load_dynamic_targets().EXCLUDED_IN_NO_CHAT)
+
+        def belongs_to_excluded(entry) -> bool:
+            """条目落在被排除的包里：看归属模块，也看来源路径（数据根在包目录之外）。"""
+            if entry.owner and any(entry.owner == name.rsplit(".", 1)[-1]
+                                   for name in excluded):
+                return True
+            return any(entry.source == name.replace(".", "/")
+                       or entry.source.startswith(name.replace(".", "/") + "/")
+                       for name in excluded)
+
+        for variant in _variants():
+            leaked = sorted(entry.source for entry in datas.entries_for(variant)
+                            if belongs_to_excluded(entry))
+            if variant.endswith("-chat"):
+                assert leaked, f"{variant} 应当带上被排除包的声明，实际一条都没有"
+            else:
+                assert not leaked, (
+                    f"{variant} 带上了 no-chat 排除包的声明/载荷：{leaked}——"
+                    "产物里会出现只有 module.toml、没有 __init__.py 的目录，"
+                    "load_declared 会判声明是坏声明，主进程与 --settings 都起不来")
+
+    def test_the_gate_and_the_exclude_flags_are_the_same_single_source(self):
+        """漂移守卫：三端脚本的 ``--exclude-module`` 与派生闸门必须同一集合。"""
+        targets = _load_dynamic_targets()
+        expected = set(targets.EXCLUDED_IN_NO_CHAT)
+        for name, script in BUILD_SCRIPTS.items():
+            assert _no_chat_excludes(script) == expected, (
+                f"{name} 的 no-chat 排除清单 {sorted(_no_chat_excludes(script))} 与 "
+                f"dynamic_hidden_imports.EXCLUDED_IN_NO_CHAT {sorted(expected)} 不一致："
+                "闸门与 --exclude-module 一旦分叉，那份变体的产物就起不来或静默缺声明")
+
+    def test_the_withheld_set_is_exactly_the_excluded_packages(self):
+        """两边都要红：包被排掉却仍带声明（起不来）、包没被排掉却抽走声明（静默回退）。"""
+        datas = load_packaging_datas()
+        excluded = set(_load_dynamic_targets().EXCLUDED_IN_NO_CHAT)
+        chat_only = {entry.owner for entry in datas.entries() if entry.gated}
+        assert chat_only == {manifest.id for manifest in MANIFESTS
+                             if manifest.entry in excluded}, (
+            "被抽走的模块集合与 EXCLUDED_IN_NO_CHAT 对不上"
+            f"（抽走：{sorted(chat_only)}／排除：{sorted(excluded)}）")
+
+
+class TestThreePlatformLayout:
+    """三端布局：分隔符、路径风格、取参数的位置，以及 .spec 的归属。"""
+
+    def test_each_platform_gets_its_own_separator_and_path_style(self):
+        datas = load_packaging_datas()
+        for platform, separator in datas.SEPARATORS.items():
+            arguments = datas.add_data_args("webm-chat", platform)
+            assert len(arguments) % 2 == 0
+            pairs = arguments[1::2]
+            assert pairs
+            for pair in pairs:
+                assert pair.count(separator) == 1, (
+                    f"{platform} 的 {pair} 分隔符不是唯一一个 {separator!r}")
+                if platform == "windows":
+                    assert "\\" in pair and "/" not in pair, pair
+                else:
+                    assert "/" in pair and "\\" not in pair, pair
+
+    def test_all_three_build_scripts_take_the_datas_from_the_single_source(self):
         for name, script in BUILD_SCRIPTS.items():
             text = script.read_text(encoding="utf-8-sig")
-            for manifest in MANIFESTS:
-                package = manifest.id
-                if name == "windows":
-                    expected = f"pet\\{package}\\module.toml;pet\\{package}"
-                else:
-                    expected = f"pet/{package}/module.toml:pet/{package}"
-                assert expected in text, f"{name} 构建脚本缺少 {expected}"
-
-    def test_chat_manifest_only_reaches_chat_variants(self):
-        """chat 的声明只许挂在 chat 变体分支上——no-chat 变体排掉了 ``pet.chat``。
-
-        两边对着干的后果是构建全绿、产物起不来：``--exclude-module pet.chat``
-        之后 ``--add-data`` 又把 ``pet/chat/`` 目录建出来，里面只有
-        ``module.toml``、没有 ``__init__.py`` ⇒ PEP 420 命名空间包 ⇒ 冻结模块表
-        里没有 ``pet.chat`` ⇒ ``features.load_declared`` 判声明是坏声明
-        （``ModuleManifestError``），主进程与 ``--settings`` 都起不来。
-        所以这条不只要求「chat 变体有这一行」，还要求**只有** chat 变体会拿到它。
-        """
-        for name, script in BUILD_SCRIPTS.items():
-            lines = script.read_text(encoding="utf-8-sig").splitlines()
-            token = (
-                "pet\\chat\\module.toml" if name == "windows" else "pet/chat/module.toml"
-            )
-            hits = [index for index, line in enumerate(lines) if token in line]
-            assert len(hits) == 1, (
-                f"{name} 构建脚本里 chat 的声明行必须恰好一处（只在 chat 变体分支）："
-                f"实际 {len(hits)} 处，行号 {[n + 1 for n in hits]}"
-            )
-            index = hits[0]
             if name == "windows":
-                assert _inside_windows_chat_data(lines, index), (
-                    f"{name} 第 {index + 1} 行的 chat 声明不在 $chatData 的 "
-                    "`if ($noChat) { @() }` 分支里——no-chat 变体会把它打进产物"
-                )
+                assert "packaging_datas.py --variant $Variant --platform windows" in text
+                command = text[text.index("python -m PyInstaller"):text.index("$entry\n")]
+                assert "@declarationData" in command, (
+                    "单源清单没进 PyInstaller 的参数向量（@declarationData 不在命令里）")
             else:
-                guard = _enclosing_shell_if(lines, index)
-                assert "*-chat" in guard, (
-                    f"{name} 第 {index + 1} 行的 chat 声明不在 `*-chat` 分支里"
-                    f"（所在条件：{guard or '无条件'}）——no-chat 变体会把它打进产物"
-                )
+                assert (f'packaging_datas.py --variant "$variant" \\\n'
+                        f"            --platform {name}" in text), (
+                    f"{name} 构建脚本没有从 scripts/packaging_datas.py 取声明型数据")
+                block = text[text.index("args=("):text.index(")\n", text.index("args=("))]
+                assert '"${DECLARATION_DATA[@]}"' in block, (
+                    f"{name} 的单源清单没进 args 数组")
+
+    def test_the_build_scripts_do_not_keep_a_second_copy_of_the_datas(self):
+        """手写的 ``--add-data … module.toml`` 行必须归零（三份抄本正是漂移来源）。"""
+        for name, script in BUILD_SCRIPTS.items():
+            handwritten = handwritten_add_data(script, "module.toml")
+            assert not handwritten, (
+                f"{name} 里仍有手写的声明数据行（{handwritten}）——"
+                "只能从 scripts/packaging_datas.py 取")
+
+    def test_the_spec_files_are_byproducts_and_no_build_reads_them(self):
+        """``*.spec`` 是 PyInstaller 的产物，不是源——谁把它当源，改它就不进构建。
+
+        2026-11-24 的 model_catalog 事故就是这个形状：四个 `dsh-pet-standalone-*.spec`
+        里补了 `--add-data`、守卫也绿了，而真正被打包的那份清单在构建脚本里，产物照样缺。
+
+        也不许用 ``--specpath`` 把它们挪进构建目录：PyInstaller 6.x 按 **spec 所在
+        目录**解析相对的 ``--add-data`` 源（不是 cwd）。实测 ``--specpath out/spec`` +
+        ``--add-data "data:data"`` 直接
+        ``ERROR: Unable to find '…/out/spec/data'``——挪位置必须连带把每个数据源改成
+        绝对路径，那是要真跑一次构建才能验收的改动。
+        """
+        ignored = {line.strip().rstrip("/") for line in
+                   (REPO / ".gitignore").read_text(encoding="utf-8-sig").splitlines()
+                   if line.strip() and not line.strip().startswith("#")}
+        assert "*.spec" in ignored, "`.gitignore` 不再挡住 *.spec：生成物会混进版本控制"
+        for name, script in BUILD_SCRIPTS.items():
+            body = [line.strip() for line in
+                    script.read_text(encoding="utf-8-sig").splitlines()
+                    if line.strip() and not line.strip().startswith("#")]
+            touching = [line for line in body if ".spec" in line]
+            assert not touching, (
+                f"{name} 有非注释行碰到 .spec（{touching}）——.spec 是产物，不是构建输入")
+            relocating = [line for line in body if "--specpath" in line]
+            assert not relocating, (
+                f"{name} 用了 --specpath（{relocating}）：PyInstaller 会把相对的 "
+                "--add-data 源按 spec 目录解析，整套数据行会指向不存在的路径（实测硬报错）")
 
 
 class TestChatBuildProbe:

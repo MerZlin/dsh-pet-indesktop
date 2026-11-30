@@ -6,7 +6,7 @@ V3 Agent 折叠框 / V4 搜索自动展开（含依赖隐藏语义）。
 与设计稿冲突处以该节为准）与 ``docs/SETTINGS-CHANGE-GATES.md``（披露层级、依赖语义）。
 
 纪律：断言全部走真实 ``ModernSettingsDialog`` 这个公开 seam；折叠态按
-``tests/test_menu_layout.py:1359`` 的 toggle/card 真实检查法（``CollapsibleGroup``
+``tests/test_menu_layout.py::test_runtime_toggles_refresh_menu_status_without_rewriting_tree`` 的 toggle/card 真实检查法（``CollapsibleGroup``
 没有 ``isExpanded()``，不作断言）；搜索走真实搜索框 + 回车，不只调私有方法。
 """
 from __future__ import annotations
@@ -205,12 +205,17 @@ def test_v1_rewritten_rows_carry_the_final_wording(tmp_path, monkeypatch):
         assert "贴地松手不会弹起。与「拖动物理」无关：关掉拖动物理后甩出惯性依然不生效。" in drop
 
         target = _row(dialog, "harness_launch_target").hint_label.text()
-        assert "「自动」和「仅 dsh 服务」都会只拉起 dsh 后台服务（不打开界面）；" in target
+        # 2026-10-26（issue #352）：自启时 auto / service / web 三个目标同义，
+        # 只有桌面端目标会把界面打开——行文案按这条事实回正（断言只换事实，
+        # 不放松强度）。
+        assert "「自动」「仅 dsh 服务」「dsh web 界面」三项在自启时结果相同：" in target
+        assert "不打开界面" in target
         assert "右键菜单的手动启动不受此设置影响。" in target
         if sys.platform == "win32":
-            assert "也可以显式选择打开 web 界面或桌面端。" in target
+            assert "只有「桌面端界面」会把界面打开" in target
         else:
             assert "本平台暂不支持自动拉起桌面端" in target
+            assert "所以自启时一个界面都不会打开" in target
     finally:
         dialog.close()
 
@@ -330,26 +335,34 @@ def test_v2_general_domain_keeps_only_autostart_on_the_first_screen(tmp_path, mo
     try:
         _page_widget, sections = _page_sections(dialog, "常规")
         titles = [_section_title(section) for section in sections]
-        expected = ["应用启动", "窗口与系统"]
+        # 「回收内存」两行（阈值 / 跳过前台）也是主视线（issue #377）：它们解释右键
+        # 那个动作会挑哪些进程，不是低频专家参数，因此不进任何折叠。
+        expected = ["应用启动", "窗口与系统", "回收内存"]
         if any(title == "直播捕获（高级）" for title in titles):
             expected.append("直播捕获（高级）")
         expected.append("启动项（高级）")
         assert titles == expected
         assert [row.objectName() for row in sections[0].rows] == ["settingRow_autostart"]
-        # 高级组垫底且默认收起；「窗口与系统」仍在主视线里（主组，不是折叠）。
+        # 高级组垫底且默认收起；「窗口与系统」「回收内存」仍在主视线里（主组，不是折叠）。
         assert sections[1].advanced is False
-        for section in sections[2:]:
+        assert sections[2].advanced is False
+        for section in sections[3:]:
             assert section.advanced is True and section.card.isHidden(), (
                 f"「{_section_title(section)}」必须是一层高级折叠且默认收起")
+        assert [row.objectName() for row in sections[2].rows] == [
+            "settingRow_mem_min_size_mb", "settingRow_mem_skip_foreground"]
         window_group = sections[1]
         window_rows = [row.objectName() for row in window_group.rows]
         assert "settingRow_on_top" in window_rows, "置顶仍在主组"
+        # 4.5 小项：跨屏的缩进二级行（跨屏后的大小）紧跟父开关，试验子项仍排最后
+        assert window_rows[-2] == "settingRow_cross_screen_size_mode", (
+            "跨屏尺寸策略必须紧跟父开关（二级行）")
         assert window_rows[-1] == "settingRow_mixed_cross_screen", (
-            "「混合缩放跨屏（试验）」紧跟父开关，排在窗口旗标类之后（三端都有行）")
-        assert window_rows[-2] == "settingRow_cross_screen", (
-            "「允许桌宠跨屏」是全局窗口偏好、三端都有行，排在它的试验子项之前")
+            "「混合缩放跨屏（试验）」排在跨屏的二级行之后（三端都有行）")
+        assert window_rows[-3] == "settingRow_cross_screen", (
+            "「允许桌宠跨屏」是全局窗口偏好、三端都有行，排在它的子项之前")
         if any(row == "settingRow_cursor_hidden_passthrough" for row in window_rows):
-            assert window_rows[-3] == "settingRow_cursor_hidden_passthrough", (
+            assert window_rows[-4] == "settingRow_cursor_hidden_passthrough", (
                 "光标穿透要在「窗口与系统」里（Windows 专属行，非 Windows 无此行）")
 
         capture = next((s for s in sections if _section_title(s) == "直播捕获（高级）"), None)

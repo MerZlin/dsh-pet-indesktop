@@ -16,7 +16,22 @@
   使用；依赖图上 Qt6Quick 仅被 Qt6VirtualKeyboard 引用，Qt6VirtualKeyboard 仅被
   qtvirtualkeyboardplugin 引用，而该插件只在 QT_IM_MODULE=qtvirtualkeyboard 时
   由 Qt 加载（本项目从不设置）。
-- QtPdf（Qt6Pdf*.dll + plugins/imageformats/qpdf.dll）：无任何 PDF 代码路径。
+- QtPdf（Qt6Pdf*.dll + plugins/imageformats/qpdf.dll）：**条件白名单**，见下面的
+  ``QT_PDF_GLOBS`` 与 ``qtpdf_is_live()``。规则只有一条：包里带
+  ``PySide6/QtPdf.pyd``（= 产品有活的 PDF 读取路径）时这三件一个都不删；不带绑定
+  时整栈照旧删掉。
+  **踩过的坑（2026-10-31）**：这条原本写成无条件白名单，理由是「2026-09 全仓无 PDF
+  代码路径」。之后 ``pet/chat/pdf_document.py``（K4C/F2）用
+  ``from PySide6.QtPdf import QPdfDocument`` 读聊天附件里的 PDF，清单没跟着改，默认
+  构建于是被自己的依赖闭包校验挡下：保留的 ``QtPdf.pyd`` 静态 import 的
+  ``qt6pdf.dll`` 在待删集合里 → ``REFUSED ... still imports: qt6pdf.dll`` → exit=5。
+  当时的错误做法有两个方向，都不能选：① 把 ``QtPdf.pyd``/``qt6pdf.dll`` 加进白名单
+  （等于关掉闭包校验的结论）；② 干脆把 QtPdf 排除出包（冻结包里 ``import
+  PySide6.QtPdf`` 直接 DLL 加载失败，聊天 PDF 附件功能等于砍掉——实测见报告）。
+  现在这条按**包内有没有绑定**来判，chat 变体保留、no-chat 变体照旧省下 4.66 MB。
+  图像插件 qpdf.dll 跟 Qt6Pdf.dll 同进退：它自己 import qt6pdf.dll，而且是运行期按名
+  动态加载的，静态闭包校验看不见调用方——所以"有绑定就整套留、没绑定就整套删"，
+  不留中间态。
 - opengl32sw.dll（Mesa 软件 OpenGL 后备）：全 bundle 零静态引用；本项目无
   QOpenGLWidget/QtQuick，Windows 上 Qt Widgets 走 raster、QVideoSink 走
   D3D11（含 WARP 软件后备），运行时不加载该 DLL。可用 --keep-opengl-sw 保留。
@@ -52,14 +67,24 @@ REMOVAL_GLOBS = (
     f"{PYSIDE}/Qt6Qml*.dll",
     f"{PYSIDE}/Qt6VirtualKeyboard*.dll",
     f"{PYSIDE}/Qt6OpenGL.dll",
-    f"{PYSIDE}/Qt6Pdf*.dll",
     f"{PYSIDE}/qml/**",
     f"{PYSIDE}/plugins/platforminputcontexts/*",
-    f"{PYSIDE}/plugins/imageformats/qpdf.dll",
     f"{PYSIDE}/opengl32sw.dll",
     "_internal/PIL/*avif*",
     "_internal/cv2/opencv_videoio_ffmpeg*.dll",
 )
+
+# Qt PDF 栈（Qt6Pdf*.dll + 它自己的图像插件）**不是无条件白名单**：能不能删取决于
+# 包里有没有 Python 绑定 `PySide6/QtPdf.pyd`。有绑定 = 产品里有活的 PDF 读取路径
+# （`pet/chat/pdf_document.py` 的 `QPdfDocument`），删了 qt6pdf.dll 就是冻结包里
+# `import PySide6.QtPdf` 直接 DLL 加载失败；没有绑定（no-chat 变体排掉了
+# `pet.chat`）则这一整套 Qt PDF 库 4.66 MB 纯属白背，照旧删掉。
+# 判定从**包内文件**读，不认变体名：改变体/加功能都不需要再来改这里。
+QT_PDF_GLOBS = (
+    f"{PYSIDE}/Qt6Pdf*.dll",
+    f"{PYSIDE}/plugins/imageformats/qpdf.dll",
+)
+QT_PDF_BINDING = f"{PYSIDE}/QtPdf.pyd"
 
 # 违禁清单：构建机环境污染（在打包机装了但产品零引用的包）一旦被连带收集，
 # 直接判构建失败——不许靠人工 review dist 才发现（2026-10-01 实测：部署包
@@ -118,8 +143,15 @@ def _rel(app_dir: Path, path: Path) -> str:
     return _norm(os.path.relpath(str(path), str(app_dir)))
 
 
+def qtpdf_is_live(rel_paths) -> bool:
+    """包里带 `PySide6/QtPdf.pyd` 吗？带 = 产品有活的 PDF 读取路径。"""
+    return any(_norm(r).lower() == QT_PDF_BINDING.lower() for r in rel_paths)
+
+
 def plan_removals(rel_paths, *, keep_opengl_sw: bool = False):
     """纯函数：bundle 内相对路径列表 → (待移除列表, 显式跳过列表)。"""
+    rel_paths = list(rel_paths)
+    globs = REMOVAL_GLOBS if qtpdf_is_live(rel_paths) else REMOVAL_GLOBS + QT_PDF_GLOBS
     removals: list[str] = []
     skipped: list[str] = []
     for rel in rel_paths:
@@ -136,7 +168,7 @@ def plan_removals(rel_paths, *, keep_opengl_sw: bool = False):
             if not any(key in name for key in TRANSLATION_KEEP):
                 removals.append(item)
             continue
-        if any(fnmatch.fnmatch(low, pat.lower()) for pat in REMOVAL_GLOBS):
+        if any(fnmatch.fnmatch(low, pat.lower()) for pat in globs):
             removals.append(item)
     return removals, skipped
 
@@ -190,6 +222,26 @@ def verify_required(rel_paths, required=REQUIRED_GLOBS) -> list[str]:
         if not any(fnmatch.fnmatch(rel, low_pat) for rel in lows):
             missing.append(pat)
     return missing
+
+
+def verify_binding_dll_pairing(rel_paths) -> list[str]:
+    """`PySide6/QtPdf.pyd` 在包内时，它静态依赖的 `Qt6Pdf*.dll` 也必须在。
+
+    QtPdf 是聊天附件读 PDF 的运行链（`pet/chat/pdf_document.py`）：Python 绑定留下、
+    底层 Qt 库被删，`import PySide6.QtPdf` 会在真机上直接失败。依赖闭包校验本来就会
+    拒这种组合，这条是**同一失败模式的第二道**——它不读 PE 导入表，所以即使某个
+    PySide6 版本改成运行期动态加载 Qt6Pdf.dll（静态表里看不到），产物依旧过不了。
+
+    只查这一个方向：no-chat 变体既不收 QtPdf.pyd 也可能连带收不到 Qt6Pdf.dll，
+    「有 DLL 无绑定」是正常形态，不许报错。
+    """
+    lows = [_norm(r).lower() for r in rel_paths]
+    binding = f"{PYSIDE}/QtPdf.pyd".lower()
+    if binding not in lows:
+        return []
+    if any(fnmatch.fnmatch(low, f"{PYSIDE}/Qt6Pdf*.dll".lower()) for low in lows):
+        return []
+    return [f"{PYSIDE}/Qt6Pdf*.dll (required by QtPdf.pyd)"]
 
 
 def prune_empty_dirs(app_dir: Path) -> int:
@@ -281,7 +333,7 @@ def main(argv=None) -> int:
     after = [_rel(app_dir, p) for p in app_dir.rglob("*") if p.is_file()] if not args.dry_run else [
         r for r in before if r not in set(removals)
     ]
-    missing_after = verify_required(after)
+    missing_after = verify_required(after) + verify_binding_dll_pairing(after)
     if missing_after:
         print("[slim] FAIL required files missing after slimming: " + ", ".join(missing_after), file=sys.stderr)
         return 7

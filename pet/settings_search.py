@@ -33,6 +33,10 @@ test_architecture.py``）只剩 3 行余量，而本功能的主体是一张「�
   （「怎么看网速」也能命中），反向不算——否则「网」这种单字会把命中放大到失控。
 - 行键取 ``SettingRow.objectName()`` 去掉 ``settingRow_`` 前缀；别名目标行在本次
   ``rows`` 里不存在时静默跳过（no-chat 打包变体的设置窗没有 AI 页，密钥行就不在）。
+  **但跳过只对「本变体/本平台不构造」的行成立**：别名不许指向从来没有构造点的行键
+  ——那种指向在用户眼里就是 0 命中，比没有别名更糟。守卫是
+  ``tests/test_settings_search_aliases.py`` 的静态对账（每个目标键必须在 ``pet/``
+  的真实行装配里出现）+ 本平台运行期命中双判。
 - 本模块**不碰任何配置**：只读行的文案与控件归属，返回候选行列表，与配置键 / 默认值 /
   依赖语义无关。
 """
@@ -131,15 +135,18 @@ ROW_ALIASES: dict[str, tuple[str, ...]] = {
     #    自动化与联动 = 「开启主动识屏」（该域里最大的一块自动化，也是它的主开关；
     #    待办提醒、免打扰、编程助手提示音都是并列的配角，选谁当落点都不如它代表"自动"）。
     #    **但「主动识屏」页只在 Windows 建**（`modern_settings_dialog.py` 的
-    #    `sys.platform == "win32" and include_ai` 闸门），macOS/Linux 上那一行根本不存在、
+    #    `platform_facts.is_windows() and include_ai` 闸门），macOS/Linux 上那一行根本不存在、
     #    查询会 0 命中。所以并列补上该域第一组「待办提醒」作跨平台落点。
     "自动化与联动": ("proactive_enabled", "todo_reminder_enabled"),
     #    文件识别 = 「拖文件后询问解读」（该域只有 2 行，它就是整个域的功能本体，
     #    「进度汇报间隔」是它的从属参数）。
     "文件识别": ("file_interpret_enabled",),
-    # 审计时间线（v1-beta）：行标题是「今天干了什么」，用户更常说「时间线 / 操作记录」。
-    "时间线": ("chat_agent_timeline",),
-    "操作记录": ("chat_agent_timeline",),
+    # 审计时间线（v1-beta）的「时间线 / 操作记录」两条别名**已删**（2026-11-21）：
+    # 它们指向的 `chat_agent_timeline` 行在 4.5 里没有任何构造点（全树只在这张表里
+    # 出现），用户搜「时间线」拿到的是 0 命中——别名指着一个不存在的行，比没有别名
+    # 更糟（它让人以为"这功能在设置里"）。该功能现在从**助手侧栏「任务记录」页**
+    # 进（`pet/assistant/panel.py` 的 `PAGE_TASK_LOG`），那不是设置行，搜索给不出
+    # 落点；与「检查更新」同一口径，命令/整页类入口不进别名表。
     # 「检查更新」**有意不收**：它是「更新」页上的按钮（`pet/update_settings.py` 的
     # `check_button`），不是 `SettingRow`——命令类控件不进搜索候选集（与侧栏的
     # 「恢复默认设置 / 保存并退出」同一口径）。要让它可搜得先给按钮建落点，另一件事。
@@ -217,14 +224,19 @@ def find_matches(rows, query: str) -> list[SettingRow]:
     lowered = str(query or "").strip().lower()
     if not lowered:
         return []
+    # 二级行（``childSetting``，例如「跨屏后的大小」）**不进候选集**：它由父开关
+    # 的勾选态决定显隐，搜索既不能靠"展开折叠组"让它出现、更不该替用户打开父开关
+    # （那等于悄悄改设置）。需要这一项的用户按父开关的文案就能找到入口——父行本身
+    # 仍在候选集里。折叠组里的普通行不受影响（它们靠展开组可达）。
+    candidates = [row for row in rows if row.property("childSetting") is not True]
     targets = _alias_targets(lowered)
-    keyword_hits = [row for row in rows if lowered in _row_text(row)]
+    keyword_hits = [row for row in candidates if lowered in _row_text(row)]
     group_memo: dict = {}  # 一次搜索内共享：同组几十行的祖先链只走一次
     group_hits = [
-        row for row in rows
+        row for row in candidates
         if any(lowered in title.lower() for title in fold_group_titles(row, group_memo))
     ]
-    alias_hits = [row for row in rows if row_key(row) in targets]
+    alias_hits = [row for row in candidates if row_key(row) in targets]
     ordered: list[SettingRow] = []
     seen: set[int] = set()
     for row in keyword_hits + group_hits + alias_hits:

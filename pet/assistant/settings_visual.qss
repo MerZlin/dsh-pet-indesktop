@@ -1,0 +1,451 @@
+/* Settings C: page-local visual tokens. */
+QWidget#assistant-settings-host,
+QWidget#assistant-settings-host QWidget#assistant-settings-viewport,
+QWidget#assistant-settings-host QWidget#assistant-page-content,
+QDialog#ai-settings-window[settingsEmbedded="true"],
+QDialog#ai-settings-window[settingsEmbedded="true"] QScrollArea#ai-settings-page-connections > QWidget,
+QDialog#ai-settings-window[settingsEmbedded="true"] QScrollArea#ai-settings-page-execution > QWidget,
+QDialog#ai-settings-window[settingsEmbedded="true"] QScrollArea#ai-settings-page-memory > QWidget,
+QDialog#ai-settings-window[settingsEmbedded="true"] QScrollArea#ai-settings-page-drawer > QWidget,
+QDialog#ai-settings-window[settingsEmbedded="true"] QScrollArea#ai-settings-page-capabilities > QWidget,
+QDialog#ai-settings-window[settingsEmbedded="true"] QWidget#ai-settings-memory-page {
+    background: __SURFACE_PAGE__;
+}
+
+/* 常驻滚动槽位（B7c）：四页的竖向滚动条**一直占位**（`settings_rows.SETTINGS_SCROLL_
+ * VERTICAL`），四页视口宽因此恒等、页头换页不跳。占位必须留着，画的东西不必留：
+ * 内容装得下时 `_sync_scroll_slot` 在滚动条上写 `scrollSlotEmpty=true`，滑块由
+ * `assistant_styles.qss` 那条同属性规则藏起来（面板与独立窗两处都要，所以那条在
+ * 面板样式表里；这里只负责页内宿主的槽位底色）。 */
+/* 2026-11-21 设置批：本文件**零字面色**。主色/字色走 `__PRIMARY__` / `__INK*`；
+ * 那一族近白已经收成 `theme` 的语义表面令牌（值未变，所以观感未变）：
+ * `__SURFACE_PAGE__` 页面底 / `__SURFACE_HOVER__` 悬停洗色 / `__SURFACE_SELECTED__`
+ * 选中洗色 / `__SURFACE_RULE__` 组内淡分隔。悬停**不再**借用选中的 `PRIMARY_SOFT`。
+ *
+ * 页内宿主的页面底色就是 `__SURFACE_PAGE__`（本文件第一条），槽位必须跟着它。 */
+QWidget#assistant-settings-host QScrollArea#ai-settings-page-connections QScrollBar:vertical,
+QWidget#assistant-settings-host QScrollArea#ai-settings-page-execution QScrollBar:vertical,
+QWidget#assistant-settings-host QScrollArea#ai-settings-page-memory QScrollBar:vertical,
+QWidget#assistant-settings-host QScrollArea#ai-settings-page-capabilities QScrollBar:vertical,
+QWidget#assistant-settings-host QScrollArea#ai-settings-page-drawer QScrollBar:vertical {
+    background: __SURFACE_PAGE__;
+}
+
+QDialog#ai-settings-window[settingsEmbedded="true"] QTabWidget#ai-settings-tabs::pane {
+    border: none;
+    background: transparent;
+}
+
+QWidget#assistant-settings-host QLabel,
+QWidget#assistant-settings-host QAbstractButton,
+QDialog#ai-settings-window[settingsEmbedded="true"] QLabel,
+QDialog#ai-settings-window[settingsEmbedded="true"] QAbstractButton {
+    font-size: 13px;
+    font-weight: 400;
+    font-style: normal;
+    color: __INK_2__;
+}
+
+QWidget#assistant-settings-host QLabel#assistant-settings-title {
+    font-size: 16px;
+    font-weight: 500;
+    color: __INK__;
+}
+
+QDialog#ai-settings-window QLabel#assistant-settings-card-title,
+QWidget#assistant-settings-host QLabel#assistant-card-title,
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle {
+    font-size: 14px;
+    font-weight: 500;
+    color: __INK__;
+}
+
+QDialog#ai-settings-window QLabel#assistant-settings-field-label,
+QWidget#assistant-settings-host QLabel#settingLabel {
+    min-height: 20px;
+    font-size: 13px;
+    font-weight: 500;
+    color: __INK_2__;
+}
+
+QWidget#assistant-settings-host QLabel#assistant-settings-saved,
+QWidget#assistant-settings-host QLabel#assistant-settings-help,
+QWidget#assistant-settings-host QLabel#assistantSettingsSaveStatus,
+QWidget#assistant-settings-host QLabel#assistantWriteRootRestart,
+QWidget#assistant-settings-host QLabel#assistant-risk-note,
+QDialog#ai-settings-window QLabel#assistant-settings-help,
+QDialog#ai-settings-window[settingsEmbedded="true"] QLabel#ai-settings-memory-action-note,
+QDialog#ai-settings-window[settingsEmbedded="true"] QLabel#ai-settings-memory-undo,
+QDialog#ai-settings-window[settingsEmbedded="true"] QLabel#ai-settings-skills-summary,
+QDialog#ai-settings-window QLabel#ai-settings-unsaved,
+QDialog#ai-settings-window QLabel#ai-settings-status,
+QDialog#ai-settings-window QLabel#ai-settings-delete-model-confirm-text,
+QDialog#ai-settings-window QLabel#ai-settings-delete-model-note,
+/* 12px 说明文字一律 `__INK_3__`（白底 4.97:1），不用 `__INK_4__`（3.22:1）：
+ * 这一档是"要读的一句话"，不是元信息（2026-11-22 设计 §2）。 */
+QWidget#assistant-settings-host QLabel#settingHint,
+QWidget#assistant-settings-host QLabel#settingDetail {
+    min-height: 18px;
+    font-size: 12px;
+    font-weight: 400;
+    color: __INK_3__;
+}
+
+QDialog#ai-settings-window QLabel#ai-settings-status[tone="ok"] {
+    color: __INLINE_SUCCESS__;
+}
+
+QDialog#ai-settings-window QLabel#ai-settings-status[tone="fail"] {
+    color: __INLINE_FAILURE__;
+}
+
+QDialog#ai-settings-window QLabel#ai-settings-status[tone="warn"] {
+    color: __INLINE_WARNING__;
+}
+
+/* 能力声明里「数值事实填坏了」那一句：它是"这一格现在是错的"，所以与状态行的失败
+ * 用同一支色、同一档字号（12px）。成功/警告两态不需要：填对了就整行收起来。 */
+QDialog#ai-settings-window QLabel#ai-settings-facts-error,
+QWidget#assistant-settings-host QLabel#ai-settings-facts-error {
+    font-size: 12px;
+    color: __INLINE_FAILURE__;
+}
+
+/* 组面**只有一条规则**：`#settings-group` 与 `#assistant-settings-card` 是同一张纸
+ * （两种历史写法，2026-11-21 收成一条），任何一处改圆角/底色都只改这里。 */
+QWidget#assistant-settings-host QFrame#settings-group,
+QWidget#assistant-settings-host QFrame#assistant-settings-card {
+    background: __FIELD__;
+    border: none;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QFrame#assistant-settings-danger-rule {
+    background: __SURFACE_RULE__;
+    border: none;
+}
+
+QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 0px 10px;
+    color: __INK_3__;
+    text-align: left;
+}
+
+QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item:hover {
+    background: __SURFACE_HOVER__;
+    color: __INK_3__;
+}
+
+QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item:checked,
+QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item[active="true"] {
+    background: __SURFACE_SELECTED__;
+    color: __INK__;
+    font-weight: 500;
+}
+
+QWidget#assistant-settings-host QPushButton#assistant-settings-nav-item:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QDialog#ai-settings-window QLineEdit,
+QDialog#ai-settings-window QComboBox,
+QDialog#ai-settings-window QSpinBox,
+QDialog#ai-settings-window QDoubleSpinBox,
+QWidget#assistant-settings-host QFrame#assistant-settings QLineEdit {
+    background: __FIELD__;
+    color: __INK_2__;
+    border: 1px solid __LINE__;
+    border-radius: 6px;
+    padding: 0px 8px;
+    min-height: 26px;
+    max-height: 26px;
+    font-size: 13px;
+    font-weight: 400;
+}
+
+QDialog#ai-settings-window QComboBox {
+    padding-right: 28px;
+}
+
+QDialog#ai-settings-window QComboBox::drop-down {
+    width: 28px;
+    border: none;
+    background: transparent;
+}
+
+QDialog#ai-settings-window QComboBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border: none;
+}
+
+QDialog#ai-settings-window QComboBox QLineEdit,
+QDialog#ai-settings-window QDoubleSpinBox QLineEdit {
+    border: none;
+    background: transparent;
+    min-height: 0px;
+    padding: 0px;
+}
+
+QDialog#ai-settings-window QLineEdit:focus,
+QDialog#ai-settings-window QComboBox:focus,
+QDialog#ai-settings-window QSpinBox:focus,
+QDialog#ai-settings-window QDoubleSpinBox:focus,
+QWidget#assistant-settings-host QFrame#assistant-settings QLineEdit:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QDialog#ai-settings-window QComboBox QLineEdit:focus,
+QDialog#ai-settings-window QDoubleSpinBox QLineEdit:focus {
+    border: none;
+}
+
+QDialog#ai-settings-window QLineEdit:disabled,
+QDialog#ai-settings-window QComboBox:disabled,
+QDialog#ai-settings-window QDoubleSpinBox:disabled {
+    background: __SURFACE_PAGE__;
+}
+
+QDialog#ai-settings-window QComboBox QAbstractItemView {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    color: __INK_2__;
+    font-size: 13px;
+    selection-background-color: __SURFACE_SELECTED__;
+    selection-color: __INK__;
+}
+
+QDialog#ai-settings-window QCheckBox#ai-settings-inference-probe {
+    min-height: 32px;
+    padding: 0px 0px 0px 48px;
+    spacing: 0px;
+    color: __INK_2__;
+    font-size: 13px;
+}
+
+QDialog#ai-settings-window QCheckBox#ai-settings-inference-probe::indicator {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: transparent;
+}
+
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"],
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"]:checked,
+QDialog#ai-settings-window QPushButton[settingsDisclosure="true"],
+QDialog#ai-settings-window QPushButton[settingsDisclosure="true"]:checked {
+    background: __FIELD__;
+    border: 1px solid __LINE__;
+    border-radius: 6px;
+    color: __INK_2__;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 0px 28px 0px 8px;
+    min-height: 28px;
+    text-align: left;
+}
+
+QDialog#ai-settings-window QPushButton[compactDisclosure="true"] {
+    min-height: 0px;
+    border: 1px solid transparent;
+    font-size: 12px;
+    padding-left: 0px;
+}
+
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"],
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"]:checked {
+    padding-left: 1px;
+}
+
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"]:hover,
+QDialog#ai-settings-window QPushButton[settingsDisclosure="true"]:hover {
+    background: __SURFACE_HOVER__;
+}
+
+QWidget#assistant-settings-host QPushButton#assistantAdvancedToggle[settingsDisclosure="true"]:focus,
+QDialog#ai-settings-window QPushButton[settingsDisclosure="true"]:focus {
+    border: 1px solid __PRIMARY__;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model,
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model-confirm {
+    border: 1px solid transparent;
+    background: transparent;
+    color: __FAIL_TEXT__;
+    font-size: 13px;
+    padding: 5px 0px;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model:hover,
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model-confirm:hover {
+    text-decoration: underline;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model:disabled {
+    color: __INK_4__;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model:focus,
+QDialog#ai-settings-window QPushButton#ai-settings-delete-model-confirm:focus {
+    border: 1px solid __PRIMARY__;
+    border-radius: 6px;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-test,
+QDialog#ai-settings-window QPushButton#ai-settings-save-key,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish,
+QWidget#assistant-settings-host QPushButton#assistantSettingsSave {
+    border-radius: 6px;
+    padding: 0px 12px;
+    /* Qt 的 min/max-height 不含上下两条 1px 边框；总高按定稿为 28px。 */
+    min-height: 26px;
+    max-height: 26px;
+}
+
+QDialog#ai-settings-window QPushButton#ai-settings-save-key,
+QDialog#ai-settings-window QPushButton#ai-settings-save-execution,
+QDialog#ai-settings-window QPushButton#ai-settings-save-fish,
+QWidget#assistant-settings-host QPushButton#assistantSettingsSave {
+    border: 1px solid __PRIMARY__;
+    background: __PRIMARY__;
+    color: __FIELD__;
+}
+
+QWidget#assistant-settings-host QWidget#assistant-settings-actions {
+    background: transparent;
+}
+
+/* ---- 行 / 组 / 页（`settings_rows` 那三件套；B7 起是这里唯一的一份） ----
+
+   为什么每条都要带一整段宿主前缀、而且用 objectName 提权：本文件上面那条泛化的
+   `QWidget#assistant-settings-host QLabel { font-size: 13px }`（1 个 ID + 2 个类型）
+   压得住宿裸写 `QLabel#settings-group-title`（1 个 ID + 1 个类型）——B4 实测组标题因此
+   画成 13px、与行标题同级，四页的层级一起塌掉。带上宿主这一段就是 2 个 ID，逐条压得
+   住。宿主（页内嵌）与独立窗（工具面）两条路径各写一份，是本文件的既有惯例。 */
+QDialog#ai-settings-window QFrame#settings-group {
+    background: __FIELD__;
+    border: none;
+    border-radius: __RADIUS_CARD__px;
+}
+
+QWidget#assistant-settings-host QFrame#settings-row-separator,
+QDialog#ai-settings-window QFrame#settings-row-separator {
+    background: __LINE__;
+    border: none;
+}
+
+/* 钉在底部的页脚条与滚动内容之间那条发丝线（B7b）。与组内行间线同一个色、同一档
+   ——页面上只有"发丝线"与"24px 留白"两种分隔，不引第三种。 */
+QWidget#assistant-settings-host QFrame#settings-pinned-rule,
+QDialog#ai-settings-window QFrame#settings-pinned-rule {
+    background: __LINE__;
+    border: none;
+}
+
+/* 页脚条本身要给**页面实底**：它钉在正文外面，底色一透明，滚动区里那条白色的组面就会
+   一直画到分隔线上，读者看到的是"第三组被凭空切断"而不是"下面是一条固定的页脚"
+   （2026-11-22 设计 §2）。底 = 页面底，分隔 = 上面那条 1px 发丝线，一深一浅两件事。 */
+QWidget#assistant-settings-host QWidget#settings-pinned-footer,
+QDialog#ai-settings-window QWidget#settings-pinned-footer {
+    background: __SURFACE_PAGE__;
+    border: none;
+}
+
+QWidget#assistant-settings-host QLabel#settings-group-title,
+QDialog#ai-settings-window QLabel#settings-group-title {
+    font-size: 14px;
+    font-weight: 500;
+    color: __INK__;
+}
+
+QWidget#assistant-settings-host QLabel#settings-row-title,
+QDialog#ai-settings-window QLabel#settings-row-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: __INK__;
+}
+
+QWidget#assistant-settings-host QLabel#settings-row-desc,
+QDialog#ai-settings-window QLabel#settings-row-desc {
+    font-size: 12px;
+    font-weight: 400;
+    color: __INK_3__;
+}
+
+QWidget#assistant-settings-host QLabel#settings-page-footer,
+QDialog#ai-settings-window QLabel#settings-page-footer {
+    color: __INK_3__;
+}
+
+/* 折叠箭头是一枚 QPushButton（要可点、要能聚焦），不带 QSS 时 Qt 会给它画一个灰色按钮底
+   ——勾选态尤其显眼。这里只把底和边框去掉，形状与焦点仍归它自己的绘制。 */
+QWidget#assistant-settings-host QPushButton#settings-disclosure,
+QDialog#ai-settings-window QPushButton#settings-disclosure {
+    background: transparent;
+    border: none;
+    padding: 0px;
+}
+
+/* ---- 高级页（`AssistantSettingsDrawer`）的字段控件 ----
+   选择器带 `#assistant-settings-page-drawer` 这一层：直接写 `QWidget#settings-page`
+   会把模型页 / 对话偏好页 / 记忆页的输入框一起改掉（四页同名 `settings-page`），
+   而那三页的输入框归上面那几条 `QDialog#ai-settings-window QLineEdit` 管。 */
+QWidget#assistant-settings-page-drawer QLineEdit,
+QWidget#assistant-settings-page-drawer QComboBox,
+QWidget#assistant-settings-page-drawer QSpinBox,
+QWidget#assistant-settings-page-drawer QDoubleSpinBox {
+    background: __FIELD__;
+    color: __INK__;
+    border: 1px solid __LINE__;
+    border-radius: __RADIUS_FIELD__px;
+    padding: 0px 8px;
+    min-height: 26px;
+    max-height: 26px;
+}
+
+QWidget#assistant-settings-page-drawer QComboBox {
+    padding-right: 28px;
+}
+
+/* 本页的下拉也走**同一支自绘折角**（`settings_visual.settings_chevron`）：折角是子控件，
+   平台原生箭头画在 style 那一侧，两条并不互斥。上面 `QDialog#ai-settings-window` 那一段
+   早就把 `::down-arrow` 收成 0，但它的前缀不匹配页内宿主这条路（`assistant-settings-page-drawer`
+   挂在 `assistant-settings-host` 下面，不在那个 QDialog 里），所以本页的下拉一直同时
+   画着自绘折角与 Windows 原生箭头。这里补同一对声明，不给任何一枚控件单独开特例。 */
+QWidget#assistant-settings-page-drawer QComboBox::drop-down {
+    width: 28px;
+    border: none;
+    background: transparent;
+}
+
+QWidget#assistant-settings-page-drawer QComboBox::down-arrow {
+    width: 0px;
+    height: 0px;
+    border: none;
+}
+
+/* 本页唯一的数字框（`assistant-mcp-timeout`）。步进按钮画的是平台原生上下三角，还把
+   「10.000 秒」挤掉一截（实测文本 96px、行内只剩 78px）。整条去掉：数值完整可见，
+   写盘格式与档位一个字都不变。 */
+QWidget#assistant-settings-page-drawer QSpinBox::up-button,
+QWidget#assistant-settings-page-drawer QDoubleSpinBox::up-button,
+QWidget#assistant-settings-page-drawer QSpinBox::down-button,
+QWidget#assistant-settings-page-drawer QDoubleSpinBox::down-button {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: transparent;
+}
+
+/* 禁用的字段必须**看得出来**是禁用的（高级页的「外部工具超时」在一台 MCP 都没配时就是
+   这一态）。上面那条 `color: INK` 会盖掉 Qt 自己的禁用灰，所以这里显式给一档。 */
+QWidget#assistant-settings-page-drawer QLineEdit:disabled,
+QWidget#assistant-settings-page-drawer QComboBox:disabled,
+QWidget#assistant-settings-page-drawer QSpinBox:disabled,
+QWidget#assistant-settings-page-drawer QDoubleSpinBox:disabled {
+    color: __INK_4__;
+}

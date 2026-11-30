@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -135,25 +136,54 @@ def disable_pack(character_id) -> tuple[bool, str]:
 
     停用不删素材：装的那几套还在列表里，随时能再启用。没有指针时说清楚
     "本来就没启用"，不许回一个假的成功。
+
+    **指针要按每个角色根找**（不是只看写入根）：写入根从用户数据目录改到程序目录
+    之前装的那套，``active.json`` 留在旧根里。只查写入根会答"本来就没启用"，而
+    删除侧（``delete_refusal``）对着同一套说"正在使用：先点停用再删除"——两条路
+    互相推诿，用户只能手改文件才删得掉那套素材。发现链本来就是"第一个带指针的根
+    生效"，所以停用要把该角色在**所有根**里的指针一起撤掉；只撤写入根会留下旧根
+    那份，下次启动照旧启用。
     """
-    pointer = characters_root() / str(character_id) / "active.json"
-    if not pointer.is_file():
+    cid = str(character_id)
+    removed = 0
+    failure = ""
+    for root in pack_runtime.install_roots():
+        pointer = Path(root) / cid / "active.json"
+        if not pointer.is_file():
+            continue
+        try:
+            pointer.unlink()
+        except OSError as exc:
+            logging.getLogger(__name__).warning('停用角色包失败: %s', exc)
+            failure = failure or str(exc)
+            continue
+        removed += 1
+    if failure:
+        return False, f"停用失败：{failure}"
+    if not removed:
         return False, "该角色当前没有启用角色包（无需停用）"
-    try:
-        pointer.unlink()
-    except OSError as exc:
-        logging.getLogger(__name__).warning('停用角色包失败: %s', exc)
-        return False, f"停用失败：{exc}"
     return True, "已停用角色包，回退内置素材（重启后生效）"
 
 
 def _inside_characters_root(folder: Path) -> bool:
-    """``<角色根>/<角色 id>/<版本目录>`` 且真的存在——删除的唯一准入形状。"""
+    """``<某个角色根>/<角色 id>/<版本目录>`` 且真的存在——删除的唯一准入形状。
+
+    认**每个**角色根而不只写入根：旧位置（用户数据目录）里的包同样能安排删除，
+    否则升级前装的素材在设置页里既看得到又删不掉。判据仍是"解析后的真实路径
+    相对某个根正好两段"，`..`/junction/软链越界一律落空。
+    """
     try:
-        rel = Path(folder).resolve().relative_to(characters_root().resolve())
+        target = Path(folder).resolve()
     except (OSError, ValueError):
         return False
-    return len(rel.parts) == 2
+    for root in pack_runtime.install_roots():
+        try:
+            rel = target.relative_to(Path(root).resolve())
+        except (OSError, ValueError):
+            continue
+        if len(rel.parts) == 2:
+            return True
+    return False
 
 
 def delete_refusal(version_dir) -> str:
@@ -266,43 +296,73 @@ def available_updates(rows, packs) -> dict[str, str]:
     return {key: value[1] for key, value in best.items()}
 
 
-def action_sound_status(root=None) -> str:
+def sound_target_dir(root=None) -> Path | None:
+    """动作音效扫描对象：活动包的素材目录（没有活动包就取列表里第一套）。
+
+    判据**只有这一处**：「角色与素材」页那一行状态与设置页「动作音效包」面板（导入
+    与试听列表）都调它。两处各写一份"哪一包算数"迟早分叉，而分叉的表现是"页面说 3
+    段、试听列表却只有 1 行"。
+    """
+    rows = installed_packs(root) if root is not None else installed_packs()
+    target = next((r["path"] for r in rows if r.get("active")), None)
+    if target is None and rows:
+        target = rows[0]["path"]
+    return Path(target) if target is not None else None
+
+
+def action_sound_status(root=None, data_dir=None) -> str:
     """动作音效的一句话状态（空态必须如实，不许写"已就绪"）。
 
     取活动包（没有活动包就取列表里第一套）作为扫描对象；素材来自
     ``pet.action_sound`` 的三层解析（安装清单 > 包内同名/manifest > 自定义覆盖）。
+
+    自定义音效那一层扫的是**配置目录**，必须与播放器同一个真源：``data_dir`` 由
+    设置页注入对话框的 ``config.dir``（播放器 ``action_sound_wiring.index_for``
+    读的就是它），缺省时由 :func:`config_data_dir` 现算同一来源的值。**不要**从
+    角色根反推这个目录——素材默认装在程序目录时，父目录是程序目录而不是配置目录。
     """
     from . import action_sound
 
-    base = Path(root) if root is not None else characters_root()
-    rows = installed_packs(base)
-    target = next((r["path"] for r in rows if r.get("active")), None)
-    if target is None and rows:
-        target = rows[0]["path"]
+    target = sound_target_dir(root)
     if target is None:
         return "动作音效：还没有已安装的角色包（角色包未提供音效素材）"
-    index = action_sound.load_sound_index(target, _data_dir_for(base))
+    index = action_sound.load_sound_index(target, config_data_dir(data_dir))
     if not len(index):
         return "动作音效：0 段（角色包未提供，可放自定义 wav 覆盖）"
     return f"动作音效：已就绪 {len(index)} 段（随角色包/自定义目录）"
 
 
-def _data_dir_for(base: Path) -> Path:
-    """配置目录（自定义音效 ``sounds/actions/`` 落在这里）。"""
-    base = Path(base)
-    return base.parent if base.name == "characters" else base
+def config_data_dir(config_dir=None) -> Path:
+    """配置目录（自定义音效 ``sounds/actions/`` 落在这里）——与播放器**同一个真源**。
+
+    播放器经 ``pet/action_sound_wiring.index_for`` 读的就是 ``Config.dir``；这里让
+    同一个类回答同一个问题，**不**在本模块重算路径，也**不**从角色根反推：
+    ``characters_root()`` 默认是程序目录，它的父目录不是配置目录（默认安装时正是
+    这个错口径让页面把用户放好的自定义音效数成 0 段）。
+
+    设置页（:func:`build_content`）把对话框自己那份 ``config.dir`` 传进来，免得同一
+    个进程里再构造第二份 Config；没传时现问一份同源的值。
+    """
+    if config_dir is not None:
+        return Path(config_dir)
+    from .config import Config
+
+    return Config().dir
 
 
 
 def characters_root() -> Path:
-    """角色包安装根目录（**固定用户数据目录**）。
+    """角色包安装根目录（**单一写入根**）。
 
-    优先级：``PET_PACK_DIR`` 环境变量（测试/自定义）→ 用户数据目录下的
-    ``characters/``（``catalog.user_characters_dir()``，产品发现链认这里）。
+    优先级：``PET_PACK_DIR`` 环境变量（测试/自定义）→ 程序所在目录下的
+    ``characters/``（冻结态 ``<exe 目录>``、开发态 ``<cwd>``，与发现链第一项同
+    算法）→ 该目录真写不进去时回落用户数据目录（``catalog.user_characters_dir()``）。
 
-    早期版本直接写内置 ``assets/characters``（受保护、升级被覆盖）；
-    后来取第一个外部根（exe 同目录/cwd）——可能受保护装不上、换工作目录
-    就装丢（终审点名）。现在固定落用户数据目录。
+    历史：最早写内置 ``assets/characters``（受保护、升级被覆盖）；后来取第一个
+    外部根（exe 同目录/cwd）——可能受保护装不上、换工作目录就装丢（终审点名）；
+    再后来一刀切固定用户数据目录，于是「桌宠装在 D 盘、素材默默堆进 C 盘」（用户
+    反馈）。现在优先程序目录，**只有确实写不进去**才回落——回落有实测探针兜底，
+    不再是"怕装不上所以干脆不装旁边"。
 
     实现只有一份：``pack_runtime.characters_root``（主程序启动清理也要解析同一个
     根，两处各写一遍必然漂）。
@@ -310,12 +370,54 @@ def characters_root() -> Path:
     return pack_runtime.characters_root()
 
 
+def install_location_hint() -> str:
+    """「素材装到哪」的一句实话（含真实路径；回落时说明为什么不在程序旁边）。
+
+    文案只讲用户看得懂的事：路径 + 是不是跟程序放一起；不写环境变量名、不写
+    JSON 字段这类实现术语（设置页文案纪律）。
+    """
+    root = characters_root()
+    source = pack_runtime.characters_root_source()
+    if source == pack_runtime.ROOT_SOURCE_ENV:
+        return f"角色素材会装到 {root}（这个位置由启动方式指定）。"
+    if source == pack_runtime.ROOT_SOURCE_PROGRAM:
+        return (f"角色素材会装到 {root}（就在桌宠程序所在目录）；"
+                "该目录写不进去时自动改用用户数据目录。")
+    return (f"角色素材会装到 {root}（用户数据目录：程序所在目录写不进去，"
+            "已自动回落）。")
+
+
 def installed_packs(root: Path | str | None = None) -> list[dict]:
     """扫描已安装角色包：``<root>/<id>/<version>-<variant>-<WxH>/character.json``。
 
     返回按 id/版本排序的字典列表；索引读不出的目录跳过（不让一条坏包掀翻列表）。
+    每一行都带 ``root``（这套包所在的角色根），界面据此区分"跟程序放一起的"和
+    "以前留在用户数据目录里的"。
+
+    ``root`` 给了只扫那一个根；没给就扫 ``pack_runtime.install_roots()`` 的每个根
+    ——写入根改到程序目录以后，老用户留在用户数据目录里的包必须还列得出来，否则
+    升级一次设置页就空了（运行时仍能播，界面却说没有，等于骗人）。
     """
-    base = Path(root) if root is not None else characters_root()
+    if root is not None:
+        return _installed_packs_in(Path(root))
+    out: list[dict] = []
+    seen: set[str] = set()
+    for candidate in pack_runtime.install_roots():
+        for row in _installed_packs_in(candidate):
+            try:
+                key = str(Path(row["path"]).resolve())
+            except (OSError, RuntimeError, ValueError):
+                key = str(row["path"])
+            if key in seen:
+                continue      # 同一个真实目录被两个根指到（junction/短路径）
+            seen.add(key)
+            out.append(row)
+    out.sort(key=lambda row: (row["id"], row["folder"]))
+    return out
+
+
+def _installed_packs_in(base: Path) -> list[dict]:
+    """在一个角色根里枚举已安装包（``installed_packs`` 的实体）。"""
     out: list[dict] = []
     if not base.is_dir():
         return out
@@ -339,6 +441,7 @@ def installed_packs(root: Path | str | None = None) -> list[dict]:
             "name": str(index.get("name") or index.get("id") or folder.parent.name),
             "folder": folder.name,
             "path": folder,
+            "root": base,
             "canvas": index.get("canvas") or [0, 0],
             "pipeline": index.get("pipeline") or "",
             "clips": len(clips),
@@ -368,14 +471,19 @@ def pending_deletions(root: Path | str | None = None) -> list[dict]:
     ``residue``（没有可用索引、只剩残留目录）。
 
     返回项：``{"id", "folder", "path", "residue", "requested_at", "pid"}``。
+
+    ``root`` 给了只看那一个根；没给就按 ``pack_runtime.install_roots()`` 的每个根
+    分别枚举（与 :func:`pack_runtime.cleanup_requested` 同一个根集合）。
     """
-    base = Path(root) if root is not None else characters_root()
-    installed = {Path(row["path"]) for row in installed_packs(base)}
+    bases = [Path(root)] if root is not None else list(pack_runtime.install_roots())
     rows: list[dict] = []
-    for item in pack_runtime.list_requested(base):
-        row = dict(item)
-        row["residue"] = Path(item["path"]) not in installed
-        rows.append(row)
+    for base in bases:
+        installed = {Path(row["path"]) for row in _installed_packs_in(base)}
+        for item in pack_runtime.list_requested(base):
+            row = dict(item)
+            row["residue"] = Path(item["path"]) not in installed
+            rows.append(row)
+    rows.sort(key=lambda row: (row["id"], row["folder"]))
     return rows
 
 
@@ -390,6 +498,22 @@ def _is_active(folder: Path) -> bool:
 
 def _fmt_mb(n: int) -> str:
     return f"{n / 1048576:.0f} MB" if n else "—"
+
+
+def _is_old_place(row: dict, write_root: Path) -> bool:
+    """这套包是不是在"旧位置"（不是当前写入根）里？
+
+    判据是**真实路径**比较：``installed_packs`` 会给每行带上它所在的 ``root``，
+    junction/短路径/大小写不同的同一个目录不能被判成两个地方。解析不了就按
+    "不是旧位置"处理——宁可少一句说明，也不要把当根的包标成"旧位置"。
+    """
+    root = row.get("root")
+    if root is None:
+        return False
+    try:
+        return Path(root).resolve() != Path(write_root).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 #: 画布 → 用户能读的画质档名（720p 高清包落地时同一张表直接生效）
@@ -479,7 +603,9 @@ class _LocalInstaller(QWidget):
 
         def work() -> None:
             try:
-                target = characters_root() / cid / folder
+                # 与「可下载」同一口径：这套已经在某个角色根里就装回那里，
+                # 手动装一个补分件不会把一套素材拆到两个根。
+                target = pack_install_target(cid, folder)
                 info = pd.install_part(path, target)
                 self.done.emit(f"已安装 {info['clips']} 段，重启后生效", True)
             except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
@@ -704,6 +830,110 @@ def _safe_card_done(card: _PackCard, static_hint: str, text: str, ok: bool) -> N
         pass
 
 
+#: 台账里的任务名前缀：批量下载与单件下载分开，日志里能直接看出是哪一个。
+JOB_PREFIX_ALL = "pack-dl-all-"
+JOB_PREFIX_PART = "pack-dl-"
+
+
+class _DownloadJobs:
+    """页面持有的下载任务台账：关窗时**取消 + 有界等待 + timed_out 记账**。
+
+    为什么需要它（B4）：下载线程是 daemon 线程，关掉设置窗时既没人取消、也没人
+    等它——worker 会继续往 ``.part`` 写，下完还会 ``install_part`` 并 emit 到已经
+    析构的卡片上（``RuntimeError`` 被吞掉），用户看到的是"关窗之后素材自己变了"。
+    设置进程退出时更是直接砍在写盘/改名中间。
+
+    口径（与关闭动作同步执行，只收口一次）：
+
+    - **真正的取消**：调每个任务自己的 ``cancel()``（worker 逐块检查它，置位后
+      抛 :class:`pet.pack_download.DownloadCancelled`，半成品保留供续传）；
+    - **有界等待**：所有任务共用一份 deadline，每个线程以"剩余预算"为上限 join；
+    - **如实记账**：到点还活着的计进 ``timed_out``，写一条 warning 并留在
+      ``report`` 里——不许静默吞掉，也不许当成"已完成"。
+    """
+
+    #: 关窗时最多等多久（写盘/校验中的一次收尾）。
+    SHUTDOWN_TIMEOUT = 3.0
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        #: name -> (thread, cancel)
+        self._jobs: dict = {}
+        #: 最后一次收口的台账（关窗时写给日志/诊断；``None`` = 还没收口）
+        self.report: dict | None = None
+
+    def track(self, name: str, thread: threading.Thread, cancel) -> None:
+        with self._lock:
+            self._jobs[str(name)] = (thread, cancel)
+
+    def forget(self, name: str) -> None:
+        with self._lock:
+            self._jobs.pop(str(name), None)
+
+    def active(self) -> tuple:
+        with self._lock:
+            return tuple(self._jobs)
+
+    def cancel_all(self) -> int:
+        with self._lock:
+            jobs = list(self._jobs.values())
+        cancelled = 0
+        for _thread, cancel in jobs:
+            try:
+                if callable(cancel):
+                    cancel()
+                cancelled += 1
+            except Exception:      # noqa: BLE001 - 取消失败不许挡住其它任务
+                logging.getLogger(__name__).debug('下载任务取消失败', exc_info=True)
+        return cancelled
+
+    def shutdown(self, timeout: float | None = None) -> dict:
+        """取消全部任务并**有界**等它们收尾；返回台账（重复调用返回同一份）。"""
+        if self.report is not None:
+            return self.report
+        with self._lock:
+            jobs = list(self._jobs.items())
+        cancelled = self.cancel_all()
+        limit = self.SHUTDOWN_TIMEOUT if timeout is None else max(0.0, float(timeout))
+        deadline = time.monotonic() + limit
+        finished = 0
+        timed_out = 0
+        for name, (thread, _cancel) in jobs:
+            remaining = max(0.0, deadline - time.monotonic())
+            thread.join(remaining)
+            if thread.is_alive():
+                timed_out += 1
+            else:
+                finished += 1
+                self.forget(name)
+        report = {"total": len(jobs), "cancelled": cancelled,
+                  "finished": finished, "timed_out": timed_out,
+                  "timeout": limit}
+        self.report = report
+        if timed_out:
+            logging.getLogger(__name__).warning(
+                '关闭窗口时 %d/%d 个下载任务未在上限 %.1fs 内收尾（timed_out）：%s',
+                timed_out, len(jobs), limit,
+                [name for name in self.active()] or '')
+        return report
+
+
+def _bind_download_lifecycle(dialog, content, jobs: _DownloadJobs) -> None:
+    """关窗（对话框 ``finished``）或页面被销毁时收口下载任务。
+
+    ``finished`` 是**唯一**的关窗信号：QDialog 的 accept/reject/X/Esc 都会走到它，
+    而页签切换不会——切个标签页不该把用户正在下的素材取消掉。没有对话框句柄
+    （``build_section()``）时退到 ``destroyed``（页面被真正销毁那一刻）。
+    """
+    finished = getattr(dialog, "finished", None)
+    if finished is not None and hasattr(finished, "connect"):
+        finished.connect(lambda *_args: jobs.shutdown())
+        return
+    destroyed = getattr(content, "destroyed", None)
+    if destroyed is not None and hasattr(destroyed, "connect"):
+        destroyed.connect(lambda *_args: jobs.shutdown())
+
+
 class _BatchDownloader(QWidget):
     """「一键下载全部」：把缺的分件逐个下完（后台线程，进度经 signal 回主线程）。
 
@@ -719,13 +949,15 @@ class _BatchDownloader(QWidget):
     paused = Signal(str)
 
     def __init__(self, pack, parts, target_dir: Path, parent=None, *,
-                 on_installed=None, on_changed=None):
+                 on_installed=None, on_changed=None, jobs=None):
         super().__init__(parent)
         self._pack = pack
         self._parts = list(parts)
         self._target = target_dir
         self._on_installed = on_installed
         self._on_changed = on_changed
+        self._jobs = jobs
+        self._thread: threading.Thread | None = None
         self._cancel = False
         self._state = "idle"
         total = sum(p.bytes for p in self._parts)
@@ -754,45 +986,67 @@ class _BatchDownloader(QWidget):
         self._state = "downloading"
         self._btn.setText("暂停")
         self._btn.setEnabled(True)
+        name = JOB_PREFIX_ALL + self._pack.id
+        self._thread = threading.Thread(target=self._run, daemon=True, name=name)
+        if self._jobs is not None:
+            self._jobs.track(name, self._thread, self.cancel)
+        self._thread.start()
 
-        def work() -> None:
-            try:
-                missing = [p for p in self._parts
-                           if p.name not in _installed_part_names(self._target)]
-                if not missing:
-                    self.done.emit("已是全部安装状态", True)
-                    return
-                probe = self._target
-                while not probe.exists() and probe != probe.parent:
-                    probe = probe.parent
-                free = shutil.disk_usage(probe).free
-                need = (sum(p.bytes for p in missing)
-                        + int(sum((p.unpacked_bytes or p.bytes) for p in missing) * 1.2))
-                if free < need:
-                    raise pd.DownloadError(
-                        f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
-                for i, part in enumerate(missing, 1):
-                    self.progressed.emit(
-                        f"下载 {part.name}（{i}/{len(missing)}，{_fmt_mb(part.bytes)}）…")
-                    archive = pd.download_part(
-                        part, self._target,
-                        cancel=lambda: self._cancel,
-                        progress=lambda got, total: self.progress_value.emit(got, total))
-                    if self._cancel:
-                        raise pd.DownloadCancelled("已暂停（断点已保留）")
-                    pd.install_part(archive, self._target)
-                    try:
-                        archive.unlink()
-                    except OSError:
-                        pass
-                self.done.emit("全部已安装，重启后生效", True)
-            except pd.DownloadCancelled as exc:
-                self.paused.emit(str(exc) or "已暂停（断点已保留）")
-            except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
-                self.done.emit(f"失败：{_friendly_error(exc)}", False)
+    def cancel(self) -> None:
+        """取消这一批：worker 逐块检查这个标记，半成品保留供下次续传。"""
+        self._cancel = True
 
-        threading.Thread(target=work, daemon=True,
-                         name=f"pack-dl-all-{self._pack.id}").start()
+    def wait(self, timeout: float) -> bool:
+        """有界等待 worker 收尾；``False`` = 到点还活着（调用方如实记 ``timed_out``）。"""
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(max(0.0, float(timeout)))
+        return not thread.is_alive()
+
+    def _run(self) -> None:
+        try:
+            self._download_all()
+        finally:
+            self._thread = None
+            if self._jobs is not None:
+                self._jobs.forget(JOB_PREFIX_ALL + self._pack.id)
+
+    def _download_all(self) -> None:
+        try:
+            missing = [p for p in self._parts
+                       if p.name not in _installed_part_names_anywhere(self._target)]
+            if not missing:
+                self.done.emit("已是全部安装状态", True)
+                return
+            probe = self._target
+            while not probe.exists() and probe != probe.parent:
+                probe = probe.parent
+            free = shutil.disk_usage(probe).free
+            need = (sum(p.bytes for p in missing)
+                    + int(sum((p.unpacked_bytes or p.bytes) for p in missing) * 1.2))
+            if free < need:
+                raise pd.DownloadError(
+                    f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
+            for i, part in enumerate(missing, 1):
+                self.progressed.emit(
+                    f"下载 {part.name}（{i}/{len(missing)}，{_fmt_mb(part.bytes)}）…")
+                archive = pd.download_part(
+                    part, self._target,
+                    cancel=lambda: self._cancel,
+                    progress=lambda got, total: self.progress_value.emit(got, total))
+                if self._cancel:
+                    raise pd.DownloadCancelled("已暂停（断点已保留）")
+                pd.install_part(archive, self._target)
+                try:
+                    archive.unlink()
+                except OSError:
+                    pass
+            self.done.emit("全部已安装，重启后生效", True)
+        except pd.DownloadCancelled as exc:
+            self.paused.emit(str(exc) or "已暂停（断点已保留）")
+        except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
+            self.done.emit(f"失败：{_friendly_error(exc)}", False)
 
     def _on_paused(self, text: str) -> None:
         self._state = "paused"
@@ -835,12 +1089,14 @@ class _Downloader(QWidget):
     paused = Signal(str)
 
     def __init__(self, part: pd.Part, target_dir: Path, parent=None, *,
-                 on_installed=None, on_changed=None):
+                 on_installed=None, on_changed=None, jobs=None):
         super().__init__(parent)
         self._part = part
         self._target = target_dir
         self._on_installed = on_installed
         self._on_changed = on_changed
+        self._jobs = jobs
+        self._thread: threading.Thread | None = None
         self._cancel = False
         self._state = "idle"      # idle / downloading / paused / failed / done
         self._btn = QPushButton(f"下载 {part.name}（{_fmt_mb(part.bytes)}）", self)
@@ -868,44 +1124,67 @@ class _Downloader(QWidget):
         self._btn.setText("暂停")
         self._btn.setEnabled(True)
         self._status.setText("下载中…")
+        name = JOB_PREFIX_PART + self._part.name
+        self._thread = threading.Thread(target=self._run, daemon=True, name=name)
+        if self._jobs is not None:
+            self._jobs.track(name, self._thread, self.cancel)
+        self._thread.start()
 
-        def work() -> None:
+    def cancel(self) -> None:
+        """取消这一个分件：worker 逐块检查这个标记，半成品保留供下次续传。"""
+        self._cancel = True
+
+    def wait(self, timeout: float) -> bool:
+        """有界等待 worker 收尾；``False`` = 到点还活着（调用方如实记 ``timed_out``）。"""
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(max(0.0, float(timeout)))
+        return not thread.is_alive()
+
+    def _run(self) -> None:
+        try:
+            self._download()
+        finally:
+            self._thread = None
+            if self._jobs is not None:
+                self._jobs.forget(JOB_PREFIX_PART + self._part.name)
+
+    def _download(self) -> None:
+        try:
+            # 磁盘不足预检（终审：几百 MB 的东西下到一半才发现放不下是最差的
+            # 失败方式）。压缩包 + 解包余量（webp 已压缩，解包≈下载体积）按 2 倍算。
+            probe = self._target
+            while not probe.exists() and probe != probe.parent:
+                probe = probe.parent
+            free = shutil.disk_usage(probe).free
+            # 压缩包 + 解包余量（清单带 unpacked_bytes 时按真实解包体积 +20%）
+            unpacked = self._part.unpacked_bytes or self._part.bytes
+            need = self._part.bytes + int(unpacked * 1.2)
+            if free < need:
+                raise pd.DownloadError(
+                    f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
+            archive = pd.download_part(
+                self._part, self._target,
+                cancel=lambda: self._cancel,
+                progress=lambda got, total: (
+                    self.progressed.emit(
+                        f"下载中 {got // 1048576}/{total // 1048576} MB"
+                        f"（{got * 100 // max(1, total)}%）"),
+                    self.progress_value.emit(got, total)))
+            if self._cancel:
+                raise pd.DownloadCancelled("已暂停（断点已保留）")
+            pd.install_part(archive, self._target)
             try:
-                # 磁盘不足预检（终审：几百 MB 的东西下到一半才发现放不下是最差的
-                # 失败方式）。压缩包 + 解包余量（webp 已压缩，解包≈下载体积）按 2 倍算。
-                probe = self._target
-                while not probe.exists() and probe != probe.parent:
-                    probe = probe.parent
-                free = shutil.disk_usage(probe).free
-                # 压缩包 + 解包余量（清单带 unpacked_bytes 时按真实解包体积 +20%）
-                unpacked = self._part.unpacked_bytes or self._part.bytes
-                need = self._part.bytes + int(unpacked * 1.2)
-                if free < need:
-                    raise pd.DownloadError(
-                        f"磁盘空间不足：约需 {need // 1048576} MB，剩余 {free // 1048576} MB")
-                archive = pd.download_part(
-                    self._part, self._target,
-                    cancel=lambda: self._cancel,
-                    progress=lambda got, total: (
-                        self.progressed.emit(
-                            f"下载中 {got // 1048576}/{total // 1048576} MB"
-                            f"（{got * 100 // max(1, total)}%）"),
-                        self.progress_value.emit(got, total)))
-                if self._cancel:
-                    raise pd.DownloadCancelled("已暂停（断点已保留）")
-                pd.install_part(archive, self._target)
-                try:
-                    archive.unlink()
-                except OSError:
-                    pass
-                # 重启生效：装完只改磁盘与指针，播放进程下次启动时校验并应用
-                self.done.emit("已安装，重启后生效", True)
-            except pd.DownloadCancelled as exc:
-                self.paused.emit(str(exc) or "已暂停（断点已保留）")
-            except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
-                self.done.emit(f"失败：{_friendly_error(exc)}", False)
-
-        threading.Thread(target=work, daemon=True, name=f"pack-dl-{self._part.name}").start()
+                archive.unlink()
+            except OSError:
+                pass
+            # 重启生效：装完只改磁盘与指针，播放进程下次启动时校验并应用
+            self.done.emit("已安装，重启后生效", True)
+        except pd.DownloadCancelled as exc:
+            self.paused.emit(str(exc) or "已暂停（断点已保留）")
+        except Exception as exc:      # noqa: BLE001 - 失败要显示给用户
+            self.done.emit(f"失败：{_friendly_error(exc)}", False)
 
     def _on_paused(self, text: str) -> None:
         self._state = "paused"
@@ -1020,12 +1299,14 @@ class _DownloadSection(QObject):
     """
 
     def __init__(self, urls, layout: QVBoxLayout, content: QWidget, *,
-                 on_installed=None, on_registry=None):
+                 on_installed=None, on_registry=None, jobs=None):
         super().__init__(content)
         self._layout = layout
         self._content = content
         self._on_installed = on_installed
         self._on_registry = on_registry
+        #: 下载任务台账（关窗时取消 + 有界等待 + timed_out 记账）
+        self._jobs = jobs
         self._section = SettingsSection("可下载", [
             _InfoRow(content, "正在拉取角色包列表…", "网络慢或源不可达时不会卡住设置页"),
         ], content)
@@ -1042,6 +1323,18 @@ class _DownloadSection(QObject):
         self._section = SettingsSection(title, rows, self._content)
         self._layout.insertWidget(max(0, idx), self._section)
 
+    def _location_row(self) -> _InfoRow:
+        """「装到哪」：几个 GB 的素材会下到哪个目录，必须写在下载按钮旁边。
+
+        用户反馈（设置页下载默认落到 C 盘）：目录判定早已改成优先程序目录，但
+        页面上只有「暂无已安装的角色包」空态提过这件事——已经装了素材的老用户
+        （正是提这条反馈的人）看见的只有一排下载按钮，落到哪全靠猜；装在
+        ``Program Files`` 下（程序目录写不进去 → 回落用户数据目录）的人更要在
+        下完几个 GB 之后才发现素材进了 C 盘。文案只取 ``install_location_hint()``
+        （单一真相，不在这里另算一遍根，回落原因也随它一起显示）。
+        """
+        return _InfoRow(self._content, "装到哪", install_location_hint())
+
     def _local_install_widgets(self) -> list:
         """「从本地文件安装…」行（断网/镜像站手动下载的 zip 也能装）。
 
@@ -1056,6 +1349,7 @@ class _DownloadSection(QObject):
     def _on_loaded(self, entries) -> None:
         if not entries:
             self._replace("可下载", [
+                self._location_row(),
                 _InfoRow(self._content, "下载源里暂无分件", "确认来源地址指向的是角色包注册表"),
                 *self._local_install_widgets()])
             return
@@ -1070,7 +1364,9 @@ class _DownloadSection(QObject):
                 logging.getLogger(__name__).debug('更新提示刷新失败', exc_info=True)
         rows = []
         for pack, parts in by_pack.items():
-            target = characters_root() / pack.id / pack.folder_name()
+            # 落点跟「这套装在哪」走，不是一律写进写入根：同一套已经装在旧位置的
+            # 情况下补装分件，只往写入根写会把一套拆成两个目录（见同名函数）。
+            target = pack_install_target(pack.id, pack.folder_name())
             label = _quality_label(pack.canvas)
             if not app_supports(pack.app_min):
                 # 不兼容的包**显示但置灰**（终审：不许假装它不存在）
@@ -1087,7 +1383,7 @@ class _DownloadSection(QObject):
                     "这套已安排删除（下次启动生效）：先在上面的「已安装」里取消删除，"
                     "再来下载或更新"))
                 continue
-            installed = _installed_part_names(target)
+            installed = _installed_part_names_anywhere(target)
             active = _is_active(target)
             total = sum(p.bytes for p in parts)
             badge = (_BADGE_ACTIVE if active
@@ -1098,7 +1394,7 @@ class _DownloadSection(QObject):
                              preview=_preview_pixmap(target), parent=self._content)
             batch = _BatchDownloader(pack, parts, target, self._content,
                                      on_installed=self._on_installed,
-                                     on_changed=self._rerender)
+                                     on_changed=self._rerender, jobs=self._jobs)
             card.add_action(batch.button())
             batch.progressed.connect(card.set_info)
             batch.progress_value.connect(card.set_progress)
@@ -1119,7 +1415,7 @@ class _DownloadSection(QObject):
                 # 按钮/状态标签交给布局随便重挂父（卡片没了会重建），逻辑对象不死。
                 dl = _Downloader(part, target, self._content,
                                  on_installed=self._on_installed,
-                                 on_changed=self._rerender)
+                                 on_changed=self._rerender, jobs=self._jobs)
                 dl.progress_value.connect(card.set_progress)
                 dl.done.connect(
                     lambda text, ok, c=card, s=static_hint: _safe_card_done(c, s, text, ok))
@@ -1129,7 +1425,7 @@ class _DownloadSection(QObject):
             card.add_extra(group)
             rows.append(card)
         rows.extend(self._local_install_widgets())
-        self._replace("可下载", rows)
+        self._replace("可下载", [self._location_row(), *rows])
 
     def _rerender(self) -> None:
         """装完一批后重铺清单行（分件状态 未下载 → 已安装）。"""
@@ -1144,6 +1440,7 @@ class _DownloadSection(QObject):
         self._replace("可下载", [
             _InfoRow(self._content, "暂时拉不到素材清单",
                      "网络不通或清单还没发布；已安装的素材不受影响。"),
+            self._location_row(),
             *self._local_install_widgets()])
 
 
@@ -1181,6 +1478,77 @@ def _installed_part_names(target: Path) -> set[str]:
         if all((target / d).is_dir() for d in dirs):
             out.add(part)
     return out
+
+
+def _installed_part_names_anywhere(target: Path) -> set[str]:
+    """同 ``<id>/<版本>`` 在**任意**角色根里已经装好的分件（并集）。
+
+    为什么不能只看写入根：写入根从用户数据目录改到程序目录之后，老用户的包还躺在
+    旧根里——只查写入根会把"7 个分件全装好"显示成"0/7"，然后请用户再下 1.4 GB
+    （实机就是这么显示的）。判定口径与单根版本一致：分件声明的 clip 目录真的在盘上
+    才算装好。
+    """
+    out: set[str] = set()
+    seen: set[str] = set()
+    candidates = [Path(target)]
+    for root in pack_runtime.install_roots():
+        candidates.append(Path(root) / target.parent.name / target.name)
+    for candidate in candidates:
+        try:
+            key = str(candidate.resolve())
+        except (OSError, RuntimeError, ValueError):
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        out |= _installed_part_names(candidate)
+    return out
+
+
+def pack_install_target(character_id: str, folder: str) -> Path:
+    """``<id>/<版本>`` 该落到哪个角色根（**这套装过的根优先**）。
+
+    写入根是 :func:`characters_root`，但 ``<id>/<版本>`` 是**一套素材的身份**，
+    不是一次安装动作的产物：这套已经装在旧位置（写入根从用户数据目录改到程序
+    目录之前装的）时，把补装的分件写进写入根会把一套拆成两个目录——两处各一份
+    ``character.json``、谁都不算装全（新目录只有刚下的那段，``core`` 不闭环；旧
+    目录缺那段），设置页会把它列成两个包，卡片预览读的也是写入根那个空目录。
+
+    所以判据是"这套装过的地方"：只有没装过才用写入根。已经拆开的历史现场（两个
+    根都有）按「当前启用 > 已装分件多 > 写入根」挑一处，后续补装都落在那儿，至少
+    不再继续分叉（想合并成一处仍按页面提示手工搬目录）。
+    """
+    cid = str(character_id)
+    name = str(folder)
+    write_root = Path(characters_root())
+    candidates: list[Path] = []
+    seen: set[str] = set()
+    for root in (write_root, *pack_runtime.install_roots()):
+        candidate = Path(root) / cid / name
+        # 去重键用**规范化字符串**，不用 ``resolve()``：本函数每次渲染都要对清单里
+        # 的每个包调一遍（「可下载」区块逐包算落点），而本机实测 ``resolve()``
+        # 0.58ms/次 ×2~3 条候选，整块渲染会因此白等几毫秒。规范化串足够挡住
+        # 最常见的重复（写入根也在 install_roots 里、大小写/分隔符写法不同）；
+        # junction/短路径两种写法指向同一目录时不去重也无害——两条候选都会
+        # ``is_dir()``，走下面的排序分支后选中的仍是那个目录本身。
+        key = os.path.normcase(os.path.abspath(str(candidate)))
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates.append(candidate)
+    existing = [candidate for candidate in candidates if candidate.is_dir()]
+    if not existing:
+        return candidates[0] if candidates else write_root / cid / name
+    if len(existing) == 1:
+        return existing[0]
+
+    def _rank(indexed: tuple[int, Path]) -> tuple[int, int, int]:
+        index, candidate = indexed
+        active = (0 if pack_runtime.active_state(candidate) == pack_runtime.ACTIVE_YES
+                  else 1)
+        return (active, -len(_installed_part_names(candidate)), index)
+
+    return min(enumerate(existing), key=_rank)[1]
 
 
 class _InfoRow(QWidget):
@@ -1226,12 +1594,18 @@ def build_content(dialog=None) -> QWidget:
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(18)
 
+    # 动作音效那句话扫的配置目录：与播放器同一个真源（对话框自己那份 Config.dir），
+    # 不从角色根反推——素材默认装在程序目录时，反推出来的是程序目录而不是配置目录。
+    sound_data_dir = getattr(getattr(dialog, "config", None), "dir", None)
+
     def _installed_section() -> SettingsSection:
         packs = installed_packs()
         pending_rows = pending_deletions()
         residues = [row for row in pending_rows if row.get("residue")]
         updates = holder.get("updates") or {}
+
         if packs or residues:
+            write_root = characters_root()
             rows = []
             for p in packs:
                 canvas = p.get("canvas") or [0, 0]
@@ -1249,9 +1623,23 @@ def build_content(dialog=None) -> QWidget:
                     badge = _badge_update(update_to)
                 else:
                     badge = _BADGE_INSTALLED
-                card = _PackCard(f"{quality}角色包 · {version}{variant}", badge,
+                old_place = _is_old_place(p, write_root)
+                title = f"{quality}角色包 · {version}{variant}"
+                if old_place:
+                    # 写着"旧位置"而不是另起一段说明：用户要能一眼分清"这套是以前
+                    # 装在用户数据目录里的"和"这套是刚装到程序旁边的"——否则升级后
+                    # 会以为素材被复制成了两份。
+                    badge = f"{badge} · 旧位置"
+                card = _PackCard(title, badge,
                                  f"{p['clips']} 段动画 · 约 {_fmt_mb(p['bytes'])}",
                                  preview=_preview_pixmap(p["path"]), parent=content)
+                if old_place and not pending:
+                    card.add_extra(_InfoRow(
+                        content, "旧位置",
+                        f"这套在 {p.get('root')}，是素材改到程序目录之前装的：仍会"
+                        f"正常播放，也能在这里停用或安排删除；缺的分件补在它自己"
+                        f"这个目录里，不会拆成两份。新装的包会落到 {write_root}。"
+                        f"想合并到一处，退出桌宠后把角色目录整个搬过去。"))
                 if pending:
                     # 已安排删除：**只剩取消入口**。启用/更新都会跟"下次启动就删掉"
                     # 冲突，所以这两个动作在这里不给（不是藏起来让用户猜，卡片上
@@ -1319,13 +1707,14 @@ def build_content(dialog=None) -> QWidget:
                                         "下次启动会再次删除；也可以取消删除，"
                                         "但这套已经玩不了，取消后建议重新下载"))
                 rows.append(card)
-            rows.append(_InfoRow(content, "动作音效", action_sound_status()))
+            rows.append(_InfoRow(content, "动作音效", action_sound_status(data_dir=sound_data_dir)))
             return SettingsSection("已安装的角色包", rows, content)
-        return SettingsSection("已安装的角色包", [
+        empty_rows = [
             _InfoRow(content, "暂无已安装的角色包",
-                     "角色素材会装到用户数据目录；下面的「可下载」里可直接安装。"),
-            _InfoRow(content, "动作音效", action_sound_status()),
-        ], content)
+                     f"{install_location_hint()}下面的「可下载」里可直接安装。"),
+            _InfoRow(content, "动作音效", action_sound_status(data_dir=sound_data_dir)),
+        ]
+        return SettingsSection("已安装的角色包", empty_rows, content)
 
     holder: dict = {}
 
@@ -1350,8 +1739,13 @@ def build_content(dialog=None) -> QWidget:
 
     # 后台拉取官方清单（jsdelivr 镜像组）：绝不在 GUI 线程联网（终审 B12）。
     # 清单不内置——发新素材包不需要用户更新应用。
+    jobs = _DownloadJobs()
+    #: 台账挂在页面上：关窗收口的 ``timed_out`` 能在这里被读到（诊断/测试），
+    #: 不必去翻日志才知道"关窗时还有几个任务没停"。
+    content.download_jobs = jobs
+    _bind_download_lifecycle(dialog, content, jobs)
     _DownloadSection(registry_urls(), layout, content, on_installed=_refresh_installed,
-                     on_registry=_on_registry)
+                     on_registry=_on_registry, jobs=jobs)
 
     layout.addStretch(1)
     content.setProperty("contentMaxWidth", 720)

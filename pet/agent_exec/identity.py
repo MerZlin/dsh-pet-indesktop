@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from typing import Iterable
 
+from .. import platform_facts
 from .policy import canonical_json, normalize_path
 
 __all__ = [
@@ -111,7 +112,7 @@ def _handle_info(path: str) -> tuple[int, int, int, int, int]:
     目录要用 `FILE_FLAG_BACKUP_SEMANTICS` 才打得开；共享模式给全（只读查询不该因为
     别人正开着而失败）。任何一步失败都抛 `IdentityError`，不吞。
     """
-    if os.name != "nt":
+    if not platform_facts.is_windows():
         raise IdentityError("platform_unsupported", "非 Windows 平台不具备 Job/Object 保证")
     import ctypes
     from ctypes import wintypes

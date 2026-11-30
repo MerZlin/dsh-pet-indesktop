@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,16 @@ def _write(bridge_dir, *records):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _age(bridge_dir, seconds=600.0):
+    """把桥文件 mtime 拨到 `seconds` 秒之前。
+
+    D2.3 A1 起「近 N 秒有活写入」本身就是在线的第三条判据（``_BRIDGE_WRITE_FRESH_S``）：
+    "离线"夹具必须没有任何写入证据，否则它同时是"写者还活着"的证明。
+    """
+    stamp = time.time() - seconds
+    os.utime(bridge_dir / "dsh.jsonl", (stamp, stamp))
+
+
 def test_single_reader_feeds_state_machine_and_signal_dispatch(tmp_path, monkeypatch):
     """同一份 jsonl、一次 _poll：信号分派与 8 态收敛器都被驱动。"""
     mon, bridge_dir = _make_dsh_monitor(tmp_path, monkeypatch, online=True)
@@ -87,7 +99,11 @@ def test_single_reader_feeds_state_machine_and_signal_dispatch(tmp_path, monkeyp
 
 
 def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkeypatch):
-    """离线时收敛器不消费事件（离线态优先），信号分派照常（与旧 DshMonitor 一致）。"""
+    """离线时收敛器不消费事件（离线态优先），信号分派照常（与旧 DshMonitor 一致）。
+
+    "离线"的判据自 D2.3 A1 起包含第三条腿——近 N 秒有没有活写入。夹具因此把桥文件
+    mtime 拨旧：写一条再读回来本身就会证明"写者还活着"（那时该判在线，而不是离线）。
+    """
     mon, bridge_dir = _make_dsh_monitor(tmp_path, monkeypatch, online=False)
     try:
         states, converged = [], []
@@ -99,6 +115,7 @@ def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkey
         assert mon._converger.current_state is DshState.OFFLINE
 
         _write(bridge_dir, {"event": "AgentStatus", "state": "working"})
+        _age(bridge_dir)
         mon._poll()
         assert "working" in states, "离线时 legacy 信号分派不受影响"
         assert converged == ["offline"], "离线时收敛器不得消费事件"

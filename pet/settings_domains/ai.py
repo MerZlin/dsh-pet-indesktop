@@ -67,6 +67,9 @@ def build_ai_domain(
                     claim(
                         "provider_name",
                         "api_url",
+                        # 协议（Harness 的 `--provider`）：不 claim 就会掉进
+                        # 「待分类（开发期）」，用户看到的「模型与连接」组里也没有它。
+                        "provider_protocol",
                         "model",
                         "api_key",
                         "system_prompt",
@@ -98,6 +101,10 @@ def build_ai_domain(
                         "timeout",
                         "temperature",
                         "max_tokens",
+                        # 模型能力事实（上下文窗口 / 最大输出）：不 claim 就会掉进
+                        # 「待分类（开发期）」，用户看到的组里也不会有它们。
+                        "context_window",
+                        "max_output_tokens",
                         "skip_ssl",
                     ),
                     True,
@@ -105,9 +112,10 @@ def build_ai_domain(
                 ("对话窗口", appearance_rows),
                 # 「对话历史」组：发送侧滚动摘要的开关（只改发给模型那一份，原文不动）。
                 ("对话历史", claim("chat_auto_compact")),
-                # 「记忆」组（档 A 手动钉）：随 chat 模块挂出（域本身已按 chat 门控，
-                # include_ai=False 时 ai_page 不存在、这里整段不构造）。
-                ("记忆", claim("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_extract_interval", "chat_memory_manage", "chat_memory_dream_enabled", "chat_memory_dream_idle_hours", "chat_memory_dream_min_interval_hours", "chat_memory_dream_fact_archive_days", "chat_memory_dream_manage")),
+                # 「记忆」组已随批 10C W4 从普通设置撤掉（纯静默）：行本体不再
+                # 构造，所以这里不再 claim 那九个键——claim 找不到行是空列表，
+                # 留着只会变成一条"点了不存在的组"的死认领。配置键 `chat_memory_*`
+                # 全部保留，写入仍由 `ai_page.save()` 负责。
                 # 「工具（Agent）」六行已随 4.5.0 助手分离搬到
                 # `pet/assistant/settings.py` 的助手设置抽屉；AI 域不再 claim 它们
                 # （行本体已从 `_AiSettingsPage` 删除，这里再 claim 会指到不存在的行）。

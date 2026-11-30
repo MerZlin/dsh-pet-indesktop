@@ -98,8 +98,7 @@ def test_every_exit_path_is_idempotent_and_never_raises(
         shell._on_about_to_quit()
         shell._on_session_end()
         shell._on_session_end()
-        assert teardown_calls.count(True) == 2 and teardown_calls.count(False) == 2, \
-            "每次退出信号都收口一次（收口自身幂等，重复调用无害）"
+        assert teardown_calls == [True], "正常退出已完成，重复信号不得触发第二次收口"
 
         def _boom(*, terminate_session: bool = True) -> None:
             raise RuntimeError("采集收口炸了")

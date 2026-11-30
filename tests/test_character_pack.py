@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -122,6 +124,29 @@ def test_load_index_raises_on_broken_json(tmp_path):
     (tmp_path / cp.INDEX_NAME).write_text("{not json", encoding="utf-8")
     with pytest.raises(cp.IndexError_):
         cp.load_index(tmp_path)
+
+
+def test_real_character_pack_animation_references_resolve():
+    from pet.frameseq_provision import read_meta
+
+    asset_dir = os.environ.get("PET_TEST_CHARACTER_PACK_DIR")
+    if not asset_dir:
+        pytest.skip("Set PET_TEST_CHARACTER_PACK_DIR to a complete real character pack")
+    root = Path(asset_dir)
+    index = cp.load_index(root)
+    assert index is not None, f"Missing {root / cp.INDEX_NAME}"
+
+    gaps = cp.core_gaps(root, index)
+    assert not gaps, f"{root}: {gaps}"
+    encoder = cp.expected_encoder_for(index)
+    for clip in index.clips:
+        clip_dir = root / clip.dir
+        frames = [path.name for path in clip_dir.glob("f_*.webp") if path.is_file()]
+        ok, reason = cp.admissible(
+            clip, read_meta(clip_dir), frames,
+            encoder=encoder, fps=index.fps, canvas=index.canvas,
+        )
+        assert ok, f"{clip.category}/{clip.name} ({clip_dir}): {reason}"
 
 
 def test_uninstalled_part_excluded_from_pool():

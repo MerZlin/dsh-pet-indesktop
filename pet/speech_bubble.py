@@ -17,7 +17,6 @@ macOS 焦点问题由气泡窗口自身解决：`WindowDoesNotAcceptFocus`、
 from __future__ import annotations
 
 import logging
-import sys
 
 log = logging.getLogger(__name__)
 from math import ceil, floor
@@ -28,8 +27,8 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QColor, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen,
-    QPixmap, QTransform,
+    QColor, QFontMetrics, QGuiApplication, QImageReader, QMovie, QPainter, QPainterPath,
+    QPen, QPixmap, QTransform,
 )
 from PySide6.QtWidgets import (
     QFrame,
@@ -43,6 +42,8 @@ from PySide6.QtWidgets import (
 )
 
 # 批6-2 拆分后纯函数区 re-export（维持既有 import 兼容；外部调用点本批不改）
+from . import platform_facts
+from . import platform_linux
 from .speech_bubble_text import (
     BUBBLE_BODY_FONT_PX,
     BUBBLE_SUBTITLE_FONT_PX,
@@ -112,7 +113,15 @@ __all__ = [
     "PetSpeechBubble",
 ]
 
-_MAC = sys.platform == "darwin"
+# 原生鼠标穿透（配置键 ``bubble_click_through``，默认关）：Windows 的
+# ``WS_EX_TRANSPARENT`` 扩展样式位。复用 ``pet/platform_win`` 的既有实现
+# （不新增 Win32 代码、不新增常量）。**非 Windows 恒为 None**，而 None 就是
+# "本平台没有这个能力"的唯一判据：气泡照常显示，但绝不假装穿透生效——Qt 的
+# ``WA_TransparentForMouseEvents`` 只影响 Qt 内部派发，不改变系统命中测试，
+# 拿它冒充"点了能穿过去"就是把没做到的事说成做到了。
+_NATIVE_CLICK_THROUGH = None
+if platform_facts.is_windows():
+    from .platform_win import _set_windows_click_through as _NATIVE_CLICK_THROUGH
 
 # 标题优先气泡（歌词）在"同一次显示"期间把宽度锁在整栏宽。
 # 原因：气泡定位是按当前尺寸居中算的，歌词每句长短不同 → 宽度变 →
@@ -133,6 +142,18 @@ SECTION_HINT_LABEL = "__pet_section_hint__"
 # 免得缓存尺寸与显示尺寸各改一半（N2）。
 SELF_TALK_IMAGE_BOX_W = 220
 SELF_TALK_IMAGE_BOX_H = 140
+
+# 自言自语配图里的 GIF 播放预算（issue #353）。QMovie 每解一帧就要一副位图，
+# 来源既大又多时会把内存吃穿，所以三条预算都在**打开之前**判（stat + 读文件头），
+# 超了直接拒播并把原因交给调用方（``last_image_reject_reason``），不静默降级。
+SELF_TALK_GIF_MAX_BYTES = 12 * 1024 * 1024   # 12MiB：超过它的 GIF 逐帧播放不划算
+SELF_TALK_GIF_MAX_FRAMES = 600               # 600 帧 @60ms ≈ 36s 动画，够用
+SELF_TALK_GIF_MAX_SIDE = 1024                # 长边上限：帧位图按它封顶（4MiB/帧）
+
+
+def clamp_image_scale(image_scale: float) -> float:
+    """配图显示尺寸系数（``self_talk_image_scale``/100）的双保险钳位。"""
+    return max(0.5, min(3.0, float(image_scale)))
 
 # 呼吸泡正文盒的最小高度（逻辑像素）：低于它正文会被挤成一条缝，宁可放大画布。
 BREATH_LABEL_MIN_H = 42
@@ -328,12 +349,17 @@ class PetSpeechBubble(QFrame):
         # 置顶跟随宿主「桌面置顶」设置（set_host_on_top）：宿主不置顶时气泡
         # 也不置顶，否则宠物被其他窗口挡住、气泡却浮在最上层。
         self._host_on_top = True
+        # 独立鼠标穿透（bubble_click_through，默认关）：``_click_through`` 是用户
+        # 想要的档位，``_native_click_through`` 是我们相信的原生位现状。两者分开
+        # 存，因为交互气泡期间要临时撤位、收起后按"想要的"恢复。
+        self._click_through = False
+        self._native_click_through = False
         self.setObjectName("pet-speech-bubble")
         self._apply_window_flags()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        if _MAC:
+        if platform_facts.is_macos():
             # 与主窗口一致：Tool 窗口置顶在 macOS 上需要该属性（QTBUG-38580）
             self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.label = QLabel(self)
@@ -453,6 +479,18 @@ class PetSpeechBubble(QFrame):
         # 往大涨，涨过一次就稳在那，整首歌不再随句子长短上下伸缩。
         self._locked_lines: int | None = None
         self._source_pixmap = QPixmap()
+        # 当前配图的 GIF 播放器（None = 静态图/文字）。生命周期由气泡独占：
+        # 换内容、收起、销毁三处都必须 stop() + deleteLater()，否则 QMovie 的
+        # 帧定时器会继续跑（泄漏 QMovie + 定时器）。
+        self._image_movie: QMovie | None = None
+        # 当前 GIF 的画布（原始帧）尺寸：布局按它算显示尺寸，播放期不因
+        # 「帧已经是显示尺寸」而把 reflow 的缩放算丢。
+        self._image_movie_canvas = QSize()
+        # 播放器代数：``_image_paint_key`` 用它做「同一段动画」的稳定签名。
+        self._image_movie_gen = 0
+        # 最近一次配图被拒的原因（空串 = 没有拒绝）。超预算的 GIF 必须
+        # 如实报出原因，不许静默跳过。
+        self._image_reject_reason = ""
         self._pet_scale: float | None = None
         self._image_scale: float = 1.0
         self._text_scale: float = 1.0
@@ -825,10 +863,89 @@ class PetSpeechBubble(QFrame):
             return
         self._apply_window_flags()
 
+    def click_through_supported(self) -> bool:
+        """本平台能不能真的做鼠标穿透（Windows 的 ``WS_EX_TRANSPARENT``）。
+
+        非 Windows 恒 False：气泡照常显示，但穿透这一档不生效，也不许说成生效。
+        """
+        return _NATIVE_CLICK_THROUGH is not None
+
+    @property
+    def click_through(self) -> bool:
+        """用户想要的穿透档位（``bubble_click_through``）；默认关。"""
+        return self._click_through
+
+    @property
+    def native_click_through(self) -> bool:
+        """原生扩展样式位**当前是否在位**（非 Windows / 捕获子模式恒 False）。
+
+        真值以系统那份样式位为准（``tests/test_bubble_click_through.py`` 直接读
+        ``GetWindowLongW`` 对账）；这里是我们自己记账的现状，用于"要不要再下发"。
+        """
+        return self._native_click_through
+
+    def set_click_through(self, on: bool) -> None:
+        """设置气泡独立鼠标穿透（配置键 ``bubble_click_through``，默认关）。
+
+        与 :meth:`set_interactive` / 「交互气泡」是两层：那一层是 Qt 内部派发
+        （``WA_TransparentForMouseEvents``），这一层才是系统命中测试。交互气泡
+        期间本层强制撤位（否则气泡里的按钮点不到），收起后按本档位恢复。
+
+        同值重复下发零系统调用（宿主每次配置刷新都会调一遍）。
+        """
+        on = bool(on)
+        if on == self._click_through and self._native_click_through == self._effective_click_through():
+            return
+        self._click_through = on
+        self._sync_native_click_through()
+
+    def _effective_click_through(self) -> bool:
+        """当前真正想要的原生穿透态：用户开了 **且** 不是交互/可点气泡。"""
+        if not self._click_through:
+            return False
+        return not (self._interactive or self._interactive_active)
+
+    def _sync_native_click_through(self, force: bool = False) -> None:
+        """把"想要的穿透态"落到原生扩展样式位上（全类唯一的系统调用点）。
+
+        ``force`` 供 :meth:`showEvent` 用：``setWindowFlags`` 重建原生窗会把扩展
+        样式位丢掉，而那时**记账里仍是"在位"**，不强制就不会重放。默认关的机器
+        在整条链上一次系统调用都不发生（wanted 与现状都是 False ⇒ 直接早退）。
+        """
+        wanted = self._effective_click_through()
+        if not force and wanted == self._native_click_through:
+            return
+        if self._capture_compat:
+            # 捕获兼容 = 主窗子控件，没有自己的顶层原生窗：穿透由宿主决定。
+            return
+        self._write_native_click_through(wanted)
+
+    def _write_native_click_through(self, wanted: bool) -> None:
+        """下发一次（没有原生窗/无能力/异常时如实不记账，不假装成功、也不提前建窗）。
+
+        **不用 ``winId()`**：它在构造期会当场造出原生窗（实测 ~8ms/只），而宿主
+        构造时就会调一次 ``set_click_through``。``internalWinId()`` 只取已有的句柄
+        （没建就是 0），那时什么都不做，等 ``showEvent`` 再落地。
+        """
+        if _NATIVE_CLICK_THROUGH is None:
+            self._native_click_through = False
+            return
+        hwnd = int(self.internalWinId() or 0)
+        if not hwnd:
+            return
+        try:
+            _NATIVE_CLICK_THROUGH(hwnd, bool(wanted))
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            log.debug("气泡原生穿透下发失败（on=%s）", wanted, exc_info=True)
+            self._native_click_through = False
+            return
+        self._native_click_through = bool(wanted)
+
     def set_interactive(self, on: bool) -> None:
         """开启后气泡可被鼠标点击（用于触发快速对话），默认全透明穿透。"""
         self._interactive = bool(on)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not self._interactive)
+        self._sync_native_click_through()
 
     def set_capture_compat(self, on: bool, host: QWidget | None = None) -> None:
         """直播捕获兼容：把气泡作为桌宠主窗的子内容渲染（issue #62）。
@@ -843,6 +960,10 @@ class PetSpeechBubble(QFrame):
         if on and host is None:
             return
         was_visible = self.isVisible()
+        if on and self._native_click_through:
+            # 进捕获子模式前先把原生穿透位撤掉：子控件上留着这一位会让点击穿过
+            # 气泡落到宿主上（气泡里的按钮就点不到了）。此刻还是顶层窗，能真的撤。
+            self._write_native_click_through(False)
         self._capture_compat = on
         if on:
             self._capture_host = host
@@ -852,13 +973,13 @@ class PetSpeechBubble(QFrame):
             self._capture_host = None
             self.setParent(None)
             self._apply_window_flags()
-            if _MAC:
+            if platform_facts.is_macos():
                 self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         if not self._anchor_rect.isEmpty():
             self._place(self._anchor_rect)
         if was_visible:
             self.show()
-            if not on and not _MAC:
+            if not on and not platform_facts.is_macos():
                 self.raise_()
         else:
             # 子模式重挂到主窗后，Qt 会随父窗显示把未显式隐藏的子控件一起显示；
@@ -914,6 +1035,9 @@ class PetSpeechBubble(QFrame):
         self._multi_line = bool(str(subtitle or "").strip())
         self._title_first = bool(title_first)
         self._width_locked = bool(width_locked) and self._title_first
+        # 换成文字：先收掉 GIF 播放器，否则动画帧会盖掉文字气泡的绘制源。
+        self._stop_image_movie()
+        self._image_reject_reason = ""
         self._source_pixmap = QPixmap()
         self._pet_scale = pet_scale
         self._reset_paging()
@@ -962,13 +1086,15 @@ class PetSpeechBubble(QFrame):
             self._setup_buttons(buttons)
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
             self._interactive_active = True
+            # 系统命中测试这一层也要撤（否则按钮点不到：点击穿到下层窗口去了）
+            self._sync_native_click_through()
         else:
             self._teardown_interactive()
         duration_ms = self._layout_text_content(anchor_rect, sticky=sticky, duration_ms=duration_ms)
         self.adjustSize()
         self._place(anchor_rect)
         self.show()
-        if not _MAC:
+        if not platform_facts.is_macos():
             self.raise_()
         if sticky or interactive:
             # 审批等需主动关闭的气泡：不启动自动隐藏，由上层 dismiss() 收尾
@@ -1173,6 +1299,8 @@ class PetSpeechBubble(QFrame):
         if self._interactive_active:
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             self._interactive_active = False
+            # 交互结束：按用户那一档恢复原生穿透（关着的机器在这里零系统调用）
+            self._sync_native_click_through()
         while self._button_layout.count():
             item = self._button_layout.takeAt(0)
             w = item.widget()
@@ -1189,11 +1317,25 @@ class PetSpeechBubble(QFrame):
         self._teardown_interactive()
         self.hide()
 
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
+        """每次真正上屏把原生穿透位重放一次。
+
+        ``setWindowFlags`` / 捕获模式切换会重建原生窗，``WS_EX_TRANSPARENT`` 这类
+        扩展样式位不会跟着回来（Qt 只按自己的窗口属性写基本样式）。记账里那时仍是
+        "在位"，所以这里必须 ``force``。默认关的机器不进这条链（零系统调用）。
+        """
+        super().showEvent(event)
+        if self._click_through or self._native_click_through:
+            self._sync_native_click_through(force=True)
+
     def hideEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
         """气泡被隐藏（超时 / dismiss / 父窗口隐藏）时通知上层。"""
         super().hideEvent(event)
         self._stop_page_fade()
         self._teardown_interactive()
+        # 消失在屏幕上就没有动画可播：收掉 GIF 播放器（帧定时器一起停），
+        # 否则隐藏期间 QMovie 还在按 GIF 帧率解帧。
+        self._stop_image_movie()
         self.hidden_signal.emit()
 
     def _reset_paging(self) -> None:
@@ -1279,6 +1421,15 @@ class PetSpeechBubble(QFrame):
         image_scale: float = 1.0,
         pixmap: QPixmap | None = None,
     ) -> bool:
+        # GIF 走 QMovie 逐帧播放（issue #353）：静态解码只能拿到首帧，正是
+        # 用户报的「只显示第一帧」。``pixmap`` 即便给了（overlay 拓扑的预热
+        # 首帧）也不能用——动画必须回到文件由 QMovie 驱动。
+        if self._is_gif_path(image_path):
+            return self._show_movie_image(
+                image_path, anchor_rect, duration_ms, pet_scale=pet_scale,
+                image_scale=image_scale)
+        self._stop_image_movie()
+        self._image_reject_reason = ""
         # pixmap 直供（调用方已解码/预热）：跳过同步磁盘读+解码——GUI 线程
         # 上的 QPixmap(str(path)) 是大图 100ms+ 级慢帧源（py-spy 实测）。
         if pixmap is None:
@@ -1290,7 +1441,7 @@ class PetSpeechBubble(QFrame):
         self._source_pixmap = pixmap
         self._pet_scale = pet_scale
         # 用户可调的配图显示尺寸（self_talk_image_scale，百分比/100），双保险钳位
-        self._image_scale = max(0.5, min(3.0, float(image_scale)))
+        self._image_scale = clamp_image_scale(image_scale)
         self._reset_paging()
         self._subtitle_label.setText("")
         self._subtitle_label.hide()
@@ -1298,10 +1449,156 @@ class PetSpeechBubble(QFrame):
         self.adjustSize()
         self._place(anchor_rect)
         self.show()
-        if not _MAC:
+        if not platform_facts.is_macos():
             self.raise_()
         self._hide_timer.start(max(500, int(duration_ms)))
         return True
+
+    # ------------------------------------------------------- GIF 配图播放
+    def last_image_reject_reason(self) -> str:
+        """最近一次配图被拒的原因（空串 = 没有拒绝；正常出图会清空）。"""
+        return self._image_reject_reason
+
+    @staticmethod
+    def _is_gif_path(image_path) -> bool:
+        try:
+            return Path(image_path).suffix.lower() == ".gif"
+        except (TypeError, ValueError):
+            return False
+
+    def _inspect_gif(self, path: Path) -> tuple[str, QSize]:
+        """GIF 播放前的检查：返回 (拒绝原因, 画布尺寸)；原因为空串 = 放行。
+
+        全部在**打开播放器之前**判：``stat`` 一次看文件大小（一个系统调用，
+        不读内容），再让 QImageReader 读文件头拿帧数与画布尺寸（不逐帧解码）。
+        """
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            return f"读取失败：{exc}", QSize()
+        if size > SELF_TALK_GIF_MAX_BYTES:
+            return (f"文件 {size / (1024 * 1024):.1f}MB 超过上限 "
+                    f"{SELF_TALK_GIF_MAX_BYTES // (1024 * 1024)}MB"), QSize()
+        reader = QImageReader(str(path))
+        if not reader.canRead():
+            return f"无法解码：{reader.errorString() or '未知格式'}", QSize()
+        canvas = reader.size()
+        frames = reader.imageCount()
+        if frames > SELF_TALK_GIF_MAX_FRAMES:
+            return f"{frames} 帧超过上限 {SELF_TALK_GIF_MAX_FRAMES} 帧", QSize()
+        if max(canvas.width(), canvas.height()) > SELF_TALK_GIF_MAX_SIDE:
+            return (f"{canvas.width()}x{canvas.height()}px 超过边长上限 "
+                    f"{SELF_TALK_GIF_MAX_SIDE}px"), QSize()
+        return "", canvas
+
+    def _movie_scaled_size(self, canvas: QSize) -> QSize:
+        """GIF 帧的目标尺寸；呼吸泡返回空 QSize（帧保持原尺寸，由几何层缩放）。"""
+        if canvas.isEmpty() or self._preset.get("shape") == "breath_bubble":
+            return QSize()
+        return self._standard_image_size(canvas)
+
+    def _show_movie_image(
+        self,
+        image_path,
+        anchor_rect: QRect,
+        duration_ms: int,
+        *,
+        pet_scale: float | None = None,
+        image_scale: float = 1.0,
+    ) -> bool:
+        path = Path(image_path)
+        reason, canvas = self._inspect_gif(path)
+        self._image_reject_reason = reason
+        if reason:
+            log.warning("自言自语配图 GIF 未播放（%s）：%s", path, reason)
+            return False
+        self._image_scale = clamp_image_scale(image_scale)
+        movie = QMovie(str(path))
+        if not movie.isValid():
+            reason = f"无法解码：{path.name}"
+            self._image_reject_reason = reason
+            log.warning("自言自语配图 GIF 未播放（%s）：%s", path, reason)
+            movie.deleteLater()
+            return False
+        movie.setParent(self)
+        self._stop_image_movie()
+        self._image_movie_gen += 1
+        # 只留当前帧：CacheAll（QMovie 默认）会把已解出的每一帧都留在内存里，
+        # 一段 600 帧动画等于把整段解码结果钉住。帧位图另按显示尺寸缩放，
+        # 与静态图的 label 尺寸同口径（大图不会按原尺寸常驻）。
+        movie.setCacheMode(QMovie.CacheMode.CacheNone)
+        scaled = self._movie_scaled_size(canvas)
+        if not scaled.isEmpty():
+            movie.setScaledSize(scaled)
+        movie.frameChanged.connect(self._on_movie_frame)
+        self._image_movie = movie
+        self._image_movie_canvas = QSize(canvas)
+        self._content_kind = "image"
+        self._raw_text = ""
+        self._source_pixmap = QPixmap()
+        self._pet_scale = pet_scale
+        # start() 当场解出第 0 帧并同步发 frameChanged（_on_movie_frame 会把
+        # 它搬到 _source_pixmap 并请求重绘），故此后 _source_pixmap 已可用。
+        movie.start()
+        if self._source_pixmap.isNull():
+            reason = "首帧解码失败"
+            self._image_reject_reason = reason
+            log.warning("自言自语配图 GIF 未播放（%s）：%s", path, reason)
+            self._stop_image_movie()
+            return False
+        self._reset_paging()
+        self._subtitle_label.setText("")
+        self._subtitle_label.hide()
+        self._layout_image_content(anchor_rect)
+        self.adjustSize()
+        self._place(anchor_rect)
+        self.show()
+        if not platform_facts.is_macos():
+            self.raise_()
+        self._hide_timer.start(max(500, int(duration_ms)))
+        return True
+
+    def _on_movie_frame(self, _index: int) -> None:
+        """GIF 每解出一帧：更新绘制源并重绘（与静态图共用同一条绘制路径）。"""
+        movie = self._image_movie
+        if movie is None:
+            return
+        frame = movie.currentPixmap()
+        if frame.isNull():
+            return
+        # 帧尺寸恒定（setScaledSize 已定死），故不出重排，只重绘。
+        self._source_pixmap = frame
+        self.update()
+
+    def _stop_image_movie(self) -> None:
+        """收掉当前 GIF 播放器：停帧定时器 → 断连 → deleteLater。
+
+        顺序有意义：``stop()`` 先让 QMovie 的内部定时器停掉，否则 deleteLater
+        执行前的空档里还会再解帧；显式断连是为了不再往正在收尾的气泡回写绘制源。
+        """
+        movie, self._image_movie = self._image_movie, None
+        if movie is None:
+            return
+        self._image_movie_canvas = QSize()
+        try:
+            movie.stop()
+            movie.frameChanged.disconnect(self._on_movie_frame)
+        except (RuntimeError, TypeError):
+            pass  # 对象已被 Qt 销毁 / 信号早已断开：收尾无副作用
+        try:
+            movie.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _standard_image_size(self, source: QSize) -> QSize:
+        """配图在标准气泡里的显示尺寸（配图大小系数 + 上下限钳位）。"""
+        box = QSize(int(SELF_TALK_IMAGE_BOX_W * self._image_scale),
+                    int(SELF_TALK_IMAGE_BOX_H * self._image_scale))
+        target = QSize(source)
+        target.scale(box, Qt.AspectRatioMode.KeepAspectRatio)
+        target.setWidth(max(int(96 * self._image_scale), target.width()))
+        target.setHeight(max(int(64 * self._image_scale), target.height()))
+        return target
 
     def _layout_image_content(self, anchor_rect: QRect) -> None:
         pixmap = self._source_pixmap
@@ -1309,12 +1606,12 @@ class PetSpeechBubble(QFrame):
         if self._preset.get("shape") == "breath_bubble":
             self._configure_breath_content(anchor_rect, pet_scale)
         else:
-            box = QSize(int(SELF_TALK_IMAGE_BOX_W * self._image_scale),
-                        int(SELF_TALK_IMAGE_BOX_H * self._image_scale))
-            target = pixmap.size()
-            target.scale(box, Qt.AspectRatioMode.KeepAspectRatio)
-            target.setWidth(max(int(96 * self._image_scale), target.width()))
-            target.setHeight(max(int(64 * self._image_scale), target.height()))
+            # GIF 的帧已按显示尺寸缩放，布局要按原始画布算——否则拿「已经是
+            # 显示尺寸」的帧再算一遍只能得到同一个数，配图大小热改后再 reflow
+            # 就再也放不回去。
+            source = self._image_movie_canvas if not self._image_movie_canvas.isEmpty() \
+                else pixmap.size()
+            target = self._standard_image_size(source)
             self.label.setFixedSize(target)
             self.label.setText("")
             self.label.show()
@@ -1414,10 +1711,19 @@ class PetSpeechBubble(QFrame):
             top = min(max(top, avail.top()), avail.bottom() - rect.height() + 1)
             rect.moveTop(top)
         self._anchor_rect = QRect(anchor_rect)
+        origin = rect.topLeft()
+        # Linux/X11：``rect`` 是按**用户看到的矩形**算的，而 ``mapToGlobal`` 报的是
+        # client 原点；窗口被 WM 加上装饰之后两者差一个 frame extents。补偿之后再
+        # 换算，否则气泡在最常见的"有标题栏的 WM + 无边框窗口"组合上整体偏移。
+        # 非 X11 上 ``enabled()`` 恒假，这一整段是死的，输出逐位不变。
+        if platform_linux.enabled():
+            origin = QPoint(*platform_linux.corrected_origin(
+                (origin.x(), origin.y()),
+                platform_linux.query_frame_extents(int(self.winId()))))
         if host is not None:
-            target = host.mapFromGlobal(rect.topLeft())
+            target = host.mapFromGlobal(origin)
         else:
-            target = rect.topLeft()
+            target = origin
         if animate:
             self._move_smooth(target)
         else:
@@ -1469,11 +1775,21 @@ class PetSpeechBubble(QFrame):
         都必须让几何缓存失效；纯文字由 QLabel 自绘，不参与父控件绘制，不进签名。
         ``QPixmap.cacheKey()`` 随每次 ``_source_pixmap`` 赋值变化（show_image 换图
         必然失效），且是单调递增的 Qt 侧唯一键（不依赖对象地址复用）。
+        GIF 播放期改用播放器代数：帧位图逐帧换 cacheKey，但几何（帧尺寸）恒定，
+        不能用逐帧变化的键把几何缓存打成每帧一次重建。
         """
         pm = self._source_pixmap
         if self._content_kind != "image" or pm.isNull():
             return ()
         label = self.label.geometry()
+        if self._image_movie is not None:
+            # GIF 播放期：几何只取决于帧尺寸（整段动画恒定），逐帧变化的
+            # cacheKey 不能进签名——否则每一帧都让几何缓存失效，鱼在移动时
+            # 每帧都重建一次 QPainterPath 布尔运算。
+            return (
+                ("movie", self._image_movie_gen),
+                label.x(), label.y(), label.width(), label.height(),
+            )
         return (pm.cacheKey(), label.x(), label.y(), label.width(), label.height())
 
     def _update_surface_geometry(self, global_rect: QRect) -> None:

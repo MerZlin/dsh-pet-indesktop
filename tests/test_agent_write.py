@@ -140,7 +140,11 @@ def test_tool_descriptions_state_workspace_only_and_tell_user(tmp_path):
 
     write_desc = specs["fs_write"].description
     assert "只能写工作区目录" in write_desc
-    assert "写之前不用问" in write_desc
+    # 2026-10-31 改写：原文 `assert "写之前不用问" in write_desc`。写授权三档接上之后
+    # 那句话在 `confirm` / `workspace`（覆盖写）档下是假的——工具**会**先问一次。新断言
+    # 钉的是同一件事里永远成立的那一半：说明必须讲清"要不要问由档位决定、工具自己处理、
+    # 被拒时原因可读"，并且仍然要求模型写完之后告诉用户（原文第二条保留）。
+    assert "由授权档位决定" in write_desc
     assert "告诉用户你写了什么" in write_desc
     for name in WRITE_TOOL_NAMES:
         assert "工作区" in specs[name].description
@@ -208,7 +212,9 @@ def test_fs_write_atomic_replace_failure_keeps_old_file(tmp_path, monkeypatch):
     real_replace = os.replace
 
     def fail_target_replace(src, dst):
-        if Path(dst) == target:
+        # K4D-FIX：提交面不再"直接 replace 到目标"，而是先把**核对过的那一份**改名挪开
+        # （`os.replace(target, keeper)`），再用排他创建挂上新内容。这里就打第一步。
+        if Path(src) == target:
             raise OSError("simulated crash before replace")
         return real_replace(src, dst)
 
@@ -1293,28 +1299,38 @@ def test_fs_move_description_says_the_source_really_moves(tmp_path):
     assert params["required"] == ["source", "target"]
 
 
-def test_settings_row_copy_discloses_the_new_side_effect(tmp_path):
-    """设置页文案必须同步：源侧删除是新副作用，旧文案只写「写入」等于瞒着用户。"""
+def test_the_write_trust_row_carries_the_cost_the_removed_switch_used_to_state(tmp_path):
+    """B3 改写（原文钉 `settingRow_chat_agent_write_enabled` 的文案）。
+
+    规格 §2.5 #21：「允许写文件」那一行整行从用户面移除（键与运行时不动，顶栏档位是它的
+    写入者），所以"写入有什么真实副作用"不能再靠那一行的说明来披露。判据换成两半，
+    强度不变——**代价必须仍有出处**：
+
+    ① 剩下的那条写授权行（「写文件前问我」）逐字写明它的代价（定时任务没有确认窗 ⇒
+       逐条确认档会拒绝写），三档后果仍由 `exec_trust.write_tier_copy` 逐档说清；
+    ② 源侧删除 / 目标范围 / 撤销这些 `fs_move` 语义仍由工具描述如实披露（本文件上方
+       那几条用例守，多一个字节都没少）。
+    """
     import os
 
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
     from pet.assistant.settings import AssistantSettingsDrawer
+    from pet.assistant.settings_copy import ADVANCED_WRITE_TRUST_DESC
+    from pet.chat.exec_trust import write_tier_copy
     from pet.config import Config as _Config
-    from pet.settings_widgets import SettingRow
 
     app = QApplication.instance() or QApplication([])
     page = AssistantSettingsDrawer(_Config(base=tmp_path / "cfg"))
     try:
-        row = page.findChild(SettingRow, "settingRow_chat_agent_write_enabled")
-        assert row is not None
-        # 复审 P1-3：副作用披露收进「了解更多」，断言读全文（收起态 + 展开态）
-        text = page.hint_for("chat_agent_write_enabled")
-        assert page.detail_for("chat_agent_write_enabled")
-        assert "真正移走" in text, text
-        assert "撤销" in text and "默认开启" in text
-        assert "目标只能是工作区" in text, "写入/移动的目标范围要写清楚"
+        assert page.findChild(object, "settingRow_chat_agent_write_enabled") is None
+        assert "chat_agent_write_enabled" not in page.rows
+        assert "定时任务没有确认窗" in ADVANCED_WRITE_TRUST_DESC
+        assert "拒绝写" in ADVANCED_WRITE_TRUST_DESC
+        for tier in ("confirm", "workspace", "always"):
+            assert write_tier_copy(tier), tier
+        assert "工作区外" in write_tier_copy("always"), "工作区外一律拒绝这一句不许丢"
     finally:
         page.deleteLater()
         app.processEvents()
@@ -1478,12 +1494,21 @@ def test_write_entries_hold_the_path_lock_through_their_window(tmp_path, monkeyp
 
     lock_path = workspace / "w.txt" if case == "fs_write" else target
     seam = {
-        "fs_write": "_atomic_write_bytes",
+        # K4D-FIX：写提交面的临时文件写入搬进了 `os_transaction.stage_bytes`
+        # （同一个窗口：版本守卫 + 路径锁都还持着）
+        "fs_write": "os_transaction.stage_bytes",
         "fs_move": "_write_journal",
         "fs_undo": "_mark_journal",
         "rollback": "_mark_journal",
     }[case]
-    real = getattr(agent_write, seam)
+    if "." in seam:
+        module_name, attribute = seam.split(".", 1)
+        seam_module = getattr(agent_write, module_name)
+        real = getattr(seam_module, attribute)
+        setter = lambda value: monkeypatch.setattr(seam_module, attribute, value)  # noqa: E731
+    else:
+        real = getattr(agent_write, seam)
+        setter = lambda value: monkeypatch.setattr(agent_write, seam, value)  # noqa: E731
     inside: dict[str, bool] = {}
 
     def probing(*args, **kwargs):
@@ -1503,7 +1528,7 @@ def test_write_entries_hold_the_path_lock_through_their_window(tmp_path, monkeyp
 
         monkeypatch.setattr(agent_write, "_write_journal", journal_then_bump_source)
 
-    monkeypatch.setattr(agent_write, seam, probing)
+    setter(probing)
     if case == "fs_write":
         outcome = registry.run("fs_write", {"path": "w.txt", "content": "内容"})
     elif case in ("fs_move", "rollback"):

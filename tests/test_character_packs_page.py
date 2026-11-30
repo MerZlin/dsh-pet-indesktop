@@ -90,6 +90,34 @@ def test_build_content_without_registry_shows_hint(tmp_path, monkeypatch, qapp):
         qapp.processEvents()
 
 
+def test_installed_section_reads_the_dialog_config_dir(tmp_path, monkeypatch, qapp):
+    """那句「动作音效：N 段」扫的是对话框的 ``config.dir``（与播放器同一真源）。
+
+    实机症状：用户按文档把自定义 wav 放进配置目录、播放器真的在放，页面却报 0 段
+    —— 因为页面从角色根反推配置目录，而默认安装时素材在程序目录，两者不是一个目录。
+    """
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QLabel
+
+    monkeypatch.setenv("PET_PACK_DIR", str(tmp_path))
+    monkeypatch.setattr(page, "_registry_parts", lambda url: [])
+    _write_pack(tmp_path, "shenshen", "2.0.0-base-640x360")
+
+    config_dir = tmp_path / "userdata"
+    (config_dir / "sounds" / "actions").mkdir(parents=True)
+    (config_dir / "sounds" / "actions" / "走路.wav").write_bytes(b"RIFF0000WAVE")
+
+    dialog = SimpleNamespace(config=SimpleNamespace(dir=config_dir))
+    w = page.build_content(dialog)
+    try:
+        texts = [lb.text() for lb in w.findChildren(QLabel)]
+        assert "动作音效：已就绪 1 段（随角色包/自定义目录）" in texts, texts
+    finally:
+        w.deleteLater()
+        qapp.processEvents()
+
+
 def test_registry_fetch_is_size_capped(monkeypatch):
     """注册表拉取必须有体积上限（终审 B12：无上限 read 会被坏源拖死）。"""
     import io

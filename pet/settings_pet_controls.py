@@ -7,7 +7,6 @@ existing callers and test patches keep working unchanged.
 from __future__ import annotations
 
 import json
-import sys
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import autostart as autostart_mod
+from . import platform_facts
 from . import catalog
 from .agent_link import AgentLinkManager
 from .music.lyric_controller import (
@@ -66,6 +66,52 @@ from .speech_bubble import BUBBLE_STYLE_PRESETS
 #: （"这一行在一窗多宠里作用于整窗"），这条是**全局键**的作用域声明
 #: （"改了影响所有桌宠"）。两句话的适用对象不同，不合并成一句。
 GLOBAL_SCOPE_NOTE = "（影响所有桌宠）"
+
+#: 「气泡鼠标穿透」（``bubble_click_through``，issue #367）的行说明。
+#:
+#: 必须讲清三件事，否则用户只会看到"勾了没反应"：① 它解决的是"气泡那块矩形把点击
+#: 吃掉了"（气泡本身不做任何事，所以那一下点击等于丢了）；② 默认关 = 今天的行为；
+#: ③ 只有 Windows 有实现（``WS_EX_TRANSPARENT``），其它平台记住偏好但不生效。
+#: 末尾逐字带 ``GLOBAL_SCOPE_NOTE``：这是**全局键**（窗口级能力只有一份真值）。
+BUBBLE_CLICK_THROUGH_HINT = (
+    "开启后，气泡所在的那块区域不再挡住鼠标：点在气泡上会直接落到下面的窗口或桌面。"
+    "默认关闭；关着的时候气泡那片透明区域仍然会接住点击（气泡自己什么都不做，"
+    "这一下点击等于丢了）。只有 Windows 能真正生效，其它系统记住这项设置也不会生效。"
+    + GLOBAL_SCOPE_NOTE
+)
+
+
+def self_talk_intervals(host) -> tuple[float, float]:
+    """两个自说自话间隔行要写回的值（仍是 `min ≤ max` 归一后的结果）。
+
+    控件按 0.1 s 显示，配置层允许任意浮点。**没被用户动过的那一行写回打开时的原值**：
+    这就是"打开设置看一眼再保存"不许改掉 4.4 浮点间隔的那条修复（D4 升级门实测
+    33.5 → 34.0）。用户真的动了控件，写的就是他选的值——判据是"控件当前值是否还等于
+    打开时控件换算出的值"，不猜别的。
+    """
+    loaded = getattr(host, "self_talk_intervals_loaded", None) or {}
+    values: list[float] = []
+    for key, spin in (
+        ("self_talk_min_interval", host.min_spin),
+        ("self_talk_max_interval", host.max_spin),
+    ):
+        current = float(spin.value())
+        entry = loaded.get(key)
+        if entry is not None and current == float(entry.get("shown", current)):
+            current = float(entry.get("value", current))
+        values.append(current)
+    return min(values), max(values)
+
+
+def write_bubble_click_through(host) -> None:
+    """把「气泡鼠标穿透」写回 config（`modern_settings_dialog._write_config` 的一行调用）。
+
+    单独一个函数而不是在对话框里再写一遍键名：`modern_settings_dialog.py` 已无行预算
+    余量，而且这个键的控件归属本来就在本模块（`build_pet_controls`）。保存语义与其它
+    普通键完全一致（设置窗关闭时的既有写回），不是即时生效的授权键。
+    """
+    host.config.set("bubble_click_through", host.bubble_click_through_check.isChecked())
+
 
 #: 「直播捕获兼容」基础文案（描述能力本身）；显式 env legacy（运行期即时切换）
 #: 逐字用它。
@@ -113,6 +159,18 @@ CROSS_SCREEN_HINT = (
 #: 混合缩放跨屏（**试验**开关，默认关、重启级）的说明。必须写清三件事：
 #: 它只在"多块屏缩放不一致"时有用、它靠窗口的原生坐标换算、算不准就自动收回成
 #: 「只留在启动那块屏」。默认关与本机无法验证这两点都要让用户看见（契约 §8/§10）。
+#: 跨屏尺寸策略（4.5 小项）的取值 → 文案。取值真源在 ``pet/config.py``；
+#: 这里只是**呈现层**的标签表，不复制状态。
+CROSS_SCREEN_SIZE_MODE_LABELS = (
+    ("keep", "保持大小"),
+    ("follow", "跟随缩放"),
+)
+CROSS_SCREEN_SIZE_MODE_HINT = (
+    "跨屏后的大小怎么算。保持大小：跨屏前后看起来一样大（缩放不一致的两块屏之间"
+    "会自动换算）；跟随缩放：大小跟着目标屏的缩放走，系统缩放更高的屏上会显得更大。"
+    + GLOBAL_SCOPE_NOTE
+)
+
 MIXED_CROSS_SCREEN_HINT = (
     "试验功能，默认关闭。多块屏的缩放不一致（例如一块 100%、一块 200%）时，"
     "让桌宠也能被拖到、抛到别的显示器上。它靠窗口的原生坐标换算来实现；"
@@ -126,25 +184,34 @@ MIXED_CROSS_SCREEN_HINT = (
 #: 因此文案仍然只有说明表一份来源，这里一个字的文案都不新写。
 #:
 #: - ``stream_capture`` 只 Windows 有行（非 Windows 找不到就跳过）；
+#: - ``bubble_click_through`` 三端都有行，但只有 Windows 能真的生效（非 Windows 置灰）；
 #: - harness 两行在任何身份下都影响全局（dsh 服务与登录项都只有一份）；
 #: - 全部行的说明末尾都逐字带着这句原文（``STREAM_CAPTURE_RESTART_HINT`` /
-#:   ``HARNESS_TARGET_HINT_*`` / 主文件里「开机自启」那一行），所以削得掉、不用另抄。
+#:   ``BUBBLE_CLICK_THROUGH_HINT`` / ``HARNESS_TARGET_HINT_*`` / 主文件里「开机自启」
+#:   那一行），所以削得掉、不用另抄。
 GLOBAL_SCOPE_ROWS: tuple[tuple[str, str], ...] = (
     ("autostart", GLOBAL_SCOPE_NOTE),
     ("stream_capture", GLOBAL_SCOPE_NOTE),
     ("cross_screen", GLOBAL_SCOPE_NOTE),
     ("mixed_cross_screen", GLOBAL_SCOPE_NOTE),
+    # 气泡独立鼠标穿透（issue #367）：窗口级能力只有一份真值，说明末尾逐字带这句。
+    ("bubble_click_through", GLOBAL_SCOPE_NOTE),
     ("harness_autostart", ALL_PETS_SCOPE_SENTENCE),
     ("harness_launch_target", ALL_PETS_SCOPE_SENTENCE),
 )
 
-#: 「省电模式」（idle_low_fps_enabled）文案，按拓扑分流：
-#: overlay 下该键唯一作用是关掉后台动画预热（``app.py`` 建库与
-#: ``_sync_animation_prewarm``）；可见帧率由素材 clip 自持定时器按素材 fps
-#: 驱动，与开关无关；legacy 的 PetWindow 仍按半帧率呈现。
+#: 「省电模式」（idle_low_fps_enabled）文案，按拓扑分流（同 ``stream_capture_hint``）：
+#: 两个拓扑现在**都真的降帧**，差别只在落点。
+#: - overlay（默认拓扑，2026-10-30 起）：``pet/overlay_idle_fps.py`` 的 governor 在
+#:   闲置超阈值后把 clip 的节流除数推成 2，并在每次换动画重新绑的 clip 上复推；
+#:   开关同时联动关掉后台动画预热（``app.py`` 建库与 ``_sync_animation_prewarm``）。
+#:   接线前该键在 overlay 下只关预热、帧率一帧没降，文案当时据实写过「帧率不受影响」
+#:   ——那条旧文案在接线后会变成假话，故同时回正。
+#: - legacy：``PetWindow._idle_reduction_active`` + ``_sync_movie_throttle`` 的老路径，
+#:   文案逐字未动。
 IDLE_LOW_FPS_OVERLAY_HINT = (
-    "开启后停止后台动画预热（降低待机占用，首次切换动画可能略慢）。"
-    "动画帧率不受影响：闲置时的系统降载自动进行，与本开关无关。"
+    "一段时间不操作桌宠时，动画按半帧率呈现（24fps 素材 → 12fps 效果）"
+    "并停止后台动画预热，任何交互立即恢复全帧率（对所有桌宠生效）。"
 )
 IDLE_LOW_FPS_LEGACY_HINT = (
     "一段时间不操作桌宠时，动画按半帧率呈现（24fps 素材 → 12fps 效果）"
@@ -154,19 +221,41 @@ IDLE_LOW_FPS_LEGACY_HINT = (
 #: 「自启目标」（harness_launch_target）说明文案，按桌面端能力分流（能力口径是
 #: ``harness_launcher.DESKTOP_SUPPORTED``，设置页不另写一份平台判定）。
 #:
-#: 两句共用首句与末句，差别只在桌面端能不能自动拉起：支持时如实说可选
-#: web / 桌面端；不支持时该项在设置页保留但置灰（"暂不可用 ≠ 永久不支持"），
-#: 文案必须给出原因——不能留着「选桌面端界面」这种本平台做不到的话，也不能
-#: 反过来说成「只有服务可选」（dsh web 界面在本平台仍可选，见下方分流函数）。
+#: **2026-10-26（issue #352）：按自启路径的实际行为回正。** 原两句都写「也可以
+#: 显式选择打开 web 界面」，非支持平台那句更写成「想在自启时进界面只能显式选
+#: 「dsh web 界面」」——而自启恒传 ``open_browser=False``（``app.py`` 的
+#: ``_maybe_autostart_harness``），web 目标在自启时与 service 走同一条"只起服务"
+#: 的分支（``harness_launcher.launch_harness``）。所以原句是**兑现不了的承诺**：
+#: 用户照它选 web，重启后页面并不会打开（issue 报的就是这个）。
+#: 裁定是「如实文案 + 行为一致」，不是改行为去开机弹浏览器——自启时不抢焦点这条
+#: 语义保持不变，文案改成说清**哪条路真的会开界面**：
+#:
+#: - 自启时只有「桌面端界面」会打开界面（桌面端分支不读 ``open_browser``）；
+#: - 自动 / 仅 dsh 服务 / dsh web 界面三项在自启时结果相同：只起服务；
+#: - 要进 web 页面得手动点右键菜单「启动 dsh web 界面」（那条路不传
+#:   ``open_browser``，沿用默认 True）。
+#:
+#: 两句仍共用首句与末句（作用域句必须在末尾：``SettingRow.set_scope_note`` 按
+#: ``endswith`` 从说明末尾削，挪走半个字标注就空挂）。差别在两处：支持平台上
+#: 「桌面端界面」可选且会开界面；不支持平台上该项保留但置灰（"暂不可用 ≠ 永久
+#: 不支持"），文案给出原因，并且如实承认本平台自启时一个界面都不会打开。
+#: 旧版 dsh 不支持后台静默启动时会自行弹浏览器——这条遗留限制两句都要写，
+#: 否则"自启不开浏览器"在那种机器上就是假承诺。
 HARNESS_TARGET_HINT_DESKTOP = (
-    "「自动」和「仅 dsh 服务」都会只拉起 dsh 后台服务（不打开界面）；"
-    "也可以显式选择打开 web 界面或桌面端。右键菜单的手动启动不受此设置影响。"
-    "此设置影响所有桌宠。"
+    "随桌宠启动时，只有「桌面端界面」会把界面打开（直接启动桌面端应用）。"
+    "「自动」「仅 dsh 服务」「dsh web 界面」三项在自启时结果相同："
+    "只在后台拉起 dsh 服务，不打开界面（不开浏览器、不弹窗）。"
+    "想在自启后进 web 页面，请用右键菜单「启动 dsh web 界面」手动打开。"
+    "旧版 dsh 不支持后台静默启动时会自行弹出浏览器页面，桌宠无法阻止。"
+    "右键菜单的手动启动不受此设置影响。此设置影响所有桌宠。"
 )
 HARNESS_TARGET_HINT_UNSUPPORTED = (
-    "「自动」和「仅 dsh 服务」都会只拉起 dsh 后台服务（不打开界面）；"
     "本平台暂不支持自动拉起桌面端（本版本仅 Windows），「桌面端界面」置灰，"
-    "想在自启时进界面只能显式选「dsh web 界面」。"
+    "所以自启时一个界面都不会打开。"
+    "「自动」「仅 dsh 服务」「dsh web 界面」三项在自启时结果相同："
+    "只在后台拉起 dsh 服务，不打开界面（不开浏览器、不弹窗）。"
+    "想在自启后进 web 页面，请用右键菜单「启动 dsh web 界面」手动打开。"
+    "旧版 dsh 不支持后台静默启动时会自行弹出浏览器页面，桌宠无法阻止。"
     "右键菜单的手动启动不受此设置影响。此设置影响所有桌宠。"
 )
 
@@ -325,13 +414,38 @@ def build_pet_controls(host) -> None:
     if not _is_overlay_topology():
         host.mixed_cross_screen_check.setEnabled(False)
         host.mixed_cross_screen_check.setToolTip("仅单合成窗（overlay）拓扑生效")
+    # 跨屏尺寸策略（4.5 小项）：**父开关的二级选择**，只在「允许桌宠跨屏」打开时
+    # 出现（关掉时整行隐藏，见 modern_settings_dialog 的行装配）。控件复用既有的
+    # `ModernSelect`（带弹出菜单的自绘选择器）而不是再放一个 ToggleSwitch：这里
+    # 是「二选一」而非「开/关」，本仓没有分段控件原语、`QPushButton:checked` 也
+    # 没有 QSS 面（自造一个就是新皮肤），按 desktop-pet-ui-style 的"复用最近组件"
+    # 取这个选择器。持久化 owner 只有主配置 `cross_screen_size_mode`。
+    host.cross_screen_size_mode_select = ModernSelect(host, width=132)
+    for _value, _label in CROSS_SCREEN_SIZE_MODE_LABELS:
+        host.cross_screen_size_mode_select.addItem(_label, _value)
+    _size_mode = str(host.config.get("cross_screen_size_mode", "keep") or "keep")
+    _size_index = next(
+        (i for i, (value, _label) in enumerate(CROSS_SCREEN_SIZE_MODE_LABELS)
+         if value == _size_mode), 0)
+    host.cross_screen_size_mode_select.setCurrentIndex(_size_index)
+    if not _is_overlay_topology():
+        host.cross_screen_size_mode_select.setEnabled(False)
+        host.cross_screen_size_mode_select.setToolTip("仅单合成窗（overlay）拓扑生效")
     host.no_move_check = ToggleSwitch(host)
     host.no_move_check.setChecked(bool(host.config.get("no_move", False)))
     host.mouse_through_check = ToggleSwitch(host)
     host.mouse_through_check.setChecked(bool(host.config.get("mouse_through", False)))
+    # 气泡独立鼠标穿透（issue #367）：**控件恒创建**——`SettingRow` 不接受 None 控件，
+    # 非 Windows 上置灰 + tooltip 说明原因（能力不存在就说清楚，不藏起来）。
+    host.bubble_click_through_check = ToggleSwitch(host)
+    host.bubble_click_through_check.setChecked(bool(host.config.get("bubble_click_through", False)))
+    if not platform_facts.is_windows():
+        host.bubble_click_through_check.setEnabled(False)
+        host.bubble_click_through_check.setToolTip(
+            "只有 Windows 能真正让点击穿过气泡；本平台这一项不生效")
     # Windows 专属的光标隐藏穿透仅在 Windows 创建，避免非 Windows 未入布局时游离到窗口左上角。
     host.cursor_hidden_passthrough_check = None
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         host.cursor_hidden_passthrough_check = ToggleSwitch(host)
         host.cursor_hidden_passthrough_check.setChecked(bool(host.config.get("cursor_hidden_passthrough", True)))
     host.drag_physics_check = ToggleSwitch(host)
@@ -410,7 +524,7 @@ def build_pet_controls(host) -> None:
     # "去主桌宠设置"，指向一个用户正站着的地方（2026-10-10 终审 A04-b）。
     host.autostart_check.setToolTip("影响所有桌宠：系统登录项只有一份。")
     host.dock_icon_check = None
-    if sys.platform == "darwin":
+    if platform_facts.is_macos():
         host.dock_icon_check = ToggleSwitch(host)
         host.dock_icon_check.setChecked(bool(host.config.get("show_dock_icon", True)))
 
@@ -434,20 +548,21 @@ def build_pet_controls(host) -> None:
 
     # 动作专属音效（issue #344）：**全局**两键（素材随角色包走，不按宠存音量）。
     # 没有素材时打开它也没有声音——空态在「角色与素材」页如实写着。
+    # 两个拓扑都接线（4.5.0 收口 D 表 #344a）：overlay 的起播缝是 sprite 的
+    # ``bind_clip``，legacy 单窗（含直播捕获）是 ``PetWindow._switch``，两侧走同一个
+    # ``action_sound_wiring`` 与同一份 ``decide``，故这里**不按拓扑置灰**。
     host.action_sound_check = ToggleSwitch(host)
     host.action_sound_check.setChecked(bool(host.config.get("action_sound_enabled", False)))
-    if not _is_overlay_topology():
-        # 动作音效的起播缝只挂在 sprite 上（``PetSprite.bind_clip`` → 行为控制器
-        # 的 on_clip_started，见 pet/screen_host/hosts.py），legacy 单窗（含直播
-        # 捕获模式）没有这条缝 ⇒ 打开也一声不响。留着活开关就是静默失效，故如实
-        # 置灰 + 说明（与本节其余只被某一种拓扑消费的行同一口径）。
-        host.action_sound_check.setEnabled(False)
-        host.action_sound_check.setToolTip("仅单合成窗（overlay）拓扑生效")
     host.action_sound_volume_spin = BrowserSpinBox(host)
     host.action_sound_volume_spin.setRange(0, 100)
     host.action_sound_volume_spin.setSuffix(" %")
     host.action_sound_volume_spin.setValue(
         int(round(float(host.config.get("action_sound_volume", 0.70)) * 100)))
+    # 音效包导入 + 逐段试听（issue #344b）：整块住在 domain 模块里（本文件与
+    # 骨架文件都不留职责；``modern_settings_dialog`` 的余量是 0）。
+    from .settings_domains.sound_pack import build_sound_pack_panel
+
+    host.action_sound_pack_panel = build_sound_pack_panel(host, data_dir=host.config.dir)
 
     host.click_sound_check.toggled.connect(host._update_click_sound_controls)
     # 音效开关即时生效：对话框的批量写回发生在关闭时，但声音开关是即时
@@ -461,6 +576,14 @@ def build_pet_controls(host) -> None:
     host.click_self_talk_check.setChecked(bool(host.config.get("click_show_self_talk", False)))
     host.click_self_talk_speak_check = ToggleSwitch(host)
     host.click_self_talk_speak_check.setChecked(bool(host.config.get("self_talk_speak_enabled", False)))
+    # 周期气泡同句朗读（issue #347 的运行时 + 4.5.0 收口）。**每宠**键，且与点击朗读
+    # 分成两行：周期气泡 20–60 秒一拍，跟着点击朗读一起开等于替用户多加一种打扰。
+    # 行在「互动 · 自言自语」标签（settings_interaction.build_self_talk_rows），
+    # voice 模块未激活时不挂出（与点击朗读行同一条既有规则）。
+    host.self_talk_periodic_speak_check = ToggleSwitch(host)
+    host.self_talk_periodic_speak_check.setChecked(
+        bool(host.config.get("self_talk_periodic_speak", False))
+    )
     host.self_talk_voice_precache_check = ToggleSwitch(host)
     host.self_talk_voice_precache_check.setChecked(
         bool(host.config.get("self_talk_voice_precache_enabled", False))
@@ -473,7 +596,7 @@ def build_pet_controls(host) -> None:
     # 建了也没效果（违反 settings 门禁「永久不支持的能力不创建控件」）。与
     # cursor_hidden_passthrough_check 同一处置——控件与设置行一起条件创建。
     host.music_browser_media_check = None
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         host.music_browser_media_check = ToggleSwitch(host)
         host.music_browser_media_check.setChecked(
             bool(host.config.get("music_browser_media_enabled", False))
@@ -483,7 +606,7 @@ def build_pet_controls(host) -> None:
     # 用户在 foobar 里改过「窗口标题」时才需要它把歌名/歌手切准。
     host.foobar_lyrics_check = None
     host.foobar_title_format_edit = None
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         host.foobar_lyrics_check = ToggleSwitch(host)
         host.foobar_lyrics_check.setChecked(
             bool(host.config.get("foobar_lyrics_enabled", False))
@@ -536,7 +659,7 @@ def build_pet_controls(host) -> None:
         host.balance_tier_color_check.setChecked(bool(host.config.get("balance_tier_color_enabled", True)))
     host.auto_hide_fullscreen_check = None
     host.stream_capture_check = None
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         host.auto_hide_fullscreen_check = ToggleSwitch(host)
         host.auto_hide_fullscreen_check.setChecked(bool(host.config.get("auto_hide_fullscreen", True)))
         host.stream_capture_check = ToggleSwitch(host)
@@ -585,14 +708,26 @@ def build_pet_controls(host) -> None:
     )
     host.min_spin = BrowserDoubleSpinBox(host)
     host.max_spin = BrowserDoubleSpinBox(host)
-    for spin, value in (
-        (host.min_spin, host.config.get("self_talk_min_interval", DEFAULT_SELF_TALK_MIN_INTERVAL)),
-        (host.max_spin, host.config.get("self_talk_max_interval", DEFAULT_SELF_TALK_MAX_INTERVAL)),
+    host.self_talk_intervals_loaded = {}
+    for key, spin, value in (
+        ("self_talk_min_interval", host.min_spin,
+         host.config.get("self_talk_min_interval", DEFAULT_SELF_TALK_MIN_INTERVAL)),
+        ("self_talk_max_interval", host.max_spin,
+         host.config.get("self_talk_max_interval", DEFAULT_SELF_TALK_MAX_INTERVAL)),
     ):
         spin.setRange(5.0, 3600.0)
-        spin.setDecimals(0)
+        # 0.1 s：与 `animation_gap_seconds` / `self_talk_duration_seconds` 那几行同精度。
+        # 0 位小数会把 4.4 写下的浮点间隔当场四舍五入（33.5 → 34），而配置层允许任意
+        # 浮点（`config._float_or_default`，5.0–3600.0）——D4 升级门实测值就是这么丢的。
+        spin.setDecimals(1)
+        spin.trim_whole_decimals = True   # 默认 20/60 秒仍显示 "20 秒"，不是 "20.0 秒"
         spin.setSuffix(" 秒")
         spin.setValue(float(value))
+        # 打开时的原值 + 控件换算后的显示值。保存时"这一行没被动过"就写回原值，
+        # 于是超过 0.1 s 的历史精度（33.25）也不会被控件吃掉。
+        host.self_talk_intervals_loaded[key] = {
+            "value": float(value), "shown": float(spin.value()),
+        }
     host.texts_edit = QPlainTextEdit(host)
     host.texts_edit.setMinimumSize(240, 82)
     host.texts_edit.setMaximumHeight(170)
@@ -832,7 +967,7 @@ def build_pet_controls(host) -> None:
     )
 
 # ------------------------------------------------------------ 主动识屏
-    if sys.platform == "win32" and host.include_ai:
+    if platform_facts.is_windows() and host.include_ai:
         host._build_proactive_controls()
 
 

@@ -20,9 +20,10 @@ import time
 import psutil
 import pytest
 
+from pet import platform_facts
 from pet.agent_exec import env, executor, job
 
-pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="执行器依赖 Windows Job Object")
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
 
 # 子进程脚本一律用 raw string：里面的 `\n` 必须是 Python 源码里的转义，不是换行。
 ENV_DUMP = r"""import json, os, pathlib, sys
@@ -116,6 +117,50 @@ def _wait_until(predicate, timeout: float = 15.0, interval: float = 0.02) -> boo
             return True
         time.sleep(interval)
     return predicate()
+
+
+_BIRTH_UNREADABLE = object()
+
+
+def _pid_birth(pid: int | None):
+    """记录 pid 上**此刻那个进程**的 create_time，当作「是不是同一个进程」的身份锚点。
+
+    必须在它活着的时候调用。`None` = 调用那一刻它就已经不存在（这本身就是「我们的进程
+    已退出」的证据）；`_BIRTH_UNREADABLE` = 读不到，只能退化为只凭 pid 号判断。
+    """
+    if not pid:
+        return _BIRTH_UNREADABLE
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return None
+    except (psutil.Error, OSError, ValueError):
+        return _BIRTH_UNREADABLE
+
+
+def _assert_process_gone(pid: int, birth, message: str) -> None:
+    """断言**那个进程**已经不存在，而不是「那个 pid 号不存在」。
+
+    pid 号不能当身份：Windows 会回收并复用 pid，同一个号上可能已经是别人的进程，
+    「看着像孤儿」的偶发就是这么来的（取证见
+    `.scratch/harness-audit-fix-20261127-171434/fd-leak/FINDINGS.md`）。
+    """
+    if not psutil.pid_exists(pid):
+        return
+    if birth is None:
+        return  # 记锚点的时刻它就已经不在了
+    if birth is _BIRTH_UNREADABLE:
+        pytest.fail(f"{message}：pid={pid} 仍存在，且建进程时没读到 create_time，无法区分身份")
+    try:
+        current = psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return  # 同一瞬间就已经打不开：这个 pid 上不是我们的进程
+    except (psutil.Error, OSError) as exc:
+        pytest.fail(f"{message}：pid={pid} 仍存在，读不到当前 create_time（{exc!r}），不能排除是我们")
+    assert current != birth, (
+        f"{message}：pid={pid} 仍是我们的进程"
+        f"（记录的 create_time={birth!r}，当前 create_time={current!r}）"
+    )
 
 
 def _script(scratch, name: str, body: str):
@@ -293,6 +338,7 @@ def test_u4_assign_failure_runs_nothing_and_proves_the_process_exited(harness):
     """U4：注入 `AssignProcessToJobObject` 返回 0 → 零执行 + 句柄层面证明已退出。"""
     marker = harness.scratch / "u4.marker"
     script = harness.script("u4.py", MARKER)
+    observed = _CapturedProcess()
     resume_calls: list[int] = []
     terminate_calls: list[tuple[int, int]] = []
     wait_calls: list[tuple[int, int]] = []
@@ -318,7 +364,8 @@ def test_u4_assign_failure_runs_nothing_and_proves_the_process_exited(harness):
     with patched_api("AssignProcessToJobObject", lambda *args: 0), \
             patched_api("ResumeThread", record_resume), \
             patched_api("TerminateProcess", record_terminate), \
-            patched_api("WaitForSingleObject", record_wait):
+            patched_api("WaitForSingleObject", record_wait), \
+            patched_api("CreateProcessW", _capture_created_pid(observed)):
         handle = executor.start(harness.spec("u4-1", (sys.executable, str(script), str(marker))))
         harness.track(handle.pid)
         outcome = handle.wait()
@@ -334,7 +381,7 @@ def test_u4_assign_failure_runs_nothing_and_proves_the_process_exited(harness):
     root_waits = [result for tried, result in wait_calls if tried == root_handle]
     assert job.WAIT_OBJECT_0 in root_waits, "必须对该进程句柄等到 WAIT_OBJECT_0（不是查 Job 计数）"
     assert outcome.exit_code is not None, "终止后 GetExitCodeProcess 必须可读"
-    assert not psutil.pid_exists(handle.pid), "挂起的那个进程必须真的没了"
+    _assert_process_gone(observed.pid, observed.birth, "挂起的那个进程必须真的没了")
 
 
 def test_u4b_terminate_failure_does_not_fake_a_clean_stop(harness):
@@ -835,17 +882,37 @@ def test_probe_non_zero_exit_disables_execution(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="AutoRun 是 Windows 注册表机制")
 def test_probe_ignores_hkcu_autorun(tmp_path):
-    """AutoRun 夹具：`cmd /c exit 0` 会执行 AutoRun，探针的 `/d` 不许执行。
+    """AutoRun 夹具：不带 `/d` 的 `cmd /c exit 0` 会执行 AutoRun，探针的 `/d` 不许执行。
 
     两半都必须成立，否则用例是空转：控制组（不带 `/d`）**必须**触发 AutoRun，
     探针组（带 `/d`）**必须**不触发。
+
+    R6 全量实测的假红与修法（2026-11-11）：`AutoRun` 是**进程级全局**开关，置着它
+    期间任何 `cmd.exe` 都会触发；全量里别处起的 `cmd`（残留子进程 / 后台线程）也会
+    写那个 marker，于是「marker 存在」被误判成「探针没带 `/d`」（本机实测：单跑
+    3/3 绿、本文件 60 绿、全量里 1 红）。现在 AutoRun 把触发它的 `%CMDCMDLINE%`
+    写进 marker，判据从「marker 在不在」换成「有没有一条**长得像本用例这组**的命令
+    行（`/c exit 0`）」：外来 cmd 跑的是别的东西，冒充不了；而 `/d` 一旦从
+    `PROBE_ARGV_TAIL` 里被删掉，探针自己就会触发 AutoRun 并写下同形状的一条，
+    这里当场红（已用变异验证：删掉 `/d` 后复用控制组那条 argv，本用例转红）。
     """
     import winreg
 
+    probe_shape = "/c exit 0"
     config_dir = str(tmp_path / "config")
     marker = tmp_path / "autorun-fired.txt"
-    command = f'echo fired> "{marker}"'
+    command = f'echo %CMDCMDLINE%>> "{marker}"'
     key_path = r"Software\Microsoft\Command Processor"
+
+    def recorded_lines() -> list[str]:
+        if not marker.exists():
+            return []
+        # `%CMDCMDLINE%` 会把带空格的参数连同引号一起抄下来（实测
+        # `...\cmd.exe /c "exit 0"`），所以比较前统一去掉引号。
+        return [
+            line.replace('"', "")
+            for line in marker.read_text(encoding="utf-8", errors="replace").splitlines()
+        ]
 
     with _auto_run_value(winreg, key_path, command):
         # 控制组：同一个 launcher、同一套环境，只去掉 /d。
@@ -863,12 +930,16 @@ def test_probe_ignores_hkcu_autorun(tmp_path):
             env.dispose_sandbox(layout)
         assert control_outcome.status == "completed", control_outcome.detail
         assert marker.exists(), "控制组必须触发 AutoRun——否则本用例证明不了任何事"
+        recorded = recorded_lines()
+        assert any(probe_shape in line for line in recorded), (
+            f"AutoRun 没有记到控制组那条命令行，夹具本身失效：{recorded!r}")
         marker.unlink()
 
         # 探针组：`/d` 关掉 AutoRun。
         result = executor.check_enablement(config_dir)
         assert result.enabled is True, result.detail
-        assert not marker.exists(), "探针被执行了 AutoRun 里的命令（/d 失效）"
+        offenders = [line for line in recorded_lines() if probe_shape in line]
+        assert not offenders, f"探针被执行了 AutoRun 里的命令（/d 失效）：{offenders}"
 
 
 @contextlib.contextmanager
@@ -979,15 +1050,25 @@ def test_package_import_does_not_pull_in_the_executor():
 # --------------------------------------------------------------------------
 
 
-def _capture_created_pid(observed: dict[str, int]):
-    """包一层 `CreateProcessW`，把真正建出来的 pid 记下来（用来在用例外观测存活）。"""
+class _CapturedProcess:
+    """`CreateProcessW` 真正建出来的那条进程：pid + 建出那一刻的 create_time（身份锚点）。"""
+
+    def __init__(self) -> None:
+        self.pid: int | None = None
+        self.birth: object = _BIRTH_UNREADABLE
+
+
+def _capture_created_pid(observed: _CapturedProcess):
+    """包一层 `CreateProcessW`，把真正建出来的 pid 与它的 create_time 记下来（用来在用例外观测存活）。"""
     api = job._api()
     real_create = api.CreateProcessW
 
     def capture(*args):
         result = real_create(*args)
         if result:
-            observed["pid"] = int(args[-1]._obj.dwProcessId)
+            observed.pid = int(args[-1]._obj.dwProcessId)
+            # 进程此刻一定还活着（挂起中、尚未被终止），是记身份锚点的唯一可靠时机。
+            observed.birth = _pid_birth(observed.pid)
         return result
 
     return capture
@@ -997,9 +1078,9 @@ def test_h1_fd_takeover_failure_terminates_the_created_process(harness, monkeypa
     """`open_osfhandle` 失败时不许只关句柄：挂起进程必须被终止并证明退出。
 
     证据链：`CreateProcessW` 真的建出了进程（pid 有值）→ 结果报 `failed_to_start/spawn`
-    且 `job_clean` → 那个 pid 必须真的不存在（关 Job 此时无效：还没 Assign）。
+    且 `job_clean` → 那个进程（不是那个 pid 号）必须真的不存在（关 Job 此时无效：还没 Assign）。
     """
-    observed: dict[str, int] = {}
+    observed = _CapturedProcess()
     dead_script = harness.script("h1.py", SLEEPY)
     spec = harness.spec("h1-fd", (sys.executable, str(dead_script)))
 
@@ -1011,15 +1092,15 @@ def test_h1_fd_takeover_failure_terminates_the_created_process(harness, monkeypa
         handle = executor.start(spec)
         outcome = handle.wait()
 
-    assert observed.get("pid"), "用例前提：CreateProcessW 必须真的建出了进程"
+    assert observed.pid, "用例前提：CreateProcessW 必须真的建出了进程"
     assert (outcome.status, outcome.code) == ("failed_to_start", "spawn")
     assert outcome.job_clean is True, "终止 + 等待都成功才允许报干净"
-    assert not psutil.pid_exists(observed["pid"]), "挂起进程不许留成孤儿"
+    _assert_process_gone(observed.pid, observed.birth, "挂起进程不许留成孤儿")
 
 
 def test_h1_second_fd_failure_closes_the_first_through_the_crt_only(harness, monkeypatch):
     """第二个 fd 接管失败：已转交 CRT 的第一个 fd 不许再被 `CloseHandle` 释放一遍。"""
-    observed: dict[str, int] = {}
+    observed = _CapturedProcess()
     captured: dict[str, tuple[int, int]] = {}
     closed_handles: list[int] = []
     dead_script = harness.script("h1b.py", SLEEPY)
@@ -1047,7 +1128,7 @@ def test_h1_second_fd_failure_closes_the_first_through_the_crt_only(harness, mon
 
     raw_first, fd_first = captured["first"]
     assert (outcome.status, outcome.code) == ("failed_to_start", "spawn")
-    assert not psutil.pid_exists(observed["pid"])
+    _assert_process_gone(observed.pid, observed.birth, "挂起进程必须真的没了")
     assert raw_first not in closed_handles, "已转交 CRT 的句柄不许再被 CloseHandle（双重释放）"
     with pytest.raises(OSError):
         os.fstat(fd_first)  # fd 本身已经被收掉，且只收了一次
@@ -1055,7 +1136,7 @@ def test_h1_second_fd_failure_closes_the_first_through_the_crt_only(harness, mon
 
 def test_h1_terminate_failure_after_spawn_is_cleanup_failed_not_clean(harness, monkeypatch):
     """fd 接管失败 + 终止验证也失败：终态必须是 `cleanup_failed/terminate_failed`。"""
-    observed: dict[str, int] = {}
+    observed = _CapturedProcess()
     dead_script = harness.script("h1c.py", SLEEPY)
     spec = harness.spec("h1-fd3", (sys.executable, str(dead_script)))
 
@@ -1074,9 +1155,9 @@ def test_h1_terminate_failure_after_spawn_is_cleanup_failed_not_clean(harness, m
         assert outcome.original_status == "failed_to_start"
         assert outcome.original_code == "spawn"
         # 反向断言：既然我们没能证明它退出，它此刻就应该真的还活着（用例自己负责收尾）。
-        assert psutil.pid_exists(observed["pid"])
+        assert psutil.pid_exists(observed.pid)
     finally:
-        _kill(observed.get("pid"))
+        _kill(observed.pid)
 
 
 # --------------------------------------------------------------------------

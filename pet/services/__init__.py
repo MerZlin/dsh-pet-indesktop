@@ -16,6 +16,11 @@
 | ``scheduler.py`` | ``SchedulerService``（Personal Agent v3 定时任务内核）+ 待办 tick 接管 | ``scheduler_enabled``（D15 默认关，开关在任务面板） |
 | ``chime_consumers.py`` | 不是服务：音频通道的**使用者登记**词汇表（``CHIME_SPEAK_PREDICATES`` / ``CHIME_YIELD_HOOK`` + 解析） | —（纯函数，无 import 副作用） |
 
+The same assembly pattern covers `pet/tray.py` and the hotkey, balance,
+config watch, settings process, spawn, and island modules in this package.
+`AppShell.start` owns startup; `app_exit.py` owns the ordered shutdown for
+both topologies. The overlay shell provides presentation steps only.
+
 **为什么是基类而不是参数化的装配对象**：这些装配体读的是同一个宿主上的状态
 （``self.config`` / ``self._instances`` / ``self._overlay_shell``），而且彼此之间有
 真实的判据引用（通道判据要问另外三个模块「要不要念」）。本刀的口径是**零行为

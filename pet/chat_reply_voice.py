@@ -15,7 +15,7 @@
   待办播报之后），结构上不可能叠音。
 * **只念对话，不念歌词**：歌词链与 ``ChatService`` 无交集，本模块也不订阅歌词；
   ``tests/test_chat_reply_voice.py`` 有守卫防止后人误接。
-* **默认关**：关着时不建通道、不订阅、不建定时器（``pet/app.py::_chime_wanted``）。
+* **默认关**：关着时不建通道、不订阅、不建定时器（``pet/services/voice.py::VoiceAssembly._chime_wanted``）。
 
 模块顶层**不** import ``pet.chat``：无聊天打包变体里 ``pet.chat`` 不存在，本模块仍须
 可 import；订阅那一刻才惰性取 ``ChatService``，取不到就只保留纯文本能力、不订阅。

@@ -738,6 +738,10 @@ if packs:
     if len(libs) > 1:
         libs[0].shutdown()          # 关掉其中一个库，另一个仍在播
         app.processEvents()
+import os as _os
+from pathlib import Path as _Path
+_Path(sys.argv[1], "child-ready-" + _os.environ["PET_CHILD_READY_TOKEN"]).write_text(
+    "ready", encoding="utf-8")
 print("ready", flush=True)
 sys.stdin.readline()
 for lib in libs:
@@ -753,14 +757,32 @@ def _spawn_child(lock_dir: Path, *packs: Path) -> subprocess.Popen:
     # 子进程只抢锁/建库，不建窗：无头环境（CI）下用 offscreen 平台，
     # 父进程若已指定平台则尊重它（setdefault）。
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    # venv 的 Scripts/python.exe 是启动器，子进程 os.getpid() != Popen.pid，
+    # 所以握手用父进程生成的一次性 token，不用 pid。
+    token = os.urandom(8).hex()
+    env["PET_CHILD_READY_TOKEN"] = token
     proc = subprocess.Popen(
         [sys.executable, "-c", _CHILD_MAIN, str(lock_dir), *[str(p) for p in packs]],
         cwd=str(REPO_ROOT), env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    line = proc.stdout.readline()
-    if "ready" not in line:
-        proc.kill()
-        raise AssertionError(f"子进程没起来: {line!r} {proc.stderr.read()}")
+    # 就绪判定走**文件信号**，不走 stdout 的一行。实测整跑负载下子进程偶发
+    # 让 stdout 提前 EOF（进程还活着、returncode=None），用它当就绪判据会随机红。
+    # 子进程在真正建好库之后写 child-ready-<pid>，这里按有界预算轮询该文件。
+    marker = Path(lock_dir) / f"child-ready-{token}"
+    deadline = time.monotonic() + 120.0
+    while not marker.exists():
+        code = proc.poll()
+        if code is not None:
+            proc.kill()
+            raise AssertionError(
+                f"子进程提前退出: returncode={code} {proc.stderr.read()}"
+            )
+        if time.monotonic() > deadline:
+            proc.kill()
+            raise AssertionError(
+                f"子进程 120s 内没就绪: returncode={proc.poll()} {proc.stderr.read()}"
+            )
+        time.sleep(0.05)
     return proc
 
 

@@ -89,6 +89,21 @@ MAX_CONDITION_TEXT_CHARS = 200
 #: 角色 id 的长度上限（**不是** slot 编号：`character` 是配置里的角色 id 字符串，
 #: 与聊天侧 `character_id` 同一命名空间，默认角色是 `catalog.DEFAULT_CHARACTER`）。
 MAX_CHARACTER_ID_CHARS = 128
+#: 后台目标 id 的形状。
+#:
+#: 生产里的目标 id 由 Rust `goals::rpc` 的 `create` 生成 `goal:<16 hex>`
+#: （`crates/pet-harness/src/goals/rpc.rs:325`）——**带一个命名空间冒号**。进
+#: `submissionId` 的不是它本身，而是 `crate::suffix()` 剥掉冒号前缀之后的尾巴
+#: （`crates/pet-harness/src/lib.rs:1311`：`split_once(':')` 取右半），所以"只许
+#: `[A-Za-z0-9._-]`"这条判据该压在**尾段**上。早先的写法把整串都压成无冒号形态，
+#: 结果是每一个真实目标 id 在创建期都被拒（`schema_invalid`）——"创建面能过、到点才
+#: 失败"的反面：压根建不出来。
+MAX_GOAL_ID_CHARS = 64
+_GOAL_ID_TAIL = r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+_GOAL_ID_RE = re.compile(rf"\A{_GOAL_ID_TAIL}\Z")
+#: `命名空间:尾段`；冒号**至多一个**（否则 `submissionId` 就不再是"一个冒号两段"）。
+_GOAL_ID_NAMESPACED_RE = re.compile(rf"\A[A-Za-z0-9][A-Za-z0-9._-]{{0,31}}:{_GOAL_ID_TAIL}\Z")
+
 #: 动作参数里单个字符串的上限（`_validate_action` 用它拒超长参数；确认卡的清洗
 #: 也以它为界，所以卡上的"原文究竟多长"只看这一个常量）。
 MAX_ARG_CHARS = 4000
@@ -358,6 +373,25 @@ def _validate_action(action) -> str | None:
                 return REJECT_SCHEMA_INVALID
         # 禁止出现的东西（§2.1.1 末条）：自由命令/环境覆盖/工作目录覆盖。
         if set(args) & {"env", "cwd", "command", "cmd", "argv", "shell", "script"}:
+            return REJECT_SCHEMA_INVALID
+        return None
+    if cls == policy.ACTION_GOAL:
+        # 目标推进只带一个 goal_id。它**不**带标题、目标正文或任何自由文本：目标正文住在
+        # harness 的 store 里，任务定义只记"该推进哪一个"（任务文件是明文落盘的）。
+        if set(action) - {"class", "goal_id"}:
+            return REJECT_SCHEMA_INVALID
+        goal_id = action.get("goal_id")
+        if not isinstance(goal_id, str) or not goal_id.strip():
+            return REJECT_SCHEMA_INVALID
+        # 形状在创建期就收：这个 id 会进 harness 的 `submission:goal-window-<id>-<key>`，
+        # 而 Rust 侧拼的是 `crate::suffix(goal_id)`（剥掉第一个冒号之前的部分），所以允许
+        # 一个命名空间前缀；**尾段**仍按 `submissionId` 的字符集卡死。
+        # 放着不查的代价是"创建能过、到点必失败"（W18 记录过的非法状态：
+        # `dedupKey.submissionId is not a namespaced id`）。
+        if (
+            len(goal_id) > MAX_GOAL_ID_CHARS
+            or not (_GOAL_ID_RE.match(goal_id) or _GOAL_ID_NAMESPACED_RE.match(goal_id))
+        ):
             return REJECT_SCHEMA_INVALID
         return None
     if cls == policy.ACTION_EXEC:

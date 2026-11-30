@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 import threading
 import time
 import weakref
@@ -19,6 +18,7 @@ from PySide6.QtWidgets import QMenu
 from .. import autostart as autostart_mod
 from .. import catalog
 from .. import feature_activation
+from .. import platform_facts
 from ..harness_launcher import launch_harness_gui
 from ..updater import QUARK_PAN_URL as QUARK_PAN_URL, REPO_URL as REPO_URL
 from .icons import fitted_pet_pixmap_icon, pet_avatar_menu_icon, vector_menu_icon
@@ -99,6 +99,52 @@ def animation_icon_cache_drop_library(cache: dict, library) -> int:
     return removed
 
 
+#: 「这一项没有可用的缩略图来源」时的兜底标识：同一菜单里所有"无预览"的叶子共用
+#: 同一枚图标，绝不留在 loading 空心圆上——那个字形的语义是"正在加载"，永久停在
+#: 那里与旁边真实代表帧混排，用户只会以为还没加载完（issue #403「期望」第二条）。
+#: 首选**角色头像**（issue 原文点名的退化形态，且与代表帧同属"图片"，一列看过去
+#: 不会照片/单色描边两种风格混排）；拿不到头像时退到分类自己的默认字形。
+_THUMBNAIL_FALLBACK_GLYPH = "play"
+
+#: 占位图标的归属标记：只有本模块亲自写下 loading 占位的 QAction 才允许被换成
+#: 代表帧或兜底图标。别的构建路径（或调用方自带图标）摆的图标一律不覆盖。
+_THUMBNAIL_PENDING_PROP = "thumbnailPending"
+
+
+def _thumbnail_fallback_icon(submenu, pet) -> QIcon:
+    """「无预览」叶子的统一图标：角色头像优先，取不到退分类默认字形（每次展开算一次）。"""
+    icon = getattr(submenu, "_animation_thumbnail_fallback_icon", None)
+    if icon is not None:
+        return icon
+    icon = QIcon()
+    if callable(getattr(pet, "icon_pixmap", None)):
+        try:
+            icon = pet_avatar_menu_icon(submenu, pet)
+        except Exception:
+            # duck-typed 宿主（测试替身）不一定给得出真 pixmap：退到字形，不抛
+            log.debug("菜单兜底头像取图失败，退分类默认字形", exc_info=True)
+            icon = QIcon()
+    if icon.isNull():
+        icon = vector_menu_icon(submenu, _THUMBNAIL_FALLBACK_GLYPH)
+    submenu._animation_thumbnail_fallback_icon = icon
+    return icon
+
+
+def _apply_thumbnail_fallback(submenu, action, pet=None) -> bool:
+    """把「没有可用缩略图」的叶子换成统一兜底图标；返回是否真的换了。
+
+    只换本模块写下的占位图标（``_THUMBNAIL_PENDING_PROP``）：解码结果迟到时调用方
+    可能已经改过这一项，兜底不许把它踩掉。换完清标记，同一次失败不会反复写图标
+    （同一子菜单只渲染一次兜底图标，95 项全失败也只算一次）。
+    """
+    if not action.property(_THUMBNAIL_PENDING_PROP):
+        return False
+    action.setIcon(_thumbnail_fallback_icon(submenu, pet))
+    action.setProperty(_THUMBNAIL_PENDING_PROP, False)
+    submenu.update()
+    return True
+
+
 class _AnimationIconFailure:
     """解码失败的收口载荷（动画名 + 异常本体），与成功的 QImage 共用同一个 ready 信号。
 
@@ -127,7 +173,7 @@ class _AnimationIconWorker(QRunnable):
     **永久卡死**，同一菜单里排在后面的图标再也不会解码，且失败原因只剩一行被 pytest
     捕获走的 shiboken 输出。所以这里把一般异常（``Exception``；``KeyboardInterrupt`` /
     ``SystemExit`` 属 ``BaseException``，照旧穿透）转成失败载荷照常发射，收口路径与成功
-    完全一致，只差"不上图标"。
+    完全一致，只差"不给代表帧、改给统一的无预览图标"。
 
     归属：C++ 侧由 ``QThreadPool.start`` 接管（默认 autoDelete，run 返回后删掉）；
     Python 壳由 ``submenu._animation_icon_workers`` 记账（泵按它数在岗）。宿主先销毁时
@@ -166,16 +212,20 @@ class _AnimationIconApplier(QObject):
     操作 QMenu/QAction（Qt 未定义行为，可致偶发崩溃/图标错乱）。
 
     成功与失败走**同一条**收口：手里是 QImage 还是失败载荷，都要摘掉本 worker 的在岗
-    记录并续泵（漏掉任何一条，队列就卡在两只失败上）；失败只多一步有原因的日志，
-    代价是"这一项保持占位图标"，其余图标照常继续。
+    记录并续泵（漏掉任何一条，队列就卡在两只失败上）；失败只多两步——有原因的日志，
+    以及把这一项换成一枚**统一的"无预览"图标**（角色头像优先，见
+    ``_thumbnail_fallback_icon``），而不是让 loading 空心圆永久留在菜单里。
     """
 
-    def __init__(self, submenu, action, worker, pump, parent=None):
+    def __init__(self, submenu, action, worker, pump, parent=None, pet=None):
         super().__init__(parent)
         self._submenu = submenu
         self._action = action
         self._worker = worker
         self._pump = pump
+        self._pet = pet
+        # 在岗对象此刻还活着；收口时 worker 的 C++ 侧多已被池删掉，读属性要趁早。
+        self._animation_name = str(getattr(worker, "animation_name", ""))
 
     def _report_failure(self, submenu, failure: _AnimationIconFailure) -> None:
         """有原因、且不按图标刷屏：同一菜单里第一条记 warning，其余降到 debug。"""
@@ -192,6 +242,22 @@ class _AnimationIconApplier(QObject):
             failure.animation_name, reason, exc_info=failure.error,
         )
 
+    def _note_thumbnail_missing(self, submenu) -> None:
+        """记下"这一项出不了图"，并在安全时机落兜底图标。
+
+        可见时只记账、不 setIcon：``setIcon`` 会让 QMenu 的动作几何失效，在可见且
+        可滚动的菜单上反复调用会弄坏滚动布局、吃掉 hover 事件（与成功路径同一条
+        规矩）；补图标留给下一次展开的 ``refresh_cached_icons``。
+        """
+        missing = getattr(submenu, "_animation_icon_missing", None)
+        if missing is None:
+            missing = set()
+            submenu._animation_icon_missing = missing
+        missing.add(self._animation_name)
+        if submenu.isVisible():
+            return
+        _apply_thumbnail_fallback(submenu, self._action, self._pet)
+
     @Slot(object)
     def on_ready(self, result) -> None:
         submenu = self._submenu
@@ -207,15 +273,16 @@ class _AnimationIconApplier(QObject):
                     break
         if isinstance(result, _AnimationIconFailure):
             self._report_failure(submenu, result)
+            self._note_thumbnail_missing(submenu)
+        elif result is None or result.isNull():
+            # 没有可用来源（``clip_path()`` 为 None）或解出来是空图：与失败同一种收口
+            self._note_thumbnail_missing(submenu)
         # setIcon() invalidates QMenu's action geometry. Doing
         # that dozens of times on a visible, scrollable menu
         # corrupts its scroll layout and blocks hover events.
-        elif (
-            not submenu.isVisible()
-            and result is not None
-            and not result.isNull()
-        ):
+        elif not submenu.isVisible():
             self._action.setIcon(fitted_pet_pixmap_icon(submenu, QPixmap.fromImage(result)))
+            self._action.setProperty(_THUMBNAIL_PENDING_PROP, False)
             submenu.update()
         pump = self._pump
         if callable(pump):
@@ -545,6 +612,8 @@ def _populate_animation_category(
                 # A neutral loading glyph avoids a blank/jumping text
                 # column while the representative frame is decoded.
                 action.setIcon(vector_menu_icon(submenu, "loading"))
+                # 占位图标归本函数所有：只有它允许被换成代表帧或「无预览」兜底图标
+                action.setProperty(_THUMBNAIL_PENDING_PROP, True)
                 lazy_actions.append((action, name))
 
     if not lazy_actions:
@@ -565,11 +634,17 @@ def _populate_animation_category(
             return
         cached_loader = getattr(pet, "animation_icon_cached_image", None)
         if not callable(cached_loader):
-            return
+            cached_loader = None
+        missing = getattr(submenu, "_animation_icon_missing", ())
         for action, animation_name in icon_actions:
-            image = cached_loader(animation_name)
+            image = cached_loader(animation_name) if cached_loader is not None else None
             if image is not None and not image.isNull():
                 action.setIcon(fitted_pet_pixmap_icon(submenu, QPixmap.fromImage(image)))
+                action.setProperty(_THUMBNAIL_PENDING_PROP, False)
+            elif animation_name in missing:
+                # 解码已经给出结论"这一项出不了图"：收起期间补成兜底图标，
+                # 不让它带着 loading 空心意回到用户眼前（issue #403 第二条期望）
+                _apply_thumbnail_fallback(submenu, action, pet)
 
     def start_loading(submenu=submenu, lazy_actions=tuple(lazy_actions), pet=pet) -> None:
         loader = getattr(pet, "animation_icon_image", None)
@@ -578,6 +653,8 @@ def _populate_animation_category(
         if not hasattr(submenu, "_animation_icon_pending"):
             submenu._animation_icon_pending = list(lazy_actions)
             submenu._animation_icon_requested = set()
+            # 解码给出「这一项没有可用缩略图」结论的动画名（收口见 applier）
+            submenu._animation_icon_missing = set()
 
         def pump() -> None:
             while (
@@ -595,7 +672,7 @@ def _populate_animation_category(
             # 解码完成信号经队列投递到 GUI 线程的 applier 槽：
             # 菜单销毁时连接随 applier（submenu 子对象）自动断开。
             applier = _AnimationIconApplier(
-                submenu, action, worker, pump, parent=submenu
+                submenu, action, worker, pump, parent=submenu, pet=pet
             )
             worker.signals.ready.connect(applier.on_ready)
             submenu._animation_icon_workers.append(worker)
@@ -702,8 +779,7 @@ def build_character_menu(menu: QMenu, pet, *, icons: bool = True) -> QMenu:
 
 def add_proactive_menu(menu: QMenu, pet) -> None:
     """主动识屏二级菜单（仅 Windows 且有聊天/视觉能力时显示）。"""
-    import sys as _sys
-    if _sys.platform != 'win32':
+    if not platform_facts.is_windows():
         return
     if getattr(pet, 'on_open_chat', None) is None:
         return
@@ -840,6 +916,12 @@ def add_agent_link_menu(menu: QMenu, pet) -> None:
             act.setCheckable(True)
             act.setChecked(bool(agent_cfg.get(key, False)))
             act.toggled.connect(lambda on, k=key, a=act: pet.toggle_agent_link(k, on, a))
+    # 外部对话（B2/A10）：入口只负责**打开面板**，不在这里代表"已启用"——启用是
+    # 面板里按 profile 逐个点的动作，菜单勾选表示"联动开着"≠"通道在监听"。
+    sub.addSeparator()
+    channel_action = sub.addAction("外部对话…")
+    channel_action.triggered.connect(
+        lambda _=False: getattr(pet, "open_dsh_channel_dialog", lambda: None)())
 
 
 def build_size_menu(menu: QMenu, pet, *, icons: bool = True) -> QMenu:
@@ -1110,15 +1192,21 @@ def add_harness(menu: QMenu, pet, *, icons: bool = True):
 
 
 def _music_gated() -> bool:
-    """音乐模块未激活 → True（右键音乐动作的**回调**闸）。
+    """音乐动作在本机不可用 → True（右键音乐动作的**回调**闸）。
 
-    菜单层已按激活快照投影（``registry.available_ids``，九条动作都在
+    两道判据：①模块未激活；②**本平台没有这套能力**（issue #376：macOS/Linux 上
+    传输控制与播放器定位都不存在，留着就是一组点了静默无效的死按钮）。菜单层已按
+    激活快照与同一平台判据投影（``registry.available_ids``，九条动作都在
     ``features.music.menu_action_ids`` 里），这里兜底绕过菜单的直达回调：
-    旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用后还能建控制器
-    或起后台线程。``is_active`` 在快照未冻结（测试/工具）时恒真，行为与旧版一致。
+    旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用或平台不支持时还能
+    建控制器或起后台线程。``is_active`` 在快照未冻结（测试/工具）时恒真。
     """
     from .. import feature_activation
+    from ..music import settings as music_settings
 
+    if not music_settings.music_supported():
+        log.info("本平台不支持音乐功能，忽略右键音乐动作")
+        return True
     if feature_activation.is_active("music"):
         return False
     log.info("音乐模块未激活，忽略右键音乐动作")
@@ -1259,7 +1347,7 @@ def _launch_player_and_play(player_key: str, pet) -> None:
                 return
             # 没在跑：启动它，然后轮询等它出现在 SMTC 里。
             try:
-                if sys.platform == "win32":
+                if platform_facts.is_windows():
                     os.startfile(exe)  # noqa: S606 - 路径来自受控的播放器搜索
                 else:
                     QProcess.startDetached(exe, [])
@@ -1500,9 +1588,12 @@ class _MemoryTrimBridge(QObject):
     真实宿主（PetWindow 是 QObject）走 Qt 父子关系保活；非 QObject 宿主（测试
     替身/最小外壳）没有 parent，由 :data:`_MEMORY_TRIM_BRIDGES` 留一份强引用，
     等 queued 信号投递完成后在槽里自删，避免每次点击多留一份。
+
+    信号带的是**整份报告**（不是已经拼好的字符串）：GUI 线程要拿它做两件事——
+    弹汇总气泡、记下明细供菜单里的「查看详情」重放（issue #377）。
     """
 
-    notice = Signal(str)
+    notice = Signal(object)
     _worker_done = Signal()
 
     def __init__(self, pet) -> None:
@@ -1512,13 +1603,16 @@ class _MemoryTrimBridge(QObject):
         self.notice.connect(self._show_notice)
         self._worker_done.connect(self._release)
 
-    @Slot(str)
-    def _show_notice(self, text: str) -> None:
+    @Slot(object)
+    def _show_notice(self, report) -> None:
         _MEMORY_TRIM_BRIDGES.discard(self)
+        from .. import memory_trim
+
+        memory_trim.remember(report)
         show = getattr(self._pet, "show_bubble", None)
         if callable(show):
             try:
-                show(text, duration_ms=6000)
+                show(report.text, duration_ms=6000)
             except Exception:
                 log.debug("回收内存气泡展示失败", exc_info=True)
 
@@ -1565,7 +1659,7 @@ def trigger_memory_trim(pet) -> None:
 
     def _report(report) -> None:
         try:
-            bridge.notice.emit(report.text)
+            bridge.notice.emit(report)
         except RuntimeError:
             pass  # 宿主窗口已销毁（切换形象/退出），桥随之一并没了
         finally:
@@ -1579,11 +1673,38 @@ def trigger_memory_trim(pet) -> None:
     )
 
 
+def _memory_trim_detail(pet) -> None:
+    """「查看详情」：把最近一轮的分组原因/错误码/逐项清单摊开。
+
+    落点仍是**既有气泡通道**（与汇总同一个 ``show_bubble``），不新造弹窗体系；
+    时长按行数加长（气泡自身按页翻，行数多也只是多翻几页）。
+    """
+    from .. import memory_trim
+
+    report = memory_trim.last_report()
+    if report is None:
+        return
+    detail = report.detail_text
+    show = getattr(pet, "show_bubble", None)
+    if not callable(show):
+        return
+    duration = min(20000, 6000 + 1200 * detail.count("\n"))
+    try:
+        show(detail, duration_ms=duration)
+    except Exception:
+        log.debug("回收内存详情气泡展示失败", exc_info=True)
+
+
 def add_memory_trim(menu: QMenu, pet, *, icons: bool = True):
-    """「回收内存」：回收**其它**进程的工作集（仅 Windows，非 Windows 整条不显示）。
+    """「回收内存」子菜单：立即回收 + 查看详情（仅 Windows，非 Windows 整条不显示）。
 
     自己 / 当前前台 / 自己的子进程 / 系统关键进程一律不碰（见
-    ``pet/memory_trim.py`` 的模块 docstring）；这里只负责菜单项与触发。
+    ``pet/memory_trim.py`` 的模块 docstring）。
+
+    为什么是子菜单而不是再加一条顶层项：顶层菜单的节点集合是外部契约
+    （``context_menu_layout`` 的默认树与四处快照用例都按它比对），而"结果详情"
+    只有在跑过一轮之后才有意义。收进同一个顶层节点下，既不多占一格主视线，
+    又能在没有记录时只留「立即回收」——不摆一个点了没反应的死项（issue #377 第 2 条）。
 
     ``system_tools`` 模块未激活整条不建——与平台门同址（builder 是注册表投影
     之外的第二条入口，只挡注册表会被直调路径绕过）。
@@ -1594,10 +1715,17 @@ def add_memory_trim(menu: QMenu, pet, *, icons: bool = True):
         return None
     if not memory_trim.is_supported():
         return None
-    return add_action(
-        menu, "回收内存", "clear" if icons else None,
+    entry = add_submenu(menu, "回收内存", "clear" if icons else None)
+    add_action(
+        entry, "立即回收", None,
         lambda: trigger_memory_trim(pet), close_on_trigger=True,
     )
+    if memory_trim.last_report() is not None:
+        add_action(
+            entry, "查看详情", None,
+            lambda: _memory_trim_detail(pet), close_on_trigger=True,
+        )
+    return entry
 
 
 def open_deepseek_web() -> bool:

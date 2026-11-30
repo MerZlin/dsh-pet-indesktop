@@ -72,6 +72,10 @@ EDGE_REST_SPEED_EPS = 1.0
 # 贴边判定容差（px）：身体框被 set_pos 钳到边缘时与 bounds 边界相等，留 1px
 # 吸收整数取整（对齐旧机 tolerance=0 的宽松版，sprite 的 rect 是整数化口径）。
 EDGE_TOLERANCE_PX = 1
+# 换域后回夹的容差（px）：正常姿态下"投影框可见宽度"与 exposure×投影宽只差整数
+# 取整（``probe_target_x`` 用 bounds.right() 的含入坐标），留 2px 吸收它——域没变
+# 时这条判据恒成立，姿态一个像素都不许动（不是"每拍重排"）。
+EDGE_SETTLE_SLACK_PX = 2
 
 OFF = "OFF"
 ENTERING = "ENTERING"
@@ -81,9 +85,10 @@ STRAIGHTENED = "STRAIGHTENED"
 RETURNING = "RETURNING"
 
 _TRANSITION_MODES = frozenset({ENTERING, STRAIGHTENING, RETURNING})
+_RELAXED_EDGE_HOLD_MODES = frozenset({PEEKING, STRAIGHTENED})
 # 触发「等待落地停稳后重新进入」的取消原因（旧机只有碰撞撞飞 arm；抛掷是
 # sprite 世界的独立触发源，同样给 5 秒缓冲，避免刚摔回来又被吸住）。
-_REENTRY_REASONS = frozenset({"collision_throw", "throw"})
+_REENTRY_REASONS = frozenset({"collision_pressure", "collision_throw", "throw"})
 
 
 def edge_side_at_rest(sprite: Any, bounds: QRect) -> str | None:
@@ -174,6 +179,9 @@ class SpriteEdgeProbeWorld:
         self._states: dict = {}
         self._hidden = False
         self._paused_at = 0.0
+        #: 换域标记（见 ``set_bounds``）：几何事务里 sprite 的落点可能在本方法之后
+        #: 才写，故"夹回可见区"要点两次——换域当场一次，下一拍再确认一次。
+        self._geometry_dirty = False
 
     # ---------------------------------------------------------------- 查询
     @property
@@ -181,8 +189,21 @@ class SpriteEdgeProbeWorld:
         return QRect(self._bounds)
 
     def set_bounds(self, bounds: QRect) -> None:
-        """更新活动边界（屏幕/工作区变化时由集成层调用）；不重算在途姿态。"""
+        """更新活动边界（屏幕/工作区变化时由集成层调用），并把在途姿态夹回可见区。
+
+        换域不重算在途 tween（正常弹出/收回动画、跨屏归属都不受影响），但必须把
+        **姿态位置**夹回可见区：探头姿态下 sprite 的钳制是放宽域（身体可以整个
+        藏出屏幕缘，见 ``PetSprite.probe_clamp_bounds``），``PetSprite.set_bounds``
+        按新域就地钳一次，旧位置可以直接落到"整只都在可见区外"的极端解；而
+        PEEKING 是稳态、此后不再重算目标位置 ⇒ 宠物永久留在屏幕外。实机表现：
+        改分辨率/缩放/任务栏、拔插屏之后那只宠莫名消失，只有关掉功能或重启才回来。
+
+        两拍两次（见 ``_geometry_dirty``）：几何事务（``ScreenHost.set_bounds`` →
+        ``_place_body_ratio``）把落点写在换域之后，只夹一次会被那次写入覆盖。
+        """
         self._bounds = QRect(bounds)
+        self._geometry_dirty = True
+        self._settle_all_into_view()
 
     @property
     def active(self) -> bool:
@@ -236,6 +257,9 @@ class SpriteEdgeProbeWorld:
                 self.cancel_all("feature_off")
             return
         now = self._clock()
+        if self._geometry_dirty:
+            self._geometry_dirty = False
+            self._settle_all_into_view()
         for sprite in list(sprites):
             st = self._states.get(sprite)
             if st is not None and st.mode != OFF:
@@ -283,6 +307,27 @@ class SpriteEdgeProbeWorld:
         elif st.mode == STRAIGHTENED:
             st.idle_remaining = EDGE_IDLE_SECONDS
             st.last_tick_time = now
+        return True
+
+    def on_collision_separation(self, sprite: Any, dx: float) -> bool:
+        """Exit a held edge pose before applying outward travel past its exposure target."""
+        st = self._states.get(sprite)
+        if (st is None or st.mode not in _RELAXED_EDGE_HOLD_MODES or self._hidden
+                or not self._enabled() or not st.side):
+            return False
+        outward = -1 if st.side == "left" else 1
+        if outward * dx <= 0:
+            return False
+        projected = self._projected_local(sprite, st.angle)
+        if projected is None or projected.width() <= 0:
+            return False
+        area = self._visible_area(sprite)
+        if area.isEmpty():
+            return False
+        target_x = probe_target_x(st.side, st.exposure, projected, area)
+        if outward * (sprite.pos.x() + dx - target_x) <= 1e-9:
+            return False
+        self.cancel(sprite, "collision_pressure")
         return True
 
     def on_sprite_collision_hit(self, sprite: Any) -> bool:
@@ -346,10 +391,15 @@ class SpriteEdgeProbeWorld:
         self._paused_at = self._clock()
 
     def resume(self) -> None:
-        """显示：把冻结时长从墙钟基线上抹掉，过渡进度不被隐藏时长吞掉。"""
+        """显示：把冻结时长从墙钟基线上抹掉，过渡进度不被隐藏时长吞掉。
+
+        隐藏期间可能换过域（改分辨率/拔插屏）：恢复点补一次"夹回可见区"——
+        隐藏期 tick 是 no-op，换域当场那次夹回可能被随后写下的落点覆盖。
+        """
         if not self._hidden:
             return
         self._hidden = False
+        self._geometry_dirty = True
         now = self._clock()
         shift = max(0.0, now - self._paused_at)
         for st in self._states.values():
@@ -408,6 +458,12 @@ class SpriteEdgeProbeWorld:
         if interaction != INTERACTION_NORMAL or getattr(sprite, "dragging", False):
             self.cancel(sprite, "drag_away")
             return
+        if st.mode in _TRANSITION_MODES or st.mode == STRAIGHTENED:
+            # 过渡/拉直倒计时**逐拍推进**（tween 或倒计时）：只要还在推进，就要
+            # 满速仿真——否则档位落到 T1（42ms）后 tween 变成每秒 24 步，肉眼是
+            # 卡顿。这里是唯一的持续请求点（`_begin_transition` 另外补一次起点，
+            # 让点击触发的拉直在 tick 之外也能立即升档）。
+            self._request_tick_activity(sprite)
         if st.mode in _TRANSITION_MODES:
             self._tick_transition(sprite, st, now)
         elif st.mode == STRAIGHTENED:
@@ -417,6 +473,18 @@ class SpriteEdgeProbeWorld:
             if st.idle_remaining <= 0.0:
                 self._begin_return(sprite, st, now)
         # PEEKING 稳态：不推进、不需要 timer（等点击/取消），同旧机
+        # ——因此这里**不**请求活动：状态是稳态，请求了就是永久 T0。
+
+    @staticmethod
+    def _request_tick_activity(sprite: Any) -> None:
+        """请 sprite 本拍按满速仿真（``PetSprite.note_tick_activity``）。
+
+        只压"要不要满速"这一个意图，不动姿态、不位移、不报脏；鸭子 sprite 没有
+        该方法是 no-op（旧装配/灰假件不受影响）。
+        """
+        request = getattr(sprite, "note_tick_activity", None)
+        if callable(request):
+            request()
 
     def _enter(self, sprite: Any, st: _ProbeState, now: float) -> None:
         side = edge_side_at_rest(sprite, self._bounds) or "left"
@@ -448,6 +516,10 @@ class SpriteEdgeProbeWorld:
         st.from_exposure = st.exposure
         st.to_exposure = float(to_exposure)
         self._states[sprite] = st
+        # 过渡**起点**也请求一次满速：`on_sprite_clicked` 触发的 STRAIGHTENING
+        # 不在 tick 里发生，等下一拍（42ms）才升档的话，第一段 tween 会以
+        # 25fps 的粒度起步。真正的持续请求在 `_tick_session`（逐拍）。
+        self._request_tick_activity(sprite)
 
     def _start_straighten(self, sprite: Any, st: _ProbeState, now: float) -> None:
         """点击拉直：角度回 0、曝光提到 engage（露出更多，方便看全角色）。"""
@@ -492,17 +564,118 @@ class SpriteEdgeProbeWorld:
             # 顺序要紧：曝光 < 1 先把该 sprite 的钳制放宽，随后 set_pos 才允许
             # 身体藏出屏幕缘（其它 sprite 的钳制不受影响）
             set_pose(angle, exposure)
+        projected = self._projected_local(sprite, angle)
+        if projected is None:
+            return
+        # 贴边目标按**可见区**算（同 ``_settle_into_visible`` 的真源）：探头世界的
+        # 域是"哪条边算屏幕边"的口径，多窗混合缩放时是整桌面并集、比本窗更大；
+        # 按并集算目标会把姿态推到本窗之外。合法会话（贴的是真桌面边缘）两者相等，
+        # 故这一步对正常探头是恒等，只堵住并集口径的越界。
+        target_x = probe_target_x(st.side, exposure, projected,
+                                  self._visible_area(sprite))
+        if abs(target_x - sprite.pos.x()) > 1e-9:
+            sprite.set_pos(QPointF(target_x, sprite.pos.y()))
+
+    @staticmethod
+    def _projected_local(sprite: Any, angle: float) -> QRect | None:
+        """身体框（sprite 局部坐标）绕帧绘制矩形中心旋转后的投影外接矩形。
+
+        姿态定位（``_apply_pose``）与"是否还在可见区"（``_settle_into_visible``）
+        用**同一份**投影：旋转中心 = 帧绘制矩形中心，与渲染侧同一个窗口
+        （``QRect(0,0,w,h)``）与同一套旋转数学。
+        """
         rect = sprite.rect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return None
         body = sprite.body_rect() if hasattr(sprite, "body_rect") else rect
-        # 投影算在 sprite 局部坐标（相对 pos）里：旋转中心 = 帧绘制矩形中心，
-        # 与渲染侧同一个窗口（QRect(0,0,w,h)）与同一个旋转数学。
-        projected = rotated_region_bounds(
+        return rotated_region_bounds(
             body.translated(-rect.x(), -rect.y()),
             QRect(0, 0, rect.width(), rect.height()),
             angle)
-        target_x = probe_target_x(st.side, exposure, projected, self._bounds)
-        if abs(target_x - sprite.pos.x()) > 1e-9:
-            sprite.set_pos(QPointF(target_x, sprite.pos.y()))
+
+    def _visible_area(self, sprite: Any) -> QRect:
+        """该 sprite 的**可见区**：它自己的工作区（钳制域），取不到才退回世界域。
+
+        探头世界的 bounds 是"**哪条边算屏幕边**"的口径——多窗混合缩放时它是整张
+        虚拟桌面换算到本窗的并集，比本窗更大（见 ``ScreenHosts._probe_bounds`` 的
+        契约）。"宠物还在不在可见区"不能拿并集判：并集更大，宠物可能已被推到本窗
+        之外却判成"可见"。故可见性一律问 sprite 自己的域（缺该属性的鸭子 sprite
+        退回世界域）。
+        """
+        bounds = getattr(sprite, "bounds", None)
+        if bounds is not None:
+            try:
+                rect = QRect(int(round(bounds.x())), int(round(bounds.y())),
+                             int(round(bounds.width())), int(round(bounds.height())))
+            except (AttributeError, TypeError, ValueError):
+                rect = QRect()
+            if rect.width() > 0 and rect.height() > 0:
+                return rect
+        return QRect(self._bounds)
+
+    def _settle_all_into_view(self) -> None:
+        """换域/恢复显示：把全部在途会话的姿态夹回当前可见区（无会话时零成本）。"""
+        for sprite, st in list(self._states.items()):
+            if st.mode != OFF:
+                self._settle_into_visible(sprite, st)
+
+    def _settle_into_visible(self, sprite: Any, st: _ProbeState) -> bool:
+        """换域后把姿态夹回可见区，返回是否真的位移。**水平与垂直同一份投影**。
+
+        判据是同一个设计口径，两个轴各按自己的语义：
+
+        - **水平**（贴边轴）：投影身体框在可见区内的宽度必须仍有
+          ``exposure × 投影宽``——不足时按**同一曝光**重新贴缘，既不把宠物拽回屏内
+          （那会破坏"探头"本身），也不允许整只藏到屏外；
+        - **垂直**（非贴边轴）：探头没有"纵向藏半身"的语义，投影框必须与可见区
+          纵向仍有交集；为 0（整只落在工作区上方/下方）时把**身体框**按可见区夹回。
+
+        两条判据都用 :meth:`_projected_local` 那一份投影、都以 :meth:`_visible_area`
+        为可见区（不是探头域的并集）；域没变时两条都恒成立，姿态一个像素都不许动。
+        三条入口（``set_bounds`` / ``resume`` / 脏标记 ``tick``）走的是同一实现。
+        """
+        if st.side is None:
+            return False
+        exposure = max(0.0, min(1.0, float(st.exposure)))
+        projected = self._projected_local(sprite, float(st.angle))
+        if projected is None or projected.width() <= 0:
+            return False
+        area = self._visible_area(sprite)
+        if area.width() <= 0 or area.height() <= 0:
+            return False
+        pos = sprite.pos
+        shown = projected.translated(int(round(pos.x())), int(round(pos.y()))
+                                     ).intersected(area)
+        target_x = pos.x()
+        target_y = pos.y()
+        wanted_w = max(1, int(round(exposure * projected.width())) - EDGE_SETTLE_SLACK_PX)
+        if shown.width() < wanted_w:
+            target_x = probe_target_x(st.side, exposure, projected, area)
+        if shown.height() <= 0:
+            # 纵向整只在外：按**身体框**（稳定参考帧）夹回，不按旋转投影——
+            # 45° 姿态在贴角处必然会有一角被屏缘裁掉，按投影夹就是把每个探头都
+            # 往上/下搬一截（正常观感被改坏）。
+            body = sprite.body_rect() if hasattr(sprite, "body_rect") else sprite.rect()
+            top_limit = area.top()
+            bottom_limit = area.top() + area.height()
+            if body.top() < top_limit:
+                target_y = pos.y() + (top_limit - body.top())
+            elif body.top() + body.height() > bottom_limit:
+                target_y = pos.y() - (body.top() + body.height() - bottom_limit)
+        if abs(target_x - pos.x()) <= 0.5 and abs(target_y - pos.y()) <= 0.5:
+            return False
+        sprite.set_pos(QPointF(target_x, target_y))
+        if abs(sprite.pos.x() - pos.x()) <= 0.5 and abs(sprite.pos.y() - pos.y()) <= 0.5:
+            # 目标被钳制域夹回原处（例如探头域比本窗还大、贴不到那条边）：不重复告警
+            return False
+        log.warning("[边缘探头] 换域后姿态落在可见区外，已按曝光/身体框夹回 side=%s "
+                    "mode=%s 曝光=%.2f 可见=%.0fx%.0f 投影=%.0fx%.0f "
+                    "x %.1f→%.1f y %.1f→%.1f 可见区=%s 探头域=%s",
+                    st.side, st.mode, exposure, shown.width(), shown.height(),
+                    projected.width(), projected.height(),
+                    pos.x(), sprite.pos.x(), pos.y(), sprite.pos.y(),
+                    area.getRect(), self._bounds.getRect())
+        return True
 
 
 def create_edge_probe_world(config: Any, bounds: QRect, *, clock=None) -> SpriteEdgeProbeWorld:

@@ -27,8 +27,9 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 _PARTS = ("core", "extra")
 #: 当前产品能播的存储格式与处理链。新格式/新处理链必须在这里登记，
 #: 否则解析阶段就拒收——不许"看不懂也照播"。
+_STANDARD_PIPELINES = frozenset({"white-v6", "unblend-white-v6"})
 SUPPORTED_FORMATS = frozenset({"lossless-frame-v1"})
-SUPPORTED_PIPELINES = frozenset({"white-v6", "unblend-white-v6"})
+SUPPORTED_PIPELINES = _STANDARD_PIPELINES
 
 
 class IndexError_(ValueError):
@@ -95,6 +96,23 @@ def safe_rel_dir(value, field: str) -> str:
     if not parts:
         raise IndexError_(f"{field} 为空: {raw}")
     return "/".join(parts)
+
+
+def expected_encoder(pipeline: str) -> str:
+    """该处理链产物的**编码档串**（采纳闸门按处理链比对，不再只看一个常量）。
+
+    标准两档恒等于 ``ENCODER_DESC``。未知处理链返回空串（任何 meta 都对不上
+    ⇒ 失败关闭）。
+    """
+    if pipeline in _STANDARD_PIPELINES:
+        from .frameseq_provision import ENCODER_DESC      # 延迟：本模块要保持零 Qt
+        return ENCODER_DESC
+    return ""
+
+
+def expected_encoder_for(index: CharacterIndex) -> str:
+    """:func:`expected_encoder` 的索引版（``library`` / ``core_gaps`` 共用）。"""
+    return expected_encoder(index.pipeline)
 
 
 def parse_index(data) -> CharacterIndex:
@@ -235,8 +253,7 @@ def core_gaps(root, index: CharacterIndex) -> list[str]:
             continue
         # 与运行时采纳闸门同方向的四条（终审第六轮：缺 encoder 的包能装能激活、
         # 运行时却把全部 clip 拒掉——准入不许比采纳松）
-        from .frameseq_provision import ENCODER_DESC
-        if str(meta.get('encoder') or '') != ENCODER_DESC:
+        if str(meta.get('encoder') or '') != expected_encoder_for(index):
             gaps.append(clip.name)
             continue
         meta_fps = meta.get('fps')

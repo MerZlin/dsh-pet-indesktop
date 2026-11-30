@@ -73,6 +73,7 @@ def _complete_once(service: ChatService, reply: str) -> None:
                  request_id="r-ai")
     assert _pump_until(lambda: seen), "AI 回复没有完成（真 ChatService 没走到 _finished）"
     assert seen[-1] == reply
+    assert service.accept_finished("r-ai")
 
 
 class _Spoken:

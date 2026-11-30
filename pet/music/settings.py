@@ -10,7 +10,7 @@
 置灰，提示是「可在配置文件中手动指定路径」——在本次之前**没有任何 UI 能写这个键**
 （``music_players.clear_cache`` 的 docstring 一直登记着这个缺口）。
 
-**四个播放器一张表**：``PLAYER_KEYS`` 取注册表 ``music_players.player_keys()``——那边是
+**每个播放器一张表**：``PLAYER_KEYS`` 取注册表 ``music_players.player_keys()``——那边是
 "有哪些播放器"的真源（显示名、可执行文件名、搜索目录、config 的路径清洗都在那边），
 设置页**不另抄键表**。行键与控件属性名都从键派生（``music_player_<key>`` /
 ``music_player_<key>_picker``），注册表里每个播放器都会拿到自己的行：此前这里写死两个
@@ -39,12 +39,14 @@
 from __future__ import annotations
 
 import logging
-import sys
+import threading
 import time
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QMessageBox, QPushButton
 
+from . import diagnostics
+from .. import platform_facts
 from . import players as music_players
 from ..settings_widgets import ResourcePathPicker, SettingRow
 
@@ -57,9 +59,9 @@ log = logging.getLogger("dsh-pet-standalone")
 PLAYER_KEYS = music_players.player_keys()
 EXE_NAME_FILTER = "可执行文件 (*.exe);;所有文件 (*)"
 DETECT_POLL_MS = 300
-#: 单个播放器一次目录浅扫的预算（秒）。**总预算要按播放器数放大**：四个 key 的预热扫描
+#: 单个播放器一次目录浅扫的预算（秒）。**总预算要按播放器数放大**：多个 key 的预热扫描
 #: 被 ``music_players._search_lock`` 串行化，多播放器串行可能超过单项预算——原先写死的
-#: 单份总预算在四播放器下会先超时，把找得到的播放器报成「未找到」（用户再点一次才会
+#: 单份总预算在多播放器下会先超时，把找得到的播放器报成「未找到」（用户再点一次才会
 #: 看到，因为那时缓存已经暖了）。超时只是兜底：出齐结果就立刻收尾，不等满预算。
 DETECT_TIMEOUT_PER_PLAYER_SECONDS = 20.0
 DETECT_TIMEOUT_SECONDS = DETECT_TIMEOUT_PER_PLAYER_SECONDS * len(PLAYER_KEYS)
@@ -86,14 +88,15 @@ def _player_row_hint(label: str) -> str:
 
 _DETECT_ROW_HINT = (
     "在后台按常见目录名搜一遍（几个盘符 + 用户目录，最多三层），每次点击都会重新搜"
-    "一遍（上次没找到的也会再找），找到就填进上面四行、覆盖那里原有的内容；检测期间"
+    f"一遍（上次没找到的也会再找），找到就填进上面 {len(PLAYER_KEYS)} 行、覆盖那里原有"
+    "的内容；检测期间"
     "你自己改过的行会保留、不会被覆盖（结果里会说明）。搜索在后台做，不会卡住设置页。"
     "这些路径只影响右键菜单的启动入口，歌词显示走系统媒体会话，与本路径无关。"
 )
 
 
 def create_music_player_controls(dialog) -> None:
-    """创建四个路径选择器与「自动检测」按钮（幂等）。"""
+    """按注册表为每个播放器建一个路径选择器，再建「自动检测」按钮（幂等）。"""
     if getattr(dialog, "music_player_detect_btn", None) is not None:
         return
     configured = dialog.config.get("music_player_paths", {})
@@ -111,14 +114,21 @@ def create_music_player_controls(dialog) -> None:
     button.setObjectName("musicPlayerDetectButton")
     button.clicked.connect(lambda: start_detect(dialog))
     dialog.music_player_detect_btn = button
-    # 四个路径键都是**进程级**（不在 PER_SLOT_SETTING_KEYS，右键菜单读 host 配置面、
+    # 「识别诊断」按钮与路径行同批创建（行数预算原因，见模块头）。
+    create_diagnostics_controls(dialog)
+    # 这些路径键都是**进程级**（不在 PER_SLOT_SETTING_KEYS，右键菜单读 host 配置面、
     # 由 _SpriteConfig 转发到主配置）：子宠页保存由设置进程的配置路由直写主配置
     # （pet/settings_slot_config.py），选了就生效——此前按死开关口径把选择器与
     # 「自动检测」按钮一并置灰（搜到的路径填进没人读的控件），现摘除。
 
 
 def build_music_player_rows(dialog) -> list[SettingRow]:
-    """本组的设置行（由「桌宠 · 音乐关联」组直接取用，不走 claim）。"""
+    """本组的设置行（由「桌宠 · 音乐关联」组直接取用，不走 claim）。
+
+    「识别诊断」也在这里给行：它与播放器路径、标题格式同属**歌词取不到时的故障
+    恢复入口**，同组同序（先填路径 → 自动检测 → 排障）。放在这里而不是对话框本体，
+    是因为 ``modern_settings_dialog.py`` 有行数预算，而这一组的行本来就归本模块建。
+    """
     rows: list[SettingRow] = []
     for key in PLAYER_KEYS:
         label = music_players.player_label(key)
@@ -139,12 +149,160 @@ def build_music_player_rows(dialog) -> list[SettingRow]:
             dialog.music_player_detect_btn,
         )
     )
+    rows.extend(diagnostics_rows(dialog))
     return rows
+
+
+#: 「识别诊断」按钮文案与采样预算（秒）。预算比 ``diagnostics.COLLECT_TIMEOUT_SECONDS``
+#: 宽一点：内层自己的期限负责"别等太久"，外层的期限只是兜底（线程起不来等）。
+DIAGNOSTICS_BUTTON_LABEL = "识别诊断"
+DIAGNOSTICS_TIMEOUT_SECONDS = 4.0
+_DIAG_POLL_MS = 100
+
+_DIAGNOSTICS_ROW_HINT = (
+    "立刻采一次识别证据，并把系统媒体会话 / 音频峰值 / 逐进程音频会话 / 播放器窗口"
+    "标题各看到了什么都列出来——报「不唱歌」「歌词不对」时点它，把弹出的文本复制给"
+    "维护者即可。文本里只有可执行名、曲名和数值，本地路径会被去掉，不含歌词正文。"
+    "采样在后台进行，不会卡住设置页。"
+)
+
+
+def diagnostics_supported() -> bool:
+    """「识别诊断」是否在本平台可用——三层系统接口（媒体会话 / 音频会话 / 窗口枚举）都是 Windows 专属。"""
+    return platform_facts.is_windows()
+
+
+def create_diagnostics_controls(dialog) -> None:
+    """创建「识别诊断」按钮（幂等；非 Windows 不建）。"""
+    if getattr(dialog, "music_diagnostics_btn", None) is not None:
+        return
+    if not diagnostics_supported():
+        return
+    button = QPushButton(DIAGNOSTICS_BUTTON_LABEL, dialog)
+    button.setObjectName("musicDiagnosticsButton")
+    button.clicked.connect(lambda: run_diagnostics(dialog))
+    dialog.music_diagnostics_btn = button
+
+
+def diagnostics_rows(dialog) -> list[SettingRow]:
+    """「识别诊断」设置行（仅 Windows；控件不存在就不出行，不留死按钮）。"""
+    button = getattr(dialog, "music_diagnostics_btn", None)
+    if button is None or not diagnostics_supported():
+        return []
+    return [
+        SettingRow("music_diagnostics", "识别诊断", _DIAGNOSTICS_ROW_HINT, button)
+    ]
+
+
+def _title_format(dialog) -> str:
+    """窗口标题格式串（与「播放器标题格式」行同一个控件，诊断按同一口径解析）。"""
+    edit = getattr(dialog, "foobar_title_format_edit", None)
+    try:
+        return str(edit.text() or "") if edit is not None else ""
+    except Exception:
+        return ""
+
+
+def run_diagnostics(dialog, *, timeout: float | None = None) -> None:
+    """「识别诊断」入口：后台采一次 → 定时轮询 → 弹出可复制的诊断文本。
+
+    **不在 GUI 线程采样**：底层有 5 处同步 COM 调用（作者线现场是按钮永久停在
+    "正在采样…"）。这里的后台线程 + 轮询与「自动检测播放器」同一套写法：
+    ``diagnostics.collect`` 内层自己有期限，外层期限只是兜底，超时也收尾。
+    """
+    button = getattr(dialog, "music_diagnostics_btn", None)
+    if button is None:
+        return
+    budget = DIAGNOSTICS_TIMEOUT_SECONDS if timeout is None else float(timeout)
+    state: dict = {"done": False, "report": None}
+    dialog._music_diag_state = state
+    dialog._music_diag_deadline = time.monotonic() + budget
+    button.setEnabled(False)
+    button.setText("采样中…")
+
+    def work() -> None:
+        try:
+            state["report"] = diagnostics.collect(
+                title_format=_title_format(dialog),
+                timeout=min(budget, diagnostics.COLLECT_TIMEOUT_SECONDS),
+            )
+        except Exception:
+            # 诊断是排障工具，它自己失败也要给出一句能读的话。
+            state["report"] = diagnostics.Report(error="诊断采集失败（内部错误）。")
+        finally:
+            state["done"] = True
+
+    threading.Thread(target=work, name="music-diagnostics-settings", daemon=True).start()
+
+    timer = getattr(dialog, "_music_diag_timer", None)
+    if timer is None:
+        timer = QTimer(dialog)
+        timer.setInterval(_DIAG_POLL_MS)
+        timer.timeout.connect(lambda: poll_diagnostics(dialog))
+        dialog._music_diag_timer = timer
+    timer.start()
+    poll_diagnostics(dialog)
+
+
+def poll_diagnostics(dialog) -> bool:
+    """轮询一次：有结果就弹出并收尾，到期限就报"这次没采到"。返回是否已收尾。"""
+    button = getattr(dialog, "music_diagnostics_btn", None)
+    state = getattr(dialog, "_music_diag_state", None)
+    if button is None or state is None:
+        return True
+    report = state.get("report")
+    if state.get("done") and report is not None:
+        _finish_diagnostics(dialog, report)
+        return True
+    if time.monotonic() >= getattr(dialog, "_music_diag_deadline", 0.0):
+        _finish_diagnostics(
+            dialog,
+            diagnostics.Report(error="采集超时（这一次没采到，可能是某层系统接口卡住了）。"),
+        )
+        return True
+    return False
+
+
+def _finish_diagnostics(dialog, report) -> None:
+    """收尾：停表、恢复按钮、弹出文本（正文可选中复制）。"""
+    timer = getattr(dialog, "_music_diag_timer", None)
+    if timer is not None:
+        timer.stop()
+    button = getattr(dialog, "music_diagnostics_btn", None)
+    if button is not None:
+        button.setEnabled(True)
+        button.setText(DIAGNOSTICS_BUTTON_LABEL)
+    dialog._music_diag_state = None
+    _show_diagnostics_box(
+        dialog, "识别诊断", "识别诊断（点「Show Details / 显示详细信息」可复制全文）",
+        diagnostics.render(report),
+    )
+
+
+def _show_diagnostics_box(dialog, title: str, text: str, detailed: str = "") -> None:
+    """模态框：正文一句话，全文放详细文本（Qt 的详细文本可选中、可复制）。"""
+    box = QMessageBox(dialog)
+    box.setWindowTitle(str(title))
+    box.setText(str(text))
+    if detailed:
+        box.setDetailedText(str(detailed))
+    box.exec()
 
 
 def browser_media_supported() -> bool:
     """「浏览器媒体会话参与歌词」是否在本平台可用——系统媒体控制是 Windows 专属。"""
-    return sys.platform == "win32"
+    return music_supported()
+
+
+def music_supported() -> bool:
+    """音乐功能（传输控制 / 播放器定位 / 浏览器媒体会话）是否在本平台可用。
+
+    三块能力都建在 Windows 的**系统媒体控制**之上：传输控制没有跨平台 API，
+    播放器定位 ``pet/music/players.py::_search_filesystem`` 在非 Windows 直接返回
+    ``None``。菜单投影与回调用**同一个**判据——否则 macOS/Linux 用户会看到一组
+    点了没反应的按钮（issue #376 的「死按钮」）。
+    """
+    return platform_facts.is_windows()
 
 
 def browser_media_rows(dialog) -> list[SettingRow]:
@@ -179,7 +337,7 @@ def browser_media_rows(dialog) -> list[SettingRow]:
 
 def foobar_lyrics_supported() -> bool:
     """「foobar2000 歌词」是否在本平台可用——窗口标题源走 Win32 窗口枚举。"""
-    return sys.platform == "win32"
+    return platform_facts.is_windows()
 
 
 def foobar_lyrics_rows(dialog) -> list[SettingRow]:
@@ -238,7 +396,7 @@ def advanced_group_title(dialog) -> str:
 
 
 def save_music_player_settings(dialog) -> None:
-    """写回 ``music_player_paths``；四个播放器都留空 = 回到自动搜索，并清掉路径缓存。"""
+    """写回 ``music_player_paths``；全部留空 = 回到自动搜索，并清掉路径缓存。"""
     if getattr(dialog, "music_player_detect_btn", None) is None:
         return
     paths = {}
@@ -290,7 +448,7 @@ def start_detect(dialog, *, warm=None, lookup=None, clear=None) -> None:
     清缓存不碰 ``_warm_inflight``，在飞扫描写回的是**真扫描**的结果而非旧缓存值；
     竞态窗口漏写的格子由 :func:`_rescan_cold_player` 补扫。
 
-    **为什么记一份原文本**：检测是异步的（四个 key 串行扫描，耗时随机器而异），用户
+    **为什么记一份原文本**：检测是异步的（多个 key 串行扫描，耗时随机器而异），用户
     很可能一边等一边手填。回填只写那些从检测开始到现在**文本没变过**的行——否则会
     把用户刚填的路径盖掉，而用户看不出是谁改的。检测开始前就有的旧路径**允许**被
     结果替换（那正是点检测的目的），替换与否由结果文案说清，不加确认弹窗。
@@ -376,7 +534,7 @@ def poll_detect(dialog) -> None:
     elif results:
         log.info("音乐播放器路径自动检测：找到 %s", results)
     else:
-        log.info("音乐播放器路径自动检测：四个播放器都没找到")
+        log.info("音乐播放器路径自动检测：%d 个播放器都没找到", len(PLAYER_KEYS))
     _report_results(dialog, results, states, filled, start_text)
 
 

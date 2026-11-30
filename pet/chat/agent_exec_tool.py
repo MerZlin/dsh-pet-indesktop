@@ -267,18 +267,44 @@ def exec_tool(
         },
         handler=handler,
         audit_mode="none",
+        # 执行类动作：会起子进程、能改工作区里的文件。它自己的确认面在协调器里
+        # （每次提交都过确认卡，或用户已落盘的免确认授权），注册表这一层不再重复问。
+        read_only=False, destructive=True,
     )
 
 
 def _recipe_catalog_text() -> str:
-    """模型可见的配方清单（从配方表演化，不手抄一份）。"""
+    """模型可见的配方清单（从配方表演化，不手抄一份）。
+
+    分模块配方（`py_module`）逐模块写一行：模型必须知道「哪个模块收哪些参数」，
+    否则它会理所当然地把 `select` 传给 `ruff`——那是未知参数，会被硬拒。
+    """
     from ..agent_exec.recipes import RECIPES
+
+    def _spec_text(spec) -> str:
+        text = f"{spec.name}:{spec.kind}"
+        if spec.kind == "int":
+            text += f"（{spec.minimum}..{spec.maximum}）"
+        elif spec.kind == "enum":
+            text += f"（{'/'.join(spec.choices)}）"
+        elif spec.kind == "short_text":
+            text += f"（{spec.max_chars} 字符内）"
+        if not spec.required:
+            text += "，可选"
+        return text
 
     lines = []
     for recipe in RECIPES:
-        params = ", ".join(
-            f"{spec.name}:{spec.kind}" + (f"（{spec.minimum}..{spec.maximum}）" if spec.kind == "int" else "")
-            for spec in recipe.params
-        ) or "无参数"
+        if recipe.variants:
+            selector = recipe.spec(recipe.module_param)
+            lines.append(
+                f"- {recipe.recipe_id}（{recipe.min_tier.label}）："
+                f"{_spec_text(selector)}；模块与各自的参数（别的参数一律拒收）："
+            )
+            for variant in recipe.variants:
+                own = "、".join(_spec_text(spec) for spec in variant.params) or "无参数"
+                lines.append(f"    · module={variant.module}：{own}")
+            continue
+        params = ", ".join(_spec_text(spec) for spec in recipe.params) or "无参数"
         lines.append(f"- {recipe.recipe_id}（{recipe.min_tier.label}）：{params}")
     return "\n".join(lines)

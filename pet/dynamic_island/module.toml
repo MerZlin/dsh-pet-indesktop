@@ -6,8 +6,8 @@
 # 实现全在 pet/island/（dynamic_island / balance / fps / segments / layout）。
 # 模块 id 与包名不同，所以声明目录按 id 命名、里面只有本文件——entry 指向
 # 真正的实现包。
-# `dynamic_island.enabled` 两处缺省值不一致（config.py 为 True、设置页 .get
-# 为 False），门控不得用它判「模块是否激活」；island_network_enabled 已废弃为
+# `dynamic_island.enabled` 缺键默认由 config.py 归一化为 True；该行为开关不等于模块
+# 激活状态，门控仍须独立判断。island_network_enabled 已废弃为
 # 写入来源，不作为模块键登记。FPS 与余额是它的子能力，不单独成模块。
 schema_version = 1
 

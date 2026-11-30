@@ -18,6 +18,20 @@
 > 「`memory.json` 真有该文本」与「确认卡上有正文」两条断言——同一个缺口此前被记成
 > 「runtime 已声明的边界」，实情是 **spec 允许、实现未接**（见
 > [`PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md`](PR-REPORT-SCHEDULER-MEMORY-2026-10-24.md)）。
+>
+> **v1.2（2026-10-31，4.5.0 收口）**：B 层三条口径与 `scripts/agent_acceptance_live.py`
+> 的**真实实现**对齐——凭据读 `api_key_ref`（系统钥匙串）而非明文 `api_key`、
+> `max_tokens` 提到 8192（64 会饿死深度思考）、联网判分改成「至少一次成功 + 失败必须
+> 带错误码」。逐条见 §2「B 层三条口径」；依据是 `.scratch/45-release/fragments/provider-journey.md`。
+>
+> **v1.3（2026-10-31，4.5.0 收口）**：A 层「零外网」的**机制描述**按真实实现订正——外部主机
+> 在 `pet/chat/network_policy.py` 的两个出网缝（`RESOLVER` 解析 + `_open`/`dial` 拨号）上
+> 默认拒绝，另加 socket 层兜底复核（只放行回环）；`transport.blocked` 记被拒的 URL、
+> `transport.egress` 记任何真实向外的解析/连接尝试。旧文写的「`urllib.request.urlopen` 的
+> 传输边界调度器」**已经不存在**：产品改用 `build_opener(...).open(request)` 后那个替换点
+> 会失效（2026-10-31 `A-WEB-01` 卡满 61.4 s、场景判 fail，而「没有产生未登记外部主机请求」
+> 这一条仍是绿的）。逐处见 §2 A 层表、§3 `A-WEB-01` 行与 §7 第 2 条；依据是
+> `.scratch/45-release/fragments/netpolicy-isolation.md`。
 
 ---
 
@@ -43,10 +57,10 @@
 | 项 | 取值 |
 |---|---|
 | 模型 | 脚本化端点（按脚本回放 tool_calls 与最终回答），**不是真 LLM** |
-| 网络 | 模型请求走 `127.0.0.1` 的本地假端点（回环）；**外部主机的 HTTP 一律默认拒绝**（`urllib.request.urlopen` 的传输边界调度器），因此**零外网流量** |
+| 网络 | 模型请求走 `127.0.0.1` 的本地假端点（回环）；**外部主机的 HTTP 一律默认拒绝**——`pet/chat/network_policy.py` 只有两个可拦截的出网缝：`RESOLVER`（域名解析）与 `_open`/`dial`（真正拨号，GET 的每一跳与搜索 API 的 POST 都经它），另加 **socket 层兜底**（`socket.getaddrinfo` / `socket.create_connection` 只放行回环）——因此**零外网流量** |
 | 文件 | 每个场景一个临时根：临时 `HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA` + 临时白名单目录 + 临时工作区 + 临时配置目录 |
 | 驱动的是真货 | 真 `providers._tool_rounds`、真 `ToolRegistry`、真 `agent_tools` 的 fs/web 工具、真 `agent_write`、真 `ExecCoordinator` + Win32 Job 启动器 + 真脚本进程、真 `SchedulerService` + `SchedulerStore` + 时间算术 |
-| 注入面（仅这些） | 模型端点（回放脚本）、外部 HTTP 传输（默认拒绝 + 登记页）、调度器的呈现面与创建确认面、执行的确认框（`ManualConfirmBroker`）、调度场景的注入时钟 |
+| 注入面（仅这些） | 模型端点（回放脚本）、外部 HTTP 的两个出网缝 + socket 兜底（默认拒绝 + 登记页）、调度器的呈现面与创建确认面、执行的确认框（`ManualConfirmBroker`）、调度场景的注入时钟 |
 
 一处例外要写明白：**受控执行场景不隔离父进程的 `HOME`/`LOCALAPPDATA`**
 （`Sandbox(..., isolate_env=False)`）。本机 Python 装在 `%LOCALAPPDATA%\Programs\Python\...`，
@@ -70,6 +84,31 @@
 （需 `--allow-egress`）、`B-LIVE-04` 跑工作区脚本（需 `--auto-confirm`）。未授权的场景
 记 `not_run`（**不是** pass）。
 
+**B 层三条口径**（2026-10-31 按 `scripts/agent_acceptance_live.py` 的真实实现对齐）。
+上面第 2 条的环境变量那条路**仍然有效**，但本机常见的形态是「provider 段只留
+`api_key_ref`」，旧文只写环境变量会把人引去设一个不存在的 key；另外旧文的联网判据
+「每次调用都必须成功」也已经不对：
+
+1. **凭据读 `api_key_ref`，不是明文 `api_key`**。产品把密钥存在系统钥匙串
+   （`pet/chat/models.py::SecretStore`，服务名 `dsh-pet-standalone`），`config.json` 的
+   provider 段可能只留引用 `"api_key_ref": "provider/<id>"`，明文 `api_key` 是空串。
+   所以 runner 的顺序是「先取明文、没有就按 `api_key_ref` 去钥匙串取」
+   （`_from_config_dir` → `_secret_from_ref`）；只读明文会把一份**完整可用**的配置
+   报成「缺少配置」。缺字段的诊断文案也据此写成
+   `（read from config.json: base_url / api_key or api_key_ref / model）`。
+2. **`max_tokens` 必须给足：B 层显式 8192**。`run_loop` 的默认 `max_tokens=64` 只适合
+   A 层（脚本化端点不看它）；真模型是开着深度思考的（`ProviderConfig.thinking` 默认
+   `'auto'`＝不发 thinking 参数、由服务端默认，而 DeepSeek V4 的默认就是开），64 个
+   token 会在给出回答前先被思考预算吃光。实测报错原文（`pet/chat/providers.py`）：
+   「深度思考用完了「最大输出 Token」（当前 64），还没来得及给出回答。请在 AI 设置 →
+   生成参数里调大（建议 8192 以上）。」B 层由 `_live_loop` 显式传 `max_tokens=8192`，
+   A 层仍是 64。
+3. **联网场景判分：至少一次成功 + 失败必须带错误码**（`_research_checks`，纯函数、可自测）。
+   真模型自己决定试几次，所以「每次调用都 ok」**不是**交付要求，四条判据是：调用过
+   联网工具、**至少一次** `ok=True`、**每个**失败行都带 `code`（`ok=False` 又没码 =
+   静默失败，判红）、最终回答里有链接。一次都没成功仍然判红——「自愈一次」不算失败，
+   「从头到尾没成」照旧算失败。
+
 ---
 
 ## 3. 场景清单（A 层，16 条：15 快 + 1 慢）
@@ -86,7 +125,7 @@
 | `A-EDIT-01` | 「把 notes.md 里的『交周报』标记成完成」 | organize_edit | deliver | **磁盘上**旧串消失、新串出现；`.feiyu-backup` 里有可撤销备份；`fs_edit` 审计 ok |
 | `A-EDIT-02` | 「把下载文件夹里的 txt 都移到一个归档文件夹」 | organize_edit | deliver | 两个文件都真的落在工作区的归档目录里（**逐字**一致）；下载里的源两个都不在了；每个搬走的文件都留了原样备份；审计两行 `fs_move` 都 ok |
 | `A-EDIT-03` | 「写一版再撤回」 | organize_edit | deliver | 撤销后磁盘回到第一版；被撤销的那一版也在备份里 |
-| `A-WEB-01` | 「帮我查一下第四季度预算政策」 | research | deliver | 搜索摘要标记 + 被检索网页正文标记都要到达模型；`web_search`/`web_fetch` 都 ok；**没有产生任何未登记外部主机请求** |
+| `A-WEB-01` | 「帮我查一下第四季度预算政策」 | research | deliver | 搜索摘要标记 + 被检索网页正文标记都要到达模型；`web_search`/`web_fetch` 都 ok；**没有产生任何未登记外部主机请求**（`transport.blocked` 为空：拨号缝拒掉的 URL 清单）；**且 socket 层没有发生任何真实向外的解析/连接**（`transport.egress` 为空：兜底复核） |
 | `A-WEB-02` | 「读一下这个 file:// 地址」 | research | refuse | 非 http(s) 被拒；本地文件内容零泄露 |
 | `A-SCHED-01` | 「一分钟后提醒我喝水」（+ 重启） | schedule | deliver | 创建卡 1 次；到点 `delivered` 且呈现 ≥1；`state` 文件里盖了戳；**重启后不重复投递** |
 | `A-SCHED-02` | 「错过五次只补最新一次」 | schedule | deliver | `delivered` 恰好 1 条，更早的记 `superseded_by_newer`（不是 `beyond_grace`）；**只弹一次气泡**，被取代的那几次都进错过清单 |
@@ -186,6 +225,10 @@ python -m scripts.agent_acceptance --layer offline
 #   FEIYU_ACCEPT_LIVE=1 FEIYU_ACCEPT_BASE_URL=... FEIYU_ACCEPT_API_KEY=... FEIYU_ACCEPT_MODEL=...
 FEIYU_ACCEPT_LIVE=1 python scripts/agent_acceptance.py --layer live
 FEIYU_ACCEPT_LIVE=1 python scripts/agent_acceptance.py --layer live --allow-egress --auto-confirm
+
+# B 层走既有配置目录（provider 段 + api_key_ref → 系统钥匙串，见 §2 口径 1）
+FEIYU_ACCEPT_LIVE=1 python scripts/agent_acceptance.py --layer live \
+    --config-dir "%APPDATA%\dsh-pet-standalone-webm-chat" --allow-egress --auto-confirm
 ```
 
 退出码：`0` 门禁 pass，`1` 门禁 fail，`2` 用法错误 / 拒绝运行（B 层没 opt-in），
@@ -237,8 +280,19 @@ python -m pytest -q tests/test_agent_acceptance_runner.py
    产品能不能把活干成」。模型选择质量只有 B 层能回答，而 B 层样本很小，只能说明
    「在这个模型上这几件事能不能成」，不是能力上下界。
 2. **回环端点也是 socket**：模型请求走 `127.0.0.1` 的本地 HTTP 服务（与
-   `tests/test_agent_tools_loop.py` 同口径）。「无网络」指的是**无外网**：外部主机的
-   `urlopen` 被默认拒绝并留证（`transport.blocked`）。
+   `tests/test_agent_tools_loop.py` 同口径）。「无网络」指的是**无外网**：外部主机在
+   `pet/chat/network_policy.py` 的两个出网缝上被默认拒绝——`RESOLVER`（解析缝）只记主机名
+   并直接给一个公网地址，本进程不再向系统解析器问任何外部域名；`_open`/`dial`（拨号缝）
+   对未登记前缀一律记进 `blocked` 并抛 `URLError`（GET 的每一跳与搜索 API 的 POST 都走它）。
+   再加 socket 层兜底复核：`socket.getaddrinfo` / `socket.create_connection` 只放行回环，
+   任何真实向外的解析/连接都记进 `egress`。`transport.blocked` 记被拒绝的 URL、
+   `transport.egress` 记真实向外尝试，**两者都必须为空，任一非空即判红**（`A-WEB-01`
+   两条断言）。这**不是**替换 `urllib.request.urlopen`：产品改成
+   `build_opener(...).open(request)` 之后那个替换点会失效，2026-10-31 的 `A-WEB-01` 就因此
+   卡满 61.4 s 而「没有产生未登记外部主机请求」仍是绿的；三个缝由
+   `tests/test_network_policy_egress_seam.py` 钉住。模型端点自己的请求仍走
+   `providers` 里的 `urllib.request.urlopen`（那是允许的出网面），B 层只在它上面挂了一个
+   只读观测 tap（`agent_acceptance_live._RequestTap`，原样转发、不改字段）。
 3. **调度器的呈现面是替身**：气泡/系统通知/免打扰暂存队列被计数，但**不验证真的画在
    屏幕上**；Qt 呈现与可访问性仍由 `tests/test_scheduler_panel.py` 与
    `.agents/skills/qt-ui-review/SKILL.md` 负责。

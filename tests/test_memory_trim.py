@@ -59,19 +59,30 @@ class FakeApi:
     supported = True
 
     def __init__(self, processes=(), *, denied=(), trim_fail=(), size_fail=(),
-                 children=(), foreground=None):
+                 children=(), foreground=None, gone=(), open_error=5,
+                 size_error=0, trim_error=0):
         self.processes = list(processes)
         self.denied = set(denied)
+        # 进程在枚举之后、打开之前已经退出：OpenProcess 报 ERROR_INVALID_PARAMETER
+        self.gone = set(gone)
         self.trim_fail = set(trim_fail)
         self.size_fail = set(size_fail)
         self.children = frozenset(children)
         self.foreground = foreground
+        # 三个阶段的失败错误码（issue #377：失败要带 Windows 错误码，不只是"无权限"）
+        self.open_error = int(open_error)
+        self.size_error = int(size_error)
+        self.trim_error = int(trim_error)
+        self._last_error = 0
         self.opened: list[int] = []
         self.closed: list[int] = []
         self.trimmed: list[int] = []
         self._handles: dict[int, int] = {}
         self._next = 0x1000
         self.queried_sizes: list[int] = []
+
+    def last_error(self) -> int:
+        return self._last_error
 
     def handle_for(self, pid: int) -> int:
         handle = self._handles.get(pid)
@@ -85,8 +96,13 @@ class FakeApi:
         return [entry.pid for entry in self.processes]
 
     def open_process(self, pid: int) -> int:
-        if pid in self.denied:
+        if pid in self.gone:
+            self._last_error = memory_trim.ERROR_INVALID_PARAMETER
             return 0
+        if pid in self.denied:
+            self._last_error = self.open_error
+            return 0
+        self._last_error = 0
         self.opened.append(pid)
         return self.handle_for(pid)
 
@@ -106,18 +122,23 @@ class FakeApi:
             if candidate == handle:
                 self.queried_sizes.append(pid)
                 if pid in self.size_fail:
+                    self._last_error = self.size_error
                     return -1
+                self._last_error = 0
                 return next(
                     entry.working_set_bytes for entry in self.processes
                     if entry.pid == pid
                 )
+        self._last_error = 0
         return -1
 
     def empty_working_set(self, handle: int) -> bool:
         for pid, candidate in self._handles.items():
             if candidate == handle:
                 if pid in self.trim_fail:
+                    self._last_error = self.trim_error
                     return False
+                self._last_error = 0
                 self.trimmed.append(pid)
                 return True
         return False
@@ -275,7 +296,9 @@ def test_trim_working_sets_reports_exact_wording():
         _mixed_api(), own_pid=os.getpid(), skip_foreground=True
     )
 
-    assert report.text == "已回收：2 个进程，跳过 5，无权限 1"
+    assert report.text == (
+        "已回收 2 个进程，跳过 5 个进程，失败 1 个进程（访问被拒绝 1）"
+    )
 
 
 def test_foreground_is_detected_when_not_passed_in():
@@ -331,7 +354,9 @@ def test_trim_failure_lands_in_failed_count_without_raising():
 
     assert api.trimmed == [8002]
     assert [decision.pid for decision in report.failed] == [8006]
-    assert report.text == "已回收：1 个进程，跳过 0，无权限 1"
+    assert report.text == (
+        "已回收 1 个进程，跳过 0 个进程，失败 1 个进程（清理调用失败 1）"
+    )
 
 
 def test_permission_denied_processes_are_silent_not_fatal():
@@ -504,7 +529,11 @@ def test_win32_api_uses_minimal_access_rights_and_closes_every_handle():
         "进程树快照句柄与进程句柄都必须收尾（失败路径不例外）"
     )
     assert psapi.empty_calls == [11]
-    assert report.text == "已回收：1 个进程，跳过 0，无权限 1"
+    # 注入替身没有 last-error 语义（见 Win32ProcessApi.last_error）：错误码恒 0，
+    # 于是这次打开失败落进"打开进程失败"，不是凭空的"访问被拒绝"。
+    assert report.text == (
+        "已回收 1 个进程，跳过 0 个进程，失败 1 个进程（打开进程失败 1）"
+    )
 
 
 def test_win32_api_parses_enumeration_names_and_working_set():
@@ -886,6 +915,21 @@ def test_shared_builder_offers_memory_trim_on_windows_only(app, monkeypatch):
     app.processEvents()
 
 
+def _trim_entry(menu, pet):
+    """建造器返回的「回收内存」子菜单（issue #377：子菜单才装得下「查看详情」）。"""
+    return shared_mod.add_memory_trim(menu, pet)
+
+
+def _trigger_immediate_trim(menu, pet):
+    """点子菜单第一项「立即回收」（顶层的「回收内存」现在是子菜单，不是叶子）。"""
+    entry = _trim_entry(menu, pet)
+    assert entry is not None
+    actions = entry.actions()
+    assert actions and actions[0].text() == "立即回收"
+    actions[0].trigger()
+    return entry
+
+
 def test_menu_click_passes_config_to_the_background_worker(app, monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr(sys, "platform", "win32")
@@ -896,8 +940,7 @@ def test_menu_click_passes_config_to_the_background_worker(app, monkeypatch):
 
     pet = _Pet({"mem_min_size_mb": 120, "mem_skip_foreground": False})
     menu = QMenu()
-    action = shared_mod.add_memory_trim(menu, pet)
-    action.trigger()
+    _trigger_immediate_trim(menu, pet)
 
     assert calls == [{"min_size_mb": 120, "skip_foreground": False}]
     menu.close()
@@ -914,7 +957,7 @@ def test_menu_click_uses_documented_defaults_without_config(app, monkeypatch):
 
     pet = _Pet()
     menu = QMenu()
-    shared_mod.add_memory_trim(menu, pet).trigger()
+    _trigger_immediate_trim(menu, pet)
 
     assert calls == [{"min_size_mb": memory_trim.DEFAULT_MIN_SIZE_MB,
                       "skip_foreground": True}]
@@ -925,6 +968,7 @@ def test_menu_click_uses_documented_defaults_without_config(app, monkeypatch):
 def test_finished_report_reaches_the_pet_bubble(app, monkeypatch):
     """汇报走既有气泡通道（show_bubble），文案即 report.text。"""
     monkeypatch.setattr(sys, "platform", "win32")
+    memory_trim.clear_last_report()
 
     def fake_run(on_report, **_kwargs):
         on_report(memory_trim.TrimReport(
@@ -937,11 +981,12 @@ def test_finished_report_reaches_the_pet_bubble(app, monkeypatch):
 
     pet = _Pet()
     menu = QMenu()
-    shared_mod.add_memory_trim(menu, pet).trigger()
+    entry = _trigger_immediate_trim(menu, pet)
     app.processEvents()
 
-    assert pet.bubbles == ["已回收：1 个进程，跳过 1，无权限 0"]
+    assert pet.bubbles == ["已回收 1 个进程，跳过 1 个进程，失败 0 个进程"]
     menu.close()
+    entry.deleteLater()
     app.processEvents()
 
 
@@ -983,7 +1028,7 @@ def test_config_less_host_still_gets_documented_defaults(app, monkeypatch):
 
     host = BareHost()
     menu = QMenu()
-    shared_mod.add_memory_trim(menu, host).trigger()
+    _trigger_immediate_trim(menu, host)
 
     assert calls == [{"min_size_mb": memory_trim.DEFAULT_MIN_SIZE_MB,
                       "skip_foreground": True}]
@@ -1024,10 +1069,228 @@ def test_overlay_facade_host_reads_its_config_and_reports_to_the_shell(app, monk
     shell = _FakeOverlayShell({"mem_min_size_mb": 77, "mem_skip_foreground": False})
     facade = SpriteMenuFacade(shell, sprite=object())
     menu = QMenu()
-    shared_mod.add_memory_trim(menu, facade).trigger()
+    _trigger_immediate_trim(menu, facade)
     app.processEvents()
 
     assert calls == [{"min_size_mb": 77, "skip_foreground": False}]
-    assert shell.bubbles == ["已回收：0 个进程，跳过 0，无权限 0"]
+    assert shell.bubbles == ["已回收 0 个进程，跳过 0 个进程，失败 0 个进程"]
     menu.close()
     app.processEvents()
+
+
+
+# ------------------------------------------- 失败分类 / 跳过原因分组 / 查看详情（issue #377）
+def _four_failure_api(**kwargs):
+    """四类失败各一个进程 + 一个正常进程（错误码按真机语义配：5 / 87 / 6 / 5）。"""
+    processes = [
+        _entry(8101, "denied.exe", 400),
+        _entry(8102, "gone.exe", 400),
+        _entry(8103, "query.exe", 400),
+        _entry(8104, "trim.exe", 400),
+        _entry(8105, "ok.exe", 400),
+    ]
+    return FakeApi(
+        processes, denied={8101}, gone={8102}, size_fail={8103}, trim_fail={8104},
+        children=set(), open_error=memory_trim.ERROR_ACCESS_DENIED,
+        size_error=memory_trim.ERROR_INVALID_HANDLE,
+        trim_error=memory_trim.ERROR_ACCESS_DENIED, **kwargs,
+    )
+
+
+def test_each_failure_stage_is_counted_under_its_own_category():
+    """失败不再一律说成"无权限"：打开被拒 / 进程已退出 / 查询失败 / 清理失败各计一份。"""
+    report = memory_trim.trim_working_sets(
+        _four_failure_api(), own_pid=os.getpid(), foreground_pid=None)
+
+    assert report.trimmed_count == 1
+    assert report.failed_count == 4
+    assert dict(report.failure_counts) == {
+        memory_trim.FAILURE_ACCESS_DENIED: 1,
+        memory_trim.FAILURE_PROCESS_GONE: 1,
+        memory_trim.FAILURE_QUERY_FAILED: 1,
+        memory_trim.FAILURE_TRIM_FAILED: 1,
+    }
+    assert sum(count for _kind, count in report.failure_counts) == report.failed_count
+    # 每条失败都带着它那一次 Windows 调用留下的错误码（失败发生处记录）
+    assert {decision.pid: decision.error_code for decision in report.failed} == {
+        8101: memory_trim.ERROR_ACCESS_DENIED,
+        8102: memory_trim.ERROR_INVALID_PARAMETER,
+        8103: memory_trim.ERROR_INVALID_HANDLE,
+        8104: memory_trim.ERROR_ACCESS_DENIED,
+    }
+
+
+def test_classify_failure_maps_stage_and_error_code():
+    classify = memory_trim.classify_failure
+    denied = memory_trim.ERROR_ACCESS_DENIED
+    gone = memory_trim.ERROR_INVALID_PARAMETER
+    not_found = memory_trim.ERROR_NOT_FOUND
+
+    # 打开阶段按错误码细分成"被拒绝"与"进程已退出"（不加码的打开失败另有归类，
+    # 绝不冒充无权限）
+    assert classify(memory_trim.STAGE_OPEN, denied) == memory_trim.FAILURE_ACCESS_DENIED
+    assert classify(memory_trim.STAGE_OPEN, gone) == memory_trim.FAILURE_PROCESS_GONE
+    assert classify(memory_trim.STAGE_OPEN, not_found) == memory_trim.FAILURE_PROCESS_GONE
+    assert classify(memory_trim.STAGE_OPEN, 0) == memory_trim.FAILURE_OPEN_FAILED
+    assert classify(memory_trim.STAGE_OPEN, 2) == memory_trim.FAILURE_OPEN_FAILED
+    # 后两个阶段按阶段归类（错误码作为证据挂在条目上，见下一条用例）
+    assert classify(memory_trim.STAGE_QUERY, 0) == memory_trim.FAILURE_QUERY_FAILED
+    assert classify(memory_trim.STAGE_QUERY, denied) == memory_trim.FAILURE_QUERY_FAILED
+    assert classify(memory_trim.STAGE_TRIM, 0) == memory_trim.FAILURE_TRIM_FAILED
+    assert classify(memory_trim.STAGE_TRIM, denied) == memory_trim.FAILURE_TRIM_FAILED
+
+
+def test_summary_text_states_every_count_in_processes_and_names_the_failures():
+    report = memory_trim.trim_working_sets(
+        _four_failure_api(), own_pid=os.getpid(), foreground_pid=None)
+
+    assert report.text == (
+        "已回收 1 个进程，跳过 0 个进程，失败 4 个进程"
+        "（访问被拒绝 1、进程已退出 1、查询工作集失败 1、清理调用失败 1）"
+    )
+    # 「个进程」三次都在：汇总数字不会被读成"释放了多少内存"
+    assert report.text.count("个进程") == 3
+
+
+def test_a_clean_run_keeps_the_unit_on_all_three_numbers():
+    api = FakeApi([_entry(8201, "wechat.exe", 300)], children=set())
+
+    report = memory_trim.trim_working_sets(api, own_pid=os.getpid())
+    assert report.text == "已回收 1 个进程，跳过 0 个进程，失败 0 个进程"
+
+
+def test_skip_reasons_are_grouped_by_cause():
+    """跳过不再只有一个汇总数字：每类原因各自计数（顺序固定，便于逐字比对）。"""
+    report = memory_trim.trim_working_sets(
+        _mixed_api(), own_pid=os.getpid(), skip_foreground=True)
+
+    assert report.skipped_count == 5
+    assert list(report.skip_counts) == [
+        (memory_trim.REASON_SYSTEM_CRITICAL, 1),
+        (memory_trim.REASON_TOO_SMALL, 1),
+        (memory_trim.REASON_FOREGROUND, 1),
+        (memory_trim.REASON_OWN_CHILD, 1),
+        (memory_trim.REASON_SELF, 1),
+    ]
+    assert sum(count for _reason, count in report.skip_counts) == report.skipped_count
+
+
+def test_skip_grouping_keeps_zero_count_categories_out_of_the_list():
+    api = FakeApi([_entry(8301, "wechat.exe", 300)], children=set())
+
+    report = memory_trim.trim_working_sets(api, own_pid=os.getpid())
+
+    assert report.skip_counts == ()
+    assert report.failure_counts == ()
+
+
+def test_detail_text_groups_reasons_and_states_the_conditions_in_effect():
+    report = memory_trim.trim_working_sets(
+        _mixed_api(), own_pid=os.getpid(), min_size_mb=50.0, skip_foreground=True)
+
+    detail = report.detail_text
+    assert detail.splitlines()[0] == "回收内存明细"
+    assert "本次条件：工作集不小于 50 MB 才回收；前台程序不处理" in detail
+    assert ("跳过原因：系统关键进程 1 个、低于大小阈值 1 个、前台程序 1 个、"
+            "自己的子进程 1 个、桌宠自己 1 个") in detail
+    assert "失败原因：访问被拒绝 1 个（错误码 5：拒绝访问）" in detail
+
+
+def test_detail_text_says_foreground_is_processed_when_the_switch_is_off():
+    report = memory_trim.trim_working_sets(
+        _mixed_api(), own_pid=os.getpid(), min_size_mb=50.0, skip_foreground=False)
+
+    assert "前台程序也处理" in report.detail_text
+
+
+def test_detail_text_lists_each_process_then_stops_with_a_count():
+    processes = [_entry(9000 + index, f"small{index}.exe", 10) for index in range(20)]
+    report = memory_trim.trim_working_sets(
+        FakeApi(processes, children=set()), own_pid=os.getpid())
+
+    items = [line for line in report.detail_text.splitlines() if line.startswith("· ")]
+    assert len(items) == memory_trim.DETAIL_ITEM_LIMIT
+    assert items[0] == "· small0.exe（pid 9000）：低于大小阈值"
+    assert f"…另有 {20 - memory_trim.DETAIL_ITEM_LIMIT} 个进程未列出" in report.detail_text
+
+
+def test_detail_text_without_failures_has_no_failure_section():
+    report = memory_trim.trim_working_sets(
+        FakeApi([_entry(8105, "ok.exe", 400)], children=set()), own_pid=os.getpid())
+
+    assert "失败原因" not in report.detail_text
+    assert "跳过原因" not in report.detail_text
+    assert "成功 1 个进程 · 跳过 0 个进程 · 失败 0 个进程" in report.detail_text
+
+
+def test_failure_category_labels_are_user_words_not_stage_ids():
+    labels = memory_trim.FAILURE_LABELS
+    assert labels[memory_trim.FAILURE_ACCESS_DENIED] == "访问被拒绝"
+    assert labels[memory_trim.FAILURE_PROCESS_GONE] == "进程已退出"
+    assert labels[memory_trim.FAILURE_QUERY_FAILED] == "查询工作集失败"
+    assert labels[memory_trim.FAILURE_TRIM_FAILED] == "清理调用失败"
+    # 每个原因都有中文文案（详情里不许漏出 self / too-small 这类内部 id）
+    for reason in (memory_trim.REASON_SELF, memory_trim.REASON_FOREGROUND,
+                   memory_trim.REASON_OWN_CHILD, memory_trim.REASON_SYSTEM_CRITICAL,
+                   memory_trim.REASON_TOO_SMALL, memory_trim.REASON_NAME_FAILED):
+        assert memory_trim.SKIP_LABELS[reason]
+
+
+# ---------------------------------------------------------------- 「查看详情」菜单入口
+def test_detail_entry_appears_only_after_a_run_and_replays_the_breakdown(app, monkeypatch):
+    """「查看详情」跟着既有菜单面走：同一个「回收内存」下的第二项，落点仍是气泡。"""
+    monkeypatch.setattr(sys, "platform", "win32")
+    memory_trim.clear_last_report()
+    pet = _Pet()
+    menu = QMenu()
+
+    fresh = _trim_entry(menu, pet)
+    assert [action.text() for action in fresh.actions()] == ["立即回收"], (
+        "还没跑过就没有可查看的结果——不摆一个点了没反应的死项")
+
+    report = memory_trim.trim_working_sets(
+        _mixed_api(), own_pid=os.getpid(), skip_foreground=True)
+
+    def fake_run(on_report, **_kwargs):
+        on_report(report)
+
+    monkeypatch.setattr(memory_trim, "run_in_background", fake_run)
+    _trigger_immediate_trim(menu, pet)
+    app.processEvents()
+
+    assert pet.bubbles == [report.text]
+    assert memory_trim.last_report() is report
+
+    after = _trim_entry(menu, pet)
+    assert [action.text() for action in after.actions()] == ["立即回收", "查看详情"]
+    after.actions()[1].trigger()
+    app.processEvents()
+
+    assert pet.bubbles[-1] == report.detail_text
+    menu.close()
+    app.processEvents()
+
+
+def test_detail_entry_is_gone_again_after_the_record_is_cleared(app, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    memory_trim.remember(memory_trim.TrimReport())
+    pet = _Pet()
+    menu = QMenu()
+
+    assert [action.text() for action in _trim_entry(menu, pet).actions()] == [
+        "立即回收", "查看详情"]
+
+    memory_trim.clear_last_report()
+    assert [action.text() for action in _trim_entry(menu, pet).actions()] == ["立即回收"]
+    menu.close()
+    app.processEvents()
+
+
+def test_remembering_a_report_never_touches_the_pet_or_the_disk(app, monkeypatch):
+    """详情只是内存里的一份只读记录：不写配置、不落盘、不产生新线程。"""
+    before = threading.active_count()
+    report = memory_trim.TrimReport()
+    memory_trim.remember(report)
+
+    assert memory_trim.last_report() is report
+    assert threading.active_count() == before

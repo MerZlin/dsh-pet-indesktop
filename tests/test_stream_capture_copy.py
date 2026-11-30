@@ -19,6 +19,8 @@ OverlayShell ⇒ 不跑 ``_restore_spawned_pets``）。本文件锁定文案口�
 """
 from __future__ import annotations
 
+import sys
+
 import json
 import os
 
@@ -50,7 +52,7 @@ def _build_dialog(tmp_path, monkeypatch, *, topology: str | None = None,
     from pet import overlay_settings_command as cmd_mod
     from pet.config import APP_DIR_NAME, Config
 
-    monkeypatch.setattr(settings_mod.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
     if topology is None:
         monkeypatch.delenv("PET_RENDER_TOPOLOGY", raising=False)
@@ -232,7 +234,7 @@ def test_capture_config_flips_topology_verdict(tmp_path, monkeypatch):
 
 
 def test_overlay_topology_has_no_runtime_capture_switch(tmp_path, monkeypatch):
-    """overlay 拓扑下不得触发 legacy 运行期切换路径（window.py:3826-3828）。
+    """overlay 拓扑下不得触发 legacy 运行期切换路径（``window.py`` 的 legacy 分支）。
 
     该键在 overlay 侧只落 config，重启后由拓扑分流消费——壳上没有
     ``set_stream_capture_mode`` 这类运行期入口，refresh_settings 也不读它。

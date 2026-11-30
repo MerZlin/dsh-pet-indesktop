@@ -824,6 +824,61 @@ def test_stop_stops_session_and_restart_clears_old_value():
     monitor.close()
 
 
+def test_hub_reuses_the_target_name_after_a_sustained_hide(monkeypatch):
+    from pet.island.fps import FpsHub
+
+    names = []
+
+    def new_name():
+        name = f"session-{len(names) + 1}"
+        names.append(name)
+        return name
+
+    monkeypatch.setattr(gf, "new_session_name", new_name)
+    clock, log = FakeClock(), SessionLog()
+    monitor = _monitor(clock=clock, foreground_reader=FakeForeground((111, "game.exe")),
+                       session_factory=log)
+    hub = FpsHub(monitor_factory=lambda: monitor)
+    try:
+        hub.attach("fps", mode="foreground", process="")
+        hub.want("fps", True)
+        assert _wait_until(lambda: log.sessions and log.latest.started)
+        hub.want("fps", False)
+        clock.advance(10)
+        assert _wait_until(lambda: log.latest.closed == 1), "持续隐藏必须收口"
+        hub.want("fps", True)
+        assert _wait_until(lambda: len(log.sessions) == 2 and log.latest.started)
+    finally:
+        hub.close()
+    assert names == ["session-1"]
+    assert [session.session_name for session in log.sessions] == names * 2
+    assert [(s.started, s.terminate_flags, s.closed) for s in log.sessions] == [(1, [True], 1)] * 2
+
+
+def test_hub_ten_visibility_round_trips_open_at_most_one_session():
+    from pet.island.fps import FpsHub
+
+    # 冻结去抖时钟，每次恢复都等工作线程实际发布一份新快照。
+    log = SessionLog()
+    monitor = _monitor(clock=lambda: 100.0, target_stable_seconds=0.0, publish_interval=0.0,
+                       foreground_reader=FakeForeground((111, "game.exe")), session_factory=log)
+    hub = FpsHub(monitor_factory=lambda: monitor)
+    try:
+        hub.attach("fps", mode="foreground", process="")
+        hub.want("fps", True)
+        assert _wait_until(lambda: monitor.snapshot().target_pid == 111)
+        for _ in range(10):
+            previous = monitor.snapshot()
+            hub.want("fps", False)
+            hub.want("fps", True)
+            assert _wait_until(lambda: monitor.snapshot().target_pid == 111
+                               and monitor.snapshot() is not previous)
+    finally:
+        hub.close()
+    assert len(log.sessions) == 1
+    assert (log.latest.started, log.latest.terminate_flags, log.latest.closed) == (1, [True], 1)
+
+
 def test_no_callback_after_stop():
     fg = FakeForeground((111, "game.exe"))
     log = SessionLog()
@@ -1061,6 +1116,7 @@ class _FakeProc:
         return self.returncode
 
     def communicate(self, timeout=None):
+        self.returncode = 0
         return "", ""
 
 
@@ -1072,6 +1128,9 @@ def fake_popen(monkeypatch):
     _FakeProc.ignore_terminate_command = False
     adopted: list[object] = []
     monkeypatch.setattr(fm.subprocess, "Popen", _FakeProc)
+    monkeypatch.setattr(fm, "_creation_flags", lambda: 0)
+    monkeypatch.setattr(fm.platform_facts, "is_windows", lambda: True)
+    monkeypatch.setattr(fm.subprocess, "run", lambda *_a, **_kw: subprocess.CompletedProcess([], 0))
     monkeypatch.setattr(fm.win_job, "adopt", lambda proc: adopted.append(proc) or True)
     return _FakeProc.instances, adopted
 
@@ -1147,15 +1206,64 @@ def test_monitor_close_forwards_the_no_spawn_flag_to_the_session():
         assert log.latest.terminate_flags[-1] is expected
 
 
-def test_real_session_stop_without_live_process_is_noop(fake_popen, tmp_path):
+def test_real_session_still_terminates_the_trace_after_process_exit(fake_popen, tmp_path):
     spawned, _adopted = fake_popen
     session = fm.FpsSession(pid=1, name="g.exe", backend=_backend_file(tmp_path),
                             session_name="s", stop_timeout=0.2)
     session.start()
     spawned[0].returncode = 6
-    session.stop()
-    assert len(spawned) == 1, "进程已退出就不再补一条终止命令"
-    session.close()
+    try:
+        session.stop()
+        session.stop()
+        assert [proc.argv[1:] for proc in spawned[1:]] == [gf.build_terminate_args("s")]
+    finally:
+        session.close()
+
+
+def test_monitor_pairs_failed_start_with_session_termination():
+    class FailedStart(FakeSession):
+        def start(self):
+            super().start()
+            raise fm.FpsSessionError("failed after spawning")
+
+    failed = FailedStart(111, "game.exe", "failed")
+    monitor = _monitor(foreground_reader=FakeForeground((111, "game.exe")),
+                       session_factory=lambda *_: failed, max_failures=1)
+    try:
+        monitor.subscribe("fps")
+        monitor.start()
+        assert _wait_until(lambda: monitor.snapshot().state == gf.STATE_ERROR)
+    finally:
+        monitor.close()
+    assert (failed.started, failed.terminate_flags, failed.closed) == (1, [True], 1)
+
+
+def test_terminate_command_timeout_falls_back_to_the_same_trace_name(
+        fake_popen, tmp_path, monkeypatch):
+    spawned, _adopted = fake_popen
+    calls = []
+
+    def communicate(proc, timeout=None):
+        if not proc.killed:
+            raise subprocess.TimeoutExpired(proc.argv, timeout)
+        return "", ""
+
+    def stop_trace(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(_FakeProc, "communicate", communicate)
+    monkeypatch.setattr(fm.subprocess, "run", stop_trace)
+    session = fm.FpsSession(pid=1, name="g.exe", backend=_backend_file(tmp_path),
+                            session_name="s", stop_timeout=0.0)
+    session.start()
+    spawned[0].returncode = 6
+    try:
+        session.stop()
+        assert spawned[1].killed == 1
+        assert calls == [gf.stop_session_args("s")]
+    finally:
+        session.close()
 
 
 def test_real_session_escalates_bounded_when_session_will_not_stop(fake_popen, tmp_path):
@@ -1292,9 +1400,7 @@ def test_default_session_sweeps_before_building_the_session(monkeypatch, tmp_pat
 def test_sweep_never_stops_a_session_this_process_created(monkeypatch, sweep_gate):
     """本进程建过的会话一律不碰——只排除"本次要开的那个名字"不够。
 
-    重叠时序：``stop(wait=False)`` 之后立刻 ``start()``，旧 worker 还卡在 970ms 的
-    ``logman query`` 里，新 worker 已经把采集会话起来了；旧查询若只排除自己那个
-    尚未启动的名字，就会把**新会话当残留停掉**，FPS 当场断掉。
+    显式复扫也沿用这一过滤规则，当前名字以外的本进程会话同样不由扫尾入口停。
     """
     listing = _SWEEP_LISTING + "dsh-pet-fps-9-9-ours                Trace    Running\n"
     fake = _FakeLogman(listing)

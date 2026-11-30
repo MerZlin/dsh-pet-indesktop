@@ -3,9 +3,12 @@
 # 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
 # 不一致会让 import 直接报错（不是告警）。
 #
-# 菜单 festival_now / festival_toggle（默认布局 visible:false）。13 个键全为
-# 全局键；festival_reminder_animation 与 festival_birthday 是既有「死开关」
-# （除设置页与默认值外零读点），仍如实登记——停用时要连设置行一起藏。
+# 菜单 festival_now / festival_toggle（默认布局 visible:false）。全局键分两个桶：
+# config_keys = 11 个活键（有运行时消费者）；legacy_config_keys =
+# festival_reminder_animation / festival_birthday 两个**配置兼容键**（4.5.0 收口：
+# 零运行时读点、无设置行/控件，历史上是"有控件、零读点"的死开关）。兼容键的键与
+# 默认值保留是为了不丢旧用户的值，但它们不是本模块的配置面——判据见
+# tests/test_feature_config_key_liveness.py。
 schema_version = 1
 
 [module]
@@ -30,10 +33,12 @@ config_keys = [
     "festival_reminder_times",
     "festival_reminder_show_quote",
     "festival_reminder_speak",
-    "festival_reminder_animation",
-    "festival_birthday",
     "festival_custom_quotes_cn",
     "festival_custom_quotes_west",
+]
+legacy_config_keys = [
+    "festival_reminder_animation",
+    "festival_birthday",
 ]
 needs_network = false
 needs_paid = false

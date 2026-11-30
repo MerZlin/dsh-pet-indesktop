@@ -92,7 +92,7 @@ PAUSE_REASONS = frozenset({"user", "deny_streak", "fail_streak", "exec_disabled"
 WITHDRAW_CAUSES = frozenset({"absent", "task_cancelled", "app_exit"})
 #: `occurrence_dispatched` 的 dispatch_kind 封闭集合。
 DISPATCH_KINDS = frozenset({engine.DECISION_DISPATCH_NOTIFY, engine.DECISION_DISPATCH_TOOL,
-                            engine.DECISION_DISPATCH_EXEC})
+                            engine.DECISION_DISPATCH_EXEC, engine.DECISION_DISPATCH_GOAL})
 
 #: 禁止落盘的字段名形态（不分大小写）：密钥类。
 _FORBIDDEN_NAME_MARKERS = ("key", "token", "password", "secret", "credential")

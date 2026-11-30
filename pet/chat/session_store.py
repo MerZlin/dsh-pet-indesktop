@@ -74,8 +74,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import platform_facts
 from .models import ChatSession, utc_now
-from .roleplay_state import merge_with_disk
+from .roleplay_state import merge_with_disk, sync_session
 
 log = logging.getLogger("dsh-pet-standalone")
 
@@ -93,6 +94,10 @@ _META_FIELDS = frozenset({
 })
 #: pending 快照里「这个文件不在待写队列」的哨兵——与「待删（payload 为 None）」区分。
 _MISSING = object()
+
+#: 交付票据保留的失败序号窗口（按操作序号算）。票据生命周期就是一轮对话的几秒，
+#: 2048 足够覆盖任何在飞的屏障；更旧的票据按"保守失败"处理（见 `ticket_state`）。
+FAIL_WINDOW = 2048
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,7 @@ class SessionMeta:
     pinned: bool = False
     preview: str = ""
     message_count: int = 0
+    workspace: str = ""
 
 
 def _meta_path(path: Path) -> Path:
@@ -130,7 +136,7 @@ def _is_sidecar(path: Path) -> bool:
 
 def _meta_to_dict(meta: SessionMeta) -> dict:
     """sidecar 的落盘形状（字段固定，读侧按 ``_META_FIELDS`` 校验）。"""
-    return {
+    data = {
         "session_id": meta.session_id,
         "character_id": meta.character_id,
         "created_at": meta.created_at,
@@ -140,6 +146,9 @@ def _meta_to_dict(meta: SessionMeta) -> dict:
         "preview": meta.preview,
         "message_count": int(meta.message_count),
     }
+    if meta.workspace:
+        data["workspace"] = meta.workspace
+    return data
 
 
 def _meta_to_bytes(meta: SessionMeta) -> bytes:
@@ -208,6 +217,7 @@ def _meta_from_sidecar(raw: bytes, session_id: str) -> SessionMeta | None:
             pinned=_require_bool(data["pinned"], "pinned"),
             preview=_require_str(data["preview"], "preview"),
             message_count=_require_count(data["message_count"], "message_count"),
+            workspace=_require_str(data["workspace"], "workspace") if "workspace" in data else "",
         )
     except (ValueError, TypeError, OverflowError):
         return None
@@ -228,6 +238,7 @@ def _meta_from_session(session: ChatSession, session_id: str) -> SessionMeta:
         pinned=bool(session.pinned),
         preview=preview,
         message_count=len(session.messages),
+        workspace=str(getattr(session, "workspace", "") or ""),
     )
 
 
@@ -645,6 +656,13 @@ class _AsyncWriter:
         self._submit_seq = 0
         self._written_activity: dict[Path, tuple[float, int]] = {}
         self._unreported_failures = 0
+        # 交付票据（复核 P1）：失败的**操作序号**单独记账，谁也别想用一次成功把它洗白。
+        # 与 `_unreported_failures` 是两套口径——那个是"每个失败至少被某次 flush 看到"，
+        # 这个是"这一批提交自己有没有失败"，后者才能当交付证明。
+        self._failed_seqs: set[int] = set()
+        self._failed_pruned = -1
+        #: 上一张交付票据的提交水印 = 下一张票的起点（区间外的失败属于更早的回合）。
+        self._ticket_cursor = 0
         self._closing = False
         self._close_result: bool | None = None  # 粘滞：第一次 close 的真实结果
         self._thread = threading.Thread(
@@ -923,6 +941,69 @@ class _AsyncWriter:
 
     # ---------------- 等待/关闭 ----------------
 
+    # ---------------- 交付票据（复核 P1：按提交水印算失败） ----------------
+
+    def _note_failure_locked(self, op) -> None:
+        """记下失败操作的序号（调用方持锁）；有界：只留最近 FAIL_WINDOW 个序号。"""
+        seqs = [int(seq) for seq in (getattr(op, "seqs", ()) or ())]
+        if not seqs:
+            return
+        self._failed_seqs.update(seqs)
+        cutoff = self._submitted - FAIL_WINDOW
+        while self._failed_pruned < cutoff:
+            self._failed_pruned += 1
+            self._failed_seqs.discard(self._failed_pruned)
+
+    def wait_for_ticket(self, ticket, timeout: float) -> None:
+        with self._cond:
+            self._cond.wait_for(lambda: self._settled >= ticket[1], timeout=timeout)
+
+    def write_watermark(self) -> int:
+        with self._cond:
+            return self._submitted
+
+    def delivery_ticket(self) -> tuple:
+        """→ 一张"交付票据"：``(起点水印, 提交水印)``，区间是**这一次取票覆盖的那一段**。
+
+        为什么不能只看全局的 ``_unreported_failures``：那是给 flush 的"每个失败至少
+        被看到一次"用的，**任何一次** flush 都会把它清零。两个回合同时等写盘时，
+        后一回合的 flush 会把前一回合的失败吃掉，前一回合于是拿到"成功"——交付证明
+        不能建筑在一个会被别人消费的计数器上。
+
+        为什么起点是"上一张票的提交水印"、而不是"此刻已失败的最高序号"（复核 P1）：
+        本轮的写可能在**取票之前**就已经失败（提交 → worker 写 → 失败 → GUI 才建屏障），
+        拿它当忽略界限正好把自己的失败排除掉，票据会报 ok，一次没落盘的写被当成已交付。
+        区间外的失败属于更早的回合，那不该算到这张票上。
+        """
+        with self._cond:
+            start, watermark = self._ticket_cursor, self._submitted
+            self._ticket_cursor = watermark
+            return (start, watermark)
+
+    def ticket_state(self, ticket) -> str:
+        """→ ``pending`` / ``ok`` / ``failed``：**这张票据自己**的答案。
+
+        水印没追平 = 还在写；追平之后看 ``[起点, 提交水印)`` 里有没有失败序号——区间内
+        所有**未裁剪**的失败都算这张票的（序号从 0 起，`_submitted` 是下一个序号）。起点比裁剪下界还老（中间隔了太多操作）时保守
+        返回 ``failed``：宁可多判一次失败，不许把没落盘的东西说成已交付。
+        """
+        if not ticket:
+            return "failed"
+        try:
+            start, watermark = int(ticket[0]), int(ticket[1])
+        except (TypeError, ValueError, IndexError):
+            return "failed"
+        with self._cond:
+            if self._settled < watermark:
+                return "pending"
+            if start < self._failed_pruned:
+                return "failed"
+            for seq in self._failed_seqs:
+                # 序号从 0 起、`_submitted` 是"下一个序号"：票据覆盖 [起点, 提交水印)。
+                if start <= seq < watermark:
+                    return "failed"
+            return "ok"
+
     def _settle(self, seqs: set[int]) -> None:
         """结算一批**已真正落盘**的序号，并推进连续完成水印（调用方持锁）。
 
@@ -1091,6 +1172,7 @@ class _AsyncWriter:
             with self._cond:
                 if failed_op is not None:
                     self._unreported_failures += 1
+                    self._note_failure_locked(failed_op)
                 # 活动记账用**这份 payload 自己的** (提交时刻, 序号)：写入期间来的新
                 # 提交已经推高了「当前值」，回查会把新提交的账记给这里刚落盘的旧快照。
                 # 只记会话文件（sidecar 不是会话），删除则把这条从磁盘账上抹掉。
@@ -1175,7 +1257,7 @@ def _unlink_with_retry(path: Path) -> None:
 
 def _fsync_dir(folder: Path) -> None:
     """保证 rename/unlink 的目录项持久化。失败必须让调用方知道（往上抛）。"""
-    if os.name == "nt":
+    if platform_facts.is_windows():
         return  # Windows 无目录 fsync 语义
     fd = os.open(str(folder), os.O_RDONLY)
     try:
@@ -1476,34 +1558,132 @@ class SessionStore:
         with _io_lock_for(self.root):
             return w.submit_batch(((path, payload), (_meta_path(path), meta)))
 
-    def append_message(self, session, message):
+    def append_message(self, session, message, **options):
         """单消息便捷封装，语义见 append_messages。"""
-        return self.append_messages(session, [message])
+        return self.append_messages(session, [message], **options)
 
-    def append_messages(self, session, messages):
-        """原子「读 → 追加 → 提交」（审查 R3 P1：M7 修复的硬版本）。
+    def append_messages(self, session, messages, *, isolate_corrupt=True):
+        """原子「读 → 追加 → 提交」，返回 ``(更新后会话, 是否吸收外部消息)``。
 
-        多前端（modern/legacy/QuickChat）共享同一会话目录且各持内存快照：
-        「先 load 对齐再 append/save」在 load 与 save 之间仍有被另一前端
-        插入写入的窗口。本方法在同进程全局 io 锁内完成读-改-写提交
-        （pending 层的 read-your-writes 保证另一实例的写入立即可见），
-        并发发送互不覆盖。跨进程无需协调：多开按 slot 分目录。
+        需要区分“提交被接受”和“只是更新了内存”的交付路径使用
+        :meth:`append_messages_with_status`；本兼容接口的返回形状不变。
+        """
+        fresh, absorbed, _accepted = self.append_messages_with_status(
+            session, messages, isolate_corrupt=isolate_corrupt)
+        return fresh, absorbed
 
-        返回 (更新后会话, 是否吸收了外部新消息)；会话已被删返回 (None, False)。
+    def append_messages_with_status(self, session, messages, *, isolate_corrupt=True,
+                                    user_anchor=None, unwritten_messages=()):
+        """原子追加并返回 ``(会话, absorbed, accepted)``。
+
+        ``accepted=True`` 只表示异步 writer 已接受，不表示磁盘写完；调用方若要做
+        交付确认，仍需用 :meth:`has_pending_writes` + :meth:`flush` 做非阻塞完成屏障。
+        会话不可用或原用户锚点丢失返回 ``(None, False, False)``。writer 拒绝时，
+        ``unwritten_messages`` 与本次追加只留在返回的内存快照中，不算已接受。
         """
         with _io_lock_for(self.root):
-            fresh = self.load(session.session_id, session.character_id)
-            if fresh is None:
-                return None, False
+            fresh, _status = self.read_session(
+                session.session_id, session.character_id, isolate_corrupt=isolate_corrupt)
+            if (fresh is None or (fresh.session_id, fresh.character_id)
+                    != (session.session_id, session.character_id)):
+                return None, False, False
+            if user_anchor is not None and (fresh.created_at != session.created_at
+                                            or not self._has_user_anchor(fresh, user_anchor)):
+                return None, False, False
             absorbed = str(fresh.updated_at) > str(session.updated_at)
+            if not fresh.messages and not fresh.workspace:
+                fresh.workspace = session.workspace
+            previous_count = len(fresh.messages)
             fresh.messages.extend(messages)
-            if not self.save(fresh):
-                # writer 已永久关闭（退出窗口期）：追加只留在内存——
-                # 「拒绝可观测」语义在 append 路径同样保持（R3 复审）
+            accepted = self.save(fresh)
+            if not accepted:
+                if unwritten_messages:
+                    batch = fresh.messages[previous_count:]
+                    del fresh.messages[previous_count:]
+                    known = {message.message_id for message in fresh.messages}
+                    for message in (*unwritten_messages, *batch):
+                        if message.message_id not in known:
+                            fresh.messages.append(message)
+                            known.add(message.message_id)
                 log.warning("会话追加未落盘（写盘已关闭）: %s", session.session_id)
-            return fresh, absorbed
+            return fresh, absorbed, accepted
 
-    def save_absorbing(self, session, *, roleplay_cleared: bool = False) -> tuple[bool, int]:
+    @staticmethod
+    def _has_user_anchor(session, user_anchor) -> bool:
+        return user_anchor is None or any(
+            message.role == "user" and message.message_id == user_anchor
+            for message in session.messages
+        )
+
+    def prepare_turn(self, session, user_anchor, *, roleplay=None):
+        """Read the live conversation and optionally update just its roleplay state."""
+        with _io_lock_for(self.root):
+            fresh, status = self.read_session(session.session_id, session.character_id)
+            if fresh is None:
+                return None, status
+            if not self._has_user_anchor(fresh, user_anchor):
+                return fresh, "anchor_missing"
+            if roleplay is not None:
+                scene, cast = roleplay
+                _state, changed = sync_session(fresh, scene=scene, cast=cast, anchor=user_anchor or "")
+                if changed and not self.save(fresh):
+                    return fresh, "rejected"
+            return fresh, "readable"
+
+    def append_reply(self, session, reply, *, user_anchor=None):
+        """Submit an anchored reply and capture a ticket covering just this submission."""
+        with _io_lock_for(self.root):
+            writer = _registry.get_writer(self.root)
+            start = writer.write_watermark() if writer is not None else 0
+            fresh, absorbed, accepted = self.append_messages_with_status(
+                session, [reply], isolate_corrupt=False, user_anchor=user_anchor)
+            if not accepted:
+                return fresh, absorbed, None
+            writer = _registry.get_writer(self.root)
+            return fresh, absorbed, (start, writer.write_watermark()) if writer is not None else None
+
+    def has_pending_writes(self) -> bool:
+        """本目录是否还有已接受但未完成的写入；只读状态，绝不在 GUI 上等待。"""
+        writer = _registry.get_writer(self.root)
+        return bool(writer is not None and writer.pending_ops())
+
+    def delivery_ticket(self):
+        """→ 本目录 writer 的交付票据（写盘水印 + 已失败的最高序号）；没有 writer → ``None``。
+
+        交付屏障**每次**取一张自己的票：别人的 flush 会清掉全局失败计数，票据不会。
+        """
+        writer = _registry.get_writer(self.root)
+        if writer is None:
+            return None
+        return writer.delivery_ticket()
+
+    def ticket_state(self, ticket) -> str:
+        """→ ``pending`` / ``ok`` / ``failed``：这张票据自己的答案（没有 writer = failed）。"""
+        writer = _registry.get_writer(self.root)
+        if writer is None:
+            return "failed"
+        return writer.ticket_state(ticket)
+
+    def wait_for_ticket(self, ticket, timeout: float) -> None:
+        writer = _registry.get_writer(self.root)
+        if writer is not None:
+            writer.wait_for_ticket(ticket, timeout)
+
+    def reply_state(self, ticket, session, reply_id) -> str:
+        """A settled batch may have been coalesced into a delete or clear instead."""
+        with _io_lock_for(self.root):
+            status = self.ticket_state(ticket)
+            if status != "ok":
+                return status
+            fresh, status = self.read_session(session.session_id, session.character_id)
+            if fresh is None:
+                return status
+            if not any(message.message_id == reply_id for message in fresh.messages):
+                return "anchor_missing"
+            return "ok"
+
+    def save_absorbing(self, session, *, roleplay_cleared: bool = False,
+                       require_existing: bool = False) -> tuple[bool, int]:
         """整会话保存前先吸收外部追加，返回 ``(是否被接受, 吸收的消息条数)``。
 
         ``save`` 用调用方的内存快照覆盖整个文件：本窗生成中（busy）时别的前端
@@ -1525,12 +1705,16 @@ class SessionStore:
         它让"内存里没有状态"不再被当成"需要从盘上补齐"：盘上那份旧状态被删掉，
         不许复活。扮演关闭时调用方**不传**这个参数（保持旧行为：状态按设计保留）。
 
-        只增不减：内存里已有的消息（含"会话被并发删除后本地兜底"只在内存的那几条）
-        一条都不会因为这次保存消失。``_io_lock_for`` 是 RLock，锁内再走 ``save``
-        （它自己也取同一把锁）是同一线程重入，不会自锁。
+        只增不减：内存里已有的消息一条都不会因为这次保存消失。
+        ``require_existing`` 阻止旧快照覆盖已删除或不可读的文件；检查和提交都在同一把 RLock 内。
         """
         with _io_lock_for(self.root):
-            fresh = self.load(session.session_id, session.character_id)
+            if require_existing:
+                fresh, _status = self.read_session(session.session_id, session.character_id)
+                if fresh is None:
+                    return False, 0
+            else:
+                fresh = self.load(session.session_id, session.character_id)
             absorbed = _absorb_messages(session, fresh) if fresh is not None else 0
             if fresh is not None:
                 merged = merge_with_disk(
@@ -1572,24 +1756,34 @@ class SessionStore:
             return None
 
     def load(self, session_id, character_id=None):
-        # pending 优先：未落盘快照/删除立即生效（read-your-writes）。
-        # character_id 缺省时磁盘 glob 找不到未落盘的新会话，也必须查 pending。
+        session, _status = self.read_session(session_id, character_id, isolate_corrupt=True)
+        return session
+
+    def read_session(self, session_id, character_id=None, *, isolate_corrupt=False):
+        """Return (snapshot, status): readable, missing (including a pending delete), or unreadable.
+
+        Unlike load(), a deletion probe leaves corrupt or inaccessible files untouched.
+        """
         for path, op in _pending_paths(self.root, session_id, character_id).items():
-            if _is_sidecar(path):
-                continue  # sidecar 的 pending 只是元信息，会话正文仍以会话文件为准
-            if op.guarded:
-                continue  # 条件维护还没执行：磁盘正文仍是唯一真相，往下读磁盘
-            return None if op.payload is None else self._parse(op.payload)
+            if _is_sidecar(path) or op.guarded:
+                continue
+            if op.payload is None:
+                return None, "missing"
+            session = self._parse(op.payload)
+            return (session, "readable") if session is not None else (None, "unreadable")
         paths = [self._path(character_id, session_id)] if character_id \
             else list(self.root.glob(f'*/{session_id}.json'))
         if not paths:
-            return None
+            return None, "missing"
         path = paths[0]
         try:
-            return ChatSession.from_dict(json.loads(path.read_text(encoding='utf-8')))
+            return ChatSession.from_dict(json.loads(path.read_text(encoding='utf-8'))), "readable"
+        except FileNotFoundError:
+            return None, "missing"
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
-            _isolate_corrupt(path)
-            return None
+            if isolate_corrupt:
+                _isolate_corrupt(path)
+            return None, "unreadable"
 
     def list(self, character_id):
         """会话列表（**完整对象，逐会话反序列化消息体**）。
@@ -1880,10 +2074,29 @@ class SessionStore:
             # sidecar 还在」的中间态。
             return w.submit_batch(((path, None), (_meta_path(path), None)))
 
+    def delete_if_readable(self, session_id, character_id):
+        with _io_lock_for(self.root):
+            session, status = self.read_session(session_id, character_id)
+            return (self.delete(session) if session is not None else False), status
+
+    def update_session_labels(self, session_id, character_id, *, title=None, toggle_pin=False, pin=False):
+        with _io_lock_for(self.root):
+            session, _status = self.read_session(session_id, character_id)
+            if session is None:
+                return None
+            if title is not None:
+                session.custom_title = title
+            if toggle_pin or pin:
+                session.pinned = not session.pinned if toggle_pin else True
+            return session if self.save(session) else None
+
     def clear(self, session):
-        session.messages.clear()
-        self.save(session)
-        return session
+        with _io_lock_for(self.root):
+            fresh, _status = self.read_session(session.session_id, session.character_id)
+            if fresh is None:
+                return None
+            fresh.messages.clear()
+            return fresh if self.save(fresh) else None
 
 
 def _session_id_from_path(path: Path) -> str:

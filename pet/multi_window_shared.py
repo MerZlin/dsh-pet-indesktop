@@ -29,7 +29,7 @@ from PySide6.QtCore import QObject, Signal
 from . import feature_activation
 from . import platform_win
 from . import quiet_mode
-from . import vision as vision_mod
+from . import desktop_facts
 from . import window_alerts
 from .agent_link import AgentLinkManager
 from .feature_activation import is_active
@@ -491,7 +491,7 @@ class SharedFullscreenWatcher(QObject):
 
     def _poll_cursor(self) -> None:
         try:
-            visibility = vision_mod.get_cursor_visibility()
+            visibility = desktop_facts.get_cursor_visibility()
             self.cursor_visibility_changed.emit(visibility)
         except (RuntimeError, AttributeError) as exc:
             log.debug("共享光标状态检测瞬时异常 (%s)", exc)

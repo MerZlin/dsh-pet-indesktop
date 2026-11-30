@@ -14,7 +14,11 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
 
 from pet.assistant import persona as asst_persona
 from pet.assistant import prompt as asst_prompt
@@ -199,7 +203,6 @@ def test_importing_the_prompt_module_does_not_pull_qt():
     """
     import subprocess
     import sys
-    from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     code = (
@@ -213,3 +216,143 @@ def test_importing_the_prompt_module_does_not_pull_qt():
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "False", completed.stdout
+
+
+# ------------------------------------------------------------------ 授权档位（P1）
+def test_security_context_is_absent_without_explicit_tiers():
+    """没有接线/没有配置时**一个字节都不加**（旧调用点的输出不变）。"""
+    assert asst_prompt.security_context() == ""
+    assert asst_prompt.security_context(None, None) == ""
+
+
+def test_security_context_reports_the_three_write_tiers():
+    for tier, phrase in (
+        ("confirm", "每次写都要先问"),
+        ("workspace", "工作区内新建不问"),
+        ("always", "都不问"),
+    ):
+        text = asst_prompt.security_context("confirm", tier)
+        assert asst_prompt.SECURITY_HEAD in text
+        assert tier in text
+        assert phrase in text, tier
+
+
+def test_security_context_reports_both_exec_tiers():
+    confirm = asst_prompt.security_context("confirm", "confirm")
+    always = asst_prompt.security_context("always", "confirm")
+    assert "confirm" in confirm and "每次执行" in confirm
+    assert "always" in always and "不会弹确认卡" in always
+    # `always` 也只是一次执行授权，不能顺手承诺更多。
+    for text in (confirm, always):
+        assert "预算" in text or "审计" in text or "白名单" in text
+
+
+def test_security_context_never_promises_more_than_the_current_tier():
+    for exec_tier in ("confirm", "always"):
+        for write_tier in ("confirm", "workspace", "always"):
+            text = asst_prompt.security_context(exec_tier, write_tier, workspace="/ws")
+            assert "工作区外" in text
+            assert "白名单" in text
+            assert "不得" in text
+
+
+def test_security_context_says_when_capabilities_are_off():
+    text = asst_prompt.security_context(
+        "always", "always", write_enabled=False, exec_enabled=False)
+    assert "写文件未开启" in text
+    assert "执行未开启" in text
+
+
+def test_build_messages_keeps_the_old_output_without_optional_blocks():
+    now = _now()
+    plain, _ = _system(user_text="在吗", history=[], persona_raw="人设", now=now)
+    empty, _ = _system(
+        user_text="在吗", history=[], persona_raw="人设", now=now,
+        security_text="", workspace_text="")
+    assert plain == empty
+    assert asst_prompt.SAFETY_HEAD in plain
+    assert asst_prompt.SECURITY_HEAD not in plain
+    assert asst_prompt.WORKSPACE_CONTEXT_HEAD not in plain
+
+
+def test_build_messages_orders_security_then_workspace_before_memory_and_time():
+    now = _now()
+    system, _ = _system(
+        user_text="在吗", history=[], persona_raw="人设",
+        security_text=asst_prompt.security_context("always", "workspace", workspace="/ws"),
+        workspace_text="【工作区说明】\nAGENTS 正文",
+        memory_payload=_Payload(text="记忆正文"),
+        now=now,
+    )
+    order = [
+        system.index("人设"),
+        system.index(asst_prompt.SAFETY_HEAD),
+        system.index(asst_prompt.SECURITY_HEAD),
+        system.index(asst_prompt.WORKSPACE_CONTEXT_HEAD),
+        system.index("记忆正文"),
+        system.index(asst_prompt.TIME_HEAD),
+    ]
+    assert order == sorted(order)
+    assert system.split("\n\n")[-1].startswith(asst_prompt.TIME_HEAD)
+
+
+def test_build_messages_with_trust_removes_the_old_no_always_contradiction():
+    system, _ = _system(
+        user_text="在吗", history=[], persona_raw="人设",
+        security_text=asst_prompt.security_context("always", "always", workspace="/ws"),
+    )
+    assert "没有「以后都允许」这种授权" not in system
+    assert "以本段为准" in system
+
+
+# ------------------------------------------------------------------ 工作区说明（P1）
+def test_workspace_loader_reads_agents_then_claude_and_keeps_order(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("AGENTS-SENTINEL", encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text("CLAUDE-SENTINEL", encoding="utf-8")
+    text = asst_prompt.read_workspace_instructions(tmp_path)
+    assert "AGENTS-SENTINEL" in text
+    assert "CLAUDE-SENTINEL" in text
+    assert text.index("AGENTS-SENTINEL") < text.index("CLAUDE-SENTINEL")
+
+
+def test_workspace_loader_returns_empty_without_files(tmp_path):
+    assert asst_prompt.read_workspace_instructions(tmp_path) == ""
+    assert asst_prompt.read_workspace_instructions(tmp_path / "missing") == ""
+
+
+def test_workspace_loader_does_not_follow_a_symlink_out_of_the_root(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("OUTSIDE-SECRET", encoding="utf-8")
+    try:
+        os.symlink(outside, root / "AGENTS.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("当前环境不允许创建符号链接")
+    text = asst_prompt.read_workspace_instructions(root)
+    assert "OUTSIDE-SECRET" not in text
+    assert asst_prompt.read_workspace_instructions(root) == ""
+
+
+def test_workspace_loader_bounds_large_files_and_marks_the_truncation(tmp_path):
+    tail = "TAIL-SENTINEL-" + "z" * 80
+    body = "x" * (asst_prompt.WORKSPACE_INSTRUCTION_MAX_BYTES * 4) + tail
+    (tmp_path / "AGENTS.md").write_text(body, encoding="utf-8")
+    text = asst_prompt.read_workspace_instructions(tmp_path)
+    assert text
+    assert len(text) <= asst_prompt.WORKSPACE_INSTRUCTION_MAX_CHARS + 2000
+    assert "TAIL-SENTINEL" not in text
+    assert "已截断" in text
+
+
+def test_workspace_loader_total_output_is_bounded(tmp_path):
+    body = "y" * (asst_prompt.WORKSPACE_INSTRUCTION_MAX_BYTES * 2)
+    (tmp_path / "AGENTS.md").write_text(body, encoding="utf-8")
+    (tmp_path / "CLAUDE.md").write_text(body, encoding="utf-8")
+    text = asst_prompt.read_workspace_instructions(tmp_path)
+    assert len(text) <= asst_prompt.WORKSPACE_INSTRUCTION_MAX_CHARS + 2000
+
+
+def test_workspace_loader_ignores_directories_named_like_instruction_files(tmp_path):
+    (tmp_path / "AGENTS.md").mkdir()
+    assert asst_prompt.read_workspace_instructions(tmp_path) == ""

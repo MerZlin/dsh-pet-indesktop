@@ -347,7 +347,7 @@ def _config_with(tmp_path, data: dict) -> Config:
 def test_chat_compaction_config_defaults(tmp_path):
     cfg = Config(tmp_path)
     assert cfg.get("chat_auto_compact") is True
-    assert cfg.get("chat_compact_trigger_messages") == 80
+    assert cfg.get("chat_compact_trigger_messages") == 40
     assert cfg.get("chat_compact_trigger_chars") == 24000
     assert cfg.get("chat_compact_keep_recent") == 12
 
@@ -576,3 +576,135 @@ def test_send_path_switch_off_is_the_old_behavior(tmp_path, monkeypatch):
     finally:
         window.close()
         window.deleteLater()
+
+
+# ---------------------------------------------------------------- K2：窗口/触发对齐
+def test_default_trigger_matches_the_send_window(tmp_path):
+    """K2：默认触发阈值必须就是发送窗口，不能等到 80 条才压而 40 条就 trim。"""
+    from pet.chat.compaction import DEFAULT_TRIGGER_MESSAGES
+
+    cfg = Config(tmp_path)
+    settings = cfg.chat_settings()
+    assert settings.history_message_limit == 40
+    assert DEFAULT_TRIGGER_MESSAGES == 40
+    assert cfg.get("chat_compact_trigger_messages") == settings.history_message_limit
+
+
+def test_schedule_compaction_fires_at_the_send_window_not_at_80(tmp_path):
+    """40 条未覆盖历史就该安排压缩；旧默认 80 会让第 41 条起形成黑洞。"""
+    cfg = Config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(40)
+    store.save(session)
+    started = threading.Event()
+    release = threading.Event()
+
+    class _Provider:
+        def _complete_json(self, payload, provider_config, response_holder):
+            started.set()
+            release.wait(5)
+            return {"content": "窗口摘要"}
+
+    try:
+        scheduled = schedule_compaction(
+            config=cfg,
+            store=store,
+            session_id=session.session_id,
+            character_id="shenshen",
+            messages=session.messages,
+            provider=_Provider(),
+            provider_config=cfg.chat_settings().active_config,
+        )
+        assert scheduled is True
+        assert started.wait(5), "40 条时必须真的派出压缩，而不是等 80"
+    finally:
+        release.set()
+        store.flush(timeout=10)
+
+
+def test_alignment_caps_a_configured_trigger_above_the_send_window(tmp_path):
+    """即使有人把触发阈值写成 80，窗口 40 一到也必须安排压缩。"""
+    cfg = Config(tmp_path)
+    cfg.set("chat_compact_trigger_messages", 80)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(40)
+    store.save(session)
+    started = threading.Event()
+    release = threading.Event()
+
+    class _Provider:
+        def _complete_json(self, payload, provider_config, response_holder):
+            started.set()
+            release.wait(5)
+            return {"content": "对齐摘要"}
+
+    try:
+        assert schedule_compaction(
+            config=cfg, store=store, session_id=session.session_id,
+            character_id="shenshen", messages=session.messages,
+            provider=_Provider(), provider_config=cfg.chat_settings().active_config,
+        ) is True
+        assert started.wait(5)
+    finally:
+        release.set()
+        store.flush(timeout=10)
+
+
+def test_compaction_state_reports_inflight_and_failure(tmp_path):
+    """K2 竞态：在途/失败必须是可读状态，装配口据此注入确定性降级事实。"""
+    from pet.chat.compaction import compaction_state
+
+    cfg = Config(tmp_path)
+    store = SessionStore(cfg.dir)
+    session = store.create("shenshen", "openai-main", "prompt")
+    session.messages = _messages(40)
+    store.save(session)
+    started = threading.Event()
+    release = threading.Event()
+
+    class _Blocking:
+        def _complete_json(self, payload, provider_config, response_holder):
+            started.set()
+            release.wait(5)
+            return {"content": "模型摘要"}
+
+    try:
+        assert schedule_compaction(
+            config=cfg, store=store, session_id=session.session_id,
+            character_id="shenshen", messages=session.messages,
+            provider=_Blocking(), provider_config=cfg.chat_settings().active_config,
+        ) is True
+        assert started.wait(5)
+        assert compaction_state(session.session_id).state == "inflight"
+    finally:
+        release.set()
+        store.flush(timeout=10)
+
+    deadline = __import__("time").monotonic() + 10
+    while compaction_state(session.session_id).state != "idle" and __import__("time").monotonic() < deadline:
+        __import__("time").sleep(0.01)
+    assert compaction_state(session.session_id).state == "idle"
+
+    class _Failing:
+        def _complete_json(self, payload, provider_config, response_holder):
+            raise RuntimeError("provider down")
+
+    session2 = store.create("shenshen", "openai-main", "prompt")
+    session2.messages = _messages(40)
+    store.save(session2)
+    try:
+        assert schedule_compaction(
+            config=cfg, store=store, session_id=session2.session_id,
+            character_id="shenshen", messages=session2.messages,
+            provider=_Failing(), provider_config=cfg.chat_settings().active_config,
+        ) is True
+        deadline = __import__("time").monotonic() + 10
+        while compaction_state(session2.session_id).state != "failed" and __import__("time").monotonic() < deadline:
+            __import__("time").sleep(0.01)
+        state = compaction_state(session2.session_id)
+        assert state.state == "failed"
+        assert "RuntimeError" in state.failure
+    finally:
+        store.flush(timeout=10)

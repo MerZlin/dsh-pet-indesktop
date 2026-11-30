@@ -7,7 +7,8 @@
 
 - ``schema.py``：配方声明式 schema、五种参数类型的严格校验、§2.2.3 的 Windows
   路径契约（词法契约与文件系统契约分层）。
-- ``recipes.py``：首版 8 条内置配方（3 条 L2 版本查询 + 5 条 L3）与 ``policy_version``。
+- ``recipes.py``：内置配方（3 条 L2 版本查询 + 6 条 L3；Harness P0 起含受控模块
+  执行面 ``py_module``）与 ``policy_version``。
 - ``policy.py``：能力分级（有效 tier 取严）、升档规则（只升不降、缺证据按不可信）、
   语义去重指纹（替身路径换角色占位符）。
 - ``request.py``：深不可变的 ``ExecutionRequest`` 与授权摘要 ``request_digest``。

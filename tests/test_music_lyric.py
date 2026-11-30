@@ -29,6 +29,38 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def _pin_audio_evidence(monkeypatch):
+    """把「系统有没有声音」这条**进程级证据**钉成"读不到"（本文件的前提）。
+
+    本文件驱动的是歌词控制器的进度/暂停记账，前提是"这一拍判定层读不到峰值"——
+    干净进程里 ``detect.decide()`` 恰好就是这个结论（探针没跑 ⇒ 音频档位
+    ``unavailable`` ⇒ ``Decision.silent`` 为假）。但它读的是
+    ``pet.music.detect`` 的**进程级缓存**：只要有别的用例（或产品里残留的唱歌轮询
+    定时器，经某个 ``processEvents()`` 泵到）拉起过真实探针，这台机器的静音读数
+    就会落进缓存，``_audio_allows_playback()`` 随后按 ``SOFT_PAUSE_CONFIRM_TICKS``
+    把每一拍的"在播"采样判成软暂停——第二拍起 ``_on_playback_ready`` 在
+    ``_close_pause_segment()`` **之前**早退，暂停段不再封口，位置整体偏小。
+
+    4.5 全量门第四次（17342 passed / 13 failed，其中本文件 10 条）就是这个形态：
+    ``_tracker.position(105.0)`` 得 1.0 而非 2.0（101→104 的三秒只扣了两秒）、
+    ``_paused_since`` 停在 101.0 不封口、冷却到期不重试——全部是"第二拍被吞掉"。
+    隔离跑 149 条全绿，因为那时缓存里没有峰值读数。
+
+    判定与接线的专门用例在 ``tests/test_music_verdict_wiring.py``（那里用
+    ``_prime_peak`` 显式喂证据，并且自带 ``reset_peak_probe``）；本文件不该被它
+    绑住，所以在这里钉死"读不到"，与 ``_patch_clock`` 钉死时钟同一手法。
+    """
+    from pet.music import lyric_controller as mod
+    from pet.music import recognize
+
+    monkeypatch.setattr(
+        mod.MusicLyricController,
+        "_music_decision",
+        lambda self: recognize.Decision(audio=recognize.AUDIO_UNAVAILABLE),
+    )
+
+
 # ---------------------------------------------------------------- parse_lrc
 
 
@@ -2790,3 +2822,79 @@ def test_parse_lrc_drops_timestamped_credit_lines():
     assert "这首歌讲作词的故事" in texts
     assert not any("作词：" in t or "作曲：" in t or "编曲：" in t for t in texts)
     assert lines[0].at == pytest.approx(2.0)
+
+
+# ------------------------------------------------- 罗马化标记必须活过缓存（Astra P2）
+#: 像拼音/罗马音的样本：无中日文、拉丁文本、带声调符号（`_looks_romanized` 的强信号）。
+_ROMANIZED_LINES = (
+    LyricLine(1.0, "hǎo xiǎng shén me"),
+    LyricLine(2.0, "wǒ bù zhīdào"),
+    LyricLine(3.0, "nǐ hǎo ma"),
+)
+_ORIGINAL_LINES = (
+    LyricLine(1.0, "好想什么"),
+    LyricLine(2.0, "我不知道"),
+    LyricLine(3.0, "你好吗"),
+)
+
+
+def _cache_file(tmp_path):
+    return next(tmp_path.glob("*.json"))
+
+
+def test_the_romanized_flag_survives_the_cache_roundtrip(monkeypatch, tmp_path):
+    """新缓存显式存取 romanized：改前只写 lines/instrumental，读回来一律 False。"""
+    monkeypatch.setattr(music_lyric, "cache_dir", lambda: tmp_path)
+    music_lyric._write_cache("歌A", "手", Lyrics(lines=_ROMANIZED_LINES, romanized=True))
+    got = music_lyric._read_cache("歌A", "手")
+    assert got is not None
+    assert got.romanized is True, "罗马化标记在缓存里丢了（拼音会被当成原文）"
+
+    music_lyric._write_cache("歌B", "手", Lyrics(lines=_ORIGINAL_LINES, romanized=False))
+    plain = music_lyric._read_cache("歌B", "手")
+    assert plain is not None and plain.romanized is False
+    assert _cache_file(tmp_path) is not None
+
+
+def test_an_old_cache_without_the_field_rebuilds_it_from_its_lines(monkeypatch, tmp_path):
+    """旧缓存缺 `romanized` 时按同一 `_looks_romanized(lines)` 重建，不默认 False。"""
+    monkeypatch.setattr(music_lyric, "cache_dir", lambda: tmp_path)
+    payload = {
+        "v": music_lyric._CACHE_VERSION,
+        "title": "歌", "artist": "手", "fetched_at": time.time(),
+        "instrumental": False,
+        "lines": [[line.at, line.text] for line in _ROMANIZED_LINES],
+    }
+    from pet.music.lyric import _cache_path
+
+    _cache_path("歌", "手").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    assert "romanized" not in payload, "这份旧记录本身就是判据（没有那个字段）"
+    got = music_lyric._read_cache("歌", "手")
+    assert got is not None
+    assert got.romanized is True, "旧缓存把拼音当成原文读回来了"
+
+    payload["lines"] = [[line.at, line.text] for line in _ORIGINAL_LINES]
+    _cache_path("歌", "手").write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    original = music_lyric._read_cache("歌", "手")
+    assert original is not None and original.romanized is False
+
+
+def test_the_cache_does_not_change_which_source_wins(monkeypatch, tmp_path):
+    """缓存前后 `_best_found` 拿到的质量标记一致：转写仍不许压过原文。"""
+    monkeypatch.setattr(music_lyric, "cache_dir", lambda: tmp_path)
+    rank = {"lrclib_a": 0, "netease_b": 1}
+    before = music_lyric._best_found(
+        {"lrclib_a": Lyrics(lines=_ROMANIZED_LINES, romanized=True),
+         "netease_b": Lyrics(lines=_ORIGINAL_LINES, romanized=False)}, rank)
+    assert before.lines == _ORIGINAL_LINES, "前提：原文应当胜出"
+
+    music_lyric._write_cache("歌", "手",
+                             Lyrics(lines=_ROMANIZED_LINES, romanized=True))
+    cached = music_lyric._read_cache("歌", "手")
+    after = music_lyric._best_found(
+        {"lrclib_a": cached,
+         "netease_b": Lyrics(lines=_ORIGINAL_LINES, romanized=False)}, rank)
+    assert after.lines == _ORIGINAL_LINES, (
+        "缓存把转写读成原文之后，源优先级反过来压住了真正的中文歌词")

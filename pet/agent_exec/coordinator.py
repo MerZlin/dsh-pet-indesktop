@@ -86,6 +86,7 @@ __all__ = [
     "TURN_EXEC_BUDGET_S",
     "WorkspaceGate",
     "confirm_budget_for",
+    "exec_timeout_for",
     "ledger_category",
     "stop_event_for",
 ]
@@ -108,11 +109,29 @@ SCHEDULER_CONFIRM_BUDGET = 1
 #: 时就拒绝表外来源，所以这里的 ``KeyError`` 是编码错误的硬信号，不是运行期分支。
 _CONFIRM_BUDGET_BY_ORIGIN = {ORIGIN_USER: CONFIRM_BUDGET, ORIGIN_SCHEDULER: SCHEDULER_CONFIRM_BUDGET}
 #: 回合执行预算（§2.3.5 常量）：只累计**实际运行时间**，不含确认等待与清理。
+#: 这是**默认**预算：单条配方声明的上限比它更长时按配方放宽（见 `exec_timeout_for`），
+#: 因此抬一条 pytest 的 600 秒不需要把每条命令的刹车一起抬五倍。
 TURN_EXEC_BUDGET_S = 120.0
 #: 单次确认等待上限（T8）。
 CONFIRM_TIMEOUT_S = 60.0
 #: 来源行（v3 §2.11-B1）的长度上限：它是**一行说明**，不是第二个数据区。
 SOURCE_NOTE_LIMIT = 400
+
+
+def exec_timeout_for(request_timeout_s: float, used_s: float) -> float:
+    """本次执行实际可用的超时（§2.3.3 第 3 步）。
+
+    `min(配方上限, 回合预算 - 本回合已用)`，其中回合预算 = `max(TURN_EXEC_BUDGET_S, 配方上限)`：
+
+    - 既有配方（上限 ≤ 120 秒）的结果与改动前**逐位相同**（`min(cap, 120 - used)`），
+      所以这条放宽不改变任何现存命令的可用时间；
+    - 只有 600 秒这类长配方会拿到它自己声明的预算，且仍然不能超过「本条配方的上限」；
+    - 长任务跑完之后 `used` 已经把预算吃掉，后续请求照旧在入口被 `denied_budget` 挡住
+      ——放宽的是**一条**命令的可用时间，不是回合的总量。
+    """
+    cap = float(request_timeout_s)
+    budget = max(TURN_EXEC_BUDGET_S, cap)
+    return min(cap, budget - max(0.0, float(used_s)))
 
 
 def confirm_budget_for(origin: str) -> int:
@@ -1459,8 +1478,8 @@ class ExecCoordinator:
 
         # ---- 第 3 步：预留执行预算（§2.3.3 第 3 步） ----
         with self._lock:
-            remaining = TURN_EXEC_BUDGET_S - self._turns[live.origin].exec_used_s
-        timeout_s = min(float(request.timeout_s), remaining)
+            used = self._turns[live.origin].exec_used_s
+        timeout_s = exec_timeout_for(request.timeout_s, used)
         if timeout_s < 1.0:
             return self._finish_denied(context, live, "denied_budget")
 

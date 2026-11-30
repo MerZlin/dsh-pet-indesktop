@@ -14,16 +14,15 @@ from __future__ import annotations
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QPixmap
 
-from pet import catalog
 from pet.config import Config
 from pet.window import PetWindow
 
 NAMES = [
-    catalog.IDLE,
-    catalog.TURN,
-    catalog.MOVES[0],
-    catalog.CLICKS[0],
-    catalog.DRAG,
+    "待机呼吸休闲",
+    "东张西望",
+    "螃蟹走路",
+    "点击回应-开心跃动",
+    "被鼠标拖拽悬空反馈",
     "写代码",
 ]
 

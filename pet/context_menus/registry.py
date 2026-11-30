@@ -1,7 +1,6 @@
 """Action registration and tree rendering for the shared Menu Action Model."""
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from typing import Callable
 
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import QMenu, QWidgetAction
 
 from ..config import DEFAULT_MENU_EASTER_EGG
 from .. import features as features_mod
+from .. import platform_facts
 from ..weather.menu import (
     WEATHER_DISABLED_REASON,
     add_show_weather,
@@ -154,12 +154,26 @@ def _callback_available(name: str) -> Availability:
     return lambda pet: callable(getattr(pet, name, None))
 
 
+def _music_supported_here(_pet) -> bool:
+    """音乐动作的平台门：本平台没有 SMTC / 播放器定位能力时整组不出现。
+
+    判据走 ``pet/music/settings.py::music_supported``（与回调闸、设置行同一个真相），
+    不另写一份平台判定（平台事实只有 ``pet.platform_facts`` 一处）。issue #376：
+    macOS 上「音乐」子菜单原本会整组挂出来但每一项都点了无反应。
+    """
+    from ..music import settings as music_settings
+
+    return music_settings.music_supported()
+
+
 def _music_lyric_configured(pet) -> bool:
-    """音乐相关菜单项是否出现：只看设置里有没有开启歌词功能。
+    """音乐相关菜单项是否出现：平台支持，且设置里开启了歌词功能。
 
     刻意**不**依赖实时播放状态——否则菜单结构会随"此刻有没有在放歌"变来变去
     （测试也会因此依赖机器状态）。没在播时改为置灰（见 enabled）。
     """
+    if not _music_supported_here(pet):
+        return False
     return bool(pet.cfg.get("music_lyric_enabled", False))
 
 
@@ -167,7 +181,7 @@ def _memory_trim_available(_pet) -> bool:
     """「回收内存」只对 Windows 显示：其它平台没有 EmptyWorkingSet。
 
     判定走 ``pet/memory_trim.py::is_supported``（与执行层同一判据），不另写一份
-    ``sys.platform`` 比较——菜单给不给看和执行能不能跑必须是同一个真相。
+    平台判定——菜单给不给看和执行能不能跑必须是同一个真相。
     """
     from .. import memory_trim
 
@@ -354,13 +368,13 @@ class MenuActionRegistry:
                 enabled=_music_align_ready,
                 disabled_reason=MUSIC_ALIGN_DISABLED_REASON,
             ),
-            "music_open_netease": MenuActionSpec(add_music_open_netease),
-            "music_open_qqmusic": MenuActionSpec(add_music_open_qqmusic),
+            "music_open_netease": MenuActionSpec(add_music_open_netease, _music_supported_here),
+            "music_open_qqmusic": MenuActionSpec(add_music_open_qqmusic, _music_supported_here),
             # 酷狗 / 汽水与上面两条同源：同一个建造器 + 同一个启动 worker，只有
             # player_key 不同。可用性一律 True（入口位置由布局树保留），装没装由
             # 运行时启用态表达（CONTEXT.md：Runtime Disabled 保留位置 + 解释原因）。
-            "music_open_kugou": MenuActionSpec(add_music_open_kugou),
-            "music_open_soda": MenuActionSpec(add_music_open_soda),
+            "music_open_kugou": MenuActionSpec(add_music_open_kugou, _music_supported_here),
+            "music_open_soda": MenuActionSpec(add_music_open_soda, _music_supported_here),
             # 平台门在 menu_layout 的 available_actions 过滤里生效（非 Windows
             # 整条不出现）；builder 自身也有同一道门，legacy 扁平布局直接调它。
             "memory_trim": MenuActionSpec(add_memory_trim, _memory_trim_available),
@@ -386,11 +400,11 @@ class MenuActionRegistry:
             "deepseek_web": MenuActionSpec(lambda menu, pet: add_deepseek_web(menu)),
             "check_update": MenuActionSpec(_build_check_update, _callback_available("on_check_update")),
             "github_project": MenuActionSpec(_build_github),
-            "quark_download": MenuActionSpec(_build_quark, lambda _pet: sys.platform == "win32"),
+            "quark_download": MenuActionSpec(_build_quark, lambda _pet: platform_facts.is_windows()),
             "agent_link": MenuActionSpec(add_agent_link_menu),
             "proactive_screen": MenuActionSpec(
                 add_proactive_menu,
-                lambda pet: sys.platform == "win32" and callable(getattr(pet, "on_open_chat", None)),
+                lambda pet: platform_facts.is_windows() and callable(getattr(pet, "on_open_chat", None)),
             ),
             # 免打扰：进程级状态，任何宿主（PetWindow / SpriteMenuFacade）都可用，
             # 不做能力判定——菜单里永远给得出入口，用户不必先找开关。

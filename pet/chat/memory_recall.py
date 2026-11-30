@@ -6,9 +6,9 @@
 
 对齐 ``.scratch/memory-v2/SPEC-v2a.md``：
 - 四层 ``user/fact/lesson/topic``；缺省/未知层按 ``fact``；
-- user 层恒定注入（≤600 字符，按 importance + 新近度截）；
+- user 层恒定注入（≤600 字符，按 ``entry_weight`` 截）；
 - fact/lesson/topic 按需命中 top-3（≤600 字符），首轮（turn_index<=1）不命中；
-- 打分 = BM25 长度归一后的 idf 分 × 艾宾浩斯衰减 × importance；
+- 打分 = BM25 长度归一后的 idf 分 × ``entry_weight``（多维权重，见下）；
 - 命中门槛（v2f）：至少一个长度 ≥2 的命中词；只保留本轮最高分 25% 以上的
   条目（相对门槛随语料自适应，绝对 idf 门槛会随 df/N 漂移）；score ≤ 0 永不注入；
 - 已见去重：top-3 的前 2 条不排除已见，第 3 条起跳过已见；
@@ -34,6 +34,12 @@ v2d（质量批，本文件部分）：
 - B5 不交半张地图：命中段/快照段因字预算截断时明写「另有 N 条未展开」，
   一条都放不下时给"地图缺失"的 stub，不返回空串；
 - B16 user 层水位：快照段尾自带「本段已用 X/Y 字符，本层共 N 条」。
+
+批 10C W1（静默权重）：``importance`` 一个乘数换成一列可解释因子
+（``entry_weight``：来源权威 / 稳定性 / 使用价值 / 分层衰减 / 未决冲突降权）。
+user 快照、top-3 召回、动作红线 lesson、静态手册与 ``ChatMemory._enforce_limits``
+的淘汰**全部走同一个函数**，逐因子可单测；分数的口径不变（只乘不加权、仍乘在
+BM25 之后），注入成员与字符/条目上限一个字都没放宽。
 """
 
 from __future__ import annotations
@@ -58,6 +64,9 @@ LAYER_LABELS = {
     "topic": "话题",
 }
 
+#: 历史名（全局 14 天半衰期）。批 10C W1 起衰减按层分（见
+#: ``LAYER_HALF_LIFE_DAYS``）：这个名字保留为 topic 层的半衰期兼未知层兜底，
+#: 与 topic 的 14 天归档阈值同一把尺子。
 HALF_LIFE_DAYS = 14.0
 TOPIC_ARCHIVE_DAYS = 14.0
 USER_CHAR_LIMIT = 600
@@ -429,19 +438,240 @@ def should_show_conflict(
     return conflict_key(a, b) not in dismissed
 
 
+# ---------------------------------------------------------------- 多维权重（W1）
+# 批 10C W1：把「importance 一个乘数」换成一列**可解释、可单测的因子**。每个因子
+# 只回答一个问题，因此任何一次排序变化都能指着某一条说清楚：
+#   source_authority 谁说的 / stability 能活多久 / use_value 被用过多少 /
+#   recency 多久没更新 / conflict 现在是不是和另一条矛盾且未裁决。
+# 分数只做乘法，不做加权和：加权和需要归一化与权重调参，二者都不可解释。
+
+#: 分层衰减半衰期（天）。旧版是全局 14 天、四层共用；按层分的理由是四层的
+#: 生命周期本来就不同：user 是长期身份偏好、lesson 是长期教训、fact 是中期事实、
+#: topic 会自然过时（与 ``TOPIC_ARCHIVE_DAYS`` 同一把尺子）。
+LAYER_HALF_LIFE_DAYS: dict[str, float] = {
+    "user": 180.0,
+    "lesson": 120.0,
+    "fact": 30.0,
+    "topic": HALF_LIFE_DAYS,
+}
+
+#: 来源权威：四档离散值。中间值没有可解释的含义，只会让人调参调到看不出差别。
+SOURCE_AUTHORITY_MANUAL = 1.0      # 用户显式钉下 / 说「记住：」
+SOURCE_AUTHORITY_REPEATED = 0.8    # 同一件事被反复重申
+SOURCE_AUTHORITY_STABLE = 0.6      # 后台提炼的稳定事实（含模型自发记住）
+SOURCE_AUTHORITY_INFERRED = 0.3    # 推断/合并出来的，不是用户原话
+#: 磁盘上出现过的 ``source`` 取值 → 档位（只有 ``manual`` / ``agent`` / ``auto``
+#: 是今天真实写盘的值；``repeated`` / ``inferred`` 是权重合同里的档位名，供测试、
+#: 证据脚本与未来来源使用）。缺省/未知按「稳定事实」：不认识的来源不该被当成
+#: 推断受罚——旧文件照读，绝不因为缺新因子而降级或报错。
+_SOURCE_AUTHORITY_BY_NAME: dict[str, float] = {
+    "manual": SOURCE_AUTHORITY_MANUAL,
+    "repeated": SOURCE_AUTHORITY_REPEATED,
+    "agent": SOURCE_AUTHORITY_STABLE,
+    "auto": SOURCE_AUTHORITY_STABLE,
+    "inferred": SOURCE_AUTHORITY_INFERRED,
+}
+#: 稳定性：这条记忆本身能活多久。
+STABILITY_LONG_TERM = 1.0   # user 层 / 显式「记住」/ lesson
+STABILITY_PROJECT = 0.6     # fact：项目期内有效
+STABILITY_ONE_OFF = 0.3     # topic 与未知层：本来就会过时
+
+#: ``use_value`` 封顶：``1 + log1p(hits)`` 在 hits≈147 之后不再加分。
+USE_VALUE_CAP = 6.0
+
+#: 冲突未决时对**落败方**的折扣（用户最新明确纠正的那条不降权）。
+CONFLICT_PENALTY = 0.6
+
+
+def _hits(entry: dict[str, Any]) -> int:
+    """条目的 hits（脏值按 0，不抛）。"""
+    try:
+        return max(0, int(entry.get("hits", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _source_authority(entry: dict[str, Any]) -> float:
+    """来源权威档位。
+
+    **不再用 ``hits`` 推断“用户反复强调”**（Astra P2）：``hits`` 每次真实召回
+    都会 +1，不是用户确认；拿它升权威等于“被模型多召回两次就变得更可信”，还会
+    与 ``use_value`` 重复奖励同一信号。只有磁盘上明确写成 ``source="repeated"``
+    才算重复档；未写就是不升。
+    """
+    source = str(entry.get("source", "")).strip().lower()
+    return _SOURCE_AUTHORITY_BY_NAME.get(source, SOURCE_AUTHORITY_STABLE)
+
+
+def _is_long_term(entry: dict[str, Any]) -> bool:
+    """长期档：user 层、lesson 层，或用户显式「记住」进来的任何一条。"""
+    if layer_of(entry) in ("user", "lesson"):
+        return True
+    return str(entry.get("source", "")).strip().lower() == "manual"
+
+
+def _stability(entry: dict[str, Any]) -> float:
+    """稳定性：long_term / project / one_off。"""
+    if _is_long_term(entry):
+        return STABILITY_LONG_TERM
+    return STABILITY_PROJECT if layer_of(entry) == "fact" else STABILITY_ONE_OFF
+
+
+def _use_value(entry: dict[str, Any]) -> float:
+    """使用价值：``min(cap, 1 + log1p(hits))``——边际递减，且永远 ≥1。"""
+    return min(USE_VALUE_CAP, 1.0 + math.log1p(_hits(entry)))
+
+
 def decay(entry: dict[str, Any], now: datetime | None = None) -> float:
-    """艾宾浩斯衰减：``0.5 ** (age_days / 14)``（未来时间按 0 天）。"""
+    """分层艾宾浩斯衰减：``0.5 ** (age_days / 该层半衰期)``（未来时间按 0 天）。
+
+    半衰期按层取 ``LAYER_HALF_LIFE_DAYS``（未知层回落 ``HALF_LIFE_DAYS``）；
+    年龄口径仍是 ``updated_at`` → ``created_at``（与旧版一致，不换字段）。
+    """
+    half_life = LAYER_HALF_LIFE_DAYS.get(layer_of(entry), HALF_LIFE_DAYS)
     age_days = max(0.0, (_now(now).timestamp() - _entry_time(entry, "updated_at", "created_at"))
                    / _SECONDS_PER_DAY)
-    return 0.5 ** (age_days / HALF_LIFE_DAYS)
+    return 0.5 ** (age_days / half_life)
+
+
+def entry_weight(
+    entry: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    conflict: bool = False,
+) -> tuple[float, dict[str, Any]]:
+    """一条记忆的综合权重与逐项因子（纯函数，零 I/O、零写盘）。
+
+    返回 ``(score, factors)``。``factors`` 是**给人看/给表看的**读数，不是磁盘
+    字段：权重全程现算，不写回条目、不新增必填盘上字段（旧文件照读）。
+
+    ``conflict=True`` 表示「这条是某条未决冲突的落败方」（由
+    :func:`conflict_penalties` 判，本函数不知道对侧是谁）——只有它乘
+    ``CONFLICT_PENALTY``；胜出方（通常是用户最新明确纠正的那条）不降权，所以
+    不存在"两边一起降权"的假修复。
+    """
+    authority = _source_authority(entry)
+    stability = _stability(entry)
+    use_value = _use_value(entry)
+    recency = decay(entry, now)
+    penalty = CONFLICT_PENALTY if conflict else 1.0
+    score = authority * stability * use_value * recency * penalty
+    factors = {
+        "layer": layer_of(entry),
+        "source_authority": authority,
+        "stability": stability,
+        "use_value": round(use_value, 6),
+        "recency": round(recency, 6),
+        "conflict": penalty,
+    }
+    # 分数**不 round**（Astra P2）：旧的 9 位舍入会把 450 天前的手钉 topic
+    # 压成 0，从而被 ``score > 0`` 永久挡在召回之外。只对展示因子舍入。
+    return score, factors
 
 
 def importance(entry: dict[str, Any]) -> float:
-    """importance：manual=1.2 / auto=1.0；lesson 层恒 ×1.3。"""
-    weight = 1.2 if str(entry.get("source", "")).strip().lower() == "manual" else 1.0
-    if layer_of(entry) == "lesson":
-        weight *= 1.3
-    return weight
+    """历史名：**就是** :func:`entry_weight` 的分数（单一真源，不做第二套口径）。
+
+    旧实现是 ``manual 1.2 / auto 1.0 / lesson ×1.3`` 的乘数；W1 起由多维权重
+    取代，旧签名保留给既有调用点，行为随权重一起变（不再有"两个真源"）。
+    """
+    return entry_weight(entry)[0]
+
+
+def heat_tier(
+    entry: dict[str, Any],
+    now: datetime | None = None,
+    *,
+    conflict: bool = False,
+) -> str:
+    """热/温/冷三档（注入路径的**分类**，不改变任何上限）。
+
+    - ``hot``：恒定注入——user 层与手钉 lesson（后者进 planner 静态手册）；
+    - ``warm``：按需命中——fact/topic/自动 lesson，走 BM25 × entry_weight top-3；
+    - ``cold``：已归档（含 user_forget / dream 封存 / topic 超期）或未决冲突的
+      落败方——**不注入**，数据仍在、可恢复。
+    """
+    if conflict or is_archived(entry, _now(now)):
+        return "cold"
+    layer = layer_of(entry)
+    if layer == "user":
+        return "hot"
+    if layer == "lesson" and str(entry.get("source", "")).strip().lower() == "manual":
+        return "hot"
+    return "warm"
+
+
+def _conflict_loser(
+    left: dict[str, Any],
+    right: dict[str, Any],
+    moment: datetime,
+) -> dict[str, Any] | None:
+    """冲突对里被降权的一方；两条都判不出（无 id）时返回 ``None``。
+
+    规则：纯内容权重（不含冲突因子）低的先降权 → 用户最新明确纠正的那条因此
+    永远优先于旧推断；同分先降权非手钉的一方，再降权更旧的一条，最后按 id
+    定序（同库两次跑结果一致）。
+    """
+    if not str(left.get("id", "") or "") or not str(right.get("id", "") or ""):
+        return None
+    left_manual = str(left.get("source", "")).strip().lower() == "manual"
+    right_manual = str(right.get("source", "")).strip().lower() == "manual"
+    # **只有“用户显式纠正 vs 非显式来源”才自动判落败方**（Astra P1 修正）：
+    # 1. manual 方永远赢，不再先比综合权重——否则旧 auto 的高 hits 会把今天的
+    #    明确纠正压成冷档；
+    # 2. 两条都 manual / 都非 manual 时**不自动判输赢**：它们是两条同等权威的
+    #    说法（或两条自动推断），强行选一个等于静默覆盖。保留两条、只显示冲突
+    #    提示；等用户下一次明确纠正或裁决。
+    # 这也避免把“同一模板的第 1 条/第 2 条”这类数字差异误判成必须删一边的冲突。
+    if left_manual == right_manual:
+        return None
+    return right if left_manual else left
+
+
+def conflict_penalties(
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
+    layers: tuple[str, ...] | list[str] | None = None,
+) -> frozenset[str]:
+    """未决冲突里**落败方**的 id 集合（降权/降温/先淘汰的唯一判据）。
+
+    「未决」与注入段的冲突提示同源（``should_show_conflict``：内容冲突 ∧ 双方
+    未封存 ∧ ``conflict_key ∉ dismissed``），所以用户一旦在记忆管理里裁决过，
+    降权立刻消失——降权是**未决**的临时状态，不是给某条记忆贴的标签。
+
+    成本口径与 ``detect_conflicts`` 相同：``scan_scope`` 每层只扫
+    ``PAIRWISE_SCAN_PER_LAYER`` 条（这是既有的唯一两两判定上限，本函数不加第二
+    套上限）；``layers`` 让调用方只算自己关心的层（user 段与命中段各算各的，
+    因为 ``content_conflict`` 只在同层之间成立）。
+    """
+    moment = _now(now)
+    wanted = tuple(layers) if layers else LAYERS
+    dismissed_keys = frozenset(dismissed or ())
+    scanned_ids, _coverage = scan_scope(entries)
+    buckets: dict[str, list[dict[str, Any]]] = {layer: [] for layer in wanted}
+    for entry in entries:
+        entry_id = str(entry.get("id", "") or "")
+        if not entry_id or entry_id not in scanned_ids:
+            continue
+        layer = layer_of(entry)
+        if layer in buckets:
+            buckets[layer].append(entry)
+    losers: set[str] = set()
+    for layer in wanted:
+        bucket = buckets[layer]
+        for index, left in enumerate(bucket):
+            for right in bucket[index + 1:]:
+                if not _conflict_candidate(left, right):
+                    continue
+                if not should_show_conflict(
+                        left, right, now=moment, dismissed=dismissed_keys):
+                    continue
+                loser = _conflict_loser(left, right, moment)
+                if loser is not None:
+                    losers.add(str(loser.get("id", "")))
+    return frozenset(losers)
 
 
 def _last_activity(entry: dict[str, Any]) -> float:
@@ -719,14 +949,20 @@ def score_entry(
     now: datetime | None = None,
     *,
     avgdl: float | None = None,
+    conflict: bool = False,
 ) -> float:
-    """单条打分：BM25 长度归一的命中 idf 和 × 衰减 × importance；无命中 = 0。
+    """单条打分：BM25 长度归一的命中 idf 和 × ``entry_weight``；无命中 = 0。
 
     门槛①：命中词必须至少有一个长度 ≥2（v2c M4：单字符/全库常见词不足以
     支撑一次注入）。绝对 idf 门槛已删除（v2f N2：它随 df/N 漂移，会让共享
     主题词的整组记忆检索不到）；相对门槛由 ``recall`` 用本轮最高分统一应用。
     ``avgdl`` 缺省按本条自身长度兜底，生产路径（``rank_entries`` / ``recall``）
     会传入全库均值。
+
+    W1 起权重是**一个**乘数（``entry_weight`` 里已经含 recency 与来源权威），
+    旧版 ``decay × importance`` 的两连乘必须一起消失——否则衰减会被算两遍。
+    ``conflict=True`` 表示本条是未决冲突的落败方（由 :func:`conflict_penalties`
+    判定后由调用方传入）。
     """
     keywords = _entry_keywords(entry)
     if not keywords or not query_keywords:
@@ -745,7 +981,8 @@ def score_entry(
     denominator = 1.0 + BM25_K1 * (
         1.0 - BM25_B + BM25_B * len(keywords) / corpus_avgdl)
     bm25 = intersection * (BM25_K1 + 1.0) / denominator
-    return bm25 * decay(entry, now) * importance(entry)
+    weight, _factors = entry_weight(entry, now, conflict=bool(conflict))
+    return bm25 * weight
 
 
 def rank_entries(
@@ -755,19 +992,29 @@ def rank_entries(
     now: datetime | None = None,
     idf: dict[str, float] | None = None,
     avgdl: float | None = None,
+    dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> list[tuple[float, dict[str, Any]]]:
-    """按命中分降序返回 ``(score, entry)``；user 层与归档 topic 不参与。
+    """按命中分降序返回 ``(score, entry)``；user 层、归档 topic、冷档不参与。
 
     ``idf`` / ``avgdl`` 由调用方传入时按它打分（recall 用全部未归档条目统计，
     避免候选集大小改变让排序反转）；不传则沿用旧口径按候选集现算。
+
+    W1/W2：未决冲突的落败方是 **cold——不注入**（不只是降权）。``dismissed``
+    必须由调用方把同一份“都留着”裁决传进来，否则已裁决的冲突仍会被误判冷
+    （Astra P1）。``conflict_penalties`` 每层只扫 ``PAIRWISE_SCAN_PER_LAYER`` 条。
     """
     moment = _now(now)
     query_keywords = set(extract_keywords(query, limit=_QUERY_KEYWORD_LIMIT))
     if not query_keywords:
         return []
+    penalized = conflict_penalties(
+        entries, now=moment, dismissed=dismissed,
+        layers=("fact", "lesson", "topic"))
     candidates = [
         entry for entry in entries
-        if layer_of(entry) != "user" and not is_archived(entry, moment)
+        if layer_of(entry) != "user"
+        and not is_archived(entry, moment)
+        and str(entry.get("id", "") or "") not in penalized
     ]
     if idf is not None and avgdl is not None:
         weights, corpus_avgdl = idf, avgdl
@@ -778,7 +1025,8 @@ def rank_entries(
     scored = []
     for entry in candidates:
         score = score_entry(
-            entry, query_keywords, weights, moment, avgdl=corpus_avgdl)
+            entry, query_keywords, weights, moment, avgdl=corpus_avgdl,
+            conflict=str(entry.get("id", "")) in penalized)
         if score > 0:
             scored.append((score, entry))
     scored.sort(
@@ -926,6 +1174,7 @@ def lesson_hits(
     *,
     now: datetime | None = None,
     top_k: int = ACTION_LESSON_TOP_K,
+    dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> tuple[dict[str, Any], ...]:
     """按查询命中 lesson（动作类工具的「这条教训管不管这次操作」判据）。
 
@@ -949,6 +1198,13 @@ def lesson_hits(
         return ()
     idf, avgdl = _corpus_stats(
         [entry for entry in entries if not is_archived(entry, moment)])
+    penalized = conflict_penalties(
+        entries, now=moment, dismissed=dismissed, layers=("lesson",))
+    # W2/Astra P1：冷档不参与任何注入，红线命中同样过滤落败方。
+    candidates = [
+        entry for entry in candidates
+        if str(entry.get("id", "") or "") not in penalized
+    ]
     scored = [
         (score_entry(entry, query_keywords, idf, moment, avgdl=avgdl), entry)
         for entry in candidates
@@ -975,17 +1231,20 @@ def static_lessons(
     *,
     now: datetime | None = None,
 ) -> tuple[dict[str, Any], ...]:
-    """静态手册：``source=="manual"`` 的 lesson，按 importance × 新近度取前 N 条。
+    """静态手册：``source=="manual"`` 的 lesson，按 ``entry_weight`` 取前 N 条。
 
     用户手钉的教训是**显式指令**，不该靠一次 BM25 命中与否决定它出不出现，所以
     它进 planner system（动作前必然可见）；自动提炼的 lesson 走按需命中
     （:func:`lesson_hits`），两者不重叠。
+
+    W1：排序改用与注入/淘汰同一个 ``entry_weight``（手钉内容在冲突中永远不是
+    落败方，所以这里不需要冲突因子）。
     """
     moment = _now(now)
     planned = lesson_candidates(entries, now=moment, manual_only=True)
     planned.sort(
         key=lambda entry: (
-            -(importance(entry) * decay(entry, moment)),
+            -entry_weight(entry, moment)[0],
             -_entry_time(entry, "updated_at", "created_at"),
             str(entry.get("id", "")),
         )
@@ -1111,7 +1370,7 @@ def render_user_snapshot(
     char_limit: int = USER_CHAR_LIMIT,
     dismissed: frozenset[str] | set[str] = frozenset(),
 ) -> str:
-    """user 层恒定注入段：按 importance × 新近度排序，硬字符上限。
+    """user 层恒定注入段：按 ``entry_weight`` 排序，硬字符上限。
 
     ``dismissed`` 是「都留着」的裁决集合（P1-a ①：**由 ``memory_payload()``
     读一次再传进来**，本函数自己不读盘）。冲突短提示经 ``conflict_ids()`` 现算。
@@ -1125,21 +1384,31 @@ def render_user_snapshot(
     v2d P2-4：已封存（``is_archived``，含 FORGET 的 ``user_forget`` 与 dream 的
     stale 封存）的 user 条目**不进注入**——软封存如果只写标记而这里照旧渲染，
     "忘掉"就只是换了个字段。条数与水位只数可见条目。
+
+    W1：排序换成 ``entry_weight``（含分层衰减），且未决冲突的落败方降权——用户
+    最新明确纠正的那条因此排在被纠正的旧说法前面。**注入成员、条数与字符上限
+    一个字都没动**：这里只改顺序，不加条目。
     """
     limit = max(0, int(char_limit))
     moment = _now(now)
+    # W2：未决冲突的落败方是冷档——**不注入**（Astra P1）。必须先算冲突，
+    # 再过滤 user 条目；只降权会让它仍以 58% 分数进入注入段。
+    penalized = conflict_penalties(
+        entries, now=moment, dismissed=dismissed, layers=("user",))
     user_entries = [
         entry for entry in entries
         if layer_of(entry) == "user"
         and str(entry.get("text", "")).strip()
         and not is_archived(entry, moment)
+        and str(entry.get("id", "") or "") not in penalized
     ]
     if not user_entries:
         return ""
     user_entries.sort(
         key=lambda entry: (
-            -(importance(entry) * decay(entry, moment)),
+            -entry_weight(entry, moment)[0],
             -_entry_time(entry, "updated_at", "created_at"),
+            str(entry.get("id", "")),
         )
     )
     hinted = conflict_ids(user_entries, entries, now=moment, dismissed=dismissed)
@@ -1203,7 +1472,8 @@ def recall(
     # 改变既有条目的相对稀有度（v2b 盲审 G：N=3 与 N=42 排序反转）。
     idf, avgdl = _corpus_stats(
         [entry for entry in entries if not is_archived(entry, moment)])
-    ranked = rank_entries(entries, query, now=moment, idf=idf, avgdl=avgdl)
+    ranked = rank_entries(
+        entries, query, now=moment, idf=idf, avgdl=avgdl, dismissed=dismissed)
     # 影子观测：与上面的排序/门槛共用同一份 idf，但**不影响**任何返回值。
     _observe_gate(honest_gate(
         ranked,

@@ -377,7 +377,7 @@ def test_confirm_creates_session_sends_and_writes_back(tmp_path):
 
     # 模型回复到达 → 摘要气泡 + assistant 落库
     service.finished.emit("rid-1", "这是摘要")
-    _qapp().processEvents()
+    assert _pump_until(_qapp(), lambda: any("解读完成" in b for b in win.bubbles))
 
     # 会话落库：user + assistant（AI 对话窗口可见）
     store = SessionStore(tmp_path, "")
@@ -577,7 +577,7 @@ def test_sync_flag_off_still_interpret(tmp_path):
     service.finished.emit("rid-1", "这是摘要")
 
     assert calls == []
-    assert any("解读完成" in bubble for bubble in win.bubbles)
+    assert _pump_until(_qapp(), lambda: any("解读完成" in b for b in win.bubbles))
     sessions = SessionStore(tmp_path, "").list("shenshen")
     assert any(
         message.content == "这是摘要"

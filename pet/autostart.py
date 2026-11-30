@@ -13,10 +13,16 @@
 - PyInstaller 打包（sys.frozen）：Windows 自启动先用 `start /D` 切到 exe 所在目录再启动 exe；
   macOS/Linux 指向 .app 内二进制自身 / onedir 内二进制自身；
 - 源码运行：Windows 用 `pythonw -m pet`，macOS/Linux 用 `python -m pet`（带工作目录）。
+
+删除（关闭自启 / 卸载清理）之前必须先判定值数据指向**本次安装目录**：值名取自
+`APP_DIR_NAME`，与"谁装的"无关，同一台机器上可能是另一个安装写的同名值。判不出
+归属的一律保留——宁可留一个自启项，也不误删别人的（判定在 `run_value_verdict`，
+唯一的删除原语是 `_delete_run_value`）。
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shlex
@@ -24,6 +30,7 @@ import sys
 from pathlib import Path
 
 from .config import APP_DIR_NAME
+from . import platform_facts
 
 # macOS LaunchAgent 按变体隔离（plist 文件名/Label），避免多版本互覆盖
 _APP_BASE_ID = "com.merzlin.dsh-pet-standalone"
@@ -46,11 +53,14 @@ KNOWN_VALUE_NAMES = (
     "dsh-pet-standalone-gif-chat",
 )
 
-_IS_WIN = sys.platform == "win32"
-_IS_MAC = sys.platform == "darwin"
-_IS_LINUX = sys.platform.startswith("linux")
+# 自启值归属：值名取自 ``APP_DIR_NAME``，与"谁装的"无关——同一台机器上可以是
+# **另一个安装**写下的同名值。因此删除前必须看值数据指向哪个目录，而不是看值名。
+OWN = "own"              # 数据指向本次安装目录
+FOREIGN = "foreign"      # 数据指向另一个安装目录
+ABSENT = "absent"        # 值不存在
+UNPARSED = "unparsed"    # 数据解析不出可信路径（fail-safe：保留）
 
-if _IS_WIN:
+if platform_facts.is_windows():
     import winreg
 
 
@@ -94,7 +104,7 @@ def _linux_desktop_content() -> str:
 def _pythonw_path() -> str:
     """Windows 源码运行时，取与 python.exe 同目录的 pythonw.exe（无控制台窗口）。"""
     exe = sys.executable
-    if _IS_WIN and exe.lower().endswith("python.exe"):
+    if platform_facts.is_windows() and exe.lower().endswith("python.exe"):
         return exe[: -len("python.exe")] + "pythonw.exe"
     return exe
 
@@ -136,6 +146,119 @@ def _win_command_target_exists(command: str) -> bool:
     return all(Path(item).exists() for item in paths)
 
 
+def _canonical(path_text) -> str | None:
+    """把路径规范化成可等价比较的文本；判不出返回 None。
+
+    覆盖注册表里真实出现过的差异：引号包裹、正/反斜杠、大小写、末尾分隔符、
+    8.3 短名与长名（``realpath`` 在 Windows 上走 GetFinalPathNameByHandle，
+    真有这个路径时才解析得到长名）。
+    """
+    if isinstance(path_text, Path):
+        text = str(path_text)
+    elif isinstance(path_text, str):
+        text = path_text
+    else:
+        return None
+    text = text.strip().strip('"').strip()
+    if not text:
+        return None
+    text = os.path.expandvars(text)
+    # 相对路径由 Windows 目录（System32）解析，不是"本次安装目录"的等价形态
+    if not os.path.isabs(text):
+        return None
+    try:
+        text = os.path.realpath(text) if os.path.exists(text) else os.path.abspath(text)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return text.replace("\\", "/").rstrip("/").lower()
+
+
+def install_dir() -> Path | None:
+    """本次运行的安装目录——自启归属判定的基准。
+
+    打包运行 = exe 所在目录；源码运行 = 仓库根（``_win_command`` 写进 ``/D``
+    的那一个）。判不出返回 ``None``：调用方据此按"无法判定"处理，绝不据此删除。
+    """
+    if getattr(sys, "frozen", False):
+        exe = str(getattr(sys, "executable", "") or "").strip()
+        if not exe:
+            return None
+        try:
+            return Path(exe).resolve().parent
+        except (OSError, RuntimeError, ValueError):
+            return None
+    return _project_root()
+
+
+def autostart_targets(command) -> tuple[str, ...]:
+    """自启命令里被引用的路径原文（引号形态优先，无引号时取整串与逐 token）。"""
+    if not isinstance(command, str):
+        return ()
+    text = command.strip()
+    if not text:
+        return ()
+    quoted = [item.strip() for item in re.findall(r'"([^"]*)"', text) if item.strip()]
+    if quoted:
+        return tuple(quoted)
+    return tuple(part for part in [text, *text.split()] if part.strip())
+
+
+def _value_owner(command, install) -> tuple[str, str]:
+    """值数据归谁：返回 ``(OWN/FOREIGN/UNPARSED, 诊断用的原文)``。
+
+    只要**任一**被引用的路径落在本次安装目录（它自己或它的直接子项）就算本次安装的；
+    其余情况一律保守：解析不出可信路径 → ``UNPARSED``，解析出来但都不是本目录
+    → ``FOREIGN``。两者都不许删（见 :func:`disable`）。
+    """
+    if not isinstance(command, str):
+        return UNPARSED, repr(command)[:200]
+    targets = autostart_targets(command)
+    base = _canonical(install)
+    if base is None or not targets:
+        return UNPARSED, command.strip()[:200]
+    other = ""
+    resolved = False
+    for target in targets:
+        canonical = _canonical(target)
+        if canonical is None:
+            continue
+        resolved = True
+        if canonical == base or canonical.rsplit("/", 1)[0] == base:
+            return OWN, ""
+        if not other:
+            other = target[:200]
+    if not resolved:
+        return UNPARSED, targets[0][:200]
+    return FOREIGN, other
+
+
+def run_value_verdict(name: str, install=None) -> tuple[str, str]:
+    """读 HKCU Run 里 ``name`` 的数据并判定归属，返回 ``(verdict, detail)``。
+
+    ``detail`` 只用于诊断（另一个安装的路径 / 判不出的原文），不参与判定。
+    注册表打不开抛 ``OSError``，由调用方决定怎么报（:func:`disable` 按失败处理）。
+    """
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        try:
+            data, _kind = winreg.QueryValueEx(key, name)
+        except FileNotFoundError:
+            return ABSENT, ""
+    return _value_owner(data, install_dir() if install is None else install)
+
+
+def _delete_run_value(name: str) -> bool:
+    """删除 HKCU Run 里的一个值——**唯一**的删除原语：只负责删，判定在调用方。
+
+    返回是否真的删掉了（值本来就不存在 → ``False``，供需要计数的调用方使用）。
+    """
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        try:
+            winreg.DeleteValue(key, name)
+        except FileNotFoundError:
+            return False
+    return True
+
+
 def cleanup_stale_entries() -> int:
     """清理指向已不存在路径的失效开机自启项（Windows）。
 
@@ -143,21 +266,18 @@ def cleanup_stale_entries() -> int:
     已删除路径的命令，导致每次开机弹终端报“找不到文件夹”。这里只删除
     路径已失效的已知 dsh-pet 项，不影响其他仍有效的变体自启。
     """
-    if not _IS_WIN:
+    if not platform_facts.is_windows():
         return 0
     removed = 0
     try:
         for name, command in _iter_known_win_values():
             if _win_command_target_exists(command):
                 continue
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
-            ) as key:
-                try:
-                    winreg.DeleteValue(key, name)
+            try:
+                if _delete_run_value(name):
                     removed += 1
-                except FileNotFoundError:
-                    pass
+            except OSError:
+                pass
     except OSError:
         pass
     return removed
@@ -165,7 +285,7 @@ def cleanup_stale_entries() -> int:
 
 def is_enabled() -> bool:
     """当前变体是否已注册开机自启（只查当前变体自己的注册表值）。"""
-    if _IS_WIN:
+    if platform_facts.is_windows():
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
                 command, _ = winreg.QueryValueEx(key, VALUE_NAME)
@@ -190,9 +310,9 @@ def is_enabled() -> bool:
         except FileNotFoundError:
             # 只认当前变体自己的值；其他变体的自启状态互不影响。
             return False
-    if _IS_MAC:
+    if platform_facts.is_macos():
         return _plist_path().exists()
-    if _IS_LINUX:
+    if platform_facts.is_linux():
         path = _desktop_path()
         # 兼容手动删除或 DE 禁用：文件存在即视为已开启（与 macOS 同策略）
         return path.exists()
@@ -219,7 +339,7 @@ def _mac_program_args() -> list[str]:
 
 def enable() -> bool:
     """开启自启；返回是否写入成功（Windows 回读注册表验证，macOS 验证 plist 存在，Linux 验证 .desktop 存在）。"""
-    if _IS_WIN:
+    if platform_facts.is_windows():
         try:
             # 只写当前变体自己的值，不影响其他 Chat/无 Chat 变体的自启状态。
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
@@ -230,7 +350,7 @@ def enable() -> bool:
             return bool(value)
         except OSError:
             return False
-    elif _IS_MAC:
+    elif platform_facts.is_macos():
         import plistlib
 
         try:
@@ -247,7 +367,7 @@ def enable() -> bool:
             return _plist_path().exists()
         except OSError:
             return False
-    elif _IS_LINUX:
+    elif platform_facts.is_linux():
         try:
             path = _desktop_path()
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -259,24 +379,40 @@ def enable() -> bool:
 
 
 def disable() -> bool:
-    """关闭自启；返回是否已清除。"""
-    if _IS_WIN:
+    """关闭自启；返回是否已清除。
+
+    Windows 上删除前必须先判定值数据指向**本次安装目录**：值名取自
+    ``APP_DIR_NAME``，与安装身份无关，同一台机器上可能是另一个安装写的同名值。
+    指向别处（``FOREIGN``）或判不出（``UNPARSED``）一律保留，只记一条可诊断
+    日志——宁可留一个自启项，也不误删别人的。
+    """
+    if platform_facts.is_windows():
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-                try:
-                    winreg.DeleteValue(key, VALUE_NAME)
-                except FileNotFoundError:
-                    pass
-            return True
+            verdict, detail = run_value_verdict(VALUE_NAME)
         except OSError:
             return False
-    elif _IS_MAC:
+        if verdict == OWN:
+            try:
+                _delete_run_value(VALUE_NAME)
+            except OSError:
+                return False
+            return True
+        if verdict == ABSENT:
+            return True     # 幂等：本来就没有这一项
+        logging.getLogger(__name__).warning(
+            "自启值 %s %s，保留不删：%s",
+            VALUE_NAME,
+            "属于另一个安装" if verdict == FOREIGN else "的数据无法解析",
+            detail or "<空>",
+        )
+        return True
+    elif platform_facts.is_macos():
         try:
             _plist_path().unlink(missing_ok=True)
             return True
         except OSError:
             return False
-    elif _IS_LINUX:
+    elif platform_facts.is_linux():
         try:
             _desktop_path().unlink(missing_ok=True)
             return True

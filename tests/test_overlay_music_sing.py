@@ -100,7 +100,7 @@ def test_music_sing_switches_to_sing_anim_and_back(tmp_path):
 
 
 def test_music_sing_replays_clip_while_music_continues(tmp_path):
-    """唱歌 clip 播完而音乐仍在放 → 无缝续播（window.py:2595-2601 语义）。
+    """唱歌 clip 播完而音乐仍在放 → 无缝续播（legacy ``window.py::PetWindow._on_anim_ended`` 语义）。
 
     收口判据归状态机（``BehaviorController.sing_continue_provider``），不再是
     extras 链观测到的「ACTS → IDLE 下降沿」：后者只在掷骰恰好落到待机时才成立，

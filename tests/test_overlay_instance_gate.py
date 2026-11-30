@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -252,6 +253,194 @@ def test_gate_path_blocked_fails_open(tmp_path):
     gate.release()  # no-op，不炸
 
 
+# --------------------------------------------------- 残锁接管与诊断（issue #411）
+# issue #411：强杀后 ``overlay-instance.lock`` 残留，之后每次启动静默退出（双击无
+# 反应、无日志），要手动删锁才恢复。下面四类用真锁目录 + 真子进程 + 真 Qt 覆盖：
+# 已死 pid（既有用例）、pid 被复用给活进程、只读残锁（删不掉 → 永久拒绝）、
+# 活持有者（绝不能抢）。时序一律用 ``utime`` 拨锁龄，不 sleep 赌 30 秒窗口。
+_DECOY = "import time;\ntime.sleep(600)"
+
+
+def _backdate(path: Path, seconds: float) -> None:
+    """把锁文件 mtime 拨回过去：不 sleep 也能造出"锁龄 5 秒 / 1 小时"。"""
+    stamp = time.time() - seconds
+    os.utime(path, (stamp, stamp))
+
+
+def _spawn_decoy() -> subprocess.Popen:
+    """活着的无关 python 进程：模拟"残锁里的 pid 被系统复用给后来者"。"""
+    return subprocess.Popen(
+        [sys.executable, "-c", _DECOY],
+        cwd=str(_REPO_ROOT),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _kill_holder_leaving_residue(config_dir: Path) -> tuple[Path, int]:
+    """真子进程持门 → 强杀（不走 release）→ 返回 (残留锁路径, 已死的持有者 pid)。"""
+    ready = config_dir / "holder-ready"
+    proc = _spawn_gate_holder(config_dir, ready)
+    try:
+        _wait_for(lambda: ready.exists(), "子进程未在预算内抢到进程门")
+        holder_pid = int(ready.read_text(encoding="utf-8").split()[1])
+        _kill_hard(holder_pid)
+        _wait_for(lambda: proc.poll() is not None, "持有进程未被强杀掉", timeout=30)
+    finally:
+        _reap(proc)
+    lock_path = config_dir / gate_mod.LOCK_NAME
+    assert lock_path.exists() is True
+    return lock_path, holder_pid
+
+
+def _trace_text(config_dir: Path) -> str:
+    return (config_dir / gate_mod.TRACE_NAME).read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="接管只在有内核兜底的平台做：POSIX 上删锁文件不会被内核挡住（活锁也可能被删）",
+)
+def test_reused_pid_residue_is_taken_over_immediately(tmp_path):
+    """pid 复用：残锁里的 pid 已被系统分给一个活着的同名进程 → 必须立刻接管。
+
+    判据与 ``pack_runtime`` 同源（进程创建晚于锁写入 ⇒ 它不可能是当初的持有者）。
+    旧行为：Qt 只看「pid 活着 + 锁龄 < 30s」，于是拒到锁龄 30 秒（本机实测
+    30.1s 才自愈），这段时间双击就是"无反应"，而日志里没有任何原因。
+    """
+    lock_path, holder_pid = _kill_holder_leaving_residue(tmp_path)
+    decoy = _spawn_decoy()
+    try:
+        _wait_for(lambda: pid_alive(decoy.pid), "诱饵进程没起来")
+        lines = lock_path.read_text(encoding="utf-8").splitlines()
+        assert lines[0].strip() == str(holder_pid)
+        lines[0] = str(decoy.pid)
+        lock_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # 真实 pid 复用的时序：锁写入早于后来者的创建；同时保持锁龄 < 30s，
+        # 否则旧代码里 Qt 的 mtime 规则会顺手接管，用例就抓不到 pid 复用这一支。
+        _backdate(lock_path, 5.0)
+        assert pid_alive(decoy.pid) is True
+
+        gate = gate_mod.OverlayInstanceGate(tmp_path)
+        assert gate.acquire() is True, "pid 复用残锁必须立刻接管"
+        assert (gate.acquired, gate.held) == (True, True)
+        assert gate.holder_pid() == os.getpid()
+        gate.release()
+    finally:
+        decoy.kill()
+        decoy.wait(timeout=30)
+
+    trace = _trace_text(tmp_path)
+    assert "recovered" in trace
+    assert f"old_holder={decoy.pid}" in trace
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="只读属性只在 Windows 上挡住 unlink（POSIX 删文件看目录权限，Qt 自己就能删）",
+)
+def test_readonly_residue_is_taken_over(tmp_path):
+    """只读残锁：Windows 上 ``QFile::remove`` 删不掉 → 旧行为永久拒绝（每次启动都退）。
+
+    这正是 #411「必须手动删锁才能恢复」的机型之一：文件在，持有者早没了，判定也
+    认定陈旧，但删不动，于是每启动一次退一次。修复必须由门自己清掉只读属性再删。
+    """
+    lock_path, _holder_pid = _kill_holder_leaving_residue(tmp_path)
+    os.chmod(lock_path, stat.S_IREAD)
+    _backdate(lock_path, 120.0)
+    try:
+        gate = gate_mod.OverlayInstanceGate(tmp_path)
+        assert gate.acquire() is True, "只读残锁必须能自愈，而不是每次都静默退出"
+        assert gate.held is True
+        gate.release()
+    finally:
+        if lock_path.exists():
+            os.chmod(lock_path, stat.S_IWRITE)
+    assert lock_path.exists() is False
+    assert "recovered" in _trace_text(tmp_path)
+
+
+def test_live_holder_lock_is_never_taken_over_even_when_old(tmp_path):
+    """活着的持有者绝不被抢：锁龄 1 小时的活锁也只能拒绝，不许动它的锁文件。
+
+    这是上面两条接管逻辑的反向护栏——"陈旧"的唯一凭据是持有者已被证明不在，
+    不是锁龄，更不是"我想启动"。
+    """
+    holder = gate_mod.OverlayInstanceGate(tmp_path)
+    assert holder.acquire() is True
+    _backdate(holder.path, 3600.0)
+    try:
+        blocked = gate_mod.OverlayInstanceGate(tmp_path)
+        assert blocked.acquire() is False
+        assert (blocked.acquired, blocked.held) == (False, False)
+        assert holder.path.exists() is True
+        assert gate_mod.OverlayInstanceGate(tmp_path).holder_pid() == os.getpid()
+    finally:
+        holder.release()
+    trace = _trace_text(tmp_path)
+    assert "recovered" not in trace
+    assert "refused" in trace
+    # 危险路径也必须留证据：判据被锁龄/时间戳骗成"没人在跑"时，接管会尝试删除，
+    # 而活锁的独占句柄让删除失败（Windows）或直接跳过接管（POSIX）——结果都是拒绝。
+    assert "refused-detail" in trace
+    assert "takeover=" in trace
+
+
+def test_refusal_trace_names_holder_verdict_and_recovery_hint(tmp_path):
+    """拒绝要在盘上留下可诊断的证据（窗口化产物没有 stderr：这就是 #411 的"无日志"）。
+
+    留痕必须能回答四件事：谁在拒绝、记录里的持有者是谁、判据结论是什么、以及
+    "我该怎么办"。旧行为只有 ``refused pid=... holder=... lock=...``，用户看到
+    的只是"双击没反应"。
+    """
+    holder = gate_mod.OverlayInstanceGate(tmp_path)
+    assert holder.acquire() is True
+    try:
+        blocked = gate_mod.OverlayInstanceGate(tmp_path)
+        assert blocked.acquire() is False
+    finally:
+        holder.release()
+
+    trace = _trace_text(tmp_path)
+    assert f"refused pid={os.getpid()}" in trace
+    assert "refused-detail" in trace
+    assert "verdict=alive" in trace
+    assert f"holder={os.getpid()}" in trace
+    assert f"lock={tmp_path / gate_mod.LOCK_NAME}" in trace
+    assert "age=" in trace
+    assert "手动删除" in trace
+
+
+def test_unreadable_lock_refusal_names_the_path_and_verdict(tmp_path):
+    """锁路径读不出持有者（同名目录占位）→ 判不出就拒绝，但要说清是哪个文件、为什么。"""
+    (tmp_path / gate_mod.LOCK_NAME).mkdir()
+    gate = gate_mod.OverlayInstanceGate(tmp_path)
+    assert gate.acquire() is False
+    gate.release()  # 未持有：no-op
+
+    trace = _trace_text(tmp_path)
+    assert "verdict=unknown" in trace
+    assert f"lock={tmp_path / gate_mod.LOCK_NAME}" in trace
+    assert "手动删除" in trace
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows 独占：CRT 打开的文件句柄会让 DeleteFile 抛 WinError 32（删不掉的残锁）",
+)
+def test_undeletable_residue_refusal_records_the_delete_error(tmp_path):
+    """残锁删不掉时不许静默：留痕要写下失败原因，并给出"手动删哪个文件"。"""
+    lock_path, _holder_pid = _kill_holder_leaving_residue(tmp_path)
+    with open(lock_path, "rb"):
+        gate = gate_mod.OverlayInstanceGate(tmp_path)
+        assert gate.acquire() is False
+
+    trace = _trace_text(tmp_path)
+    assert "unlink-failed" in trace
+    assert f"lock={lock_path}" in trace
+    assert "手动删除" in trace
+
+
 # ---------------------------------------------------------------- 拓扑作用域
 def test_gate_is_topology_independent(tmp_path, monkeypatch):
     """T4 Phase A：门不再按拓扑分流——两个拓扑都抢同一把锁。
@@ -305,6 +494,7 @@ def test_main_refuses_second_overlay_instance_before_slot(tmp_path, monkeypatch,
     monkeypatch.setenv("PET_RENDER_TOPOLOGY", "overlay")
     monkeypatch.setattr(app_mod, "_default_base", lambda: tmp_path)
     monkeypatch.setattr(app_mod, "QApplication", _FakeQApplication)
+    monkeypatch.setattr("pet.context_menus.menu_styles.common.install_responsive_menu_style", lambda _app: None)
 
     config_dir = tmp_path / APP_DIR_NAME
     holder = gate_mod.OverlayInstanceGate(config_dir)
@@ -338,6 +528,7 @@ def test_main_legacy_topology_also_takes_gate_and_does_not_take_slot_lock(
     monkeypatch.delenv("DSH_PET_INSTANCE", raising=False)
     monkeypatch.setattr(app_mod, "_default_base", lambda: tmp_path)
     monkeypatch.setattr(app_mod, "QApplication", _FakeQApplication)
+    monkeypatch.setattr("pet.context_menus.menu_styles.common.install_responsive_menu_style", lambda _app: None)
     monkeypatch.setattr(app_mod, "Config", lambda *a, **k: RealConfig(base=tmp_path))
     monkeypatch.setattr(app_mod, "_setup_logging", lambda _config: None)
     monkeypatch.setattr(app_mod.autostart_mod, "cleanup_stale_entries", lambda: 0)
@@ -377,6 +568,7 @@ def test_main_legacy_topology_refuses_second_instance(tmp_path, monkeypatch, cap
     monkeypatch.setenv("PET_RENDER_TOPOLOGY", "legacy")
     monkeypatch.setattr(app_mod, "_default_base", lambda: tmp_path)
     monkeypatch.setattr(app_mod, "QApplication", _FakeQApplication)
+    monkeypatch.setattr("pet.context_menus.menu_styles.common.install_responsive_menu_style", lambda _app: None)
 
     config_dir = tmp_path / APP_DIR_NAME
     holder = gate_mod.OverlayInstanceGate(config_dir)
@@ -406,6 +598,7 @@ def test_main_releases_gate_when_startup_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("PET_RENDER_TOPOLOGY", "overlay")
     monkeypatch.setattr(app_mod, "_default_base", lambda: tmp_path)
     monkeypatch.setattr(app_mod, "QApplication", _FakeQApplication)
+    monkeypatch.setattr("pet.context_menus.menu_styles.common.install_responsive_menu_style", lambda _app: None)
     # 隔离真实用户配置目录与日志（Config/_setup_logging 不走 _default_base）
     monkeypatch.setattr(app_mod, "Config", lambda *a, **k: RealConfig(base=tmp_path))
     monkeypatch.setattr(app_mod, "_setup_logging", lambda _config: None)
@@ -486,5 +679,9 @@ def test_real_second_process_refused_on_overlay_topology(tmp_path):
 
     assert proc.returncode == gate_mod.DUPLICATE_EXIT_CODE
     assert "已有实例在运行" in proc.stderr  # 无日志文件时的可见留痕
+    # 窗口化产物（pythonw）没有 stderr：拒绝必须在盘上留下可诊断的证据（#411）。
+    trace = (config_dir / gate_mod.TRACE_NAME).read_text(encoding="utf-8")
+    assert "refused-detail" in trace
+    assert f"hint={gate_mod._RECOVERY_HINT.format(lock=config_dir / gate_mod.LOCK_NAME)}" in trace
     assert not (config_dir / "slots").exists()
     assert not list(config_dir.glob("config-slot-*.json"))

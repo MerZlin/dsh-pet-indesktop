@@ -2,9 +2,9 @@
 """ProactiveMemory 跨进程并发：读→改→写与 clear 必须跨进程互斥。
 
 产品路径（不是理论场景）：默认「独立设置页」进程
-（`python -m pet --settings` → `modern_settings_dialog.py:1174` 的
+（`python -m pet --settings` → `modern_settings_dialog.py::ModernSettingsDialog._build_proactive_controls` 的
 `ProactiveMemory(...).clear()`）与主进程后台主动识屏
-（`proactive/__init__.py:631` 的 `self.memory.record(...)`）写的是同一个
+（`proactive/__init__.py::ProactiveScreenWatcher._worker_request_vision` 的 `self.memory.record(...)`）写的是同一个
 `<config.dir>/proactive_screen_memory.json`。两条路径各自读→改→写时，
 后写的会把前一条挤掉，"清空记忆"也可能被 in-flight 的旧快照复活。
 
@@ -661,7 +661,7 @@ def test_latest_is_not_blocked_by_replace_backoff(tmp_path, monkeypatch):
 
     窄锁要保护的只是"读句柄不与本地替换重叠"（Windows 上会让 os.replace 报
     WinError 5）。退避期间没有任何文件操作，把锁一起睡掉就变成"读者被退避拖住"：
-    latest() 的产品调用点在 GUI 主线程（`proactive/__init__.py:550`），实测被 20+40+80+160ms
+    latest() 的产品调用点在 GUI 主线程（`proactive/__init__.py::ProactiveScreenWatcher._on_frame_ready`），实测被 20+40+80+160ms
     的退避按在 310ms 上。
 
     本用例同时钉住"不能拿旧快照盲写"：退避期间放行读者之后，写者仍必须基于
@@ -787,15 +787,69 @@ _PROBE_ERRORS = (
 
 
 def _deny_target_stat(target: Path, exc: OSError):
-    """只让**目标文件**的 stat 失败，其余路径照常（monkeypatch 用）。"""
-    real_stat = Path.stat
+    """只让**目标文件**的 stat 失败，其余路径照常（monkeypatch ``os.stat`` 用）。
 
-    def denied(self, *args, **kwargs):
-        if Path(self) == target:
+    桩打在 ``os.stat``（系统调用边界）而不是 ``Path.stat``：3.14 的
+    ``Path.is_file()/is_dir()/exists()`` 直连 ``os.stat``、绕过 ``Path.stat``
+    （issue #406），而 3.13 的 ``Path.stat`` 本身就是转调 ``os.stat``——两版都命中。
+    """
+    real_stat = os.stat
+
+    def denied(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == os.fspath(target):
             raise exc
-        return real_stat(self, *args, **kwargs)
+        return real_stat(file, *args, **kwargs)
 
     return denied
+
+
+def _count_stat_hits(seam, probe, target) -> int:
+    """``probe(target)`` 打到 ``seam.stat`` 上几次（跑完立刻还原，可连用不同 seam）。"""
+    hits = {"n": 0}
+    real_stat = seam.stat
+
+    def counting(file_or_self, *args, **kwargs):
+        hits["n"] += 1
+        return real_stat(file_or_self, *args, **kwargs)
+
+    seam.stat = counting
+    try:
+        probe(target)
+    finally:
+        seam.stat = real_stat
+    return hits["n"]
+
+
+def test_the_stat_seam_is_the_syscall_not_a_pathlib_private(tmp_path):
+    """#406：测试里的 stat 桩打在 ``os.stat`` 才是两版 CPython 都命中的边界。
+
+    3.13 的 ``Path.is_file()`` = ``S_ISREG(self.stat().st_mode)``（先走 ``Path.stat``，
+    再由它转调 ``os.stat``）；3.14 起 ``is_file()/is_dir()/exists()`` **直连**
+    ``os.stat``，绕过 ``Path.stat``——桩打在 ``Path.stat`` 上就漏计（本机实测 0 次）。
+
+    本机只有 3.13，所以这里把**3.14 形状的探测**（直连 ``os.stat``）与现行形状各跑
+    一遍，把四种组合的命中数钉住：旧 seam 的 0 就是那条漏计，新 seam 两种形状都是 1。
+    这条只证明"边界选对了"，不声称 3.14 已被跑过（没有那个解释器）。
+    """
+    target = tmp_path / "probe.txt"
+    target.write_text("x", encoding="utf-8")
+
+    def probe_through_path(path):
+        """现行形状：走 ``Path.stat``（3.13 的 is_file 就是这么实现的）。"""
+        return path.is_file()
+
+    def probe_through_syscall(path):
+        """3.14 形状：``is_file()`` 直连 ``os.stat``。"""
+        try:
+            return (os.stat(path).st_mode & 0o170000) == 0o100000
+        except OSError:
+            return False
+
+    assert _count_stat_hits(Path, probe_through_path, target) == 1
+    assert _count_stat_hits(Path, probe_through_syscall, target) == 0, \
+        "Path.stat 桩看不见直连 os.stat 的探测——这正是 3.14 上会漏计的边界"
+    assert _count_stat_hits(os, probe_through_path, target) == 1
+    assert _count_stat_hits(os, probe_through_syscall, target) == 1
 
 
 @pytest.mark.parametrize("kind,exc", _PROBE_ERRORS, ids=[k for k, _ in _PROBE_ERRORS])
@@ -803,7 +857,7 @@ def test_probe_failure_is_read_failure_and_never_an_empty_memory(
         tmp_path, monkeypatch, caplog, kind, exc):
     """存在性探测失败必须并入"读失败"口径，不得上抛给调用方。
 
-    产品路径：`proactive/__init__.py:550` 的 `self.memory.latest()` 在 GUI 主线程上，且
+    产品路径：`proactive/__init__.py::ProactiveScreenWatcher._on_frame_ready` 的 `self.memory.latest()` 在 GUI 主线程上，且
     调用它之前已经盖了频控章（`_worker_busy`）——探测抛错穿出去，这次主动识屏
     就死在构造记忆上下文那一步，后续视觉请求不再派发（用户看到的是"点了没反应"）。
 
@@ -817,7 +871,7 @@ def test_probe_failure_is_read_failure_and_never_an_empty_memory(
     target.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     before = target.read_bytes()
 
-    monkeypatch.setattr(Path, "stat", _deny_target_stat(target, exc))
+    monkeypatch.setattr(os, "stat", _deny_target_stat(target, exc))
     mem = pm.ProactiveMemory(target)
 
     with caplog.at_level(logging.WARNING):
@@ -849,7 +903,7 @@ def test_clear_reports_failure_when_probe_fails(tmp_path, monkeypatch, caplog, k
     target.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
     before = target.read_bytes()
 
-    monkeypatch.setattr(Path, "stat", _deny_target_stat(target, exc))
+    monkeypatch.setattr(os, "stat", _deny_target_stat(target, exc))
     mem = pm.ProactiveMemory(target)
 
     with caplog.at_level(logging.WARNING):

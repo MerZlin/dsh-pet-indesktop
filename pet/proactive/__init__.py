@@ -13,9 +13,10 @@ ProactiveScreenWatcher（Qt 观察器 / 截图 worker / provider 解析 / 请求
 from __future__ import annotations
 
 import fnmatch
-import sys
 import time
 from typing import Any
+
+from .. import platform_facts
 
 # 拆分后组件 re-export（维持既有 import 兼容；外部调用点本批不改）
 from .limiter import (
@@ -215,7 +216,7 @@ class ProactiveScreenWatcher:
     生命周期：作为 PetWindow 的子成员（必须随 PetWindow 创建与销毁）。
     运行机制：
     - 单一 QTimer 8s 心跳；
-    - 仅在 Windows（sys.platform == 'win32'）、enabled==True 且白名单非空时运行；
+    - 仅在 Windows（``pet.platform_facts.is_windows()``）、enabled==True 且白名单非空时运行；
     - 随 _pause_activity 停止、_resume_activity 重启；
     - 主线程执行 G1~G4 微秒级守卫判定；
     - G5 起交由后台 worker 线程抓图与计算 dHash；
@@ -314,7 +315,7 @@ class ProactiveScreenWatcher:
         # 无 Chat 变体（排除 pet.chat）的菜单/设置入口已隐藏，用户无法开启；
         # 即使手改 config 开启，真实请求会在 provider 解析阶段失败并计入熔断，不会崩溃。
         should_run = (
-            sys.platform == "win32"
+            platform_facts.is_windows()
             and eff["enabled"]
             and bool(eff["whitelist"])
         )
@@ -364,9 +365,9 @@ class ProactiveScreenWatcher:
             return
 
         # 获取前台窗口信息
-        from .. import vision
+        from .. import desktop_facts
 
-        info = vision.foreground_window_info()
+        info = desktop_facts.foreground_window_info()
         if not info:
             self._current_hwnd = 0
             self._entered_ts = 0.0
@@ -404,7 +405,7 @@ class ProactiveScreenWatcher:
 
         # G4 闲置判定（默认关闭，require_idle 为 True 时生效）
         if eff["require_idle"]:
-            idle_sec = vision.get_system_idle_seconds()
+            idle_sec = desktop_facts.get_system_idle_seconds()
             if not idle_satisfied(idle_sec, eff["min_idle_seconds"]):
                 return
 
@@ -436,19 +437,19 @@ class ProactiveScreenWatcher:
         """后台 worker 线程：执行窗口截图与 dHash 计算。"""
         emitted = False
         try:
-            from .. import vision
+            from .. import desktop_facts, vision
 
             # TOCTOU 复核：派发到现在之间用户可能已切到非白名单窗口，
             # 抓图前必须重新确认前台 hwnd 仍是当时那个窗口，否则按旧矩形
             # 会截到别的应用内容（隐私红线）。
-            current = vision.foreground_window_info()
+            current = desktop_facts.foreground_window_info()
             if not current or current.get("hwnd") != info.get("hwnd"):
                 return
 
             img = vision.capture_window_rect(rect)
             if img is not None:
                 # 抓图后二次复核：抓取期间前台可能又切换了（内容已不属于白名单窗口）
-                current = vision.foreground_window_info()
+                current = desktop_facts.foreground_window_info()
                 if not current or current.get("hwnd") != info.get("hwnd"):
                     return
                 cur_hash = image_dhash(img)
@@ -458,22 +459,12 @@ class ProactiveScreenWatcher:
                 payload = dict(info)
                 payload["_gen"] = gen
                 # 编码前先降采样（审查 DS-M3）：窗口全分辨率 JPEG 是 MB 级
-                # 跨线程搬运，模型侧最长边 768 已够用（与 capture_screen_bytes
-                # 同规）。dHash 必须在降采样前算，保持既有阈值语义不变。
-                w, h = img.size
-                scale = vision.MAX_EDGE / max(w, h, 1)
-                if scale < 1.0:
-                    # vision 的 PIL 已下沉为函数内懒导入，这里自行局部导入
-                    from PIL import Image
-                    img = img.resize(
-                        (max(1, round(w * scale)), max(1, round(h * scale))),
-                        Image.LANCZOS,
-                    )
-                # JPEG 编码放在 worker 线程，避免主线程卡顿
-                import io
-                buf = io.BytesIO()
-                img.convert("RGB").save(buf, "JPEG", quality=70)
-                jpeg_bytes = buf.getvalue()
+                # 跨线程搬运，模型侧最长边 768 已够用。这里直接走
+                # ``vision.screen_jpeg``——与 capture_screen_bytes 是同一条流水线，
+                # 不再是一份"同规"的拷贝（那份拷贝曾与它逐字节相同）。
+                # 编码留在本 worker 线程，别挪回主线程槽；dHash 必须在降采样前算，
+                # 保持既有阈值语义不变。
+                jpeg_bytes = vision.screen_jpeg(img)
                 if self._bridge_alive():
                     self._bridge.frame_ready.emit(jpeg_bytes, app_str, info["hwnd"], cur_hash, payload)
                     emitted = True
@@ -544,15 +535,14 @@ class ProactiveScreenWatcher:
                 self.win.show_bubble("让我看看……", duration_ms=2500)
 
             # 纯内存 JPEG bytes（严禁写临时文件）；worker 线程已完成编码，
-            # 直接调用（测试）传入 PIL Image 时在此兼容编码
+            # 直接调用（测试）传入 PIL Image 时在此兼容编码——同一条编码器、
+            # 同一个质量口径，不降采样（调用方已经给的是它要发的图）。
             if isinstance(img, (bytes, bytearray)):
                 jpeg_bytes = bytes(img)
             else:
-                import io
+                from .. import vision, vision_payload
 
-                buf = io.BytesIO()
-                img.convert("RGB").save(buf, "JPEG", quality=70)
-                jpeg_bytes = buf.getvalue()
+                jpeg_bytes = vision_payload.encode_pil_jpeg(img, vision.JPEG_QUALITY)
 
             # 解析 Provider（手册 §6：免费优先策略）
             provider, system_prompt = self._resolve_vision_provider(eff)

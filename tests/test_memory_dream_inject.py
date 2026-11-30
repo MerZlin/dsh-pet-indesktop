@@ -82,20 +82,51 @@ def test_g1_baseline_contains_v440():
     assert result.returncode == 0, result.stderr
 
 
-# ---------------------------------------------------------------- G2 compact 对齐
-def test_g2_only_payload_entry_is_used():
-    """G2-②：不得有调用方传 ``memory_text=``（只有 prompt.py 内部那一行）。"""
+#: 名字里带 ``memory_text`` 尾巴、但**不是** G2 管的那个参数的白名单。凡是要放宽，
+#: 必须在这里署名并写清它属于哪个模块的哪套契约——不署名就是 G2 回归。
+_OTHER_MEMORY_TEXT_PARAMS = {
+    # pet/assistant/prompt.py::build_assistant_messages 的形参：它收的是**已经渲染好的
+    # 记忆段落文本**，与 chat 侧 PromptBuilder.memory_text 不是同一条路（assistant
+    # 有自己的 memory_payload 管线）。只是名字里恰好含 memory_text。
+    "related_memory_text",
+}
+
+
+def _git_grep(pattern: str, root) -> list[str]:
     import subprocess
+
+    result = subprocess.run(
+        ["git", "grep", "-n", "-E", pattern, "--", "pet/"],
+        cwd=str(root), capture_output=True, text=True)
+    return [line for line in result.stdout.splitlines() if line.strip()]
+
+
+def test_g2_only_payload_entry_is_used():
+    """G2-②：不得有调用方传 ``memory_text=``（只有 prompt.py 内部那几行）。
+
+    判据按**标识符边界**取，而不是裸子串：裸 ``memory_text=`` 会被
+    ``related_memory_text=``（pet/assistant/prompt.py 的另一个形参，另一套契约）
+    误命中，于是这条守卫变成"名字里带 memory_text 就不许存在"。两段一起查：
+    ① 精确的 ``memory_text=`` 只许出现在 pet/chat/prompt.py；② 任何 ``xxx_memory_text=``
+    的标识符都必须在 ``_OTHER_MEMORY_TEXT_PARAMS`` 里署过名。
+    """
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    result = subprocess.run(
-        ["git", "grep", "-n", "memory_text=", "--", "pet/"],
-        cwd=str(root), capture_output=True, text=True)
-    hits = [line for line in result.stdout.splitlines() if line.strip()]
-    # 允许：prompt.py 内部把 payload.text 赋给局部变量的那一行 + 声明行
-    for line in hits:
+
+    exact = _git_grep(r"(^|[^A-Za-z0-9_])memory_text=", root)
+    for line in exact:
         assert "pet/chat/prompt.py" in line.replace("\\", "/"), line
+
+    suffixed = _git_grep(r"[A-Za-z0-9_]memory_text=", root)
+    for line in suffixed:
+        path, _lineno, text = line.split(":", 2)
+        name = text.split("memory_text=", 1)[0].rsplit(" ", 1)[-1]
+        identifier = f"{name}memory_text"
+        assert identifier in _OTHER_MEMORY_TEXT_PARAMS, (
+            f"未署名的 memory_text 系参数 {identifier}：{line}")
+        assert path.replace("\\", "/") == "pet/assistant/prompt.py", (
+            f"{identifier} 只属于 assistant 那一套契约，出现在别处就要重新论证：{line}")
 
 
 # ---------------------------------------------------------------- G3 首轮不召回

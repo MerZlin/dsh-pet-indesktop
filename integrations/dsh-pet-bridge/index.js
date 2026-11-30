@@ -10,6 +10,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+// 可选外部后端通道（v2）：同一进程里另起一条回环 HTTP+SSE，让桌宠当 DSH 的
+// 另一个客户端。**默认不监听**——只有桌宠侧为这个 profile 写了启用文件才起
+// （见 channel.js 头部）。它不替换上面这条状态 JSONL，两者互不影响。
+import { applyChannel } from "./channel.js";
 
 // ===== 零依赖红线 =====
 // 本插件必须保持零外部依赖：profile 经 pnpm 的 link: 协议链接到本目录，
@@ -655,6 +659,22 @@ function writeRecord(extra) {
   }
 }
 
+// ===== 退出前收尾 =====
+// 合批定时器是 unref() 的（#362：绝不能把宿主吊住），代价是进程退出时队列里最后
+// ≤80ms 的事件会**整批丢掉**——实测 apply() 后立刻 process.exit(0)：连
+// bridge/diagnostic 都没落盘，桌宠据此把「插件已加载」读成「插件没装」；刚结束的
+// turn/end 丢掉则让「回合完成提醒」静默消失。
+// process.on("exit") 里只允许同步操作，appendFileSync 正好同步；这里不新增任何
+// 定时器/socket，宿主优雅退出的口径（#362）一分不变。队列为空时 flushPending
+// 立刻返回，所以只是被 import（冒烟/测试）也会零副作用。
+process.on("exit", () => {
+  try {
+    flushPending();
+  } catch {
+    // 退出路径上同样静默：桥接绝不能影响宿主退出
+  }
+});
+
 // ===== 问题写盘去重 =====
 // question/requested 由 assistant/message 的 tool-call 块与独立 tool/call 事件
 // 双通道产生：短窗口内同一条问题只落一条记录，杜绝重复气泡。
@@ -722,7 +742,7 @@ function writeRecordDedup(extra) {
 // 写 record 去重前的代理：需要按 callId 去重的交互记录（问题请求在 assistant/message
 // 与独立 tool/call 两处都会出现）走 writeRecordDedup，其余事件直接走 writeRecord。
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   // Make the resolved runtime destination observable for packaged builds.
   // This is intentionally emitted once per Bridge process and contains only
   // path metadata, never secrets or the full environment.
@@ -1086,6 +1106,20 @@ export function apply(ctx) {
       }
     } catch {}
   });
+
+  // ===== 可选外部后端通道（v2）=====
+  // 通道失败只影响聊天，不拖垮上面那条状态事件写入链：异常就地吞掉并留一行
+  // 诊断（channel.js 自己也会写 status 文件）。`inject` 保持 []——通道用到的
+  // 服务是**惰性** `ctx.get()` 取的，缺服务时它只回 503，不让整个插件不加载。
+  try {
+    applyChannel(ctx, config);
+  } catch (err) {
+    try {
+      console.error("[dsh-pet-bridge] channel start failed", err);
+    } catch {
+      /* 诊断失败也不能影响宿主 */
+    }
+  }
 
 }
 

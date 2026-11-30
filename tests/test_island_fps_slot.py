@@ -46,6 +46,7 @@ class _StubMonitor:
         self.configured: list[tuple[str, str]] = []
         self.starts = 0
         self.stops = 0
+        self.pauses = 0
         self.closed = False
         #: 每次 stop/close 拿到的 ``terminate_session``（退出编排靠它区分"官方终止
         #: 命令"与"会话结束路径只停不派生"）。
@@ -72,6 +73,9 @@ class _StubMonitor:
         self.starts += 1
         self.calls.append(("start",))
         return True
+
+    def pause(self) -> None:
+        self.pauses += 1
 
     def stop(self, wait: bool = False, timeout: float = 2.0, *,
              terminate_session: bool = True) -> None:
@@ -137,13 +141,12 @@ def test_enabled_and_visible_subscribes_and_runs_the_thread(monkeypatch):
     assert slot.wanted is True
 
 
-def test_hiding_stops_the_thread_but_keeps_the_subscription(monkeypatch):
-    """岛不可见只是休眠：停线程、保留订阅（显示回来不用重开一场会话）。"""
+def test_hiding_schedules_pause_but_keeps_the_subscription(monkeypatch):
     slot, monitor, hub = _slot(monkeypatch)
     slot.sync(enabled=True, visible=True)
-    slot.sync(enabled=False or True, visible=False)
+    slot.sync(enabled=True, visible=False)
     assert slot.wanted is False
-    assert monitor.stops == 1
+    assert monitor.pauses == 1 and monitor.stops == 0
     assert monitor.unsubscriptions == [], "隐藏不该退订"
     assert hub.keys == {slot.key}
 

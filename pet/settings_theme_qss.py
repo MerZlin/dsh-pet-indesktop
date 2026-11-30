@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Modern settings 主题 QSS 常量与组装。
 
-从 modern_settings_dialog.py 纯机械搬移。_system_dark / BROWSER_CONTROL_STYLESHEET
-在 settings_widgets 中定义，被 _settings_stylesheet 引用；_DARK_POPUP_OVERRIDE 亦属
-settings_widgets（本模块未引用）。
+从 modern_settings_dialog.py 纯机械搬移。``_system_dark`` / ``BROWSER_CONTROL_STYLESHEET``
+由 ``pet/settings/primitives.py`` 定义（本节经兼容门面 ``pet.settings_widgets`` 取用，
+既有调用面不变）；``_DARK_POPUP_OVERRIDE`` 属 ``pet/settings/popup.py``（本模块未引用）。
 """
 from __future__ import annotations
 

@@ -12,23 +12,31 @@ library.no_mirror 时镜像；帧签名不变则复用已缩放的 QPixmap），
 Phase 4.1a 硬化（PHASE4_DESIGN.md D2/D3）：
 - D2 DPR 归一化：pos/rect/命中全部留在 overlay 局部逻辑坐标系；
   只有渲染像素随 DPR——pixmap 按 CANVAS*scale*dpr 物理像素生成并
-  setDevicePixelRatio(dpr)（参照 window.py:2129-2150 旧路径）。
+  setDevicePixelRatio(dpr)（参照 ``window.py::PetWindow._refresh_frame_for_screen_dpr`` 旧路径）。
 - D3 位置出口收口：set_pos 是唯一位置写入口，按 manifest body_box
   钳制（身体框必须完整落在 bounds 内，画布透明边允许越界贴屏），
-  对齐 window_placement.py:35-53 "让角色形象真正碰到边缘"的语义。
+  对齐 ``window_placement.py::clamp_span`` "让角色形象真正碰到边缘"的语义。
 """
 
 from __future__ import annotations
 
+import atexit
 import logging
 import math
+import os
+import threading
 import time
+import weakref
 
-from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import (QCoreApplication, QObject, QPoint, QPointF, QRect, QRectF, Qt,
+                            QThread, Signal, Slot)
 from PySide6.QtGui import QImage, QPainter, QPixmap
 
 from . import catalog
+from . import clip_protocol
+from . import perf_stats
 from . import physics as physics_mod
+from .frame_resample import resample_frame
 from .library import MovieLibrary, clip_current_image
 from .window_placement import corridor_bounds, snap_to_nearest_screen
 from .window_effects import (begin_rotation, end_rotation, rotated_region_bounds,
@@ -42,8 +50,293 @@ INTERACTION_NORMAL = "normal"
 INTERACTION_DRAG = "drag"
 INTERACTION_THROWN = "thrown"
 
-# Q 弹挤压时长（口径源 window.py:665 _squash_duration_ms）
+# Q 弹挤压时长（口径源 ``window.py::PetWindow.__init__`` 的 ``_squash_duration_ms``）
 SQUASH_DURATION_MS = 220
+
+#: C1 开关（不可变帧所有权）：``True`` = 命中图**直接持有**当前帧图像、不做每帧
+#: 深拷贝；``False`` = 每帧 ``img.copy()`` 一次（改造前行为）。
+#:
+#: **默认 True（C3D）**：三条只读契约已经把"别名"变成安全操作——
+#:
+#: 1. C2 的帧复用层是**只读**契约：入表图绝不原地写（``pet/frame_cache.py``
+#:    头注释 + ``tests/test_perf_stats.py::test_decode_side_never_writes_images_in_place``）；
+#: 2. 解码侧（``FrameSeqClip`` / ``WebMClip``）每帧**新建/替换整张** QImage，
+#:    从不往已交付的缓冲里写（同一条源码扫描守着）；
+#: 3. sprite 只读命中图：``alpha_at`` 只调 ``img.pixel()``（const 接口），本模块
+#:    没有任何 ``bits()``/``scanLine()``/``setPixel``/``QPainter(image)`` 原地写；
+#: 4. ``_mirror_image`` / ``resample_frame`` / ``convertToFormat`` 需要变换时**会生成新图**，
+#:    别名因此只在"无变换、直接就是源帧"时生效——那种图更该共享，而不是每帧
+#:    复制一次（C3 剖析：``img.copy()`` 约占 5.3% 主线程 CPU）。
+#:
+#: 实测（``.scratch/assistant-45-completion/C3D-DS-REPORT.md``，真实事件循环
+#: 30 秒 × 3 只宠，copy / alias 交错各 3 跑）：copy 模式每跑 2132–2133 次
+#: ``img.copy()`` → alias 模式 0 次；private 峰值 57.4 → 54.4 MiB、
+#: working set 78.6 → 75.9 MiB（三跑区间不重叠）；帧投递 / frame_rebuild /
+#: 到期帧未就绪逐项不变；CPU 落在跨跑极差内，不下结论。
+HIT_IMAGE_TAKE_OWNERSHIP = True
+
+#: C3E 镜像共享缓存（**单条**）：``(key, mirrored)`` 或 ``None``。
+#:
+#: ``key = (源帧 cacheKey(), w, h, format)``。同一张源帧 + 同一镜像模式只镜像
+#: 一次，多只宠共享同一份镜像结果（C3 剖析：``_mirror_image`` 占主线程 15.3%，
+#: 而 3 只同素材、同帧、同朝向的宠镜像的是**同一张源帧**——C2 的帧复用层让它们
+#: 拿到同一个 QImage，`cacheKey()` 相同）。
+#:
+#: 为什么安全：源帧来自 C2 只读复用层、解码侧只替换整张 QImage、sprite 只读；
+#: 镜像结果本身也是新 QImage 且只被读；``_rebuild_pixmap`` 只在 GUI 线程跑，
+#: 所以这条单条缓存**不加锁**。
+#:
+#: 生命周期：只保留**最后一张**，换帧即被替换（旧镜像立刻无人引用），不跨帧
+#: 累积、不建 LRU、不建字典。``HIT_IMAGE_TAKE_OWNERSHIP=False``（copy 对照
+#: 模式）时完全不写这条缓存——那种模式每帧本来就各拷一份，共享镜像只会多留一帧。
+_MIRROR_SHARE: tuple | None = None
+
+
+# ============================================================================
+# 帧准备 worker（R3 第四轮）：镜像/预乘/重采样移出 GUI 线程
+#
+# 背景与设计见 `evidence/45/r3-desktop-report.md` §6.9：8 宠真机稳态里
+# `_rebuild_pixmap`（镜像→预乘→一次平滑重采样→`QPixmap.fromImage`）在 `paint()`
+# 内部同步跑 85–93 ms/s，单次峰值让 16 ms 定时器迟到 2–3 ms。这里把前三步交给一条
+# 常驻 worker 线程，GUI 只做 `QPixmap.fromImage`（~0.1–0.2 ms）。
+#
+# 契约（`tests/test_sprite_async_prep.py` 逐条钉住）：
+# - 跨线程只传 **QImage 只读引用**（隐式共享；生产侧只整张替换、绝不原地写）；
+# - 身份 = (素材帧身份, 镜像, 物理宽, 物理高, DPR)：同身份并发只算一次、结果分发；
+# - `seq` 单调、`gen` 换代（close/换 clip/scale·DPR 变化）：迟到与旧任务一律丢弃；
+# - 背压：每只宠在途 ≤ ``PREP_INFLIGHT_LIMIT``，超了丢最老的（最新帧优先）；
+# - worker 异常只记日志、保留旧帧，下一帧照常准备；提交永不阻塞 GUI。
+# ============================================================================
+
+#: 每只宠允许的在途准备请求数（背压上限；超了丢最老的）
+PREP_INFLIGHT_LIMIT = 2
+
+#: 帧准备看门狗阈值（ms）：投给 worker 的准备任务超过它没回来即视为**丢失**。
+#: 没有这道闸时，一次丢包就是永久静帧：``_prep_requested_sig`` 一直占着同一个
+#: 签名，``_ensure_frame_async`` 的去重分支此后永远早退，而 clip 那边的
+#: ``PREFETCH_STALL_MS`` 只管自己的解码、看不见上屏这一跳（实机表现：tick 正常、
+#: tier 照切 animating、窗口内容一张新帧都不进、零 WARNING）。
+PREP_STALL_MS = 500.0
+
+#: 连续超时达到它 → 降级同步准备（``flush_prep``）兜底，保证播放链不断。
+PREP_STALL_LIMIT = 3
+
+#: clip 存活闸阈值（秒）：**可见且未暂停**的 sprite，这么久没有新帧上屏即视为
+#: 播放链停滞（见 ``PetSprite._note_clip_liveness``）。取值比行为链最长的合法
+#: 等帧窗口（圈末宽限 0.5s）大一个量级，正常播放/圈末等待都不会碰到它。
+CLIP_STALL_RECOVER_S = 2.0
+#: 自愈阶梯：第一次只重播当前 clip（re-arm，零换代）；第二次才重新绑定同一动画。
+CLIP_STALL_REBIND_AFTER = 1
+
+#: 帧准备是否走 worker 线程（默认开）。``PET_PREP_ASYNC=0`` 退回"paint 里同步准备"
+#: 的改前行为——这是本批 A/B 的口径开关（与 `PET_PAINT_COALESCE` 组合出四种配置，
+#: 用于把"合批收益"与"worker 成本"分开，见 `evidence/45/r3-desktop-report.md` §6.9）。
+PREP_ASYNC = os.environ.get("PET_PREP_ASYNC", "1") not in ("0", "false", "False")
+
+
+def _flip_horizontal(img: QImage) -> QImage:
+    """左右镜像（与 ``PetSprite._mirror_image`` 同一口径，供 worker 复用）。"""
+    flipped = getattr(img, "flipped", None)
+    if callable(flipped):
+        return flipped(Qt.Orientation.Horizontal)
+    return img.mirrored(True, False)     # 仅 Qt < 6.9 可达
+
+
+def _prepare_frame_image(job: dict) -> QImage:
+    """在**工作线程**里把源帧准备成上屏图：镜像 → 预乘 → 一次平滑重采样。"""
+    img = job["source"]
+    if job.get("mirror"):
+        img = _flip_horizontal(img)
+    if img.format() != QImage.Format.Format_ARGB32_Premultiplied:
+        img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    w, h = job["size"]
+    if (img.width(), img.height()) != (w, h):
+        img = resample_frame(img, w, h)
+    return img
+
+
+class _FramePrepWorker(QObject):
+    """工作线程侧：收 job、做准备、把结果（或错误）发回。"""
+
+    prepared = Signal(object)
+
+    @Slot(object)
+    def prepare(self, job: dict) -> None:
+        try:
+            payload = dict(job)
+            payload["image"] = _prepare_frame_image(job)
+            payload.pop("source", None)
+        except Exception as exc:  # noqa: BLE001 - worker 异常绝不上抛
+            payload = dict(job)
+            payload.pop("source", None)
+            payload["error"] = f"{type(exc).__name__}: {exc}"
+            logging.debug("frame-prep: 准备失败 %r", payload["error"], exc_info=True)
+        try:
+            self.prepared.emit(payload)
+        except RuntimeError:
+            return                     # 线程/对象已在收口：迟到结果本就该丢
+
+
+class _FramePrepScheduler(QObject):
+    """GUI 线程侧门面：提交 job、按身份去重、把结果分发给等待者。"""
+
+    _submit_requested = Signal(object)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._thread = QThread()
+        self._worker = _FramePrepWorker()
+        self._worker.moveToThread(self._thread)
+        self._submit_requested.connect(
+            self._worker.prepare, Qt.ConnectionType.QueuedConnection)
+        self._worker.prepared.connect(self._dispatch, Qt.ConnectionType.QueuedConnection)
+        self._inflight: dict = {}
+        self._lock = threading.Lock()
+        self._thread.start()
+
+    def submit(self, sprite, job: dict) -> None:
+        key = job["key"]
+        with self._lock:
+            waiters = self._inflight.get(key)
+            if waiters is not None:
+                waiters.append((weakref.ref(sprite), job))
+                return
+            self._inflight[key] = [(weakref.ref(sprite), job)]
+        self._submit_requested.emit(job)
+
+    @Slot(object)
+    def _dispatch(self, payload: dict) -> None:
+        with self._lock:
+            waiters = self._inflight.pop(payload.get("key"), [])
+        for ref, job in waiters:
+            sprite = ref()
+            if sprite is None:
+                continue
+            try:
+                sprite._on_prepared({**payload, "seq": job["seq"], "gen": job["gen"]})
+            except Exception:  # noqa: BLE001 - 单只宠异常不拖累其它等待者
+                logging.debug("frame-prep: 应用结果失败", exc_info=True)
+
+    def stop(self) -> None:
+        try:
+            self._thread.quit()
+            if not self._thread.wait(2000):
+                logging.getLogger(__name__).warning(
+                    'frame-prep worker 退出超时（%s），按既有纪律不硬杀',
+                    self._thread.objectName() or 'unnamed')
+        except RuntimeError:
+            pass
+        with self._lock:
+            self._inflight.clear()
+
+    def inflight_count(self) -> int:
+        with self._lock:
+            return len(self._inflight)
+
+
+_PREP_SCHEDULER: "_FramePrepScheduler | None" = None
+#: 建 scheduler + 接退出钩子的唯一互斥：并发"首次"建 worker 时，恰好一条线程与
+#: 恰好一次退出接线必须同时成立（与 frameseq_clip 的 _pool_lock 同一理由）。
+_prep_lock = threading.Lock()
+#: aboutToQuit 接收者（懒建、单例；见 _FramePrepLifecycle）
+_prep_lifecycle: "list[_FramePrepLifecycle]" = []
+#: 已接过线的 QApplication（**弱引用**：不许拦住 QApplication 析构，测试里反复生灭）
+_prep_hooked_app: "list" = [None]
+#: atexit 兜底只注册一次
+_prep_atexit_registered = [False]
+
+
+class _FramePrepLifecycle(QObject):
+    """worker 线程的 ``aboutToQuit`` 出口（与 issue #408 的预取线程同一类缺陷）。
+
+    起过 worker 线程的进程**必须在解释器收尾前把它停掉**：还要活着的 QThread 在
+    解释器拆除阶段无法收尾，Windows 上直接 0xC0000409 fail-fast（Git Bash 会把这条
+    退出码重编码成 127，只看 ``$?`` 会误判成"pytest 返回 127"）。本类只做转发，
+    与 ``_shutdown_frame_prep`` 同语义、幂等。
+    """
+
+    def shutdown(self) -> None:
+        _shutdown_frame_prep()
+
+
+def _hook_frame_prep_exit(app) -> None:
+    """把退出收口接到 ``app.aboutToQuit``（同一个 app 只接一次；调用方须持 ``_prep_lock``）。
+
+    接收者是 QObject 成员函数（不触发 ``unique connections require a pointer to
+    member function``），用 ``DirectConnection``：这条路径可能建在预热 worker 线程
+    上，那些线程没有 Qt 事件循环，auto 连接会退化成 queued 而槽永远不跑。
+    """
+    ref = _prep_hooked_app[0]
+    if ref is None or ref() is not app:
+        if not _prep_lifecycle:
+            _prep_lifecycle.append(_FramePrepLifecycle())
+        app.aboutToQuit.connect(
+            _prep_lifecycle[0].shutdown, Qt.ConnectionType.DirectConnection)
+        _prep_hooked_app[0] = weakref.ref(app)
+    if not _prep_atexit_registered[0]:
+        # 兜底：无 exec() 的上下文（pytest/脚本——QApplication 析构不发 aboutToQuit，
+        # atexit 是解释器拆除前最后一道窗口）
+        atexit.register(_shutdown_frame_prep)
+        _prep_atexit_registered[0] = True
+
+
+def _shutdown_frame_prep() -> None:
+    """进程/应用退出收口：停掉 worker 线程并清掉单例（幂等，收口后可再懒建）。"""
+    global _PREP_SCHEDULER
+    sched, _PREP_SCHEDULER = _PREP_SCHEDULER, None
+    if sched is not None:
+        sched.stop()
+
+
+def _prep_scheduler() -> "_FramePrepScheduler":
+    global _PREP_SCHEDULER
+    with _prep_lock:
+        if _PREP_SCHEDULER is None:
+            _PREP_SCHEDULER = _FramePrepScheduler()
+            app = QCoreApplication.instance()
+            if app is not None:
+                _hook_frame_prep_exit(app)
+        return _PREP_SCHEDULER
+
+
+def reset_frame_prep_for_tests() -> None:
+    """测试收口：停掉 worker 线程并清空在途表。"""
+    _shutdown_frame_prep()
+
+
+def clear_mirror_share() -> None:
+    """丢掉最后一张共享镜像（Astra P2：关闭/退役 sprite 时不能让它常驻）。
+
+    单条缓存的正常生命周期是"换帧即替换"；但关闭最后一只 sprite、切到 copy
+    对照模式或角色切换时，没有下一张镜像来替换它，模块级引用会让这张图一直
+    留着。调用点：``PetSprite.close()`` 与测量脚本的模式切换。只丢引用，
+    仍被其他 sprite 的 ``_hit_image`` 持有的图不会被释放（它们是活数据）。
+    """
+    global _MIRROR_SHARE
+    _MIRROR_SHARE = None
+
+
+def _clip_frame_number(clip) -> int | None:
+    """clip 的播放位置帧号；读不到一律 ``None``（视作"无帧号证据"）。
+
+    ``currentFrameNumber`` 是 ``clip_protocol.ClipProtocol`` 的核心成员，所以这里
+    **直读**，不再 ``getattr(..., None)`` + ``callable()`` 探测：探测把成员名写成
+    字符串，改名不会有任何编译期反馈，只会在某条冷路径上静默退回"无帧号证据"。
+
+    容错只针对两类**非契约对象**，而且必须留在这一处：
+    * C++ 侧已销毁的播放器（``RuntimeError``）；
+    * 降级替身把该成员摆成一个 ``None`` 属性（``TypeError``，见
+      ``tests/test_sprite_idle_tail.py::NoFrameApiClip``——它是刻意的负例，不该被
+      补成"能力齐全"的假播放器）；
+    * 完全不是播放器的测量桩（``AttributeError``）。
+
+    三者都不许把异常带出 ``advance()``：那是每拍都跑的路径，抛一次就打断整个 tick。
+    口径与 ``sprite_behavior._clip_frame_index``（同一件事、返回 -1）一致。
+    """
+    try:
+        return clip.currentFrameNumber()
+    except (AttributeError, RuntimeError, TypeError):
+        return None
 
 
 class PetSprite(QObject):
@@ -65,6 +358,17 @@ class PetSprite(QObject):
     # 原子，最坏情况只是并发下重算一次。
     _logical_size_cache = None
     _rect_cache = None
+
+    # clip 存活闸的四颗标量（见 ``_note_clip_liveness``）：同样"惰性实例字段 +
+    # 类级默认"，稳态每 tick 只做一次 int 比较 + 一次 float 累加，不读墙钟、
+    # 不建定时器、不预解码。``_display_epoch`` 是**上屏帧身份**的单调计数
+    # （每次真的换了成品图 +1），停滞判据只认它——不认 clip 的播放位置。
+    _display_epoch = 0
+    _liveness_epoch = 0
+    _stall_seconds = 0.0
+    _stall_attempts = 0
+    #: 自愈次数（诊断/回归读数；0 = 从未停滞过）
+    clip_stall_recoveries = 0
 
     def __init__(
         self,
@@ -106,6 +410,15 @@ class PetSprite(QObject):
         self._dirty_cb = None
         self._kinetic_cb = None  # M-1：运动信号回调（overlay 挂接）
         self._last_reported_rect: QRect | None = None
+        # C3B：``advance`` 调用栈内抑制 ``set_pos`` 的**位移直报**。
+        # advance 自己造成的位移（velocity 积分 / 拖拽弹簧 / 其钳制）最终由
+        # advance 的返回值 ``(旧矩形, 新矩形)`` 交给 ``tick_advance`` 上报一次；
+        # 若 set_pos 同时直报，同一对矩形就被报两遍（第二次画的内容逐位相同）。
+        # 只压「矩形真的变了」那一支：同矩形上报（待上屏帧 / 弹簧亚像素步进）
+        # 没有 tick 侧的等价物，必须原样保留。advance 之外（拖拽事件、物理
+        # 控制器、行为控制器直写）的 set_pos 完全不受影响——这个标记只在
+        # advance 的 try/finally 里为真。
+        self._suppress_advance_dirty = False
         # 边缘探头姿态（pet/sprite_edge_probe.SpriteEdgeProbeWorld 写入）：
         # _probe_angle = 旋转角（度，绕帧绘制矩形中心）；_probe_exposure =
         # 露出比例，1.0 是「无探头」哨兵，同时是钳制放宽的闸门（<1 时该
@@ -130,6 +443,14 @@ class PetSprite(QObject):
         self._frame_dirty = False
         self._pixmap: QPixmap | None = None
         self._hit_image: QImage | None = None
+        # 画面现状：当前 _pixmap 是由哪一张**源帧**（QImage.cacheKey()）、按哪个
+        # 帧号做出来的。帧号 ≠ 交付：clip 的 start() 保留显示槽，于是有一小段
+        # 窗口「帧号已回 0、图还是上一圈末帧」。**签名本身**带「哪张源帧」一维
+        # （见 _source_frame_origin：播放器自报的显示槽帧号，或源图身份）；这两个
+        # 字段只服务"后端不自报显示槽"时的兜底闸门（A→B→A 那条路径它们不够用：
+        # 上次登记的是 B 的图，见 _rebuild_pixmap）。
+        self._src_key: int | None = None
+        self._shown_frame_n: int | None = None
         self._dragging = False
         self._drag_offset: QPointF | None = None
         # 拖拽轨迹（(monotonic_ts, x, y) 光标样本）：松手初速估算的输入，
@@ -173,12 +494,25 @@ class PetSprite(QObject):
         self.drop_gravity = False
         # 见模块顶部 INTERACTION_* 常量：跨模块协调协议的唯一权威字段
         self.interaction_state = INTERACTION_NORMAL
+        self.user_throw = False
         # 逐只显隐（M14 / PHASE4_DESIGN 4.1b）：False = 不绘制、不命中、不进
         # 位置 fanout（隐藏是"整只退出合成与交互面"，不是"变透明"）。默认 True。
         self._visible = True
         # 播放节拍暂停（O3）：隐藏/挂起期间为 True——clip 的定时器停摆，当前
         # 帧/播放位置/在途帧全部原地保留，恢复时从暂停处续播（不重放）。
         self._clip_paused = False
+        # 帧准备 worker 的簿记（R3）：gen = 换代号（关闭/换 clip/改 scale·DPR 时
+        # bump，迟到结果据此丢弃）；seq = 单调请求号（晚到的旧任务不许覆盖新帧）；
+        # _prep_inflight = 在途身份 → seq（背压与去重）。
+        self._prep_gen = 0
+        self._prep_seq = 0
+        self._applied_seq = 0
+        self._prep_inflight: dict = {}
+        self._prep_requested_sig = None
+        # 看门狗簿记（见 PREP_STALL_MS）：在途请求的投递时刻与连续超时计数。
+        # 到货即清零，恢复后静默——与 FrameSeqClip 的 ``_clear_awaiting`` 同语义。
+        self._prep_requested_at: float | None = None
+        self._prep_stall_count = 0
 
     # ---------------------------------------------------------------- 显隐（M14）
     @property
@@ -292,11 +626,13 @@ class PetSprite(QObject):
         scale / dpr 任一变化都必须走这里：签名残留会让快路径跳过重建、
         旧成品继续显示（125%/150% 下变糊）；命中图残留更糟——它是物理
         像素图，新 dpr 索引旧图会越界/错位误判穿透。语义对齐旧路径
-        window.py:2129-2150（_refresh_frame_for_screen_dpr 强制 _rebuild_frame
+        ``window.py::PetWindow._refresh_frame_for_screen_dpr``（强制 _rebuild_frame
         + update）：这里同步重建，首帧未就绪时 _rebuild_pixmap 保持旧成品
         不破坏显示（失败不记账，见 _rebuild_pixmap 的签名写入时机）。
         """
+        self._invalidate_prep()
         self._frame_sig = None
+        self._src_key = None
         self._hit_image = None
         self._frame_dirty = True
         self._rebuild_pixmap()
@@ -363,7 +699,7 @@ class PetSprite(QObject):
         只影响渲染像素：pixmap 物理尺寸与命中图随 dpr 立即重建（旧成品与
         旧命中图绝不留在缓存里），并报脏要求重绘——屏 DPR 变化时宠物静止
         也要立刻换清晰成品，不等下一个 tick/重绘（旧路径
-        window.py:2137-2142 同语义：_rebuild_frame + update）。rect/pos/
+        ``window.py::PetWindow._refresh_frame_for_screen_dpr`` 同语义：_rebuild_frame + update）。rect/pos/
         velocity 等逻辑几何不变。
         """
         dpr = float(dpr)
@@ -639,10 +975,23 @@ class PetSprite(QObject):
         new_rect = self.paint_bounds()
         if new_rect == old_rect and not self._frame_dirty and not self._spring_active:
             return
+        if self._suppress_advance_dirty and new_rect != old_rect:
+            # C3B：这次位移发生在 ``advance`` 调用栈内部，位移汇总归 advance
+            # ——它末尾会把 (旧矩形, 新矩形) 返回给 ``tick_advance`` 上报一次。
+            # 这里再直报一次就是同一对矩形报两遍（第二次画的内容逐位相同）。
+            # **只压这一支**：同矩形上报（``_frame_dirty`` 待上屏 / 弹簧亚像素
+            # 步进）没有 tick 侧的等价物，必须原样保留，否则亚像素跟手掉帧。
+            return
         self._notify_dirty(old_rect, new_rect)
 
-    def _notify_dirty(self, old: QRect, new: QRect) -> None:
-        """向 overlay 上报脏矩形（add_sprite 挂接；未挂接时 no-op）。
+    def _notify_dirty(self, old: QRect, new: QRect) -> bool:
+        """向 overlay 上报脏矩形（add_sprite 挂接）；返回**是否真的交付给消费方**。
+
+        返回值是「这次请求有没有落到一个活着的消费方」：``cb is None``（未挂
+        overlay / 已摘）与``RuntimeError``（消费方 C++ 侧已销毁）都算**未交付**
+        → ``False``；回调正常返回 → ``True``。调用点里只有 ``_on_frame_changed``
+        用它决定能不能清掉待上屏标记（C3A：交付成功的那一帧不许被下一拍 tick
+        重复上报），其余调用点照旧忽略返回值。
 
         消费方（overlay/其宿主窗口）C++ 侧已销毁时，回调会以
         ``RuntimeError: ... already deleted`` 抛出。本方法被 ``_on_frame_changed``
@@ -657,11 +1006,18 @@ class PetSprite(QObject):
         """
         cb = self._dirty_cb
         if cb is None:
-            return
+            return False
+        if perf_stats.ENABLED:
+            # C0：脏区像素 = 旧/新绘制矩形的并集面积（overlay 会重画的区域）。
+            # 未挂 overlay（cb is None）不计：那一步什么都不重画。同一次 tick
+            # 内多次上报按次数累加（未去抖），故该值是真实重绘面积的**上界**。
+            dirty = old.united(new)
+            perf_stats.note_dirty_px(dirty.width() * dirty.height())
         try:
             cb(old, new)
         except RuntimeError:
-            pass
+            return False
+        return True
 
     def set_velocity(self, velocity: QPointF) -> None:
         self.velocity = QPointF(velocity)
@@ -669,6 +1025,27 @@ class PetSprite(QObject):
         # 碰撞写回、松手甩出都不等下一个（可能已降档的）tick
         cb = self._kinetic_cb
         if cb is not None and not self.velocity.isNull():
+            cb()
+
+    def note_tick_activity(self) -> None:
+        """声明「本 sprite 需要持续满速仿真一拍」（非位移类活动，如探头过渡）。
+
+        与 ``set_velocity`` 的分工：速度是"我接下来会自己动"，本方法是"我这几拍
+        需要每拍推进、但我不是在位移"——探头 tween 就是后者（``set_probe_pose``
+        逐拍写姿态，位置基本不动）。两者都经同一个 ``_kinetic_cb`` 转给 overlay
+        的 ``_note_kinetic()``（M-1 同步升档：档位立即回 T0，不等下一个 tick）。
+
+        **调用方必须逐拍调用、且只在真的需要推进的那几拍调用**：档位活动尾巴
+        ``ACTIVE_HOLD_MS``（400ms）过后自然回落。稳态不要调——例如探头
+        ``PEEKING``（按设计"不推进、不需要 timer"）与隐藏 pause 期间都不调，
+        否则档位被永久钉在 T0、连隐藏都降不到 T3（Astra P1 的教训：
+        ``probe_active`` 是稳态会话标志，不是活动信号）。
+
+        不位移、不报脏、不新增状态字段；没有挂接方（``_kinetic_cb is None``，
+        如纯 sprite 单测）时是 no-op。
+        """
+        cb = self._kinetic_cb
+        if cb is not None:
             cb()
 
     # ---------------------------------------------------------------- 探头姿态（边缘探头）
@@ -828,9 +1205,7 @@ class PetSprite(QObject):
         clip = self._clip
         if clip is not None:
             self._disconnect_clip_signals(clip)
-            stop = getattr(clip, "stop", None)
-            if callable(stop):
-                stop()
+            clip.stop()                 # ClipProtocol 核心成员，三套播放器都有
         self._clip = None
         self._clip_name = None
 
@@ -845,6 +1220,9 @@ class PetSprite(QObject):
         self._frame_sig = None
         self._pixmap = None
         self._hit_image = None
+        self._src_key = None
+        self._shown_frame_n = None
+        self._invalidate_prep()             # 退役作废所有在途准备
         self._dirty_cb = None
         self._kinetic_cb = None
         self._clip_finished_cb = None
@@ -852,6 +1230,9 @@ class PetSprite(QObject):
         self._clip_started_cb = None
         self._clip_started_owner = None
         self._last_reported_rect = None
+        # Astra P2：单条镜像缓存没有"下一张"来替换它时不能常驻；close 是
+        # sprite 退役/角色切换的共同收口。
+        clear_mirror_share()
 
     def _disconnect_clip_signals(self, clip) -> None:
         """断开本 sprite 从该 clip 接的信号（换绑/释放共用；缺失即忽略）。
@@ -883,9 +1264,7 @@ class PetSprite(QObject):
         """
         if self._clip is not None:
             self._disconnect_clip_signals(self._clip)
-            stop = getattr(self._clip, "stop", None)
-            if callable(stop):
-                stop()
+            self._clip.stop()           # ClipProtocol 核心成员，三套播放器都有
         # 播放边界：此刻旧 clip 已 stop() 并断开信号 → 允许换后端（帧序列变可用）。
         # **取不到 clip 不能把异常抛进 Qt 槽**：菜单/快捷键是外部触发，槽里抛
         # KeyError 会被事件循环吞掉只留 traceback，用户看到的是"点了没反应"。
@@ -897,7 +1276,9 @@ class PetSprite(QObject):
             self._clip_name = ""
             return False
         self._clip_name = name
-        self._notify_clip_started(name)
+        # 起播通知（#344）不在这里发：此刻还没问过 clip.start()，素材在但播放
+        # 被拒（帧序列空素材目录 / ffmpeg reader 起不来）时提前通知就是白响一声，
+        # 连该动作的 8 秒冷却一起吃掉。通知点见 `accepted` 判定之后。
         clip = self._clip
         clip.frameChanged.connect(self._on_frame_changed)
         # F2：圈末结束标记（WebMClip 圈末停表、帧序列播到尾）转发给行为
@@ -906,19 +1287,24 @@ class PetSprite(QObject):
         finished = getattr(clip, "finished", None)
         if finished is not None:
             finished.connect(self._on_clip_finished)
-        # 换 clip 后签名/缓存作废；首帧到达前先按脏处理，保证首 tick 上屏。
-        # **不清 self._pixmap**：旧 clip 的最后一帧留作兜底（_frame_sig=None
-        # 已强制按新签名重建，新帧到货即覆盖）——清掉会让新 clip 首帧异步
-        # 到货前 paint 画透明，桌宠闪消失一瞬。
+        self._invalidate_prep()             # 换 clip 作废在途准备（旧角色结果不许上屏）
+        # 换 clip 后签名作废；首帧到达前先按脏处理，保证首 tick 上屏。
+        # **不清 self._pixmap / self._src_key**：旧 clip 的最后一帧留作兜底
+        # （_frame_sig=None 已强制按新签名重建，新帧到货即覆盖）——清掉会让新
+        # clip 首帧异步到货前 paint 画透明，桌宠闪消失一瞬。_src_key 也必须
+        # 留着：同 clip 重绑时 start() 保留显示槽，它就是"画面上还是这张图"的
+        # 唯一凭证（见 _rebuild_pixmap 的同帧闸门）。
         self._frame_sig = None
         self._hit_image = None
         self._frame_dirty = True
-        setter = getattr(clip, "set_playback_speed", None)
-        if callable(setter):
-            setter(self.playback_speed)
-        # 圈边界回收阈值同点推送（旧 window.py `_switch` 的同位置推送，
-        # `:1558`）：纯写一个标量，不 start/spawn/重启；缺该方法的 clip
-        # （Gif/测量桩）按旧 `_push_recycle` 的 hasattr 门跳过。
+        # 换绑 = 新的停滞事件起点：旧 clip 的停滞读数不许让新绑定立刻被"自愈"
+        self._stall_seconds = 0.0
+        self._stall_attempts = 0
+        self._liveness_epoch = self._display_epoch
+        clip.set_playback_speed(self.playback_speed)   # ClipProtocol 核心成员
+        # 圈边界回收阈值同点推送（口径同 ``window_playback.py::WindowPlaybackMixin._switch`` 的同位置
+        # 推送）：纯写一个标量，不 start/spawn/重启；``set_recycle_minutes`` 不在
+        # ``ClipProtocol`` 里（只有 WebM 有圈边界回收），所以仍按能力取，缺就跳过。
         recycle = getattr(clip, "set_recycle_minutes", None)
         if callable(recycle):
             recycle(self.ffmpeg_recycle_minutes)
@@ -932,16 +1318,23 @@ class PetSprite(QObject):
         #   py-spy 实机抓到的慢帧主力）。无帧时靠「保留旧 _pixmap 兜底 +
         #   start 异步交付」过渡（冷启动 60-166ms 是 legacy 既有语义，
         #   不为它在 GUI 线程付进程创建税）。
-        cur = getattr(clip, "currentImage", None)
-        img = cur() if callable(cur) else None
-        if img is None or img.isNull():
+        cur = (clip.currentImage()
+               if isinstance(clip, clip_protocol.ImageFrameClip) else None)
+        if cur is None or cur.isNull():
             from .frameseq_clip import FrameSeqClip
             if isinstance(clip, FrameSeqClip):
                 clip.jumpToFrame(0)
-        start = getattr(clip, "start", None)
-        if not callable(start):
-            return True
-        accepted = start() is not False
+        # ``start`` 是 ``ClipProtocol`` 核心成员：三套真播放器构造时 ``assert_clip``
+        # 已经断言过它可调用，所以这里直读。以前那条「没有 start 就按接受处理」的
+        # 兜底分支只会让一个不合约的对象看起来"播了"——正是 F6 要消灭的静默退化。
+        accepted = clip.start() is not False
+        # 起播通知点（#344）：只有 start() **确认接受**之后才报。被拒的那一次
+        # 既不该出声，也不该占掉该动作的 8 秒冷却——通知的消费方
+        # （ActionSoundPlayer.on_clip_started）提交即预留额度。
+        # 时序不变：本方法返回后 sprite 才可能被 paint，通知仍早于实际首帧上屏；
+        # 播放器自己还会把发声推迟一轮事件循环。
+        if accepted:
+            self._notify_clip_started(name)
         if self._clip_paused:
             # 隐藏中换绑（行为链照常推进）：新 clip 立刻回到暂停——否则隐藏
             # 的那只又开始按帧率解码，"隐藏期零推进"的契约被换绑悄悄破坏。
@@ -962,13 +1355,13 @@ class PetSprite(QObject):
     def restart_clip(self) -> bool:
         """原地续播当前 clip（圈末 re-arm，F2）；返回是否被接受。
 
-        走旧机 ``_restart_current_clip`` 的序列（window.py:1809-1828）：先
-        ``jumpToFrame(0)`` 再 ``start()``——WebMClip 的软停续圈前提
-        ``_soft_parked`` 只在 ``stop()`` 里置位（webm_clip.py:1594-1627），
-        而 ``jumpToFrame`` 内部会走 ``stop()``（webm_clip.py:1756-1757）；
-        只调 ``start()`` 会落 fresh start：换代、退役 reader、每圈新起一个
-        ffmpeg（实跑实证：gen 1->2 retired=1，旧机序列 gen 1->1 retired=0）。
-        帧序列 clip 的 ``jumpToFrame(0)`` 是同步取首帧，同样有益。
+        走旧机 ``_restart_current_clip`` 的序列（``window_playback.py::WindowPlaybackMixin._restart_current_clip``）：先
+        ``jumpToFrame(0)`` 再 ``start()``——WebMClip 只在 ``stop()`` 落到真圈末时
+        留下软停驻留（``_park_loop_reader_if_natural_end``，对外可观测为
+        ``clip_protocol.ClipActivity.parked``），而 ``jumpToFrame`` 内部会先走
+        ``stop()``；只调 ``start()`` 会落 fresh start：换代、退役 reader、每圈
+        新起一个 ffmpeg（实跑实证：gen 1->2 retired=1，旧机序列 gen 1->1
+        retired=0）。帧序列 clip 的 ``jumpToFrame(0)`` 是同步取首帧，同样有益。
 
         同时作废帧签名（M2）：``start`` 把帧号归 0 但 frameseq 的 start 不清
         显示槽（修复 1），留着旧签名会让第一次重建用「帧号 0 + 旧末帧图」
@@ -980,15 +1373,16 @@ class PetSprite(QObject):
         clip = self._clip
         if clip is None:
             return False
-        start = getattr(clip, "start", None)
-        if not callable(start):
-            return False
-        jump = getattr(clip, "jumpToFrame", None)
-        if callable(jump):
-            jump(0)
+        # ``start`` / ``jumpToFrame`` 都是 ``ClipProtocol`` 核心成员（三套播放器都
+        # 提供，构造时 ``assert_clip`` 已断言），直读；"缺成员就跳过"会让一次圈末
+        # 续播悄悄变成一次重新 start（WebM 会换代、重起 ffmpeg）。
+        clip.jumpToFrame(0)
+        # _src_key 一并清：本方法契约是"作废后必重建一次"（M2），jumpToFrame(0)
+        # 已同步把真帧 0 装进显示槽，不存在"帧号归 0 而图还是末帧"的窗口。
         self._frame_sig = None
+        self._src_key = None
         self._frame_dirty = True
-        accepted = start() is not False
+        accepted = clip.start() is not False
         if self._clip_paused:
             # 圈末续圈（行为链）打断不了"隐藏期零推进"：重新压回暂停（口径
             # 与 bind_clip 同点，见那里的注释）。
@@ -1008,8 +1402,10 @@ class PetSprite(QObject):
     def _notify_clip_started(self, name: str) -> None:
         """转发「某段动画真的起播了」给挂接方（动作音效，issue #344）。
 
-        只在 ``bind_clip`` **成功拿到 clip 之后**调用——没有素材/被拒的换绑不该
-        出声。回调异常绝不许掀掉动画绑定（音效是附属能力，不是主链路）。
+        只在 ``bind_clip`` **拿到 clip 且它的 ``start()`` 确认接受之后**调用——
+        没有素材、播放被拒（``start() is False``）的换绑都不该出声：消费方提交
+        即预留 8 秒逐动作冷却，提前通知会让一次没播成的换绑把冷却吃满。
+        回调异常绝不许掀掉动画绑定（音效是附属能力，不是主链路）。
         """
         callback = self._clip_started_cb
         if callback is None:
@@ -1036,7 +1432,7 @@ class PetSprite(QObject):
         """飞行期动画倍率：当前 clip 速率 = 用户播放速率 × factor。
 
         由 sprite_physics 每 tick 按当拍速度调用（倍率本身是纯函数
-        physics.flight_anim_speed，见 window.py:4328-4340）。速率变化小于
+        physics.flight_anim_speed，见 ``window.py::PetWindow._tick_throw_physics``）。速率变化小于
         0.05 时跳过写入——省一次跨模块调用；**帧表节拍的保护不在这里**：真正
         "同值不写、真变速顺延到下次 timeout 落地"的判据按取整后的 interval 在
         clip 内部（``WebMClip._apply_interval`` / ``FrameSeqClip._apply_interval``）
@@ -1047,35 +1443,42 @@ class PetSprite(QObject):
         clip = self._clip
         if clip is None:
             return
-        setter = getattr(clip, "set_playback_speed", None)
-        if not callable(setter):
-            return
+        # ``set_playback_speed`` 是 ``ClipProtocol`` 核心成员，直读（缺成员时这里
+        # 报错比"当拍静默按用户速率播"更容易被发现）。
         target = float(self.playback_speed) * float(factor)
         if abs(float(getattr(clip, "playback_speed", target)) - target) > 0.05:
-            setter(target)
+            clip.set_playback_speed(target)
 
     def reset_playback_speed(self) -> None:
         """把当前 clip 播放速率复位回用户速率（落地 / 飞行被打断的唯一出口）。
 
         必须复位：``duration()`` 会除以 clip.playback_speed
-        （webm_clip.py:1387-1390），留着飞行期的加速倍率会让下一次
+        （``webm_clip.py::WebMClip._reap_retired``），留着飞行期的加速倍率会让下一次
         ``_plan_move`` 按加速后的时长量化位移（步态与墙钟失配）。
         """
         clip = self._clip
         if clip is None:
             return
-        setter = getattr(clip, "set_playback_speed", None)
-        if callable(setter):
-            setter(float(self.playback_speed))
+        clip.set_playback_speed(float(self.playback_speed))   # ClipProtocol 核心成员
 
     def _on_frame_changed(self, _frame: int) -> None:
-        self._frame_dirty = True
         # V-4：帧到达直驱重绘，不经过 tick——tick 降档后动画帧率不随之掉
+        # C3A：直驱请求**确实交付**给消费方之后才清掉 ``_frame_dirty``。此前
+        # 标记一直留到下一拍，``advance`` 看到它就为同一块矩形再报一次脏
+        # （矩形没变也报），同一帧于是上屏两次、第二次画的逐位相同（实测
+        # paint_calls ≈ 1.96 × frame_rebuild）。未交付（未挂 overlay / 消费方
+        # 已销毁）时保留标记，下一拍 tick 仍要能补画。
+        self._frame_dirty = True
         rect = self.paint_bounds()
-        self._notify_dirty(rect, rect)
+        if PREP_ASYNC:
+            self._ensure_frame_async()      # 帧到达就把准备交给 worker
+        if self._notify_dirty(rect, rect):
+            self._frame_dirty = False
 
     # ---------------------------------------------------------------- tick
     def advance(self, dt: float) -> tuple[QRect, QRect] | None:
+        self._check_prep_watchdog()
+        self._note_clip_liveness(dt)
         """推进一 tick：仅在 "normal" 状态下按 velocity 积分位置。
 
         拖拽（"drag"）位置由 on_move 驱动；抛掷（"thrown"）位置由
@@ -1091,48 +1494,75 @@ class PetSprite(QObject):
         事件都在 advance 之外移动 sprite，入口取 rect 会 old==new 漏报
         旧位置（V-3）。口径用 paint_bounds()（含探头旋转溢出），45° 姿态下
         旋转角的旧像素同样必须被清掉。
+
+        **位移只上报一次（C3B）**：本函数自己经 ``set_pos`` 造成的位移，直报
+        被 ``_suppress_advance_dirty`` 抑制，汇总到这里的返回值由
+        ``OverlayWindow.tick_advance`` 上报一次；``set_pos`` 里「同矩形」
+        那一支（待上屏帧 / 弹簧亚像素）照旧即时直报，不经过这里。抑制是
+        try/finally 的——函数中途抛异常也一定会复位，绝不会把抑制状态漏到
+        advance 之外。
         """
         old = (self._last_reported_rect
                if self._last_reported_rect is not None else self.paint_bounds())
-        if (self._dragging and self.drag_physics
-                and self._drag_spring_target is not None):
-            # 拖拽弹簧档：阻尼跟随目标点（physics.spring_velocity）。
-            # K/C 比 legacy（200/30）活一点（实机反馈 200/30 阻尼感偏强）：
-            # 300/24 滞后量约减半、略带过冲弹性；逐 sprite 可调。
-            vx = physics_mod.spring_velocity(
-                self._drag_spring_vel.x(), self.pos.x(), self._drag_spring_target.x(), dt,
-                k=self.drag_spring_k, c=self.drag_spring_c)
-            vy = physics_mod.spring_velocity(
-                self._drag_spring_vel.y(), self.pos.y(), self._drag_spring_target.y(), dt,
-                k=self.drag_spring_k, c=self.drag_spring_c)
-            self._drag_spring_vel = QPointF(vx, vy)
-            self._spring_active = True  # 活跃期亚像素步进也要报脏上屏
-            self.set_pos(self.pos + self._drag_spring_vel * dt)
-            # 收敛即钉死：渐近尾迹不许永远触发重绘
-            if (abs(self._drag_spring_target.x() - self.pos.x()) < 0.5
-                    and abs(self._drag_spring_target.y() - self.pos.y()) < 0.5
-                    and abs(vx) < 5.0 and abs(vy) < 5.0):
-                self._drag_spring_vel = QPointF(0.0, 0.0)
-                self._spring_active = False
-                self.set_pos(self._drag_spring_target)
-        if self.interaction_state == INTERACTION_NORMAL and not self.velocity.isNull():
-            self.set_pos(self.pos + self.velocity * dt)  # 积分也过 body_box 钳制
-        squashing = False
-        if self._squash_progress is not None:
-            self._squash_progress += dt / (SQUASH_DURATION_MS / 1000.0)
-            if self._squash_progress >= 1.0:
-                self._squash_progress = None
-            squashing = True  # 收势帧也要再画一次（回正）
-        new = self.paint_bounds()
-        if new != old or self._frame_dirty or self._squash_progress is not None or squashing:
-            self._frame_dirty = False
-            self._last_reported_rect = new
-            return (old, new)
-        return None
+        was_suppressing = self._suppress_advance_dirty
+        self._suppress_advance_dirty = True
+        try:
+            if (self._dragging and self.drag_physics
+                    and self._drag_spring_target is not None):
+                # 拖拽弹簧档：阻尼跟随目标点（physics.spring_velocity）。
+                # K/C 比 legacy（200/30）活一点（实机反馈 200/30 阻尼感偏强）：
+                # 300/24 滞后量约减半、略带过冲弹性；逐 sprite 可调。
+                vx = physics_mod.spring_velocity(
+                    self._drag_spring_vel.x(), self.pos.x(),
+                    self._drag_spring_target.x(), dt,
+                    k=self.drag_spring_k, c=self.drag_spring_c)
+                vy = physics_mod.spring_velocity(
+                    self._drag_spring_vel.y(), self.pos.y(),
+                    self._drag_spring_target.y(), dt,
+                    k=self.drag_spring_k, c=self.drag_spring_c)
+                self._drag_spring_vel = QPointF(vx, vy)
+                self._spring_active = True  # 活跃期亚像素步进也要报脏上屏
+                self.set_pos(self.pos + self._drag_spring_vel * dt)
+                # 收敛即钉死：渐近尾迹不许永远触发重绘
+                if (abs(self._drag_spring_target.x() - self.pos.x()) < 0.5
+                        and abs(self._drag_spring_target.y() - self.pos.y()) < 0.5
+                        and abs(vx) < 5.0 and abs(vy) < 5.0):
+                    self._drag_spring_vel = QPointF(0.0, 0.0)
+                    self._spring_active = False
+                    self.set_pos(self._drag_spring_target)
+            if (self.interaction_state == INTERACTION_NORMAL
+                    and not self.velocity.isNull()):
+                self.set_pos(self.pos + self.velocity * dt)  # 积分也过 body_box 钳制
+            squashing = False
+            if self._squash_progress is not None:
+                self._squash_progress += dt / (SQUASH_DURATION_MS / 1000.0)
+                if self._squash_progress >= 1.0:
+                    self._squash_progress = None
+                squashing = True  # 收势帧也要再画一次（回正）
+            new = self.paint_bounds()
+            if (new != old or self._frame_dirty or self._squash_progress is not None
+                    or squashing):
+                self._frame_dirty = False
+                self._last_reported_rect = new
+                return (old, new)
+            return None
+        finally:
+            self._suppress_advance_dirty = was_suppressing
 
     # ---------------------------------------------------------------- 帧缓存与绘制
+    @staticmethod
+    def _frame_material_key(clip, slot_frame):
+        """clip 自报的帧素材身份（``(帧集目录, 帧号)``）；不支持则 ``None``。"""
+        getter = getattr(clip, "frame_material_key", None)
+        if not callable(getter) or slot_frame is None:
+            return None
+        try:
+            return getter(slot_frame)
+        except (AttributeError, TypeError, IndexError, RuntimeError):
+            return None
+
     def _mirror_frame(self) -> bool:
-        """朝右且 clip 未登记 no_mirror（含文字素材）时镜像——同 window.py:2096。"""
+        """朝右且 clip 未登记 no_mirror（含文字素材）时镜像——同 ``window.py::PetWindow._rebuild_frame``。"""
         if self.facing != "right":
             return False
         no_mirror = getattr(self.library, "no_mirror", frozenset())
@@ -1152,57 +1582,518 @@ class PetSprite(QObject):
             return flipped(Qt.Orientation.Horizontal)
         return img.mirrored(True, False)   # 仅 Qt < 6.9 可达（6.9+ 优先走上面的 flipped）
 
+    def _mirror_for_share(self, img: QImage) -> QImage:
+        """按 C3E 决定是否复用共享镜像：同一源帧 + 同一镜像模式只镜像一次。
+
+        ``HIT_IMAGE_TAKE_OWNERSHIP=True``（产品默认）时走**单条**共享缓存
+        （模块级 ``_MIRROR_SHARE``）：key = ``(img.cacheKey(), w, h, format)``，
+        命中直接返回同一张 QImage——3 只同素材宠因此共享一份镜像（内存 3 份 →
+        1 份，镜像计算 3 次 → 1 次）；未命中才真镜像并**替换**旧条目（换帧即
+        释放，不跨帧累积、不建 LRU）。
+
+        ``False``（copy 对照模式）时保持原行为：每 sprite 各镜像一次，且**不写**
+        共享缓存——那种模式下每帧本来就各拷一份，再多留一帧共享镜像只是白占内存。
+
+        ``perf_stats.note_mirror()`` **只在实际执行镜像时** +1（合同 §1 的计数
+        口径）：命中共享不计，否则"镜像次数"这个指标会退化成"重建次数"。
+
+        缓存由 GUI 线程独占（``_rebuild_pixmap`` 只在该线程调用），不加锁。
+        """
+        global _MIRROR_SHARE
+        if not HIT_IMAGE_TAKE_OWNERSHIP:
+            # 切到 copy 对照模式时也清掉共享条目：否则上一次 alias 模式的
+            # 最后一张镜像会一直挂着（Astra P2）。
+            clear_mirror_share()
+            if perf_stats.ENABLED:        # C0：镜像调用计数
+                perf_stats.note_mirror()
+            return self._mirror_image(img)
+        key = (img.cacheKey(), img.width(), img.height(), img.format())
+        entry = _MIRROR_SHARE
+        if entry is not None and entry[0] == key:
+            return entry[1]
+        mirrored = self._mirror_image(img)
+        _MIRROR_SHARE = (key, mirrored)
+        if perf_stats.ENABLED:            # C0：只数真镜像，不数命中
+            perf_stats.note_mirror()
+        return mirrored
+
+    @staticmethod
+    def _display_slot_frame(clip) -> int | None:
+        """clip 的**显示槽**里那张源帧的帧号（``None`` = 该后端不自报）。
+
+        ``FrameSeqClip.displayedFrameNumber()``（= ``_img_frame``）是唯一能回答
+        "槽里是哪一帧"的生产后端；WebM/Gif 只报播放位置，这里返回 ``None``，
+        上屏改按源图身份判（见 :meth:`_source_frame_origin`）。
+        """
+        getter = getattr(clip, "displayedFrameNumber", None)
+        if not callable(getter):
+            return None
+        try:
+            frame = getter()
+        except (AttributeError, RuntimeError):
+            return None             # 播放器已销毁/接口变形：按"不自报"处理
+        if type(frame) is int and frame >= 0:
+            return frame
+        return None
+
+    @staticmethod
+    def _source_frame_origin(clip, slot_n: int | None):
+        """签名里的「这次上屏的是哪一张源帧」（``None`` = 该后端什么也说不了）。
+
+        优先用播放器自报的显示槽帧号——它和播放位置是两件事（``start()`` 把位置
+        归 0 而保留显示槽），所以「帧号 0」绝不等于「帧 0 这张图」。后端不自报时
+        退回源图身份（``currentImage().cacheKey()``，零拷贝通道，不复制像素）；
+        两者都没有（GifClip 只有 pixmap）→ ``None``，签名与本修复前逐位相同，
+        不为一个只在少数后端需要的判据给 GifClip 每拍加一次整画布拷贝。
+        """
+        if slot_n is not None:
+            return ("slot", slot_n)
+        # 零拷贝通道是**声明的能力面**（``ImageFrameClip``：WebM / 帧序列），
+        # 不是靠成员名探测猜——GifClip 不声明它，走下面的 None（同改动前的
+        # "只有 pixmap" 分支）。
+        if not isinstance(clip, clip_protocol.ImageFrameClip):
+            return None
+        try:
+            img = clip.currentImage()
+        except (AttributeError, RuntimeError):
+            return None
+        if not isinstance(img, QImage) or img.isNull():
+            return None
+        return ("img", img.cacheKey())
+
+    def _current_frame_sig(self):
+        """当前帧的**上屏签名**（clip 身份, 帧号, 源帧身份, 镜像, scale, dpr）。"""
+        clip = self._clip
+        if clip is None:
+            return None
+        frame_n = _clip_frame_number(clip)
+        slot_n = self._display_slot_frame(clip)
+        return (id(clip), frame_n, self._source_frame_origin(clip, slot_n),
+                self._mirror_frame(), self.scale, self._dpr)
+
+    def _prep_identity(self, job) -> tuple:
+        """帧准备的**身份**：素材帧 + 镜像 + 物理尺寸 + DPR。"""
+        return job["key"] if job is not None else None
+
+    def _prep_job_for_current_frame(self):
+        """按当前帧造一个 worker job；没有可准备的帧时返回 ``None``。"""
+        clip = self._clip
+        if clip is None:
+            return None
+        img = clip_current_image(clip)
+        if img is None or img.isNull():
+            return None
+        slot_n = self._display_slot_frame(clip)
+        frame_n = _clip_frame_number(clip)
+        if (self._pixmap is not None and slot_n is not None
+                and isinstance(frame_n, int) and slot_n != frame_n):
+            # **同帧闸门**（P1-02，与 _rebuild_pixmap 同一判据）：显示槽还没追上
+            # 播放位置时交付的还是上一张图——不准备、不上屏、不盖章。
+            return None
+        material = self._frame_material_key(
+            clip, slot_n if slot_n is not None else frame_n)
+        mirrored = self._mirror_frame()
+        w, h = self._scaled_size()
+        self._prep_seq += 1
+        return {
+            "key": (material if material is not None else ("buf", img.cacheKey()),
+                    mirrored, w, h, self._dpr),
+            "source": img,
+            "mirror": mirrored,
+            "size": (w, h),
+            "seq": self._prep_seq,
+            "gen": self._prep_gen,
+            "sig": (id(clip), frame_n, self._source_frame_origin(clip, slot_n),
+                    mirrored, self.scale, self._dpr),
+            "src_key": img.cacheKey(),
+            "shown_n": slot_n,
+        }
+
+    def _check_prep_watchdog(self) -> None:
+        """帧准备看门狗：在途请求超时 → 重投；连续超时 → 同步兜底上屏。
+
+        为什么需要它（实机 2026-11-21，用户报「桌宠只有一个静止图层」）：准备
+        任务是投给 ``_prep_scheduler`` 的异步 worker 的，一旦那颗任务被丢掉
+        （worker 线程事件循环停摆、背压里被挤掉后结果不再回来、投递失败后又
+        没清标记），``_prep_requested_sig`` 会一直占着同一个签名，
+        ``_ensure_frame_async`` 的去重分支此后**永远早退**：
+
+        - ``frameChanged`` 照发、tick 照跑、tier 照切 ``animating``（所以日志
+          一切正常、CPU 照付）；
+        - ``_pixmap`` 却永远是旧那张，``_frame_dirty`` 再也没被置过 ⇒ overlay
+          一张新帧都收不到 ⇒ **窗口内容像素级零变化**；
+        - 多只宠共用一个 scheduler，所以它们会**一起**定格。
+
+        判据只看墙钟（请求投递到现在的时长），不看帧号——帧号在 clip 侧可能
+        停在同值，正是本缺陷的形态。到货路径清零，恢复后静默。
+        """
+        started = self._prep_requested_at
+        if started is None:
+            return
+        waited_ms = (time.monotonic() - started) * 1000.0
+        if waited_ms < PREP_STALL_MS:
+            return
+        # 到点即重置计时：下一次判定在又一个阈值之后（不刷屏），超时计数累加
+        self._prep_requested_at = time.monotonic()
+        self._prep_stall_count += 1
+        clip = self._clip
+        name = getattr(clip, "name", None) or getattr(clip, "_name", None) or ""
+        if self._prep_stall_count < PREP_STALL_LIMIT:
+            logging.warning(
+                "帧准备超时 %.0fms：clip=%s 在途=%d（丢弃在途标记并重投）",
+                waited_ms, name, len(self._prep_inflight))
+            self._prep_inflight.clear()
+            self._prep_requested_sig = None
+            self._ensure_frame_async()
+            return
+        logging.warning(
+            "帧准备连续 %d 次超时：clip=%s（降级同步准备兜底，播放链不断）",
+            self._prep_stall_count, name)
+        self._prep_inflight.clear()
+        self._prep_requested_sig = None
+        self.flush_prep()
+
+    # ---------------------------------------------------------------- clip 存活闸
+    def _note_clip_liveness(self, dt: float) -> None:
+        """clip 存活闸：可见且在播、却长时间没有新帧上屏 → 自愈（不重启应用）。
+
+        为什么需要它（实机 2026-11-23「桌宠偶尔不播动画变静态」）。排查先分清两种
+        形态，它们在这里是**同一件事**——画面没有再进新帧：
+
+        - **有帧但不推进**：clip 在交付，上屏这一跳断了（prep 签名占死、换绑后旧
+          对象仍在位上、脏矩形通道丢了一拍）；
+        - **无有效帧/加载失败**：clip 自述在播（``running=True``/未暂停）但消费端
+          节拍已停，或素材/后端在下面把在播 clip 退役了，此后永不交付。
+
+        clip 侧两道看门狗各只管一段：``frameseq`` 的预取看门狗只管解码到货，
+        ``_check_prep_watchdog`` 只管准备任务；"自述在播却没有帧"没有覆盖。它也不
+        会自己好：sprite 只等 ``frameChanged``，行为链要等**本圈时长**（实测 idle
+        ≈10s）才换绑——用户看到的就是这只宠忽然变成一张静态图。
+
+        判据只认**上屏帧身份**（``_display_epoch``），不认 clip 的播放位置：
+        播放位置往前走了但成品图没换，对用户一样是静止。
+
+        成本纪律：稳态一次 int 比较 + 一次 float 累加（dt 已在手上），不读墙钟、
+        不建定时器、不新增线程、不预解码；隐藏/暂停中的 sprite 不累加（那不是
+        停滞），单帧素材没有"推进"可言。
+
+        覆盖边界（诚实口径）：判据需要 clip 自己持有播放节拍（``_timer``，
+        ``FrameSeqClip``/``WebMClip`` 都持有）。``GifClip`` 这类由 ``QMovie``
+        自驱的播放器与测试里的纯静态替身没有节拍，无法区分"按设计静帧"与
+        "节拍丢了"，本闸不参与——宁可漏判也不误判。
+        """
+        epoch = self._display_epoch
+        if epoch != self._liveness_epoch:
+            self._liveness_epoch = epoch
+            if self._stall_seconds or self._stall_attempts:
+                self._stall_seconds = 0.0
+                self._stall_attempts = 0
+            return
+        clip = self._clip
+        if (clip is None or self._clip_paused or not self._visible
+                or getattr(self, "_closed", False)
+                or getattr(clip, "_timer", None) is None):
+            # 无节拍的播放器（GifClip 的 QMovie、测试里的纯静态替身）不参与判定：
+            # sprite 无从区分"按设计停在某帧"与"节拍丢了"，宁可漏判也不误判。
+            self._stall_seconds = 0.0
+            self._stall_attempts = 0
+            return
+        self._stall_seconds += max(0.0, float(dt))
+        if self._stall_seconds < CLIP_STALL_RECOVER_S:
+            return
+        self._stall_seconds = 0.0
+        self._recover_stalled_clip()
+
+    def _recover_stalled_clip(self) -> None:
+        """停滞自愈阶梯（每 ``CLIP_STALL_RECOVER_S`` 走一级，绝不无界重试）。
+
+        ① 重播当前 clip（``restart_clip``：回首帧 + start，不换代、不重绑）；
+        ② 重新绑定同一动画（``bind_clip``：向库重新取对象——在播 clip 已在下面被
+           退役/关停时，重播救不回来，这一级才是真修复）；
+        ③ 都试过仍无帧：只记日志，把收口交回行为链（换绑/换状态），避免抖动。
+        """
+        clip = self._clip
+        if clip is None:
+            return
+        # ``frameCount`` 是 ``ClipProtocol`` 核心成员，直读；容错只针对半销毁对象
+        # 与非播放器替身（它们抛出什么由 PySide/替身自己决定，一律按"单帧"降级）。
+        try:
+            frames = int(clip.frameCount())
+        except Exception:  # noqa: BLE001 - 半销毁对象不许把 tick 打崩
+            frames = 1
+        if frames <= 1:
+            return                      # 单帧素材：没有"推进"可谈
+        name = str(self._clip_name or "?")
+        frame = _clip_frame_number(clip)
+        attempt = int(self._stall_attempts)
+        # 计数封顶在"阶梯用尽"：之后每个窗口只记一条日志，不再累计也不要涨成无界值
+        self._stall_attempts = min(attempt + 1, CLIP_STALL_REBIND_AFTER + 1)
+        log = logging.getLogger("pet.pet_sprite")
+        if attempt < CLIP_STALL_REBIND_AFTER:
+            self.clip_stall_recoveries += 1
+            log.warning("clip 播放停滞 %.1fs：clip=%s 帧号=%s/%d（重播当前 clip）",
+                        CLIP_STALL_RECOVER_S, name, frame, frames)
+            self.restart_clip()
+            return
+        if attempt == CLIP_STALL_REBIND_AFTER and self._clip_name:
+            self.clip_stall_recoveries += 1
+            log.warning("clip 播放停滞 %.1fs：clip=%s 帧号=%s/%d（重新绑定同一动画）",
+                        CLIP_STALL_RECOVER_S, name, frame, frames)
+            self.bind_clip(name)
+            # ``bind_clip`` 会把本次停滞读数清零（换绑 = 新事件起点）；同一停滞事件内
+            # 这一级已经用过，把计数放回去，否则"重播→重绑→重播"会一直循环下去。
+            # 真帧到货时 ``_note_clip_liveness`` 自己清零，阶梯才重新可用。
+            self._stall_attempts = CLIP_STALL_REBIND_AFTER + 1
+            return
+        log.debug("clip 停滞已试过重播与重绑，交回行为链：clip=%s 帧号=%s/%d",
+                  name, frame, frames)
+
+    def _ensure_frame_async(self) -> bool:
+        """把"当前帧还没上屏"交给 worker（**不**在 GUI 线程做重活）。
+
+        已在途的同一签名不重复投；在途超过 ``PREP_INFLIGHT_LIMIT`` 时丢最老的。
+        """
+        if getattr(self, "_closed", False):
+            return False
+        sig = self._current_frame_sig()
+        if sig is None or sig == self._frame_sig or sig == self._prep_requested_sig:
+            return False
+        job = self._prep_job_for_current_frame()
+        if job is None:
+            return False
+        while len(self._prep_inflight) >= PREP_INFLIGHT_LIMIT:
+            oldest = next(iter(self._prep_inflight), None)
+            if oldest is None:
+                break
+            self._prep_inflight.pop(oldest, None)
+        self._prep_inflight[job["key"]] = job["seq"]
+        self._prep_requested_sig = sig
+        self._prep_requested_at = time.monotonic()
+        try:
+            _prep_scheduler().submit(self, job)
+        except Exception:  # noqa: BLE001 - 线程没起来时退回同步路径
+            logging.debug("frame-prep: 提交失败，退回同步准备", exc_info=True)
+            self._prep_inflight.pop(job["key"], None)
+            self._prep_requested_sig = None
+            return False
+        return True
+
+    @Slot(object)
+    def _on_prepared(self, payload: dict) -> None:
+        """worker 结果落地（GUI 线程）：只做 ``QPixmap.fromImage`` + 脏上报。
+
+        丢弃顺序：已关闭 → gen 不符 → 有错误 → seq 不大于已应用 → 图空。
+        """
+        if getattr(self, "_closed", False):
+            return
+        if payload.get("gen") != self._prep_gen:
+            self._prep_inflight.pop(payload.get("key"), None)
+            return
+        self._prep_inflight.pop(payload.get("key"), None)
+        if payload.get("error"):
+            self._prep_requested_sig = None      # 允许下一帧重试
+            return
+        seq = int(payload.get("seq") or 0)
+        if seq <= self._applied_seq:
+            return                                # 旧任务晚到：不许覆盖新帧
+        img = payload.get("image")
+        if img is None or img.isNull():
+            self._prep_requested_sig = None
+            return
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(self._dpr)
+        self._pixmap = pm
+        self._hit_image = self._hit_image_for(img)
+        self._applied_seq = seq
+        self._prep_requested_sig = None
+        self._prep_requested_at = None
+        self._prep_stall_count = 0
+        self._frame_sig = payload.get("sig")
+        self._src_key = payload.get("src_key")
+        if payload.get("shown_n") is not None:
+            self._shown_frame_n = payload.get("shown_n")
+        self._display_epoch += 1                   # 上屏帧身份 +1（同同步路径）
+        self._frame_dirty = True
+        rect = self.paint_bounds()
+        self._notify_dirty(rect, rect)             # 帧直驱重绘（V-4 语义不变）
+
+    def flush_prep(self) -> bool:
+        """就地结算当前这一帧的准备（测试与"必须立刻可见"的调用点）。
+
+        与 worker 走同一条应用路径（``_prepare_frame_image`` → ``_on_prepared``），
+        所以身份/顺序/换代规则完全一致。
+        """
+        if getattr(self, "_closed", False):
+            return False
+        sig = self._current_frame_sig()
+        if sig is None or sig == self._frame_sig:
+            return False
+        job = self._prep_job_for_current_frame()
+        if job is None:
+            return False
+        self._prep_inflight[job["key"]] = job["seq"]
+        payload = dict(job)
+        try:
+            payload["image"] = _prepare_frame_image(job)
+        except Exception as exc:  # noqa: BLE001
+            payload["error"] = f"{type(exc).__name__}: {exc}"
+        payload.pop("source", None)
+        before = self._applied_seq
+        self._on_prepared(payload)
+        return self._applied_seq != before
+
+    def _invalidate_prep(self) -> None:
+        """换代：关闭/换 clip/改 scale·DPR 时调用，作废所有在途准备。"""
+        self._prep_gen += 1
+        self._prep_inflight.clear()
+        self._prep_requested_sig = None
+
     def _rebuild_pixmap(self) -> bool:
         """按签名缓存重建当前帧：返回是否真正重建（False = 快路径复用）。
 
-        签名 = (clip 身份, 源帧号, 镜像, 缩放, DPR)；任一变化才走
-        取帧→镜像→预乘→Smooth 缩放 整条链（每步先判恒等，见下）。转换顺序与
-        window.py 一致：先转 ARGB32_Premultiplied 再缩放，避免直通 alpha 缩放
-        产生暗边；缩放后的预乘图同时充任命中测试的 alpha 源（预乘不动 alpha
-        字节）。镜像见 :meth:`_mirror_image`（Qt 6.9+ 用 ``flipped(Horizontal)``，
-        更早的版本回退 ``mirrored(True, False)``，轴向相同：左右镜像）。
+        签名 = (clip 身份, 播放帧号, **源帧身份**, 镜像, 缩放, DPR)；任一变化才走
+        取帧→镜像→预乘→重采样 整条链（每步先判恒等，见下）。**签名之外还有一道
+        同帧闸门**（见下面的 ``_src_key``/``_shown_frame_n``）：帧号变化不等于真
+        帧到货——clip 的 ``start()`` 保留显示槽，帧号先回 0、图还是上一圈末帧，
+        那一拍不盖章也不重建（否则真帧 0 会被快路径吞掉）。转换顺序与
+        window.py 一致：先转 ARGB32_Premultiplied 再重采样，避免直通 alpha
+        缩放产生暗边；重采样后的预乘图同时充任命中测试的 alpha 源（预乘不动
+        alpha 字节）。镜像见 :meth:`_mirror_image`（Qt 6.9+ 用
+        ``flipped(Horizontal)``，更早的版本回退 ``mirrored(True, False)``，
+        轴向相同：左右镜像）。
         D2：缩放目标是物理像素（CANVAS*scale*dpr），pixmap 携带
         setDevicePixelRatio(dpr)，Qt 按逻辑大小绘制，HiDPI 下不糊。
 
+        **重采样为什么是"一次平滑变换"而不是 ``QImage.scaled(Smooth)``**
+        （CPU 第二刀，2026-10-31，证据 ``.scratch/cpu-decode-2-2026-10-31/``）：
+        Qt 的 ``scaled(SmoothTransformation)`` 是可分离高质量滤波器，实测单次
+        （640×360 → 461×259）烧 **745–1210 µs 进程 CPU** 却只在调用线程留下
+        **18–65 µs**——Qt 6 把这活派给 ``QThreadPool`` 并行做，于是"GUI 线程
+        打点/墙钟"口径都看不见它（旧口径把 ``_rebuild_pixmap`` 记成 0.98 ms/帧，
+        而按 CPU 口径这一步就占整帧 **18.9%**，Qt 线程池那一格占进程 CPU
+        **21%–35%**）。改成一次 ``QPainter`` 平滑变换采样后，
+        同轮配对实测（待机动画钉死、12s × 4 轮）**进程 CPU 中位 −1.4 个百分点
+        （−10.9%）**，帧率/尺寸/格式/DPR/命中图语义全部不变；像素从"可分离
+        滤波"变成"双线性"（12 帧逐像素：可见像素平均差 2.28/255、>8 的占 6.1%，
+        与旧实现的 6× 放大目视对照图在同目录 ``pixdiff/compare-head-6x.png``）。
+        逐值钉住该口径的用例：``tests/test_sprite_frame_compose.py``。
+
         O1 恒等短路：源已是 ARGB32_Premultiplied 就不 convert，源尺寸已是目标
-        物理尺寸就不 scaled——两步都不再白调（Qt 自己对同格式 convert / 同尺寸
+        物理尺寸就不重采样——两步都不再白调（Qt 自己对同格式 convert / 同尺寸
         Smooth 缩放已各短路到 ~1.4µs / ~2µs，故收益只在 µs 级，见证据目录
-        BENCH-frame-path.txt 变换级微基准；真素材上的重建耗时差异在各档都落在
-        重复测量噪声内）。结果逐位不变：输出仍是 ARGB32_Premultiplied、
-        尺寸 = ``_scaled_size()``。
+        BENCH-frame-path.txt 变换级微基准）。结果契约不变：输出仍是
+        ARGB32_Premultiplied、尺寸 = ``_scaled_size()``。
         """
         clip = self._clip
         if clip is None:
             return False
-        try:
-            frame_n = clip.currentFrameNumber()
-        except AttributeError:
-            frame_n = None
-        sig = (id(clip), frame_n, self._mirror_frame(), self.scale, self._dpr)
+        frame_n = _clip_frame_number(clip)
+        # 签名的一维是「这次上屏的到底是**哪一张源帧**」——不是帧号。帧号只说
+        # 播放位置；播放器保留显示槽时（``start()`` 只把位置归 0）它是**上一次**
+        # 停下的那张图。签名只含帧号时，落在窗口里的一拍会把末帧盖章成帧 0，
+        # 真帧 0 到货签名已相同 → 快路径吞帧（#373 环缝停一拍、#378 切回动画的
+        # 首帧是上次的结束姿势）。
+        slot_n = self._display_slot_frame(clip)
+        sig = self._current_frame_sig()
         if sig == self._frame_sig:
+            return False
+        if (self._pixmap is not None and slot_n is not None
+                and isinstance(frame_n, int) and slot_n != frame_n):
+            # 显示槽还没追上播放位置：这一拍交付的是**旧图**，不是新帧。不上屏
+            # 也不盖章，画面继续留着当前 pixmap（反闪烁：清掉/换图都是用户可见
+            # 的姿势跳变），真帧到货时来源变了自然重建。A→B→A 必须走这里：
+            # 此时「上次源图」记的是 B 的图，拿它判同图必然失手 → 正是 P1-02。
             return False
         img = clip_current_image(clip)
         if img is None or img.isNull():
             # 首帧未就绪/素材损坏：保留上一帧（若有），跳过本次重建
             return False
+        source_key = img.cacheKey()   # 源帧身份：镜像/转换/重采样都会换成新图
+        prev_n = self._shown_frame_n
+        if (source_key == self._src_key and frame_n is not None
+                and prev_n is not None and frame_n < prev_n):
+            # **兜底闸门**（只对不自报显示槽的后端有意义，如 WebM）：帧号回退且
+            # 交付的还是**画面上这张**源帧（cacheKey 相同 = 同一份像素缓冲）——
+            # 这不是新帧，是显示槽仍被上一圈末帧占着的等待窗口。不盖章、不重建，
+            # 画面继续显示末帧（反闪烁不变），真帧到货时 cacheKey 变了自然重建。
+            #
+            # 它为什么不足以单独成立（P1-02，Astra 审出）：判据是「交付的图 ==
+            # **上次**登记的上屏图」，而 A→B→A 时那条记录来自 B——A 的残留末帧与
+            # 它不是同一张图，于是绕过闸门被盖章成 A/0，真帧 0 到货签名已相同 →
+            # 快路径吞帧（#378 首帧永远是上次停下的姿势）。能自报显示槽的播放器
+            # 走上面那道闸门（帧号 0 ≠ 帧 0 这张图）；不自报的把源帧身份写进签名，
+            # 真帧 0 与残留末帧是两条不同的签名，因此一定重建。
+            return False
         if self._mirror_frame():
-            img = self._mirror_image(img)
+            img = self._mirror_for_share(img)
         w, h = self._scaled_size()
         if img.format() != QImage.Format.Format_ARGB32_Premultiplied:
             img = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
         if (img.width(), img.height()) != (w, h):
-            img = img.scaled(w, h, Qt.AspectRatioMode.IgnoreAspectRatio,
-                             Qt.TransformationMode.SmoothTransformation)
+            if perf_stats.ENABLED:        # C0：重采样调用计数
+                perf_stats.note_scale()
+            img = resample_frame(img, w, h)
         pm = QPixmap.fromImage(img)
         pm.setDevicePixelRatio(self._dpr)
         self._pixmap = pm
-        # V-15：显式深拷贝——convertToFormat（同格式）与 scaled（同尺寸）都会
-        # 返回隐式共享副本，恒等短路后 img 更可能**直接就是 clip 的活帧缓冲**，
-        # 不拷贝则 _hit_image 会与解码侧的图别名（scale=1.0&dpr=1 时实测同指针），
-        # 后台解码线程写缓冲时命中图被跨线程改。一帧一次 memcpy，成本可忽略
-        self._hit_image = img.copy()
+        self._hit_image = self._hit_image_for(img)
+        if perf_stats.ENABLED:            # C0：真重建计数
+            perf_stats.note_frame_rebuild()
         self._frame_sig = sig
+        self._src_key = source_key
+        self._shown_frame_n = frame_n
+        self._display_epoch += 1          # 上屏帧身份 +1（clip 存活闸的判据）
         return True
+
+    @staticmethod
+    def _hit_image_for(img: QImage) -> QImage:
+        """取命中图：按 C1 开关**直接持有** ``img``（默认，C3D）或 ``img.copy()``。
+
+        **默认路径（``HIT_IMAGE_TAKE_OWNERSHIP=True``）= 零拷贝**：变换链
+        （镜像/预乘转换/重采样）里每一步都先判恒等，所以"无变换"时
+        ``img`` 就是解码侧交付的那张活帧缓冲本身，命中图直接持有它（Qt 隐式
+        共享，不复制像素）。
+
+        **拷贝路径（``False``，= 改造前行为）**：``convertToFormat``（同格式）与
+        ``resample_frame`` 的恒等短路（O1）之后 ``img``
+        更可能**直接就是 clip 的活帧缓冲**（``scale=1.0 & dpr=1`` 时实测同指针）。
+        深拷贝把命中图与那条缓冲彻底解耦，代价是一帧一次 memcpy。
+
+        **零拷贝路径的所有权契约**（由
+        ``tests/test_perf_stats.py`` 的位一致性与"解码侧只替换不原地写"用例、
+        以及 ``tests/test_hit_image_default.py`` 的默认值/共享缓冲/变换不别名
+        用例守着）：
+
+        1. ``_hit_image`` 与被它持有的 QImage **共享同一个像素缓冲**（Qt 隐式
+           共享，不复制）。sprite 只读它——``alpha_at`` 只调 ``img.pixel()``
+           （const 方法），本模块没有任何 ``bits()``/``scanLine()``/``setPixel``
+           /``QPainter(image)`` 这类原地写入；
+        2. 生产侧（``FrameSeqClip`` / ``WebMClip`` 的 ``currentImage()``）的契约
+           是**只替换整张图**：每帧新建一个 QImage 对象（帧文件解码 /
+           ``img.copy()``），从不往已交付的缓冲里写。持有者因此只需跟着新帧
+           换引用（本方法每重建一次换一张），不需要（也不允许）回写；
+        3. **严格只读，没有"Qt 写时复制兜底"**（Astra P2 更正）：这里返回的是
+           **同一个 QImage 对象**（``is`` 相同），不是副本。若生产者对这个对象
+           调用非 const 接口，改的就是 sprite 看到的那一份；写时复制只保护
+           "另外复制出来的副本"，不保护同一对象的别名。安全前提是第 2 条
+           （生产侧只替换、不原地写），不是隐式共享的自动隔离；
+        4. 生命周期：命中图最多把**当前这一帧**的缓冲多留一个引用（拷贝路径
+           留的是一份同样大小的拷贝），所以零拷贝后 retained memory **下降**
+           而不是上升；帧被 clip 回收后这份引用随下一次重建换掉，不跨动画累积；
+        5. **需要变换时必然是新图**：``_mirror_image`` / ``resample_frame`` /
+           ``convertToFormat`` 各返回新缓冲，命中图绝不会把变换结果写回源帧。
+
+        第 2 条不是口头承诺：``tests/test_perf_stats.py::
+        test_decode_side_never_writes_images_in_place`` 扫解码/消费两侧的源码，
+        断言原地写接口一个都不存在。
+        """
+        if HIT_IMAGE_TAKE_OWNERSHIP:
+            if perf_stats.ENABLED:
+                perf_stats.note_hit_alias()
+            return img
+        if perf_stats.ENABLED:
+            perf_stats.note_hit_copy()
+        return img.copy()
 
     def squash(self) -> None:
         """启动 Q 弹挤压（点击/真碰撞反馈，window.py _start_squash 语义）。"""
@@ -1211,7 +2102,7 @@ class PetSprite(QObject):
         self._notify_dirty(rect, rect)
 
     def _squashed_rect(self) -> QRect:
-        """Q 弹帧的目标矩形（window.py:198 _squash_geometry 同式：
+        """Q 弹帧的目标矩形（``window.py::_squash_geometry`` 同式：
         pulse=sin(π·progress)，sy=1-0.15·pulse，sx=1+0.10·pulse，底中锚定）。"""
         r = self.rect()
         progress = max(0.0, min(1.0, float(self._squash_progress or 0.0)))
@@ -1231,9 +2122,21 @@ class PetSprite(QObject):
         不产生变换，改造前路径零额外成本。Q 弹（squash）路径挂在同一层
         变换之下：先旋转，再按压缩矩形绘制。
         """
-        self._rebuild_pixmap()
+        if perf_stats.ENABLED:            # C0：sprite 绘制调用计数（关闭态零分配）
+            perf_stats.note_paint()
+        # R3：**paint 里不做帧准备**。冷启动（手上还没有成品）才同步准备一次，
+        # 其余交给 worker；期间继续画上一帧（不闪烁、不跳帧）。
+        if self._pixmap is None:
+            self._rebuild_pixmap()
+        elif self._current_frame_sig() != self._frame_sig:
+            if PREP_ASYNC:
+                self._ensure_frame_async()
+            else:
+                self._rebuild_pixmap()      # A/B：退回在 paint 里同步准备
         if self._pixmap is None:
             return
+        if perf_stats.ENABLED:            # C0：真实 drawPixmap 像素（物理像素面积）
+            perf_stats.note_paint_px(self._pixmap.width() * self._pixmap.height())
         # 抛掷旋转（pet/sprite_throw_egg 彩蛋）：先入栈（外层），原有探头旋转
         # 在内层；同一旋转中心 → 合成等价于「探头角 + 抛掷角」（paint_bounds
         # 同口径）。角度 0（非彩蛋稳态）只多一次惰性字段读取、不进任何变换，
@@ -1303,7 +2206,7 @@ class PetSprite(QObject):
     def on_press(self, pos: QPointF) -> None:
         """按下：记录 grab 偏移、velocity 归零、开始轨迹采样——**只是点击候选**。
 
-        旧机语义（window.py:3169-3171）：位移过 ``catalog.DRAG_THRESHOLD`` 才
+        旧机语义（``window.py::PetWindow.mouseMoveEvent``）：位移过 ``catalog.DRAG_THRESHOLD`` 才
         算真拖拽，按下瞬间不置拖拽态（不挪窗、不切悬空动画、探头会话不取消、
         碰撞世界不当无限质量）。拖拽态的升级入口是 ``begin_drag``（由 overlay
         在过阈值时调用）。轨迹样本（时间戳 + 光标位置）是松手时
@@ -1349,6 +2252,7 @@ class PetSprite(QObject):
         self._drag_spring_target = None
         self._drag_spring_vel = QPointF(0.0, 0.0)
         self._spring_active = False
+        self.user_throw = False
         self.interaction_state = INTERACTION_DRAG
 
     def on_move(self, pos: QPointF) -> None:
@@ -1387,7 +2291,7 @@ class PetSprite(QObject):
             self.set_pos(QPointF(snapped.x() - body_local.x(), snapped.y() - body_local.y()))
 
     def on_release(self, pos: QPointF) -> None:
-        """松手：落在光标处，按拖拽末段轨迹决定去向（语义对齐 window.py:3352-3366）。
+        """松手：落在光标处，按拖拽末段轨迹决定去向（语义对齐 ``window.py::PetWindow.mouseReleaseEvent``）。
 
         估算初速 >= DEAD_ZONE_SPEED → 置 "thrown" 并写初速（
         estimate_release_velocity 内部已过 soft_clamp_speed 软膝），
@@ -1418,10 +2322,12 @@ class PetSprite(QObject):
         self._drag_trail = []
         if not self.drag_physics:
             rvx, rvy = 0.0, 0.0  # 拖动物理关：原地放下（window.py 同语义）
+        self.user_throw = False
         if math.hypot(rvx, rvy) < physics_mod.DEAD_ZONE_SPEED:
             self.velocity = QPointF(0, 0)
             if self.drop_gravity and not self._at_ground():
                 # 静止放手下落：零初速交给抛掷物理，重力负责落地
+                self.user_throw = True
                 self.interaction_state = INTERACTION_THROWN
             else:
                 # 贴地松手不进抛掷接管：零初速 + 贴地时物理会在首个 8ms 子步
@@ -1433,6 +2339,7 @@ class PetSprite(QObject):
                 self.interaction_state = INTERACTION_NORMAL
         else:
             self.velocity = QPointF(rvx, rvy)
+            self.user_throw = True
             self.interaction_state = INTERACTION_THROWN
 
     # ---------------------------------------------------------------- 稳定身份（GLM Q6 / M-2）

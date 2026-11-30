@@ -269,10 +269,17 @@ class VoiceAssembly:
             return None
         return self_talk_voice.find_audio(directory, text, self.config)
 
-    def speak_self_talk(self, text: str = "") -> bool:
-        """点击自言自语朗读：把同一句话送进报时服务的音频通道。
+    def speak_self_talk(self, text: str = "", *, log_tag: str = "点击自言自语") -> bool:
+        """自言自语朗读：把同一句话送进报时服务的音频通道。
 
         优先播预缓存的本地文件（零延迟、断网可用）；没有缓存才回落到在线合成。
+
+        ``log_tag`` 是**播放记录里的来源标签**，必须由调用方给准：本方法是点击
+        链路与周期链路共用的那一脚（``window_alerts.speak_click_self_talk`` /
+        ``voice/self_talk.speak_periodic_self_talk``），周期那一拍若沿用默认值就会
+        在日志里写成"点击"——#347 用户实测的"一段会话 11 条播放记录全是点击、
+        周期气泡 0 条"有一半是这个标签造成的观感。默认值仍是老字面量，于是
+        overlay 壳（直接注入裸方法、只传一句文本）与点击链路的日志逐字不变。
 
         与 ``say_now`` 同理，通道可能是为本次点击才懒创建的（例如报时关着、
         只想要点击出声），此时服务里的 ``_cfg`` 还是模块默认音色；未在运行就
@@ -287,18 +294,18 @@ class VoiceAssembly:
         try:
             channel = self.ensure_audio_channel()
         except Exception:
-            logging.exception("获取音频通道失败，点击自言自语仅出气泡")
+            logging.exception("获取音频通道失败，%s仅出气泡", log_tag)
             return False
         if channel is None:
             return False
         cached = self.self_talk_voice_file(stripped)
         if cached is not None:
             try:
-                if channel.play_file(str(cached), log_tag="点击自言自语"):
+                if channel.play_file(str(cached), log_tag=log_tag):
                     # 落一条日志：本地播报与"偷偷回落到在线合成"必须能分辨，
                     # 否则文件名对不上时只会表现为"声音怎么变了"却查不出原因。
                     logging.getLogger("dsh-pet-standalone").info(
-                        "点击自言自语：播放预缓存台词 %s（本地，不走网络）", cached.name)
+                        "%s：播放预缓存台词 %s（本地，不走网络）", log_tag, cached.name)
                     return True
             except Exception:
                 logging.exception("本地台词播放失败，回退在线合成：%s", cached.name)
@@ -308,9 +315,9 @@ class VoiceAssembly:
                 channel.apply_config()
             # 交互应答显式豁免免打扰（issue #208：点了就要有回应，与点击台词气泡
             # 同口径）；提醒类播报用 speak() 的默认值，免打扰期间静音。
-            channel.speak(stripped, log_tag="点击自言自语", respect_quiet=False)
+            channel.speak(stripped, log_tag=log_tag, respect_quiet=False)
         except Exception:
-            logging.exception("点击自言自语语音播报失败")
+            logging.exception("%s语音播报失败", log_tag)
             return False
         return True
 

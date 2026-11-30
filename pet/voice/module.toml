@@ -4,8 +4,9 @@
 # 不一致会让 import 直接报错（不是告警）。
 #
 # B-1 已把散件归拢进 pet/voice/（chime_service / chime_settings / self_talk）。
-# 键面是 20 个 voice_chime_* 加点击朗读四键；needs_external_process 是豆包
-# 本地变调拉 ffmpeg。默认引擎 edge 免费，主路径记 needs_paid = false。
+# 键面是 20 个 voice_chime_* 加上自言自语五键（点击朗读 / 周期朗读 / 点击触发 /
+# 预缓存 / 候选台词）；needs_external_process 是豆包本地变调拉 ffmpeg。
+# 默认引擎 edge 免费，主路径记 needs_paid = false。
 schema_version = 1
 
 [module]
@@ -42,6 +43,7 @@ config_keys = [
     "voice_chime_doubao_speaker",
     "voice_chime_doubao_pitch",
     "self_talk_speak_enabled",
+    "self_talk_periodic_speak",
     "click_show_self_talk",
     "self_talk_voice_precache_enabled",
     "self_talk_texts",

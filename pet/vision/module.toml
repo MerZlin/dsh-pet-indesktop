@@ -6,10 +6,10 @@
 # 本模块是**单文件模块**（pet/vision.py），没有自己的代码包：声明目录按 id
 # 命名、里面只有本文件，装载器的入口判定认同名 .py
 # （tests/test_module_manifest.py::test_single_file_module_entry_is_accepted）。
-# 硬依赖 chat（翻译/问答走 chat 文本接口）；OCR 子进程
-# python -m pet.screen_capture.ocr_worker 是 needs_external_process 的来源。
-# 注意 pet/vision.py 同时被全屏自动隐藏与光标穿透复用，门控只能切「截图→
-# 模型」那一段——本声明只表达模块边界，切点留在执行层。
+# 硬依赖 chat（翻译/问答走 chat 文本接口）；needs_external_process 的来源是
+# OCR 子进程 python -m pet.screen_capture.ocr_worker。
+# 全屏自动隐藏和光标穿透独立读取 pet/desktop_facts.py 的探针。
+# 视觉功能门控留在截图和模型调用的执行层。
 schema_version = 1
 
 [module]

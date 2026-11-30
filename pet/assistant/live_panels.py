@@ -10,8 +10,9 @@
 绝不碰 `settings_drawer.refresh()`——那会把抽屉控件按配置重填，用户还没保存的草稿当场
 消失（等于替他撤销改动）。
 
-弱引用：面板关闭即销毁（`pet/chat/lifecycle.release_window_when_idle`），这张表不许延长
-任何窗口的寿命，也不许拿一个已删除的 C++ 对象去刷新（`RuntimeError` 时把它摘掉）。
+弱引用：busy 关窗只隐藏，idle 关窗才销毁（`pet/chat/lifecycle.release_window_when_idle`）；
+这张表在任何情况下都不许延长窗口寿命，也不许拿一个已删除的 C++ 对象去刷新
+（`RuntimeError` 时把它摘掉）。
 """
 
 from __future__ import annotations

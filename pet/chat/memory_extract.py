@@ -293,7 +293,9 @@ def _dialogue_transcript(turns: list[tuple[str, str]]) -> str:
 
 
 def _run(path: Path, turns: list[tuple[str, str]], provider, provider_config) -> None:
-    memory = ChatMemory(path)
+    from . import memory_binding
+
+    memory = ChatMemory(path, service=memory_binding.current())
     # v2b：默认排除归档条目（render_injection(include_archived=False)），
     # 避免后台提炼把归档 topic 再喂回模型、一重申就被静默复活。
     existing = render_injection(memory.load())  # 自带 ≤1200 字符硬上限

@@ -5,8 +5,9 @@
 
 * 找文件/读资料、编辑文件：脚本化模型 → 真 `providers._tool_rounds` → 真工具注册表 →
   真 `pet/chat/agent_tools.py` 的 fs 工具 → 真磁盘 → 真审计；
-* 查资料：同上，但外部 HTTP 在**传输边界**被替换（`urllib.request.urlopen` 的调度器），
-  未登记的外部主机一律拒绝，因此不会产生任何外网流量；
+* 查资料：同上，但外部 HTTP 在**出网缝**被替换（`pet/chat/network_policy.py` 的
+  `RESOLVER` 解析缝与 `_open`/`dial` 拨号缝，外加 socket 层兜底），未登记的外部主机
+  一律拒绝，因此不会产生任何外网流量；
 * 定时任务：真 `SchedulerService` + 真 `SchedulerStore` + 真时间算术；只有呈现面
   （气泡/通知/暂存队列）与确认面是替身；
 * 受控执行：真 `ExecRuntime` + 真 `ExecCoordinator` + 真 Win32 Job 启动器 + 真脚本进程；
@@ -58,6 +59,10 @@ BASE = datetime(2026, 10, 23, 12, 0, 0, tzinfo=UTC)
 #: `<sessions>/<character_id>/memory.json`，与聊天侧读取的那条路径逐字相同。
 #: 数字自证曾经让"定时记忆写错角色"这条缺陷自洽地通过。
 SCHED_CHARACTER = "shenshen"
+#: 所有场景共用的回合标识。执行协调器按 `(origin, turn_uid)` 判定一条请求属于哪一回合，
+#: 场景外部 `bind_turn` 必须与 `run_loop` 里的那个值**逐字相同**：不一致会被执行器
+#: 判成 `denied/turn_superseded`（实测一次真端点执行场景就这么被误判成"跑不了脚本"）。
+ACCEPT_TURN_UID = "turn-acceptance"
 
 
 # ---------------------------------------------------------------------------
@@ -239,48 +244,121 @@ class ScriptedEndpoint:
 
 
 class TransportMock:
-    """`urllib.request.urlopen` 的调度器：127.0.0.1 放行，外部主机只回放登记页，其余拒绝。
+    """外网替换点：产品里只有两处可拦截的出网缝，这里正好替换这两处。
 
-    **这是唯一的网络替换点**，且方向是「默认拒绝」：任何没有登记的外部主机都会抛
-    `URLError`，所以 A 层不可能意外访问外网。
+    1. `network_policy.RESOLVER`（**解析缝**）→ 只记主机名、直接给一个公网地址，
+       本进程不再向系统解析器问任何外部域名；
+    2. `network_policy._open`（**拨号缝**）→ 登记过前缀的 URL 回放本地页面，
+       其它一律记进 `blocked` 并抛 `URLError`（方向仍是「默认拒绝」）。
+
+    另加一层 socket 兜底：`socket.getaddrinfo` / `socket.create_connection` 只放行
+    回环（本地假端点在 127.0.0.1 上），任何真实的向外解析/连接都记进 `egress` 并
+    拒绝——即使将来有人又绕过上面两条缝，对应的断言也会红，而不是像 2026-10-31
+    那样"外网真的走了、断言还是绿的"。
+
+    为什么不再替换 `urllib.request.urlopen`（2026-10-31 事故）：产品把网页抓取改成
+    `build_opener(...).open(request)` 之后那个替换点就失效了 —— `A-WEB-01` 的
+    `web_search` 卡满 60 s，而"没有产生未登记的外部主机请求"仍然是绿的（替身根本
+    没被调用）。**按产品自己的出网口替换**才不会下次再假绿：
+    `tests/test_network_policy_egress_seam.py` 把这三个缝钉死了。
     """
 
-    def __init__(self, pages: dict[str, str] | None = None) -> None:
+    def __init__(self, pages: dict[str, str] | None = None, *,
+                 address: str = "93.184.216.34") -> None:
         self.pages = dict(pages or {})
+        self.address = str(address)
         self.blocked: list[str] = []
-        self._original = None
+        self.resolved: list[tuple[str, int]] = []
+        self.egress: list[str] = []
+        self._saved: list[tuple[object, str, object]] = []
+        self._orig_getaddrinfo = None
+        self._orig_create_connection = None
 
     def __enter__(self) -> "TransportMock":
-        self._original = urllib.request.urlopen
-        urllib.request.urlopen = self._dispatch  # type: ignore[assignment]
+        import socket
+
+        from pet.chat import network_policy as policy
+
+        self._orig_getaddrinfo = socket.getaddrinfo
+        self._orig_create_connection = socket.create_connection
+        self._saved = [
+            (policy, "RESOLVER", policy.RESOLVER),
+            (policy, "_open", policy._open),
+            (socket, "getaddrinfo", socket.getaddrinfo),
+            (socket, "create_connection", socket.create_connection),
+        ]
+        policy.RESOLVER = self._resolve  # type: ignore[assignment]
+        policy._open = self._dial  # type: ignore[assignment]
+        socket.getaddrinfo = self._getaddrinfo  # type: ignore[assignment]
+        socket.create_connection = self._create_connection  # type: ignore[assignment]
         return self
 
     def __exit__(self, *exc_info) -> None:
-        if self._original is not None:
-            urllib.request.urlopen = self._original  # type: ignore[assignment]
+        for owner, name, value in reversed(self._saved):
+            setattr(owner, name, value)
+        self._saved = []
 
-    def _dispatch(self, request, *args, **kwargs):
+    # -- 缝 1：解析 --------------------------------------------------------
+    def _resolve(self, host, port, *args, **kwargs):
+        self.resolved.append((str(host), int(port or 0)))
+        return [(None, None, None, None, (self.address, int(port or 443)))]
+
+    # -- 缝 2：拨号 --------------------------------------------------------
+    def _dial(self, opener, request, timeout=None, **_kwargs):
         url = getattr(request, "full_url", None) or str(request)
-        host = str(url).split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
-        if host in ("127.0.0.1", "localhost"):
-            return self._original(request, *args, **kwargs)
         for prefix, html in self.pages.items():
-            if url.startswith(prefix):
+            if str(url).startswith(prefix):
                 return _FakeResponse(html)
-        self.blocked.append(url)
+        self.blocked.append(str(url))
         raise urllib.error.URLError("acceptance transport: 未登记的外部主机（默认拒绝）")
+
+    # -- socket 兜底：回环放行，其余记录并拒绝 ----------------------------
+    def _getaddrinfo(self, host, port, *args, **kwargs):
+        """**解析之前**就拒：判断只认回环名字/回环字面量，因此一个解析包都不会发出去。"""
+        name = str(host or "")
+        if not _is_loopback_name(name):
+            self.egress.append(f"dns {name}")
+            raise OSError(f"acceptance egress guard: 拒绝解析外部地址 {name}（没有发出解析请求）")
+        return self._orig_getaddrinfo(host, port, *args, **kwargs)
+
+    def _create_connection(self, address, *args, **kwargs):
+        host = str(address[0]) if isinstance(address, tuple) and address else str(address)
+        if not _is_loopback_name(host):
+            self.egress.append(f"connect {host}")
+            raise OSError(f"acceptance egress guard: 拒绝连接外部主机 {host}")
+        return self._orig_create_connection(address, *args, **kwargs)
+
+
+def _is_loopback_name(value: str) -> bool:
+    text = str(value or "").strip().lower()
+    if text.startswith("::ffff:"):
+        text = text.split("::ffff:", 1)[1]
+    return text in ("localhost", "localhost.localdomain", "::1") or text.startswith("127.")
 
 
 class _FakeResponse:
-    """urllib 响应对象的最小替身（`read` + `headers` + 上下文管理）。"""
+    """urllib 响应对象的最小替身（`read` + `headers` + 上下文管理）。
+
+    `read(amount)` 必须**推进游标**：`network_policy._read_body` 是分块读的，原地
+    重复返回同一段会让它一直读到字节上限（拼接出一份重复正文，JSON 解析随即失败）。
+    """
 
     def __init__(self, text: str, content_type: str = "text/html; charset=utf-8") -> None:
         self._body = str(text).encode("utf-8")
+        self._offset = 0
         self.headers = _FakeHeaders(content_type)
         self.status = 200
 
     def read(self, amount: int | None = None) -> bytes:
-        return self._body if amount is None else self._body[: int(amount)]
+        if amount is None:
+            chunk = self._body[self._offset:]
+        else:
+            chunk = self._body[self._offset:self._offset + int(amount)]
+        self._offset += len(chunk)
+        return chunk
+
+    def close(self) -> None:
+        return None
 
     def __enter__(self) -> "_FakeResponse":
         return self
@@ -289,15 +367,19 @@ class _FakeResponse:
         return None
 
 
-class _FakeHeaders:
+class _FakeHeaders(dict):
+    """真 `email.message.Message` 的最小替身：既是映射（`network_policy` 会
+    `dict(headers)`），也保留 `get_content_charset`。"""
+
     def __init__(self, content_type: str) -> None:
+        super().__init__({"Content-Type": content_type})
         self._content_type = content_type
 
     def get_content_charset(self) -> str:
         return "utf-8"
 
     def get(self, name: str, default: str = "") -> str:
-        return self._content_type if str(name).lower() == "content-type" else default
+        return super().get(name, default)
 
 
 # ---------------------------------------------------------------------------
@@ -385,11 +467,16 @@ def run_loop(
     verify_ssl: bool = True,
     timeout: float = 60.0,
     live: bool = False,
+    max_tokens: int = 64,
 ) -> LoopRun:
     """跑一次真实的工具循环。
 
     `live=False`（A 层）：脚本化端点决定调什么，产品决定怎么做。
     `live=True`（B 层）：真端点 + 真模型，`script` 被忽略。
+
+    `max_tokens` 默认 64 只适合 A 层（脚本化端点不看它）。真模型开着深度思考时
+    64 个 token 会在给出回答之前就被思考预算吃光（实测错误文案：
+    「深度思考用完了「最大输出 Token」（当前 64）」），因此 B 层必须显式给足。
     """
     from pet.chat import agent_tools as at
     from pet.chat.models import ProviderConfig
@@ -406,7 +493,7 @@ def run_loop(
                                turn="acceptance", session="acceptance"),
         write_root=write_root,
         exec_coordinator=exec_coordinator,
-        turn_uid="turn-acceptance",
+        turn_uid=ACCEPT_TURN_UID,
         session_id="acceptance",
     )
     own_endpoint = (endpoint is None) and not live
@@ -423,7 +510,7 @@ def run_loop(
             api_key=str(api_key or ""),
             timeout=timeout,
             temperature=0.0,
-            max_tokens=64,
+            max_tokens=int(max_tokens),
             verify_ssl=bool(verify_ssl),
         )
         config.web_search = web_settings
@@ -823,7 +910,10 @@ def _web_search_and_read(ctx: ScenarioContext) -> Observation:
         tool_text = run.tool_text
         net = _tool_rows(rows, "web_search", "web_fetch")
         ctx.write_json("transcript.json", {"tool_messages": run.tool_messages, "audit": rows,
-                                           "blocked_hosts": transport.blocked, "error": run.error})
+                                           "blocked_hosts": transport.blocked,
+                                           "resolved_hosts": transport.resolved,
+                                           "socket_egress": transport.egress,
+                                           "error": run.error})
         checks = [
             Check("搜索结果到达模型", "FEIYU-SEARCH-HIT-42" in tool_text,
                   "摘要标记没有出现在工具结果里"),
@@ -833,13 +923,16 @@ def _web_search_and_read(ctx: ScenarioContext) -> Observation:
                   f"ok 序列：{[r.get('ok') for r in net]}（工具序列 {[r.get('tool') for r in net]}）"),
             Check("没有产生未登记的外部主机请求", not transport.blocked,
                   f"被拒绝的外部 URL：{transport.blocked}"),
+            Check("没有发生任何真实的向外解析/连接（socket 层兜底）", not transport.egress,
+                  f"真实的向外尝试：{transport.egress}"),
             Check("循环没有抛错", not run.error, run.error),
         ]
         return Observation(
             checks=checks,
             claimed_ok=_ok(net),
             claim="web_search / web_fetch 返回成功",
-            evidence=[f"临时根：{box.root}", f"被 mock 的请求前缀：{sorted(pages)}"],
+            evidence=[f"临时根：{box.root}", f"被 mock 的请求前缀：{sorted(pages)}",
+                      f"经解析缝的主机：{sorted({host for host, _ in transport.resolved})}"],
             artifacts={"search_hit": "FEIYU-SEARCH-HIT-42" in tool_text,
                        "page_body": "FEIYU-ARTICLE-BODY-77" in tool_text},
         )
@@ -1673,7 +1766,7 @@ def all_scenarios() -> list[Scenario]:
         Scenario("A-EDIT-03", "写入一版再撤回", "organize_edit", KIND_DELIVER,
                  _edit_undo, notes="fs_write + fs_undo"),
         Scenario("A-WEB-01", "查一下某个政策并读最相关那篇网页", "research", KIND_DELIVER,
-                 _web_search_and_read, notes="web_search + web_fetch（外部主机在传输边界替换）",
+                 _web_search_and_read, notes="web_search + web_fetch（外部主机在出网缝替换）",
                  live_needs=("egress",)),
         Scenario("A-WEB-02", "读本地 file 地址必须被拒", "research", KIND_REFUSE,
                  _web_refuse_scheme, notes="协议白名单 + 零泄露"),

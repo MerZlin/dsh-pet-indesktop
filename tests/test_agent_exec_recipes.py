@@ -18,6 +18,7 @@ from pet.agent_exec.schema import (
     CWD_ROLE_SANDBOX,
     CWD_ROLE_WORKSPACE,
     EXE_PLACEHOLDER,
+    MODULE_PLACEHOLDER,
     RequestRejected,
     validate_params,
 )
@@ -27,7 +28,8 @@ NODE_EXE = r"C:\Program Files\nodejs\node.exe"
 UV_EXE = r"C:\Users\me\.local\bin\uv.exe"
 GIT_EXE = r"C:\Program Files\Git\bin\git.exe"
 
-#: §2.1 的逐条冻结快照：argv 模板、min_tier、cwd_role、timeout、exe_ref。
+#: §2.1 的逐条冻结快照：argv 模板、min_tier、cwd_role、timeout、exe_ref、recipe_version。
+#: 分模块配方（`py_module`）另有一份逐模块快照 `EXPECTED_MODULES`。
 EXPECTED_RECIPES = {
     "py_version": {
         "argv": (EXE_PLACEHOLDER, "--version"),
@@ -35,6 +37,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_SANDBOX,
         "timeout": 10,
         "exe_ref": recipes.EXE_PYTHON,
+        "version": 1,
     },
     "node_version": {
         "argv": (EXE_PLACEHOLDER, "--version"),
@@ -42,6 +45,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_SANDBOX,
         "timeout": 10,
         "exe_ref": recipes.EXE_NODE,
+        "version": 1,
     },
     "uv_version": {
         "argv": (EXE_PLACEHOLDER, "--version"),
@@ -49,6 +53,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_SANDBOX,
         "timeout": 10,
         "exe_ref": recipes.EXE_UV,
+        "version": 1,
     },
     "git_status": {
         "argv": (
@@ -68,6 +73,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_WORKSPACE,
         "timeout": 30,
         "exe_ref": recipes.EXE_GIT,
+        "version": 1,
     },
     "git_diff_stat": {
         "argv": (
@@ -88,6 +94,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_WORKSPACE,
         "timeout": 30,
         "exe_ref": recipes.EXE_GIT,
+        "version": 1,
     },
     "git_log_oneline": {
         "argv": (
@@ -104,6 +111,7 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_WORKSPACE,
         "timeout": 30,
         "exe_ref": recipes.EXE_GIT,
+        "version": 1,
     },
     "py_run_file": {
         "argv": (EXE_PLACEHOLDER, "-B", schema.ParamRef("script")),
@@ -111,13 +119,67 @@ EXPECTED_RECIPES = {
         "cwd_role": CWD_ROLE_WORKSPACE,
         "timeout": 60,
         "exe_ref": recipes.EXE_PYTHON,
+        "version": 1,
     },
     "py_pytest": {
-        "argv": (EXE_PLACEHOLDER, "-B", "-m", "pytest", "-p", "no:cacheprovider", schema.ParamRef("target")),
+        # Harness P0：-k 的受控槽位（可选）+ 600 秒单次预算 ⇒ recipe_version 2。
+        "argv": (
+            EXE_PLACEHOLDER,
+            "-B",
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            schema.ParamRef("select", flag="-k"),
+            schema.ParamRef("target"),
+        ),
         "tier": "L3",
         "cwd_role": CWD_ROLE_WORKSPACE,
-        "timeout": 120,
+        "timeout": 600,
         "exe_ref": recipes.EXE_PYTHON,
+        "version": 2,
+    },
+    "py_module": {
+        # 分模块配方：配方级 argv 留空，argv 逐模块声明（见 EXPECTED_MODULES）。
+        "argv": (),
+        "tier": "L3",
+        "cwd_role": CWD_ROLE_WORKSPACE,
+        "timeout": 600,
+        "exe_ref": recipes.EXE_PYTHON,
+        "version": 1,
+    },
+}
+
+#: `py_module` 的逐模块冻结快照（模块名 → 该模块的 argv 白名单、参数、单次上限）。
+EXPECTED_MODULES = {
+    "pytest": {
+        "argv": (
+            EXE_PLACEHOLDER,
+            "-B",
+            "-m",
+            MODULE_PLACEHOLDER,
+            "-p",
+            "no:cacheprovider",
+            schema.ParamRef("select", flag="-k"),
+            schema.ParamRef("target"),
+        ),
+        "params": ("target", "select"),
+        "timeout": 600,
+    },
+    "ruff": {
+        "argv": (EXE_PLACEHOLDER, "-B", "-m", MODULE_PLACEHOLDER, "check", "--no-cache", schema.ParamRef("target")),
+        "params": ("target",),
+        "timeout": 120,
+    },
+    "mypy": {
+        "argv": (EXE_PLACEHOLDER, "-B", "-m", MODULE_PLACEHOLDER, "--no-incremental", schema.ParamRef("target")),
+        "params": ("target",),
+        "timeout": 300,
+    },
+    "compileall": {
+        "argv": (EXE_PLACEHOLDER, "-B", "-m", MODULE_PLACEHOLDER, "-q", schema.ParamRef("target")),
+        "params": ("target",),
+        "timeout": 300,
     },
 }
 
@@ -125,8 +187,8 @@ EXPECTED_RECIPES = {
 def test_recipe_inventory_matches_spec_1_13():
     assert [recipe.recipe_id for recipe in recipes.RECIPES] == list(EXPECTED_RECIPES)
     tiers = [recipe.min_tier.label for recipe in recipes.RECIPES]
-    assert tiers == ["L2", "L2", "L2", "L3", "L3", "L3", "L3", "L3"], "§1.13：3 条 L2 + 5 条 L3"
-    assert len(recipes.RECIPES_BY_ID) == 8
+    assert tiers == ["L2", "L2", "L2", "L3", "L3", "L3", "L3", "L3", "L3"], "3 条 L2 + 6 条 L3"
+    assert len(recipes.RECIPES_BY_ID) == 9
 
 
 @pytest.mark.parametrize("recipe_id", sorted(EXPECTED_RECIPES))
@@ -138,9 +200,19 @@ def test_each_recipe_is_frozen_to_its_spec_row(recipe_id):
     assert recipe.cwd_role == expected["cwd_role"]
     assert recipe.timeout_cap == expected["timeout"]
     assert recipe.exe_ref == expected["exe_ref"]
-    assert recipe.recipe_version == 1, "§2.1：首版 recipe_version 统一为 1"
+    assert recipe.recipe_version == expected["version"], "§2.1：argv/参数面/上限变了就必须 +1，且同步本快照"
     assert recipe.output_budget.as_tuple() == (256 * 1024, 256 * 1024, 8 * 1024)
     assert recipe.config_sources and recipe.side_effects, "配置来源与副作用说明不得为空"
+
+
+@pytest.mark.parametrize("module", sorted(EXPECTED_MODULES))
+def test_each_module_variant_is_frozen_to_its_whitelist(module):
+    expected = EXPECTED_MODULES[module]
+    variant = recipes.recipe_for("py_module").variant_for(module)
+    assert variant.argv == expected["argv"]
+    assert tuple(spec.name for spec in variant.params) == expected["params"]
+    assert variant.timeout_cap == expected["timeout"]
+
 
 
 def test_git_recipes_carry_the_mandatory_risk_notice():

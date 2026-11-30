@@ -17,7 +17,7 @@ Phase 3b：sprite 位置监听（add_position_listener）——sprite 不产生 
 设计」3b 节）。
 Phase 4 D2/HiDPI：DPR 由 overlay 统一按所在屏喂给**全部** sprite
 （add_sprite/showEvent/屏事件），屏幕 DPR 变化（显示缩放、跨屏、几何变化）
-即重喂并按新 DPR 重建——对齐旧路径 window.py:2129-2218 的信号驱动语义。
+即重喂并按新 DPR 重建——对齐旧路径 ``window.py::PetWindow._refresh_frame_for_screen_dpr`` 的信号驱动语义。
 Phase 4 M-2：仿真推进（行为/碰撞/抛掷物理）与 tick 时钟、M-1 档位状态机整体
 移交给统一驱动器 ``tick_driver.TickDriver``（T2：驱动器独立持有控制器，调
 ``world.tick(全部 overlays 的 sprites, dt)``）；overlay 只保留职责范围内的
@@ -37,15 +37,20 @@ Phase 4 M-2：仿真推进（行为/碰撞/抛掷物理）与 tick 时钟、M-1 
 
 from __future__ import annotations
 
-import sys
+import logging
+import os
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QTimer, Qt
 from PySide6.QtGui import QCursor, QPainter, QRegion, QScreen
 from PySide6.QtWidgets import QApplication, QWidget
 
 from . import catalog
+from . import input_region
 from . import overlay_peripherals
+from . import platform_facts
+from . import platform_linux
+from .context_menus import placement
 from .platform_mac import (
     _keep_macos_tool_window_visible,
     _mac_no_window_shadow_flag,
@@ -56,16 +61,47 @@ from .platform_passthrough import QtPerPixelInputController
 from .sprite_menu import build_sprite_menu
 from .sprite_slingshot import SlingshotController
 from .tick_driver import TickDriver
+from .overlay_topmost_watch import TopmostWatch
 
-if sys.platform == "win32":
+if platform_facts.is_windows():
     from .platform_win import (
         WindowsPerPixelInputController,
         _set_windows_no_activate,
         _set_windows_non_rude_hwnd,
     )
 
-# 命中阈值：alpha >= 16 视为不透明（与现架构 _is_transparent_at 同口径）
-ALPHA_HIT_THRESHOLD = 16
+# 命中阈值：alpha >= 16 视为不透明（与现架构 _is_transparent_at 同口径）。
+# 定义已收到 ``pet/input_region.py``（A1：Linux 输入区域与命中判定必须同一份阈值，
+# 否则同一条边缘像素在两条路径上会给出相反答案）。本名保留为再导出，供既有
+# 调用点与测试继续引用。
+ALPHA_HIT_THRESHOLD = input_region.ALPHA_HIT_THRESHOLD
+
+
+def _native_reassert_topmost(window) -> bool:
+    """Windows：把窗口原生重插到 topmost 带最上（issue #392 置顶保活）。
+
+    与灵动岛同名 helper 同一口径（``pet/island/dynamic_island.py``，2026-09-29）：
+    ``WS_EX_TOPMOST`` 位与"真的在 topmost 带里"是两件事，``SetWindowPos``
+    (``HWND_TOPMOST``) 是唯一每次调用都重排的路径；非 Windows 一律 ``False``
+    （macOS 的 NSWindow level 与 Windows 的带不是一回事，不能拿 ``raise_()``
+    当安全回退）；隐藏或用户的置顶开关关着时由调用方拦下，本函数不判断。
+    """
+    if not platform_facts.is_windows():
+        return False
+    try:
+        from .platform_win import _set_windows_topmost
+
+        return bool(_set_windows_topmost(int(window.winId()), True))
+    except Exception:
+        logging.debug("overlay 原生置顶重申失败", exc_info=True)
+        return False
+
+
+#: 每拍最多合成一次（R3 第四轮）：一拍内多次 sprite update 合并成一次
+#: ``update(QRegion)``。跨拍的到期帧仍各自上屏（合批只合并同一拍内的脏区），
+#: 因此不跳帧、不降动画帧率——只是不再"每来一次脏就提交一次整窗表面"。
+#: 关掉（``PET_PAINT_COALESCE=0``）即回到改前行为（每脏即 update）。
+PAINT_COALESCE = os.environ.get("PET_PAINT_COALESCE", "1") not in ("0", "false", "False")
 
 
 class OverlayWindow(QWidget):
@@ -119,7 +155,7 @@ class OverlayWindow(QWidget):
         # 瞄准 UI 上一次画出的外接矩形（QRegion）：取消/发射后连同新状态一起
         # 局部重绘，保证零残留（不整屏 repaint）。
         self._slingshot_dirty = QRegion()
-        # 右键菜单一次性抑制（旧 window.py:2994/3589 同语义）：弹弓消费了右键
+        # 右键菜单一次性抑制（旧 ``window.py::PetWindow._enter_slingshot`` / ``::contextMenuEvent`` 同语义）：弹弓消费了右键
         # press 后，随之而来的 ContextMenu 事件必须丢弃（见 event()）。
         self._context_menu_suppressed = False
         # 键盘焦点：Esc 取消瞄准需要 widget 拿得到键盘焦点（旧 PetWindow:549
@@ -140,7 +176,7 @@ class OverlayWindow(QWidget):
         self._drag_committed = False  # 过 DRAG_THRESHOLD 才升级真拖拽（点击候选期 False）
         # 拖拽闸门（config 写入口，壳层经 _apply_window_capabilities 注入）：
         # 锁定位（lock_position）/ 必须按住 SHIFT 才能拖（shift_drag）。命中按下
-        # 不进拖拽 grab，但松手仍按点击处理（旧 window.py:3126-3133 锁定 /
+        # 不进拖拽 grab，但松手仍按点击处理（旧 ``window.py::PetWindow._reset_press_hold_state`` 锁定 /
         # :3172-3181 SHIFT 门语义）。_press_click_only = 本次按下只算点击。
         self.lock_position = False
         self.shift_drag_required = False
@@ -161,6 +197,13 @@ class OverlayWindow(QWidget):
         # 未注入 driver 时自建私有驱动器——裸 overlay / demo 装配照旧可用；
         # 产品壳（overlay_shell）建一个进程级驱动器，挂全部屏的 overlay。
         self._driver = driver if driver is not None else TickDriver(self)
+        #: 置顶带内自查（A10 / issue #392 第二半）：显示时建、挂驱动器的 tick 钩子。
+        #: ``_topmost_probe`` 是"窗口枚举/层级"的注入点（用例造两种 z 序世界；
+        #: None = 用 ``overlay_topmost_watch.probe_zorder`` 的真 Win32 路径）。
+        self._topmost_watch = None
+        self._topmost_probe = None
+        #: 本拍尚未提交的脏区（合批用；None = 未启用/已冲刷）
+        self._pending_dirty = QRegion()
         self._driver.attach(self)
         # 跨屏投影：不属于本窗、但身体有一部分落在本屏的 sprite（每屏一窗时用）
         self._projections: dict = {}
@@ -209,6 +252,109 @@ class OverlayWindow(QWidget):
     def stop(self) -> None:
         self._driver.stop()
 
+    def bring_to_front(self) -> None:
+        """把本窗抬到 z 序前面——**不**请求激活（issue #409）。
+
+        本窗构造期就带 ``Qt::WindowDoesNotAcceptFocus`` + ``WA_ShowWithoutActivating``
+        且是视觉/输入面（键盘所有者永远是用户前台那个应用，issue #98 同口径）。
+        ``activateWindow()`` 在这里不但无效——``requestActivate`` 发现该标志就只打一条
+        告警然后放弃（每次启动一条，因为 ``AppShell.start()`` 建完壳立刻按 ``--slot``
+        选中主宠，全程没有用户手势）——而且语义上不该发生：激活会把用户正在输入的应用
+        踢失活。选中哪只宠只需要它那块屏的窗口排到前面。
+
+        ``raise_()`` 只在**带内**重排（issue #392 实机：报告者的窗口
+        ``WS_EX_TOPMOST`` 位是 1、真实层级却在普通窗之后，``raise_()`` 修不了这种
+        状态），故抬前一律补一次原生置顶重申，见 :meth:`reassert_topmost`。
+        """
+        self.raise_()
+        self.reassert_topmost()
+
+    def reassert_topmost(self) -> bool:
+        """把本窗真正插回 topmost 带最上（issue #392 置顶保活的公开入口）。
+
+        为什么需要：本窗与灵动岛同为一组"恒不激活"的置顶窗
+        （``Tool | FramelessWindowHint | WindowStaysOnTopHint |
+        WindowDoesNotAcceptFocus``），Windows 的 **topmost 带内先后由"谁最近被
+        激活/显示"决定**，而它从不激活；被任何激活过的 topmost 窗（本进程聊天窗/
+        设置窗/托盘菜单/岛气泡，或第三方置顶工具）盖住之后 Windows 不提供"你被
+        盖住了"的通知 → 不重申就再也不会自己回来（用户看到的就是"桌宠整体消失、
+        只有灵动岛还在"，重启进程才恢复 = issue #392）。
+
+        Qt 也只在 flags **变化**时写一次 ``WS_EX_TOPMOST``，对已可见窗口
+        ``show()`` 是 no-op，所以"设置里保存一次 / 全屏避让恢复"都不足以把窗口
+        真正插回带内——这正是本方法存在的理由。
+
+        - 隐藏态 / 用户关了置顶（flags 里没有 ``WindowStaysOnTopHint``）→
+          ``False``，静默不动作（用户的置顶开关是意愿，不是缺陷）；
+        - Windows 走原生 ``SetWindowPos(HWND_TOPMOST)``（每次调用都重排）；
+        - macOS 直接 ``True``：Cocoa 自己维持 level，``raise_()`` 会激活
+          accessory 应用把用户正在输入的窗口切走（issue #314 同风险）；
+        - 其余平台保留 Qt ``raise_()`` 兜底。
+        """
+        if not self._alive() or not self.isVisible():
+            return False
+        if not (self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint):
+            return False
+        if _native_reassert_topmost(self):
+            return True
+        if platform_facts.is_macos():
+            return True
+        self.raise_()
+        return True
+
+    def _wire_topmost_watch(self) -> None:
+        """置顶保活接线（幂等，``showEvent`` 首次调用；口径同灵动岛）。
+
+        为什么接这两个信号：盖住合成窗的元凶基本都在**本进程内**（聊天窗/设置窗/
+        托盘菜单 popup/岛对话气泡），它们被激活时把自己插到 topmost 带顶，这是
+        零轮询下最精确的时机信号；Qt < 6.5 无 ``focusWindowChanged`` 时由
+        ``applicationStateChanged(Active)`` 覆盖"本进程回到前台"那一半。
+
+        只接本进程侧（焦点移出本应用时 Qt 报 ``None``）：外部应用抢前台**不**
+        重申，否则合成窗会反过来盖住开始菜单/全屏应用/第三方置顶工具——那与
+        "全屏避让会先把桌宠藏起来"的既有语义冲突。不新增定时器/线程；Qt 在
+        窗口销毁时自动断开（接收者就是本窗）。
+        """
+        if getattr(self, "_topmost_watch_wired", False):
+            return
+        app = QApplication.instance()
+        if app is None:
+            return
+        self._topmost_watch_wired = True
+        focus_changed = getattr(app, "focusWindowChanged", None)
+        if focus_changed is not None:
+            focus_changed.connect(self._on_own_window_focused)
+        app.applicationStateChanged.connect(self._on_application_state_changed)
+        self._wire_topmost_watchdog()
+
+    def _wire_topmost_watchdog(self) -> None:
+        """在**既有** ``TickDriver`` 上挂 1 Hz 带内自查（A10 / issue #392 第二半）。
+
+        为什么多这一路：上面四个触发点全是事件驱动的（本进程焦点/激活/显示/选宠），
+        而合成窗带 ``WS_EX_NOACTIVATE`` 从不激活——被第三方置顶工具压到带下时
+        **没有任何事件**发生，事件驱动的那一路永远等不到。看门狗按 1 Hz 读一次真实
+        层级，且只在"本窗上方有可见的非 topmost 窗"时才重申（别的 topmost 窗压顶是
+        用户意愿，不抢）。
+
+        不新开线程、不新开定时器：钩子挂在驱动器同一只时钟上（``add_tick_hook``），
+        节流与缓存都在 ``TopmostWatch`` 里，99% 的拍子只付一次时钟读。
+        """
+        if getattr(self, "_topmost_watch", None) is not None:
+            return
+        self._topmost_watch = TopmostWatch(self, probe=self._topmost_probe)
+        self._driver.add_tick_hook(self._topmost_watch.tick)
+
+    def _on_own_window_focused(self, window) -> None:
+        """本进程有窗口被激活 → 把合成窗顶回去（``focusWindowChanged``）。"""
+        if window is None:
+            return
+        self.reassert_topmost()
+
+    def _on_application_state_changed(self, state) -> None:
+        """本进程成为前台（Active）才重申；失去前台不动作（同岛口径）。"""
+        if state == Qt.ApplicationState.ApplicationActive:
+            self.reassert_topmost()
+
     # ---------------------------------------------------------------- M-1 闲置降档（挂点）
     def _note_user_input(self) -> None:
         """真实按键输入：交给 driver 做挂起自愈（丢了解锁消息也能点醒）。
@@ -238,6 +384,17 @@ class OverlayWindow(QWidget):
             return
         self._driver.note_kinetic()
 
+    def _note_user_kinetic(self) -> None:
+        """**用户输入**信号（R3）：按显示刷新率满速，而不是 16 ms 的仿真节奏。
+
+        与 ``_note_kinetic`` 的区别只在"要不要吃满刷新率"：sprite 位移（碰撞余波、
+        漂移）与动画切换走前者（T0 + 16 ms），真正的人手操作走这里（T0 + 刷新率）。
+        真机上 8 宠稳态 62% 的样本是 6 ms 档，而它们的位移中位数只有 0–1 px/s。
+        """
+        if not self._alive():
+            return
+        self._driver.note_user_kinetic()
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         # Windows：必须在原生窗显示之前剥夺 Shell 的「全屏应用」判定
@@ -246,7 +403,7 @@ class OverlayWindow(QWidget):
         # 默认 overlay 后表现为「启动桌宠，任务栏被普通窗口挡住」。属性挂在
         # HWND 上：on_top 的 setWindowFlag 重建原生窗后丢失，靠下一次
         # showEvent 重放（与下面 _set_windows_no_activate 同一条先例）。
-        if sys.platform == "win32":
+        if platform_facts.is_windows():
             _set_windows_non_rude_hwnd(int(self.winId()))
         # macOS：原生关掉 hidesOnDeactivate（issue #262 / #273）。Cocoa 失活时
         # order out 窗口的**真正判据**就是这个原生属性；Qt 属性
@@ -255,6 +412,17 @@ class OverlayWindow(QWidget):
         # 才指向就绪的 NSView，构造期拿不到。非 cocoa 平台本函数是安全 no-op。
         _mac_set_hides_on_deactivate(int(self.winId()))
         _mac_set_window_all_spaces(int(self.winId()))
+        # Linux/X11：合成窗要在**每个**工作区可见（EWMH _NET_WM_DESKTOP =
+        # 所有桌面）。非 X11（含 Wayland）是安全 no-op，返回值只是原因，不抛
+        # 也不挡显示——工作区跟随没生效不该让桌宠起不来。
+        platform_linux.apply_all_workspaces(int(self.winId()))
+        # issue #392：显示窗口不保证真的进了 topmost 带（Qt 只在 flags 变化时写一次
+        # WS_EX_TOPMOST），且显示瞬间的 SetWindowPos 可能早于窗口真正上屏——延后
+        # 一拍落定（与灵动岛 showEvent 的 singleShot(0) 同一做法）。置顶开关/隐藏态
+        # 由 reassert_topmost 自己拦，这里不做判断；不新增定时器（一次性投递）。
+        self._wire_topmost_watch()
+        QTimer.singleShot(0, self, self.reassert_topmost)
+        logging.info("overlay: 合成窗显示 hwnd=%#x", int(self.winId()))
         self._refresh_tick_interval()  # V-6：显示时重读刷新率（电池 DRR）
         self._feed_dpr()               # V-11：DPR 由 overlay 统一喂
         self._arm_dpr_change_watch()   # D2/P1：屏 DPR 变化 → 重喂 + 重建
@@ -270,7 +438,7 @@ class OverlayWindow(QWidget):
             shown_cb()
         # O2：可见性上报（隐藏期停掉的光标探测在这里恢复，且立即补一次探测）
         overlay_peripherals.note_overlay_visibility(self, True)
-        if sys.platform == "win32":
+        if platform_facts.is_windows():
             if self._input_controller is None:
                 # 逐像素穿透：未命中任何 sprite 的屏幕区域点击直达下层应用——
                 # 全屏 overlay 不抢占桌面交互（硬指标"体验不回退"的底线）。
@@ -309,6 +477,10 @@ class OverlayWindow(QWidget):
         恢复侧见 ``showEvent``。
         """
         super().hideEvent(event)
+        # issue #392：可见性翻转留痕（报告者当天日志里搜不到任何隐藏/置顶痕迹，
+        # 事后无法归因）。三条隐藏路径都会走到这里：全屏避让、托盘隐藏、屏迁移
+        # 重建——配合壳层的 ``overlay: 全屏状态变化`` 一行即可区分是谁藏了它。
+        logging.info("overlay: 合成窗隐藏 hwnd=%#x", int(self.winId()))
         if self._input_controller is not None:
             self._input_controller.stop()
         overlay_peripherals.note_overlay_visibility(self, False)
@@ -317,6 +489,12 @@ class OverlayWindow(QWidget):
         # V-12：关窗即停 tick（M-2：从驱动器摘除本 overlay；最后一个摘除时
         # 驱动器停表——多 overlay 场景其余成员继续被驱动）
         self._driver.detach(self)
+        # 带内自查钩子随窗走：共用驱动器的多屏装配下，不摘就每关一扇窗漏一条
+        # 死钩子（它对已销毁窗口恒 False，但那是白付的每拍判断）。
+        watch = getattr(self, "_topmost_watch", None)
+        if watch is not None:
+            self._driver.remove_tick_hook(watch.tick)
+            self._topmost_watch = None
         self._disarm_dpr_change_watch()  # D2/P1：摘线，与 showEvent arm 对称
         if self._input_controller is not None:
             self._input_controller.stop()
@@ -382,7 +560,7 @@ class OverlayWindow(QWidget):
             else:
                 # 纯帧通知：记录动画活性（"动画在播"判定的输入）
                 self._driver.note_frame()
-            self.update(QRegion(old) | QRegion(new))
+            self._queue_dirty(QRegion(old) | QRegion(new))
 
         sprite._dirty_cb = _on_sprite_dirty
         sprite._kinetic_cb = self._note_kinetic  # set_velocity 直报（M-1）
@@ -696,6 +874,29 @@ class OverlayWindow(QWidget):
         周期供旧装配迁移，随 4.4 退役刀删除。
         """
 
+    def _driver_ticking(self) -> bool:
+        """驱动器是否还在按拍跑（停表/空窗/挂起时合批必须立刻冲刷，不能压着脏区）。"""
+        try:
+            return bool(self._driver.timer.isActive())
+        except (AttributeError, RuntimeError):
+            return False
+
+    def _queue_dirty(self, region: QRegion) -> None:
+        """脏区入口：合批开 → 攒到本拍末一次 update；关 → 立刻 update（旧行为）。"""
+        if region.isEmpty():
+            return
+        if not PAINT_COALESCE or not self._driver_ticking():
+            self.update(region)
+            return
+        self._pending_dirty = self._pending_dirty.united(region)
+
+    def _flush_dirty(self) -> None:
+        """把本拍攒下的脏区一次提交（每次 tick 末调用一次）。"""
+        if self._pending_dirty.isEmpty():
+            return
+        pending, self._pending_dirty = self._pending_dirty, QRegion()
+        self.update(pending)
+
     def tick_advance(self, dt: float) -> None:
         """推进+重绘段（M-2 拆分的下半段，驱动器每 tick 调用一次）。
 
@@ -727,7 +928,8 @@ class OverlayWindow(QWidget):
             for cb in list(self._position_listeners.get(sprite, [])):
                 cb(sprite)
         if not dirty.isEmpty():
-            self.update(dirty)
+            self._queue_dirty(dirty)
+        self._flush_dirty()          # 一拍最多一次合成（R3）
 
     def _on_tick(self, dt: float | None = None) -> None:
         """兼容 shim（**deprecation**）：转发给驱动器的一次 tick。
@@ -746,7 +948,13 @@ class OverlayWindow(QWidget):
         for sprite in self.sprites:  # 列表序 = z-order：先画底层，尾部最上
             if not getattr(sprite, "visible", True):
                 continue  # M14：隐藏 sprite 跳过绘制（脏区域照旧被覆盖擦除）
-            if region.intersects(sprite.rect()):
+            # 粗筛跟着**绘制外接矩形**走（角度 0 时它与 rect() 同值）：脏区按
+            # paint_bounds() 报（advance/投影/旋转都是），只按 rect() 粗筛时
+            # "另一只擦过旋转溢出那一圈"的脏区不含本只的 rect()，本只整只被跳过、
+            # 那块像素被擦成透明。命中（sprite_at）与投影层本来就是这个口径。
+            bounds = (sprite.paint_bounds() if hasattr(sprite, "paint_bounds")
+                      else sprite.rect())
+            if region.intersects(bounds):
                 sprite.paint(painter)
         # 跨屏投影：不属于本窗、但身体有一部分落在本屏的那只，按映射平移重画。
         # 画在本窗自己的 sprite 之上（正在被拖的那只是活动对象，压在别人上面）。
@@ -774,7 +982,7 @@ class OverlayWindow(QWidget):
     def apply_opacity(self, percent: int) -> None:
         """整窗不透明度（M5c）：overlay 是单合成窗，对齐 legacy 单宠语义。
 
-        旧 ``PetWindow.set_pet_opacity``（window.py:4134-4146）只对宠窗口
+        旧 ``PetWindow.set_pet_opacity``（``window.py::PetWindow.set_pet_opacity``）只对宠窗口
         ``setWindowOpacity``；单窗 overlay 承载全部 sprite，故整窗一个值
         （与 legacy 单宠窗口的观感一致）。值未变时跳过系统调用
         （``_applied_opacity`` 容差 0.005，同旧实现）。
@@ -840,19 +1048,68 @@ class OverlayWindow(QWidget):
             event.ignore()
             return
         self._note_user_input()
-        self._note_kinetic()  # M-1：输入事件同步升档
+        self._note_user_kinetic()  # M-1：输入事件同步升档（R3：吃满刷新率）
         target = self.sprite_at(event.pos())
         if target is None:
             event.ignore()  # 未命中：不弹菜单（Windows 穿透轮询会把右键让给下层）
             return
         # behavior 由集成层持有（demo/未来 AppShell 挂在 overlay 上），基类不拥有
         menu = build_sprite_menu(self, target, behavior=getattr(self, "behavior", None))
-        menu.exec(event.globalPos())
+        self._exec_sprite_menu(menu, target, event.globalPos())
         event.accept()
+
+    def sprite_menu_anchor(self, sprite) -> QRect:
+        """右键菜单避让锚点：这只精灵的**身体框**在全局坐标里的矩形。
+
+        用 ``body_rect()``（manifest ``body_box``，贴边钳制/碰撞/气泡锚点同一
+        口径）而不是窗口矩形或画布：透明边不算角色，按画布避让会让贴边时的
+        菜单被推到半屏之外。未声明 ``body_box`` 的精灵退化为 ``rect()``。
+        """
+        return placement.sprite_body_rect_global(sprite, self.geometry().topLeft())
+
+    def sprite_menu_available_rect(self, anchor: QRect) -> QRect:
+        """菜单可用的屏幕矩形：锚点身体中心所在那块屏的 ``availableGeometry()``。
+
+        多屏下不能拿"主屏"或窗口矩形当边界——宠在副屏时菜单会被拽回主屏、
+        或压在副屏之外。屏的选择顺序与退化处理都在
+        ``context_menus.placement``（``screen_for_anchor`` /
+        ``available_rect_for``），本方法只做接线。
+        """
+        return placement.available_rect_for(
+            placement.screen_for_anchor(
+                QApplication.instance(), anchor.center(), self._current_screen()
+            )
+        )
+
+    def _current_screen(self):
+        """本窗所在屏（``OverlayWindow.screen`` 是属性，Qt 基类同名成员是方法）。"""
+        candidate = getattr(self, "screen", None)
+        if callable(candidate):
+            try:
+                return candidate()
+            except (RuntimeError, TypeError):
+                return None
+        return candidate
+
+    def _exec_sprite_menu(self, menu, sprite, fallback_pos: QPoint) -> None:
+        """本窗右键菜单的**唯一**弹出点：避开角色身体框且不越出目标屏。
+
+        以前两条入口都直接 ``menu.exec(event.globalPos())``：菜单以右键点为
+        左上角张开，正好压住被点的角色（U-01；G1-11 门 C8 记为共同缺口），
+        贴边时还会伸出目标屏。这里统一走 ``context_menus.placement`` 的纯函数
+        （身体框 + 菜单 ``sizeHint`` + 子菜单宽度 + 目标屏可用区）；只有完全取
+        不到屏幕信息时才退回右键点（交给 Qt 自己收口）。
+        """
+        anchor = self.sprite_menu_anchor(sprite)
+        avail = self.sprite_menu_available_rect(anchor)
+        if avail.isEmpty():
+            menu.exec(QPoint(fallback_pos))
+            return
+        menu.exec(placement.place_menu(menu, anchor, avail))
 
     def mousePressEvent(self, event) -> None:
         self._note_user_input()
-        self._note_kinetic()  # M-1：输入事件同步升档
+        self._note_user_kinetic()  # M-1：输入事件同步升档（R3：吃满刷新率）
         if event.button() != Qt.MouseButton.LeftButton:
             if (event.button() == Qt.MouseButton.RightButton
                     and (self.slingshot.aiming or self._grab_drag_qualified())
@@ -872,7 +1129,7 @@ class OverlayWindow(QWidget):
                 return
             if event.button() == Qt.MouseButton.RightButton:
                 # 未被弹弓消费的右键 = 正经的菜单手势：清掉上一次的抑制旗标
-                # （旧 window.py:3224-3225 同语义），否则菜单会被误吞一次
+                # （旧 ``window.py::PetWindow.mousePressEvent`` 同语义），否则菜单会被误吞一次
                 self._context_menu_suppressed = False
             if self._mouse_grab is not None:
                 self._finish_grab(self._sprite_local(event.position()))
@@ -906,7 +1163,7 @@ class OverlayWindow(QWidget):
             # 锁定位 / 未按 SHIFT（shift_drag）：不进拖拽 grab——不记按压锚点、
             # 不 on_press（点击候选不挪窝、不置拖拽态）。这里**不** event.ignore：
             # 忽略按下会让 Qt 不建立隐式 grab、连松手一起丢，点击互动随之静默
-            # 失效（legacy 两处闸门都保留点击，见 window.py:3126-3133/:3172-3181）。
+            # 失效（legacy 两处闸门都保留点击，见 ``window.py::PetWindow._reset_press_hold_state``/``::_consume_drag_move``）。
             # 松手由壳层的 click-only 判别走点击分支。
             self._press_click_only = True
             event.accept()
@@ -922,7 +1179,7 @@ class OverlayWindow(QWidget):
     def _press_drag_blocked(self, event) -> bool:
         """本次按下是否禁止拖拽（锁定位 / 未按 SHIFT 的 shift_drag）。
 
-        旧机两处闸门的共同语义（window.py:3126-3133 锁定位置；:3172-3181
+        旧机两处闸门的共同语义（``window.py::PetWindow._reset_press_hold_state`` 锁定位置；``::_consume_drag_move``
         SHIFT 门）：命中按下不进拖拽 grab，松手仍走点击。本架构按下只是点击
         候选、过阈值才升级，闸门提前到按下可省掉一次无谓的 on_press/悬空准备。
         """
@@ -950,7 +1207,7 @@ class OverlayWindow(QWidget):
     def _commit_drag_if_threshold_crossed(self, global_pos) -> None:
         """位移过 ``DRAG_THRESHOLD`` 把点击候选升级为真拖拽（幂等）。
 
-        旧机 window.py:3169-3171/3192-3193 语义：按下只是点击候选，过阈值
+        旧机 ``window.py::PetWindow._consume_drag_move``/``::mousePressEvent`` 语义：按下只是点击候选，过阈值
         才置拖拽态——sprite.begin_drag（碰撞无限质量/探头取消的判定面）、
         拖拽悬空动画（behavior.on_drag_started）、壳层探头取消
         （``_drag_committed_cb``）全部挂在这一刻，不是按下即生效。
@@ -971,7 +1228,7 @@ class OverlayWindow(QWidget):
         cb = getattr(self, "_drag_committed_cb", None)
         if callable(cb):
             cb(grab)
-        # 拖拽第一帧立即同步跟随方（旧 window.py:3330 的 _position_sync_now）：
+        # 拖拽第一帧立即同步跟随方（旧 ``window.py::PetWindow._position_sync_now``）：
         # 位置通知只在 tick 扇出里发，起步拍不做这一步气泡要等一次 tick + 可能
         # 一次 30Hz 补发（最坏 ≈50ms 拖尾）。
         self._sync_follow_now(grab)
@@ -979,7 +1236,7 @@ class OverlayWindow(QWidget):
     def mouseMoveEvent(self, event) -> None:
         if self.slingshot.aiming:
             # 瞄准中：move 只更新拉拽矢量，sprite 定锚不动（不走 on_move）
-            self._note_kinetic()  # M-1：瞄准移动保持 T0
+            self._note_user_kinetic()  # M-1：瞄准移动保持 T0（R3：吃满刷新率）
             self.slingshot.update_pull(self._grab_cursor_pos(event))
             self._refresh_slingshot_visual()
             event.accept()
@@ -992,7 +1249,7 @@ class OverlayWindow(QWidget):
             # ——位置绝不跟随光标（锁定语义），松手仍按点击收口
             event.ignore()
             return
-        self._note_kinetic()  # M-1：拖拽移动保持 T0
+        self._note_user_kinetic()  # M-1：拖拽移动保持 T0（R3：吃满刷新率）
         # 先判升级再喂移动：on_move 在 begin_drag 之前是 no-op（点击候选不挪窝）
         global_pos = event.globalPosition().toPoint()
         self._commit_drag_if_threshold_crossed(global_pos)
@@ -1006,7 +1263,7 @@ class OverlayWindow(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:
-        self._note_kinetic()  # M-1：松手（甩出判定）同步升档
+        self._note_user_kinetic()  # M-1：松手（甩出判定）同步升档（R3：吃满刷新率）
         if self.slingshot.aiming:
             if event.button() == Qt.MouseButton.LeftButton:
                 self._fire_slingshot(self._grab_cursor_pos(event))
@@ -1024,7 +1281,7 @@ class OverlayWindow(QWidget):
         event.accept()
 
     def keyPressEvent(self, event) -> None:
-        """Esc 取消瞄准（旧 window.py:3601-3605 语义）。
+        """Esc 取消瞄准（旧 ``window.py::PetWindow.keyPressEvent`` 语义）。
 
         焦点口径：overlay 通常拿不到键盘焦点（防抢焦点窗口），本处理器在
         overlay 确有焦点时直接生效；生产路径的 Esc 兜底（全局钩子）由壳层
@@ -1075,7 +1332,7 @@ class OverlayWindow(QWidget):
         if grab is not None and forward:
             grab.on_release(position)
         if grab is not None and committed:
-            # 松手终位立即同步（旧 window.py:3401），不等 tick/30Hz 补发
+            # 松手终位立即同步（旧 ``window.py::PetWindow._position_sync_now``），不等 tick/30Hz 补发
             self._sync_follow_now(grab)
         self._notify_grab_finished()
 
@@ -1213,4 +1470,5 @@ class OverlayWindow(QWidget):
         dirty = current | self._slingshot_dirty
         self._slingshot_dirty = current
         if not dirty.isEmpty():
-            self.update(dirty)
+            self._queue_dirty(dirty)
+        self._flush_dirty()          # 一拍最多一次合成（R3）

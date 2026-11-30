@@ -20,7 +20,6 @@ import logging
 import os
 import math
 import random
-import sys
 import threading
 import time as _stdlib_time
 from types import SimpleNamespace
@@ -65,10 +64,14 @@ from PySide6.QtWidgets import (
 )
 
 from . import autostart as autostart_mod
+from . import bubble_click_through
 from . import catalog
+from . import clip_protocol
 from . import feature_activation as feature_activation_mod
 from . import gui_stall_sampler
+from . import input_region
 from . import perfstats
+from . import platform_facts
 from .config import (
     DEFAULT_SELF_TALK_BUBBLE_STYLE,
     DEFAULT_SELF_TALK_DURATION_SECONDS,
@@ -85,6 +88,7 @@ from . import window_placement
 from . import window_screen
 from . import window_alerts
 from .animation_thumbnail import decode_representative_frame
+from .icon_pixmap import cropped_icon_pixmap
 from .speech_bubble import PetSpeechBubble, list_self_talk_images
 from .fun_image_popup import oijingjing_image_path, resolve_fun_asset
 from .context_menu import populate_context_menu as _populate_context_menu
@@ -96,7 +100,9 @@ from .click_sound import (
 )
 from .proactive import effective_proactive_config
 from .window_optional_services import WindowFeatureGateMixin
+from .window_playback import WindowPlaybackMixin
 
+from . import platform_linux
 from . import platform_win
 from .platform_mac import (
     _keep_macos_tool_window_visible, _mac_no_window_shadow_flag, _mac_set_window_level)
@@ -113,13 +119,6 @@ from .platform_win import (
 
 # 后台播放音乐时自动播放的唱歌/哼歌动画
 SING_ANIM = '悠闲哼歌'
-
-# 动画启动被拒（movie.start() 返回 False，如 imageio_ffmpeg 被杀毒软件隔离/clip 已 cleanup）时的降级策略：
-# 回退到上一个可播放动画/待机，并安排稍后重试被拒动画（B7 审查 P1-1）。
-# 重试有次数上限：病态 reader 永不退出时不再无限重试，避免 GUI 反复同步解码。
-_SWITCH_RETRY_DELAY_MS = 1500
-_SWITCH_RETRY_MAX = 8
-
 
 def _resolve_self_talk_image_dir(raw: str) -> str:
     """Resolve the self-talk image directory; empty keeps text-only behavior.
@@ -339,7 +338,7 @@ def _content_frame_rect(pet) -> QRect:
                  int(round(catalog.CANVAS_H * pet.scale)))
 
 
-class PetWindow(QWidget, WindowFeatureGateMixin):
+class PetWindow(QWidget, WindowFeatureGateMixin, WindowPlaybackMixin):
     """桌宠窗口本体。"""
 
     look_done = Signal(str, str, bool)
@@ -368,15 +367,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         # 全屏监视由共享 watcher 接管——建窗时由 app 置位（测试自建宿主缺席时
         # 保留窗口自建 watcher 的旧路径）。
         self.shared_fullscreen_watcher_active = False
-        # 批5.3：ProcessShell 注入的共享解码 hook（DecodeFanoutHub，替代原
-        # P3 BrokerFacade；默认 None = hub 关，窗口全部 broker 分支 no-op，
-        # 与历史行为逐位一致）。
-        self._broker_facade = broker_facade
-        # 已注册的 shareable 会话身份 (name, movie)（终审 P1-2）：收尾按
-        # 「注册时的身份」而非「当下开关」——运行期 hub 停用后
-        # _broker_shareable() 变 False，若按当下开关判定，收尾会被跳过，
-        # 发布 session 残留到 shutdown。
-        self._broker_registered: tuple | None = None
+        self._init_decode_fanout(broker_facade)
         # 闲置降帧的单调时钟（可注入，测试用假时钟控制时间流逝，零抖动）。
         # 注意：只用 time.monotonic 语义的时钟——绝不使用 wall clock。
         self._clock = clock if callable(clock) else time.monotonic
@@ -387,6 +378,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
                                               IDLE_LOW_FPS_DEFAULT_THRESHOLD)))
         )
         self.on_switch_character = None  # 由 app 注入，用于运行时切换角色
+        # 由 app 注入：改名（character_aliases）后刷新已打开的聊天窗（issue #370）
+        self.on_character_renamed = None
         self.on_open_chat = None
         self.on_open_quick_chat = None
         self.on_open_chat_settings = None
@@ -403,6 +396,13 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.on_settings_reset = None
         self.on_hidden = None  # 由 app 注入：用户主动隐藏时弹托盘提示
         self.on_exit_window = None  # 由 app 注入：批5.2「退出这只」窗级退出回调
+        # 由 services/window_wiring 注入：动画**真的**起播时转发一次（动作音效 #344）。
+        # legacy 没有 PetSprite，`_switch` 起播成功的那一支就是这条拓扑的起播点；
+        # 未接线 = None ⇒ 零调用（overlay 拓扑走 sprite 的 `bind_clip`，不经这里）。
+        self.on_clip_started = None
+        # 最近一次**真的**发出交互反馈音（点击/碰撞）的时刻：动作音效的「点击音
+        # 保护窗」在 legacy 上读它（overlay 读 `SpriteSoundPlayer.last_play_at`）。
+        self.last_feedback_sound_at = None
         self._position_listeners = []
         self._position_sync_pending = False  # moveEvent 同帧合并：气泡/监听器 0ms 去抖待处理
         self._animation_icon_image_cache: dict[str, QImage] = {}
@@ -460,6 +460,9 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             style_id=str(config.get('self_talk_bubble_style', DEFAULT_SELF_TALK_BUBBLE_STYLE))
         )
         self._speech_bubble.set_host_on_top(bool(config.get('on_top', True)))
+        # 气泡独立鼠标穿透（issue #367）：全局键，构造期注入一次；后续保存由
+        # refresh_pet_settings 再下发。默认关 = 与加这一项之前逐调用一致。
+        bubble_click_through.apply_to_bubble(self._speech_bubble, config)
         self._speech_bubble.clicked.connect(self._on_speech_bubble_clicked)
         self._look_busy = False
         self._last_look_ts = 0.0
@@ -520,6 +523,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         # Agent 联动动作衔接：正在播一次性动作时联动动作不打断，存为待播（最新覆盖旧的），
         # 等当前动作播完由 _on_anim_ended 自然接上；联动动作播完仍有 Agent 在忙则接下一个。
         self._pending_link_anim: str | None = None
+        self._pending_link_priority = 0
         self._link_anim_current: str | None = None
         self._link_next_provider = None  # AgentLinkManager 注入：()->str|None
 
@@ -582,19 +586,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.scale: float = float(config.get('scale', catalog.DEFAULT_SCALE))
         self.no_move: bool = bool(config.get('no_move', False))  # 不移动：禁用自动移动
         self.movie = None
-        # 动画启动被拒（start() 返回 False）时的回退与重试状态（B7 审查 P1-1）：
-        # _pending_switch 记录被拒动画名，_switch_retry_timer 稍后重试；
-        # 重试有次数上限，避免病态 reader 永不退出时无限重试。
-        # _pending_switch_link 标记待重试是否来自 Agent 联动请求：重试绑定
-        # 目标动画身份与请求来源——无关动画的成功切换不吞掉待重试；Agent
-        # 回到 idle 只取消联动来源的重试（B7 复审 R2）。
-        self._pending_switch: str | None = None
-        self._pending_switch_link = False
-        self._switch_retry_count = 0
-        self._switch_retry_timer = QTimer(self)
-        self._switch_retry_timer.setSingleShot(True)
-        self._switch_retry_timer.setInterval(_SWITCH_RETRY_DELAY_MS)
-        self._switch_retry_timer.timeout.connect(self._on_switch_retry_timeout)
+        self._init_switch_retry()
         self._frame_pixmap: QPixmap | None = None
         self._frame_ready_emitted = False  # 首帧就绪信号（frame_ready）只发一次
         # 角色可见轮廓（窗口局部坐标）与逐像素命中缓存；贴边功能复用 _mask_bounds
@@ -623,7 +615,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self._dpr_watch_window = None
         self._dpr_watch_screen = None
         self._input_controller: WindowsPerPixelInputController | None = None
-        if os.name == "nt":
+        if platform_facts.is_windows():
             self._input_controller = WindowsPerPixelInputController(self)
         # 窗口隐藏时暂停动画解码/定时器；显示时由 showEvent 恢复
         self._hidden_paused = False
@@ -1112,7 +1104,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self._go_default_corner()
 
     def _schedule_macos_window_level(self, on: bool) -> None:
-        if sys.platform != 'darwin':
+        if not platform_facts.is_macos():
             return
         level = 3 if on else 0
 
@@ -1162,6 +1154,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         # 放在 showEvent 是因为改 flags / 重建原生窗口都可能丢掉扩展样式位。
         self._apply_windows_no_activate()
         self._schedule_macos_window_level(bool(self.cfg.get('on_top', True)))
+        # Linux/X11：同一份工作区跟随（legacy 拓扑的窗口也要在每个工作区可见）。
+        platform_linux.apply_all_workspaces(int(self.winId()))
         self._apply_opacity()
         # 启动即登记 runtime 标记：否则没被拖动过的新生小肥鱼没有标记，
         # 「退出子肥鱼」按标记枚举时根本看不见它（实机：总有一只清不掉）。
@@ -1292,100 +1286,6 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
                     buttons=self._sticky_buttons,
                 )
 
-    # ---- 共享解码：窗口侧接线（只经 DecodeFanoutHub 公开接口）-------------
-    def _broker_active(self) -> bool:
-        """fan-out 是否参与本窗口：facade（DecodeFanoutHub）注入且启用。
-        批5.3 起共享解码与碰撞角色解耦（不再骑 collision_enabled QLocal 通道）。
-        默认关 = False。"""
-        facade = getattr(self, '_broker_facade', None)
-        if facade is None or not bool(getattr(facade, 'enabled', False)):
-            return False
-        return True
-
-    def _broker_shareable(self, name) -> bool:
-        """可共享判定（设计 §3.1）：name ∈ self.idles（列表成员测试）且 hub 启用。"""
-        return self._broker_active() and name in self.idles
-
-    def _broker_register(self, name, movie) -> None:
-        """shareable movie 即将 start() 前调用：facade 按源存活/速度匹配
-        分流 publish/feed。失败不影响本地播放。
-
-        终审 P1-2：注册成功（非 'local'）时记录身份 (name, movie)，收尾
-        （_broker_unregister）按身份执行，不再依赖当下开关状态。注册前若
-        残留上一次未收尾的注册（异常路径），先按身份收尾再注册新轮。"""
-        if not self._broker_shareable(name):
-            return
-        facade = self._broker_facade
-        if self._broker_registered is not None:
-            prev_name, prev_movie = self._broker_registered
-            if prev_name != name or prev_movie is not movie:
-                self._broker_unregister(prev_name, prev_movie, natural=False)
-        try:
-            role = facade.shareable_start(name, movie)
-        except Exception:
-            logging.exception('broker shareable_start 异常，回退本地: %s', name)
-            return
-        if role != 'local':
-            self._broker_registered = (name, movie)
-
-    def _broker_unregister(self, name, movie, natural: bool) -> None:
-        """shareable movie 停播/自然播完：通知 facade 解注册。
-
-        natural 透传给 shareable_end——hub 据此区分打断/自然结束（F2：自然
-        圈末解散不 handover，走 draining 自愈；打断保留原 handover 语义）。
-        幂等；broker 关时 no-op。
-
-        终审 P1-2（=DS 终审 P2-1）：收尾资格看「本窗口是否注册过该
-        (name, movie)」，不看当下 _broker_shareable()——运行期 hub 停用
-        或 detach 后门控已变，按当下判定会让已建立的
-        发布 session/订阅永远收不到收尾。"""
-        registered = self._broker_registered
-        if registered is None:
-            return
-        reg_name, reg_movie = registered
-        if reg_name != name or reg_movie is not movie:
-            return
-        self._broker_registered = None
-        facade = getattr(self, '_broker_facade', None)
-        if facade is None:
-            return
-        try:
-            facade.shareable_end(name, movie, natural=natural)
-        except Exception:
-            logging.exception('broker shareable_end 异常: %s', name)
-
-    def detach_decode_sessions(self) -> None:
-        """本窗收尾：按注册身份收尾 broker 会话并摘掉素材的发布/订阅钩子。
-
-        4.4a 起本方法只做共享解码侧收尾（原 CollisionClient.detach 的碰撞
-        会话解绑随多进程多宠退役层删除）：
-        先按注册身份收尾当前 movie 的 broker 会话（unbind 为 no-op，hub 无会话
-        可绑；收尾由 _broker_unregister 驱动，不先收尾则运行期关闭后发布
-        记录残留到 shutdown），再 facade.unbind()，最后摘掉当前 movie 的
-        发布/订阅钩子，避免 broker 停用期间复用旧 clip（同素材重播/回退）
-        时误用上一轮的 sink/feed。正在 stream 的 feed 由 movie 的 stop/
-        自然结束收尾（reader 的 finally 必 close feed session），此处不
-        打断播放。
-        """
-        movie = getattr(self, 'movie', None)
-        if movie is not None:
-            self._broker_unregister(self.anim, movie, natural=False)
-        facade = getattr(self, '_broker_facade', None)
-        if facade is not None:
-            try:
-                facade.unbind()
-            except Exception:
-                pass
-        if movie is not None:
-            try:
-                movie._publish_sink = None
-            except Exception:
-                pass
-            try:
-                movie._feed_source = None
-            except Exception:
-                pass
-
     @staticmethod
     def _fullscreen_geometry_hit(l: float, t: float, r: float, b: float,
                                  geom, has_caption: bool, topmost: bool = False) -> bool:
@@ -1480,7 +1380,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         连接只建立一次，用 _dock_reactivate_armed 控制响应次数，
         避免对销毁中的窗口反复 connect/disconnect。
         """
-        if sys.platform != 'darwin':
+        if not platform_facts.is_macos():
             return
         if getattr(self, "_dock_reactivate_armed", False):
             return
@@ -1507,270 +1407,40 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             if self.idles:
                 self._switch(self._pick(self.idles))  # 打断进行中的移动
 
-    # ================================================================ 播放
-    def _connect_movie(self, name: str, movie) -> None:
-        """按需连接 clip 信号（懒加载）：同一动画只连接一次。
-
-        兜底说明：主线程被阻塞导致队列溢出、最后一帧被丢弃时，
-        frameChanged 永远到不了末尾帧；finished 信号保证动画链一定继续。
-        """
-        if name in self._connected_movies:
-            return
-        movie.frameChanged.connect(lambda n, name=name: self._on_frame(name, n))
-        movie.finished.connect(lambda name=name: self._on_clip_finished(name))
-        self._connected_movies.add(name)
-
-    def _switch(self, name: str, _link_request: bool = False) -> bool:
-        """切换到指定动画（链式模型：全部一次性播放）。
-
-        若目标动画启动被拒绝（movie.start() 返回 False，如 imageio_ffmpeg 被杀毒软件隔离/clip 已 cleanup），
-        执行明确降级（_switch_fallback）：回退到上一个可播放动画/待机并安排
-        稍后重试——绝不留下「anim 已切换但 movie 未在播」的停滞态
-        （B7 审查 P1-1）。
-
-        返回 bool：True=目标动画已实际启动；False=被拒绝并已降级。调用方
-        （尤其移动路径 _try_move）必须据返回值决定是否继续，绝不能把
-        「anim 已切换」当成「播放已成功」（B7 复审 R2）。
-
-        _link_request：本次请求是否来自 Agent 联动（决定失败重试的取消语义，
-        B7 复审 R2：Agent 回到 idle 时只取消联动来源的待重试）。
-        """
-        self._cancel_move()
-        filter_switch = getattr(self, '_effects_filter_switch', None)
-        if callable(filter_switch):
-            name = filter_switch(name)
-        if name not in self.lib.names():
-            # DLC/同路径换角色守卫：目标动画名不在当前素材库（写死名直传路径
-            # 的兜底，如余额档位/唱歌动画）。判失败返回，绝不让 lib.movie(name)
-            # 的 KeyError 崩进 GUI 线程；池化消费路径本就预过滤，不受影响。
-            logger.warning("动画 %r 不在当前角色素材库，跳过本次切换", name)
-            return False
-        prev_anim = self.anim
-        prev_movie = self.movie
-        prev_click_hold = self._click_hold
-        prev_bounds = self._collision_local_bounds
-        # 共享解码：离开上一个可共享素材（idle 类）时通知 facade 解注册——
-        # natural=_ended_fired（自然播完/打断切走均透传，hub 据此区分：
-        # 自然圈末解散走 F2 draining，不加 abort/浪费 spawn）。
-        # 终审 P1-2：不按当下 _broker_shareable() 门控——运行期关碰撞后开关
-        # 已变，门控会让已注册的会话收不到收尾；是否收尾由 _broker_unregister
-        # 按注册身份判定。
-        if prev_movie is not None:
-            self._broker_unregister(prev_anim, prev_movie,
-                                    natural=bool(self._ended_fired))
-
-        self.anim = name
-        # 点击回应动画播放中持有让路闸门；切到非点击动画即视为点击结束。
-        # （单一事实来源：_click_hold 随当前 anim 同步，覆盖所有切换路径，
-        # 避免"点击动画被拖拽/移动打断后 _click_hold 残留"导致闸门泄漏。）
-        self._click_hold = name in self.clicks
-        pp = getattr(self, 'predictive_prewarm', None)
-        if pp is not None:
-            pp.begin_anim(name)
-        # 切动画：稳定边界优先从缓存复原（播过的动画并集是确定的），
-        # 没播过的才归零重长——轮换回来不再每圈从零漂移。复原拷一份
-        # （QRect 值语义假象：直接赋同一对象会被就地修改反向污染缓存）。
-        cached_bounds = self._collision_bounds_cache.get(name)
-        self._collision_local_bounds = (
-            QRect(cached_bounds) if cached_bounds is not None else None
-        )
-        movie = self.lib.movie(name)
-        self._connect_movie(name, movie)
-        self.movie = movie
-        # 批11：切换动画时按当前门控同步解码节流（在 start() 之前——start
-        # 里会用 _timer_interval 重设 QTimer interval）。clip 实例被库缓存
-        # 复用，上次播放遗留的 divisor 必须在此对齐当前门控，否则切到闲置
-        # 动画时可能以错误的节流状态开播最多一帧。
-        self._sync_movie_throttle(self._idle_reduction_active())
-        movie.stop()
-        # _switch 切动画必须从头播：stop() 若触发圈末软停驻留（_soft_parked），
-        # start() 会走续圈路径直接返回、不重置 queue/frame_index，导致动画从
-        # 圈边界继续而非帧 0。此处强制清除驻留态，保证 start() 走 fresh start。
-        movie._soft_parked = False
-        movie.jumpToFrame(0)
-        if hasattr(movie, 'set_playback_speed'):
-            movie.set_playback_speed(self.playback_speed)
-        # 批11-B1：把回收阈值推到本 clip（start 前生效；幂等，clip 被库缓存复用）。
-        self._push_recycle(movie)
-        self._ended_fired = False
-        self._rebuild_frame()
-        # 共享解码：shareable（idle 类）素材 start() 前注册——facade 按源存活/
-        # 速度匹配分流 publish/feed；非 shareable/关 = no-op。
-        self._broker_register(name, movie)
-        if movie.start() is False:
-            # 启动被拒：先撤销刚注册的 broker 会话（movie 未真正起播），再降级
-            self._broker_unregister(name, movie, natural=False)
-            self._switch_fallback(
-                prev_anim, prev_movie, prev_click_hold, prev_bounds, name,
-                is_link=_link_request,
-            )
-            return False
-        # 批12（A1，复审修订）：切走成功 —— 旧 clip 不再是显示对象，清空其
-        # 显示槽（~1.84MB/段原生位图）。park 续圈不切窗不经此处；hold 路径
-        #（不切走）绝不清——窗口是唯一权威显示判定（REVIEW_batch12 P1-1）。
-        if prev_movie is not None and prev_movie is not movie:
-            _clear = getattr(prev_movie, 'clear_display_frame', None)
-            if callable(_clear):  # 测试替身可无此方法（纯优化，非正确性调用）
-                _clear()
-        # 启动成功：仅当待重试的正是本动画时才清除待重试状态——重试绑定
-        # 目标动画身份，无关动画的成功切换不得吞掉其他动画的待重试
-        # （B7 复审 R2）。
-        if self._pending_switch == name:
-            self._pending_switch = None
-            self._pending_switch_link = False
-            self._switch_retry_count = 0
-            self._switch_retry_timer.stop()
-        # 动画切换是让路闸门的唯一事实来源之一：点击动画开始播放时持有、
-        # 播完（_on_anim_ended 切走）时释放，覆盖所有早期返回路径。
-        self._update_interaction_hold()
-        return True
-
     def switch_clip(self, name: str, link_request: bool = False) -> bool:
         """公开转发：切换到指定动画（等价 _switch）。"""
         return self._switch(name, _link_request=link_request)
-
-    def _switch_fallback(self, prev_anim: str, prev_movie, prev_click_hold: bool,
-                         prev_bounds, requested: str, is_link: bool = False) -> None:
-        """动画启动被拒绝时的明确降级：恢复可播放状态 + 安排稍后重试。
-
-        优先恢复上一动画（其 clip 仍在播则原样继续，已停则从首帧重播）；
-        上一动画不可用（无上一动画、或与目标同 clip 同样被拒）时回退到
-        可播放 idle。两种回退都保证 pet 有画面在动；极端情况（idle 也被拒）
-        保留最后渲染帧并释放点击/交互 hold，交给重试路径在 reader 可回收后
-        恢复播放——绝不允许无声无息地停在停滞态。
-        """
-        logging.warning('动画启动被拒绝，回退可播放动画并安排重试: %s', requested)
-        restored = False
-        registered_prev = False
-        if prev_movie is not None:
-            # 共享解码：回退上一动画并（重新）起播。若上一素材可共享且其 clip
-            # 当前未在播（自然播完/被停后重播 = 新一轮），start() 会拉起新 reader
-            # → start() 前注册发布/订阅；仍在播则 start() 为 no-op
-            # （其会话已在 _switch 顶部按自然/中止收尾），不必重复注册。
-            if (self._broker_shareable(prev_anim)
-                    and not getattr(prev_movie, '_running', False)):
-                self._broker_register(prev_anim, prev_movie)
-                registered_prev = True
-            restored = prev_movie.start() is not False
-            if not restored and registered_prev:
-                # 重播也被拒（病态退役池）：撤销刚注册的会话，交给 idle 回退
-                self._broker_unregister(prev_anim, prev_movie, natural=False)
-        if restored:
-            self.anim = prev_anim
-            self._click_hold = prev_click_hold
-            self._collision_local_bounds = prev_bounds
-            # 上一动画已被重播：播完时须再次走 _on_anim_ended 推进动画链
-            self._ended_fired = False
-            self.movie = prev_movie
-            self._rebuild_frame()
-            self._update_interaction_hold()
-        else:
-            self._fallback_playable_idle(requested)
-        self._schedule_switch_retry(requested, is_link=is_link)
-
-    def _fallback_playable_idle(self, requested: str) -> None:
-        """回退到可播放 idle（不同 clip 实例，通常不受同一退役池影响）。
-
-        idle 也拒绝启动（极端：其自身退役池同样卡死）时，保留最后渲染帧并
-        释放点击/交互 hold，交给重试路径在 reader 可回收后恢复播放。
-        """
-        if not self.idles:
-            self._click_hold = False
-            self._update_interaction_hold()
-            return
-        idle_name = self._pick(self.idles, exclude=requested)
-        movie = self.lib.movie(idle_name)
-        self._connect_movie(idle_name, movie)
-        self.anim = idle_name
-        self._click_hold = idle_name in self.clicks  # idle 不在 clicks → 释放
-        self._collision_local_bounds = None
-        self._ended_fired = False
-        self.movie = movie
-        # 批11：idle 回退同样按当前门控对齐解码节流（见 _switch 同名调用）。
-        self._sync_movie_throttle(self._idle_reduction_active())
-        movie.stop()
-        # 同 _switch：idle 回退也必须从头播，清除圈末软停驻留态。
-        movie._soft_parked = False
-        movie.jumpToFrame(0)
-        if hasattr(movie, 'set_playback_speed'):
-            movie.set_playback_speed(self.playback_speed)
-        self._push_recycle(movie)  # 批11-B1：同 _switch 推送回收阈值到回退 idle clip
-        self._rebuild_frame()
-        # 共享解码：回退到可共享 idle 起播前注册（hub 按源存活分流）。
-        self._broker_register(idle_name, movie)
-        if movie.start() is False:
-            # 极端：idle 也被拒——保留最后渲染帧，释放 hold，等重试恢复
-            logging.warning('idle 回退也被拒绝（其退役池卡死）: %s', idle_name)
-            self._broker_unregister(idle_name, movie, natural=False)
-            self._click_hold = False
-            self._update_interaction_hold()
-            return
-        self._update_interaction_hold()
-
-    def _schedule_switch_retry(self, requested: str, is_link: bool = False) -> None:
-        """安排稍后重试被拒绝的动画（有次数上限，病态 reader 永不退出时放弃）。
-
-        is_link 标记请求来源（Agent 联动）：联动重试随 Agent 回到 idle /
-        新联动请求取消（B7 复审 R2）。
-        """
-        self._pending_switch = requested
-        self._pending_switch_link = is_link
-        if self._switch_retry_count >= _SWITCH_RETRY_MAX:
-            logging.warning('动画启动重试已达上限，放弃稍后重试: %s', requested)
-            self._pending_switch = None
-            self._pending_switch_link = False
-            self._switch_retry_count = 0
-            return
-        self._switch_retry_count += 1
-        self._switch_retry_timer.start()
-
-    def _cancel_pending_switch_retry(self) -> None:
-        """取消待重试动画（B7 复审 R2）：停表并清空待重试状态。
-
-        用于：窗口隐藏（pause_activity）、Agent 回到 idle（联动来源）、
-        新联动请求覆盖旧联动重试。
-        """
-        self._switch_retry_timer.stop()
-        self._pending_switch = None
-        self._pending_switch_link = False
-        self._switch_retry_count = 0
-
-    def _on_switch_retry_timeout(self) -> None:
-        """重试被拒绝的动画；窗口已隐藏/关闭则不重试。"""
-        requested = self._pending_switch
-        is_link = self._pending_switch_link
-        self._pending_switch = None
-        self._pending_switch_link = False
-        self._switch_retry_timer.stop()  # 本次重试已执行，单次计时器任务结束
-        if requested is None:
-            return
-        if self._hidden_paused or getattr(self, '_closing', False):
-            self._switch_retry_count = 0
-            return
-        self._switch(requested, _link_request=is_link)
 
     # ---- Agent 联动动作平滑衔接 ----
     def _is_one_shot_playing(self) -> bool:
         """当前是否正在播一次性动作（动作池/点击回应/移动）。待机/转向可立即切换。"""
         return self.anim in self.acts or self.anim in self.clicks or self.anim in self.moves
 
-    def request_link_anim(self, name: str) -> None:
+    def request_link_anim(self, name: str, priority: int = 0) -> None:
         """Agent 联动动作请求：一次性动作播放中不打断，存为待播（最新覆盖旧的）。
 
         B7 复审 R2：新的联动请求覆盖旧的联动失败重试（同一请求流，最新
         覆盖旧的），避免旧重试在 1.5s 后顶掉新联动动作。
+
+        待播只有一个坑：显著态（等你回答=2）在排队时，后到的低优先级（干活 0 / 完成 1）被丢弃。
         """
         # 联动请求 = 联动事件：刷新闲置降帧的活跃锚点
         self.mark_activity()
+        priority = int(priority)
+        busy = self._is_one_shot_playing()
+        if busy and self._pending_link_anim and self._pending_link_priority > priority:
+            return
         if self._pending_switch_link:
             self._cancel_pending_switch_retry()
         self._pending_link_anim = name
-        if not self._is_one_shot_playing():
+        self._pending_link_priority = priority
+        if not busy:
             self._play_pending_link_anim()
 
     def _play_pending_link_anim(self) -> None:
         name = self._pending_link_anim
         self._pending_link_anim = None
+        self._pending_link_priority = 0
         if not name:
             return
         self._link_anim_current = name
@@ -1783,6 +1453,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         过期动作不得在 1.5s 后突然重播）；非联动来源的待重试不受影响。
         """
         self._pending_link_anim = None
+        self._pending_link_priority = 0
         self._link_anim_current = None
         if self._pending_switch_link:
             self._cancel_pending_switch_retry()
@@ -1798,6 +1469,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
     def clear_pending_link_anim(self) -> None:
         """公开转发：清除待播联动动作（等价 _pending_link_anim = None）。"""
         self._pending_link_anim = None
+        self._pending_link_priority = 0
 
     def _on_frame(self, name: str, n: int) -> None:
         """媒体帧推进回调：重建画面；移动计划按帧驱动位移；最后一帧触发播完处理。
@@ -1841,27 +1513,6 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.update()
         if is_last and not self._ended_fired:
             self._end_move_or_anim(name)
-
-    def _restart_current_clip(self, name: str) -> bool:
-        """当前 clip 原地续播的唯一出口：清驻留态 + 回首帧 + 复位末帧标志 + 起播。
-
-        拖拽续播 / 弹射飞行续播 / 多圈移动中间圈续圈三处共用。此前各处各抄一份，
-        P0-1 正是「三份拷贝漏了一份」：漏复位 `_ended_fired` 会让续圈后的末帧收口
-        被永久挡住。返回 False = `start()` 被拒，调用方按各自场景降级。
-        """
-        movie = self.movie
-        movie._soft_parked = False  # 清圈末软停驻留，保证 start() 走 fresh start
-        self._push_recycle(movie)   # 批11-B1 P2-2：不经 _switch 的重启要补推回收阈值
-        movie.jumpToFrame(0)
-        self._ended_fired = False   # 末帧收口已置位；不复位则下一圈末帧被挡住
-        if movie.start() is False:
-            return False
-        if self._pending_switch == name:  # 只清「正是本动画」的待重试（B7 R2）
-            self._pending_switch = None
-            self._pending_switch_link = False
-            self._switch_retry_count = 0
-            self._switch_retry_timer.stop()
-        return True
 
     def _end_move_or_anim(self, name: str) -> None:
         """末帧收口：多圈移动中间圈续圈（不推链），末圈/非移动走正常播完。"""
@@ -2195,7 +1846,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         p.end()
         mask = QBitmap.fromImage(canvas.createAlphaMask())
         self._mask_bounds = QRegion(mask).boundingRect()
-        if os.name != "nt":
+        if not platform_facts.is_windows():
             self.setMask(mask)
         elif not self.mask().isEmpty():
             self.clearMask()  # Windows：清掉历史遗留 mask（本路径不 setMask）
@@ -2286,7 +1937,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         py = int(round((local.y() - rect.y()) * dpr))
         if px < 0 or py < 0 or px >= img.width() or py >= img.height():
             return True
-        return img.pixelColor(px, py).alpha() < 16
+        return img.pixelColor(px, py).alpha() < input_region.ALPHA_HIT_THRESHOLD
 
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt 命名)
         if perfstats.ENABLED:
@@ -2428,17 +2079,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             pm = self.lib.movie(self.idle).currentPixmap()
         if pm is None or pm.isNull():
             return QPixmap()
-        return PetWindow._crop_icon_pixmap(pm, size)
-
-    @staticmethod
-    def _crop_icon_pixmap(pm: QPixmap, size: int) -> QPixmap:
-        image = pm.toImage()
-        bounds = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
-        if bounds.isValid() and not bounds.isEmpty():
-            pm = QPixmap.fromImage(image.copy(bounds))
-        return pm.scaled(size, size,
-                         Qt.AspectRatioMode.KeepAspectRatio,
-                         Qt.TransformationMode.SmoothTransformation)
+        return cropped_icon_pixmap(pm, size)
 
     def animation_icon_image(self, name: str) -> QImage:
         """Decode a representative frame as QImage; safe to call in a worker."""
@@ -2487,23 +2128,6 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
             return QImage()
         with lock:
             return QImage(self._animation_icon_image_cache.get(name, QImage()))
-
-    def _on_clip_finished(self, name: str) -> None:
-        """WebMClip 播完兜底：正常路径在末尾帧处由 _on_frame 提前 stop，
-        这里只处理“末尾帧被丢弃、结束标记被消费”的异常路径，推进动画链。"""
-        if self._hidden_paused or getattr(self, '_closing', False):
-            return
-        if name != self.anim or self.movie is None:
-            # 批12 复审 N1：弃播 clip（mid-play 切走/有限流 EOF）结束时残余帧流
-            # 会重填已清的显示槽——在结束标记消费点补清（FIFO 保证其后无新帧）。
-            old = self.lib.movies().get(name)
-            _clear = getattr(old, 'clear_display_frame', None)
-            if callable(_clear):
-                _clear()
-            return
-        if not self._ended_fired:
-            self._ended_fired = True
-            self._on_anim_ended(name)
 
     # ================================================================ 动画链
     def _on_anim_ended(self, name: str) -> None:
@@ -3080,7 +2704,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         # 穿透轮询降频到 100ms，隐藏/关闭打断拖拽后必须恢复 10ms 原频率并
         # 强制刷新一次穿透状态——否则滞留拖拽节奏直到下一次完整按-放循环
         # （re-show 后穿透状态更新延迟 10 倍且缺一次强制刷新）。非拖拽态
-        # 重复调用是 no-op（platform_win.set_drag_active 已保证），安全。
+        # 重复调用是 no-op（per_pixel_input.set_drag_active 已保证），安全。
         self._sync_drag_polling(False)
 
     def _sync_drag_polling(self, active: bool) -> None:
@@ -3325,6 +2949,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
                 volume = float(self.cfg.get("click_sound_volume", 0.70))
                 play_press_sound(self._press_sound_pair, volume)
                 play_release_sound(self._press_sound_pair, volume)
+                self.last_feedback_sound_at = time.monotonic()
             if not self._try_open_quick_chat_from_bubble(g):
                 self._on_click()
                 # 每日一签：每天第一次点桌宠给一行提示（钩子由 app.py 以公有属性
@@ -3420,6 +3045,10 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
     def _schedule_click_sound(self) -> None:
         if not self.click_sound_enabled:
             return
+        # 反馈音**提交**即盖戳（不是等它真响）：真正的播放推到下一轮事件循环，
+        # 而动作音效在同一轮里更早提交，等播放完再记就永远晚一步（overlay 的
+        # `SpriteSoundPlayer._play` 同样在提交时盖 `_last_play`）。
+        self.last_feedback_sound_at = time.monotonic()
 
         def play() -> None:
             if shiboken6.isValid(self):
@@ -3449,11 +3078,13 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         pair = resolve_click_sound_pair(self.cfg.get("click_sound_pack"), data_dir=self.cfg.dir)
         if pair is not None:
             play_press_sound(pair, volume)
+            self.last_feedback_sound_at = time.monotonic()
         else:
             candidates = resolve_click_sound_candidates(self.cfg.get("click_sound_pack"), data_dir=self.cfg.dir)
             path = choose_sound(candidates)
             if path is not None:
                 play_sound(path, volume=volume)
+                self.last_feedback_sound_at = time.monotonic()
 
     # ================================================================ 看看屏幕
     def _on_look_screen(self) -> None:
@@ -3501,11 +3132,9 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         # 延迟导入：无 Chat / 不使用「看看屏幕」的实例启动时不加载 PIL
         from . import vision as vision_mod
         try:
-            shot = vision_mod.capture_screen_bytes()
-            app_info = vision_mod.foreground_app_info()
-            reply = vision_mod.ask_about_screen(
-                shot, app_info, system_prompt, provider, pet_name=pet_name
-            )
+            # 抓屏 → 视觉模型，一条实现两个 worker 共用
+            reply, app_info = vision_mod.look_at_screen_reply(
+                provider, system_prompt, pet_name)
             if shiboken6.isValid(self) is False:
                 return  # 窗口已销毁（退出/切角色），不再触碰信号
             user_text = f"[看看屏幕] 前台窗口：{app_info}" if app_info else "[看看屏幕]"
@@ -3955,6 +3584,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         _apply_text_scale = getattr(self._speech_bubble, 'set_text_scale', None)
         if callable(_apply_text_scale):
             _apply_text_scale(self._bubble_text_scale)
+        # 气泡鼠标穿透（issue #367）：设置保存后即生效（不需要重启）
+        bubble_click_through.apply_to_bubble(self._speech_bubble, self.cfg)
         self._self_talk_min_interval = max(5.0, float(self.cfg.get('self_talk_min_interval', DEFAULT_SELF_TALK_MIN_INTERVAL)))
         self._self_talk_max_interval = max(self._self_talk_min_interval, float(self.cfg.get('self_talk_max_interval', DEFAULT_SELF_TALK_MAX_INTERVAL)))
         self._throw_speed_cap = physics_mod.throw_speed_cap(self.cfg.get('throw_strength'))
@@ -4047,6 +3678,16 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         """公开转发：切换 Agent 状态联动子项（等价 _toggle_agent_link）。"""
         self._toggle_agent_link(agent_key, on, action)
 
+    def open_dsh_channel_dialog(self):
+        """右键菜单「Agent 联动 → 外部对话…」：打开 DSH 外部对话弹窗（B2/A10）。
+
+        打开**不等于**启用：弹窗里每个 profile 各自「启用/停用」，默认全关，
+        装桥接插件也不等于开始监听。外部不可用时这里只显示原因。
+        """
+        from .agent_link.channel_dialog import open_dsh_channel_dialog
+
+        return open_dsh_channel_dialog(self)
+
 
     def _rename_character(self) -> None:
         """自定义当前角色的显示名（空输入 = 恢复默认目录名）。"""
@@ -4060,6 +3701,11 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.cfg.set_character_alias(cid, name)
         shown = self.cfg.character_display_name(cid)
         self.show_bubble(f'角色名：{shown}')
+        # 已打开的聊天窗即时跟随新名字（标题/头像/屏上气泡），无需关窗重开
+        # （issue #370）：经既有 ``PetInstance._refresh_chat_windows`` 扇出。
+        notify = getattr(self, 'on_character_renamed', None)
+        if callable(notify):
+            notify()
 
     def rename_character(self) -> None:
         """公开转发：自定义当前角色显示名（等价 _rename_character）。"""
@@ -4088,7 +3734,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.playback_speed = max(0.1, float(speed))
         self.cfg.set('playback_speed', self.playback_speed)
         self.cfg.save()
-        if self.movie is not None and hasattr(self.movie, 'set_playback_speed'):
+        if self.movie is not None:
             self.movie.set_playback_speed(self.playback_speed)
 
     def _apply_windows_no_activate(self) -> None:
@@ -4109,7 +3755,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         无原生 handle 的平台（offscreen 等）与异常一律静默跳过：这只是体验加固，
         绝不能反过来影响启动。
         """
-        if os.name != 'nt':
+        if not platform_facts.is_windows():
             return
         try:
             _set_windows_no_activate(int(self.winId()))
@@ -4123,7 +3769,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         self.cfg.save()
         self._apply_effective_mouse_through()
         if on and self.isVisible() and not getattr(self, "_bubble_suppressed", False):
-            tray_label = "点菜单栏托盘图标" if sys.platform == "darwin" else "右键系统托盘图标"
+            tray_label = "点菜单栏托盘图标" if platform_facts.is_macos() else "右键系统托盘图标"
             self.show_bubble(
                 f"已开启鼠标穿透～我现在点不动啦。需要恢复点击时，{tray_label} → 取消勾选「鼠标穿透」，或到桌宠设置里关闭。",
                 duration_ms=7000,
@@ -4135,7 +3781,7 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         if effective == self.mouse_through:
             return
         self.mouse_through = effective
-        if os.name == 'nt':
+        if platform_facts.is_windows():
             # 原生切 WS_EX_TRANSPARENT（等价 Qt 的 WindowTransparentForInput 但
             # 不销毁重建原生窗口，杜绝频闪）；若日后窗口被其它路径重建丢了样式，
             # 逐像素控制器 100Hz（10ms）轮询会按 self.mouse_through 收敛（platform_win）。
@@ -4311,9 +3957,8 @@ class PetWindow(QWidget, WindowFeatureGateMixin):
         def _warm() -> None:
             for clip in clips:
                 try:
-                    warm = getattr(clip, 'warm_first_frame', None)
-                    if callable(warm):
-                        warm()
+                    if isinstance(clip, clip_protocol.FirstFrameWarmable):
+                        clip.warm_first_frame()
                 except Exception:
                     pass  # 预热失败不致命：落地切换退化为现状（按需同步解码）
 

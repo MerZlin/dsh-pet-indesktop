@@ -160,8 +160,7 @@ def append_to_main_session(
 
     - 只选**非文件解读**会话；没有就新建普通会话（provider/system prompt 取主配置）；
     - assistant 摘要正文带固定一行转述标记（幂等：调用方已标记就原样保留）；
-    - ``append_messages`` 返回 ``(None, False)``（会话被并发删除等边界）时按
-      app.py 既有口径本地兜底 append + save；
+    - 已选会话消失或 writer 拒绝时返回 False；
     - 任何异常都不在这里吞：调用方（app/file_interpret）负责静默跳过，避免把
       回写失败伪装成解读失败。
     """
@@ -173,17 +172,14 @@ def append_to_main_session(
     store = SessionStore(config_dir, instance_id)
     prefix = str(skip_title_prefix or "")
     session = _main_session(store, character_id, prefix)
-    if session is None:
-        provider_id, system_prompt = _chat_defaults(config_dir)
-        session = store.create(character_id, provider_id, system_prompt)
-
     messages = [
         ChatMessage("user", marker_text),
         ChatMessage("assistant", mark_untrusted_digest(digest_text)),
     ]
-    synced, _absorbed = store.append_messages(session, messages)
-    if synced is None:
-        # 会话已被并发删除等边界：本地兜底（保持旧行为），仍然异步提交。
+    if session is None:
+        provider_id, system_prompt = _chat_defaults(config_dir)
+        session = store.create(character_id, provider_id, system_prompt)
         session.messages.extend(messages)
-        return bool(store.save(session))
-    return True
+        return store.save(session)
+    _fresh, _absorbed, accepted = store.append_messages_with_status(session, messages, isolate_corrupt=False)
+    return accepted

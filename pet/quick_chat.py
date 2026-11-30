@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import inspect
+import uuid
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
@@ -25,11 +27,12 @@ from PySide6.QtWidgets import (
 from .speech_bubble import BUBBLE_STYLE_PRESETS
 from .speech_bubble_text import truncate_bubble_text
 
+from .chat.compaction import guard_status_for
 from .chat.models import ChatMessage
 from .chat.markdown_view import markdown_to_html
 from .chat.memory_extract import schedule_extraction
 from .chat.prompt import PromptBuilder, roleplay_inputs
-from .chat.roleplay_state import sync_session
+from .chat.reply_delivery import ReplyDelivery
 from .chat.service import ChatService
 from .chat.session_store import SessionStore
 
@@ -79,11 +82,13 @@ class QuickChatBubble(QFrame):
         self.character_id = str(config.get("character", "shenshen"))
         self.settings = config.chat_settings()
         self.prompt_builder = PromptBuilder(Path(__file__).resolve().parent.parent / "assets" / "characters")
-        self.store = SessionStore(config.dir, "" if str(getattr(config, "instance_id", "")) == "slot-0" else str(getattr(config, "instance_id", "")))
+        self.store = SessionStore(config.dir, getattr(config, "instance_id", ""))
         self.session = self._get_session()
         self.service = ChatService(parent=self)
         self.service.memory_extract_hook = self._schedule_memory_extract
         self._active_request_id: str | None = None
+        self._request_anchor: str | None = None
+        self._reply_write = None
         self._reply_full = ""       # AI 回答全文（会话历史/聊天窗用，不截断）
         self._reply_text = ""       # 气泡内展示文本（超上限截断 + 提示看聊天窗）
         self._reply_truncated = False
@@ -238,38 +243,26 @@ class QuickChatBubble(QFrame):
 
     def refresh_session(self) -> None:
         """从磁盘重取最近会话（公开 seam；角色切换后外部刷新用，替代私访 _get_session）。"""
-        self.session = self._get_session()
+        if not self.request_in_flight():
+            self.session = self._get_session()
 
     def switch_character(self, character_id: str) -> None:
-        """切角色同步 seam（B07）：先作废在途请求，再换身份 + 按新角色重取会话。
-
-        气泡的角色是构造期一次性快照（``character_id`` 决定会话目录与系统提示，
-        见 ``_get_session`` / ``_send`` 的 ``build_messages``）；主宠切角色后不同步
-        这里，气泡会一直用旧角色的会话与人格提示。空身份/同角色不动作（避免无谓
-        重建会话，丢掉正在续聊的那一条）。
-
-        作废在途请求是先决条件：``_finished`` / ``_delta`` / ``_error`` / ``_stopped``
-        一律按 ``_active_request_id`` 认领信号，换会话时不清它，旧角色那次请求的完成
-        信号到达时 ID 仍然匹配，回答就被 append 进**新**角色的 session（对照完整聊天窗
-        ``chat/widgets.py::switch_character`` 的同款闸门）。
-        """
+        """作废在途回合后切换快速对话的角色与会话。"""
         new_id = str(character_id or "")
         if not new_id or new_id == self.character_id:
             return
         self._invalidate_in_flight_request()
         self.character_id = new_id
-        self.refresh_session()
+        self.session = self._get_session()
 
     def _invalidate_in_flight_request(self) -> None:
-        """作废在途请求：清 ID 闸 + 停掉 worker + 撤掉它的显示残留。
-
-        清 ID 后旧请求的完成/增量/错误/停止信号全部按 ID 失配静默丢弃（既不落库也不
-        上屏）；停 worker 只是别让它在后台白跑完再被丢弃。已上屏的半截回答属于**旧角色**
-        的回答，换身份后不该留在新角色的气泡里，故与完整聊天窗换角色一致地复位显示。
-        """
         if self._active_request_id is None:
             return
-        self._active_request_id = None
+        self._active_request_id = self._request_anchor = None
+        self.service.invalidate_current_request()
+        if self._reply_write is not None:
+            self._reply_write.cancel()
+            self._reply_write = None
         self.service.stop()
         self._set_reply_text("")
         self._page = 0
@@ -379,22 +372,20 @@ class QuickChatBubble(QFrame):
 
     # ------------------------------------------------------------ 发送
     def _send(self) -> None:
-        if self.service.busy:
-            self.service.stop()
+        if self.request_in_flight():
+            if self.service.busy and not self.service.request_terminal_pending(self._active_request_id):
+                self.service.stop()
             return
         text = self.input.text().strip()
         if not text:
             return
-        self.input.clear()
-        # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」
-        synced, _absorbed = self.store.append_message(
-            self.session, ChatMessage("user", text)
-        )
-        if synced is None:
-            self.session.messages.append(ChatMessage("user", text))
-            self.store.save(self.session)
-        else:
-            self.session = synced
+        user = ChatMessage("user", text)
+        synced, _absorbed, accepted = self.store.append_messages_with_status(
+            self.session, [user], isolate_corrupt=False)
+        if not accepted:
+            self._show_unavailable_conversation()
+            return
+        self.session = synced
         self.output.setText("")
         self._set_reply_text("")
         self._page = 0
@@ -403,24 +394,22 @@ class QuickChatBubble(QFrame):
         self.hint_label.setText("思考中…")
         config = self.settings.active_config
         config.api_key = self.config.resolve_api_key(config)
-        # 扮演状态 v1（4.5.0 P2-1）：与现代窗/经典窗同一个 seam。指纹对得上就沿用，
-        # 对不上就地重建；只有**变了**才落盘（换卡是低频事件），且只写 `roleplay`
-        # 这一个键（同一把 io 锁内读-改-写，不整会话覆盖别人刚落盘的摘要/消息）。
-        # 快捷气泡不装配 agent 运行环境，所以这里没有播报档可接——现状如此，
-        # 与"三面统一"不冲突：状态注入与落盘三条路一致。扮演关着时不动已存状态。
         roleplay_on, roleplay_scene, roleplay_cast = roleplay_inputs(self.config)
-        roleplay_state = {}
-        turn_id = self.session.messages[-1].message_id if self.session.messages else ""
+        turn_id = user.message_id
         if roleplay_on:
-            roleplay_state, changed = sync_session(
-                self.session, scene=roleplay_scene, cast=roleplay_cast,
-                anchor=turn_id)
-            if changed:
-                self.store.save_roleplay(self.session, roleplay_state)
+            fresh, status = self.store.prepare_turn(
+                self.session, turn_id, roleplay=(roleplay_scene, roleplay_cast))
+            if status != "readable":
+                self._show_unavailable_conversation()
+                return
+            self.session = fresh
+        roleplay_state = self.session.roleplay if roleplay_on else {}
+        anchor_index = next(i for i, message in enumerate(self.session.messages) if message.message_id == turn_id)
+        self.input.clear()
         # 气泡快速对话刻意不注入记忆：一次性问答，注入只会拖慢首字；它仍然
         # 通过 service.memory_extract_hook 参与后台提炼（见 _schedule_memory_extract）。
         messages = self.prompt_builder.build_messages(
-            self.settings, self.character_id, self.session.messages[:-1], text,
+            self.settings, self.character_id, self.session.messages[:anchor_index], text,
             # 每宠键：config 可能是 slot 路由视图，必须从 get 逐键读（chat_settings()
             # 转发主配置，读不到这只宠的场景卡）。与 widgets.py / legacy_widgets.py 同口径。
             roleplay_enabled=bool(self.config.get("roleplay_enabled", False)),
@@ -428,9 +417,17 @@ class QuickChatBubble(QFrame):
             roleplay_cast=str(self.config.get("roleplay_cast", "") or ""),
             roleplay_state=roleplay_state,
             roleplay_turn_id=turn_id,
+            # 9A2b：气泡窗不注入记忆，但熔断原因同样要说清（全局机制）。
+            degrade_state=guard_status_for(getattr(self.session, "session_id", "")),
         )
         self._request_pet_window = self.pet_window
-        self._active_request_id = self.service.send(messages, config)
+        self._request_anchor = turn_id
+        self._active_request_id = uuid.uuid4().hex
+        send = self.service.send
+        if "request_id" in inspect.signature(send).parameters:
+            send(messages, config, request_id=self._active_request_id)
+        else:
+            send(messages, config)
 
     def _started(self, request_id: str) -> None:
         if request_id != self._active_request_id:
@@ -462,27 +459,52 @@ class QuickChatBubble(QFrame):
             provider=provider, provider_config=provider_config)
 
     def _finished(self, request_id: str, text: str) -> None:
+        if request_id != self._active_request_id or self._reply_write is not None:
+            return
+        reply = ChatMessage("assistant", text)
+        synced, _absorbed, ticket = self.store.append_reply(self.session, reply, user_anchor=self._request_anchor)
+        self.session = synced
+        if ticket is None:
+            self._show_unavailable_conversation()
+            return
+        self._set_reply_text(text)
+        if self._request_presentation_valid():
+            self._render_reply()
+        delivery = ReplyDelivery(self.store, ticket, synced, reply.message_id)
+        self._reply_write = delivery
+        delivery.start(self, lambda state: self._accept_reply(request_id, text, state))
+
+    def _accept_reply(self, request_id, text, state) -> None:
         if request_id != self._active_request_id:
             return
-        # 落库/聊天窗用全文；气泡展示文本另行截断（见 _set_reply_text）。
+        self._reply_write = None
+        if state != "ok":
+            self._show_unavailable_conversation()
+            return
+        publish = self.service.claim_finished(request_id)
+        self._active_request_id = self._request_anchor = None
         self._set_reply_text(text)
-        synced, _absorbed = self.store.append_message(self.session, ChatMessage("assistant", self._reply_full))
-        if synced is None:
-            self.session.messages.append(ChatMessage("assistant", self._reply_full))
-            self.store.save(self.session)
-        else:
-            self.session = synced
-        self._active_request_id = None
         self.hint_label.setText("")
         if self._request_presentation_valid():
             self._render_reply()
         else:
             self.hide()
+        if publish is not None:
+            publish()
+
+    def _show_unavailable_conversation(self) -> None:
+        self._invalidate_in_flight_request()
+        fresh, status = self.store.read_session(self.session.session_id, self.character_id)
+        if status == "missing":
+            self.session = self._get_session()
+        elif fresh is not None:
+            self.session = fresh
+        self.hint_label.setText("无法保存本次对话内容")
 
     def _error(self, request_id: str, text: str) -> None:
         if request_id != self._active_request_id:
             return
-        self._active_request_id = None
+        self._active_request_id = self._request_anchor = None
         self.hint_label.setText("")
         self._set_reply_text(f"请求失败：{text}")
         self._render_reply()
@@ -490,7 +512,7 @@ class QuickChatBubble(QFrame):
     def _stopped(self, request_id: str) -> None:
         if request_id != self._active_request_id:
             return
-        self._active_request_id = None
+        self._active_request_id = self._request_anchor = None
         self.hint_label.setText("已停止")
 
     def request_in_flight(self) -> bool:
@@ -500,7 +522,7 @@ class QuickChatBubble(QFrame):
         清成 None，此后真实完成回调按 request_id 匹配全部**静默返回**（回答既不
         上屏也不落库）。所以任何"接管气泡显示"的外部入口都必须先问这一句。
         """
-        return self._active_request_id is not None or self.service.busy
+        return self._active_request_id is not None
 
     # ------------------------------------------------------------ 显示
     def _set_reply_text(self, full_text: str) -> None:
@@ -580,9 +602,12 @@ class QuickChatBubble(QFrame):
         if self.isVisible() and QApplication.activeWindow() is not self:
             self.close()
 
+    def settle_reply_before_app_exit(self) -> None:
+        if self._reply_write is not None:
+            self._reply_write.finish_before_close()
+
     def closeEvent(self, event) -> None:  # noqa: N802
-        if self.service.busy:
-            self.service.stop()
+        self._invalidate_in_flight_request()
         if self._capture_compat and self._capture_host is not None:
             setter = getattr(self._capture_host, "set_capture_headroom", None)
             if setter is not None:

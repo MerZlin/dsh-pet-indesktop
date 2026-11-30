@@ -307,10 +307,11 @@ def test_clear_cache_drops_negative_cache_and_allows_rescan(monkeypatch):
     assert calls == ["netease", "netease"], "清掉负缓存后必须真的重扫一次"
 
 
-# ------------------------------------------------ 四播放器注册表与有界本地检测
+# ------------------------------------------ 播放器注册表与有界本地检测
 
-# 新增播放器的键/可执行文件名/常见父目录名：右键菜单、设置页、config 清洗全部
-# 从 music_players.PLAYERS 取值，谁都不许另抄一份键表（同源）。
+# 真机实测过的安装事实（键 → 可执行文件名 / 常见父目录名）。这张表是**独立判据**，
+# 不从注册表反查（否则注册表写错时用例跟着一起错），并且**不必随新增播放器扩写**：
+# 新键只走下面那条逐键结构断言，不在这张表里就不做真机事实核对。
 _EXPECTED_PLAYERS = {
     "netease": ("cloudmusic.exe", ("CloudMusic", "网易云音乐")),
     "qqmusic": ("QQMusic.exe", ("QQMusic", "QQ音乐")),
@@ -319,15 +320,33 @@ _EXPECTED_PLAYERS = {
 }
 
 
-def test_registry_covers_four_players_with_known_exe_names():
-    """注册表就是四播放器的键源：酷狗 KuGou.exe、汽水 SodaMusic.exe 都在。"""
-    assert set(music_players.PLAYERS) == set(_EXPECTED_PLAYERS)
-    assert music_players.player_keys() == tuple(music_players.PLAYERS)
+def test_registry_declares_every_player_with_a_known_exe_name():
+    """注册表就是播放器键的**唯一**真源：注册表里的每个键都必须能拿去搜盘。
+
+    两侧分开钉：
+    - **逐键结构**（遍历注册表本身）：键、显示名、exe 名、父目录名都合法且非空，
+      显示名不与内部键相同（否则菜单/设置页会漏出内部键）。这一条**以后加播放器
+      不用改**。
+    - **真机事实**（``_EXPECTED_PLAYERS``）：有实测证据的那几家，exe 名与常见目录名
+      逐字对上；这张表里的键**不许从注册表消失**（有人静默删玩家时这里先红）。
+    """
+    registered = music_players.PLAYERS
+    assert music_players.player_keys() == tuple(registered)
+
+    for key, (label, exe_name, dir_names) in registered.items():
+        assert key and key == key.strip().lower(), f"{key!r} 不是规范化的小写键"
+        assert label and label != key, f"{key} 没登记显示名（菜单会漏出内部键）"
+        assert music_players.player_label(key) == label
+        assert exe_name and exe_name.lower().endswith(".exe"), f"{key} 的 exe 名不像可执行文件"
+        assert dir_names and all(str(name).strip() for name in dir_names), (
+            f"{key} 少了常见安装目录名，自动搜索会漏掉这台机器的安装位置")
+
+    missing = sorted(set(_EXPECTED_PLAYERS) - set(registered))
+    assert missing == [], f"注册表静默少了有真机证据的播放器：{missing}"
     for key, (exe_name, dir_names) in _EXPECTED_PLAYERS.items():
-        label, registered_exe, registered_dirs = music_players.PLAYERS[key]
+        _label, registered_exe, registered_dirs = registered[key]
         assert registered_exe == exe_name, key
         assert set(dir_names) <= set(registered_dirs), f"{key} 少了常见安装目录名"
-        assert label and music_players.player_label(key) == label
 
 
 def _write_fake_install(root: pathlib.Path, *relative: str) -> pathlib.Path:

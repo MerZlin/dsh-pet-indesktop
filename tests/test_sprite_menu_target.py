@@ -38,6 +38,7 @@ from pet.app import AppShell
 from pet.config import Config
 from pet.overlay_shell import OverlayShell
 from pet.pet_sprite import PetSprite
+from pet.services.balance import _show_balance_payload
 from pet.sprite_menu_facade import SpriteMenuFacade, build_sprite_full_menu
 
 app = QApplication.instance() or QApplication([])
@@ -60,7 +61,7 @@ class _MiniAppShell:
         self._update_checking = False
 
     def show_balance(self, parent=None) -> None:
-        app_mod._show_balance_payload(
+        _show_balance_payload(
             parent, {"text": "余额 12.34", "info": {"total": 12.34}})
 
 

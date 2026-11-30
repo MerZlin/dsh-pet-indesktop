@@ -27,6 +27,7 @@ from . import model, policy, timeline
 
 __all__ = [
     "DECISION_DISPATCH_EXEC",
+    "DECISION_DISPATCH_GOAL",
     "DECISION_DISPATCH_NOTIFY",
     "DECISION_DISPATCH_TOOL",
     "Decision",
@@ -60,6 +61,8 @@ END_UNKNOWN = "outcome_unknown"
 DECISION_DISPATCH_NOTIFY = "notify"
 DECISION_DISPATCH_TOOL = "tool"
 DECISION_DISPATCH_EXEC = "exec"
+#: 第四种派发：把一个到点变成一次 `submit_goal_window` 投递（后台目标的推进）。
+DECISION_DISPATCH_GOAL = "goal"
 
 #: §2.8.2.1 的**(status, code) 封闭集合**。表外组合一律 audit 拒写。
 TERMINAL_COMBOS = frozenset(
@@ -207,6 +210,9 @@ def _due_decision_hint(task, action, presence, *, late_s: int, catchup: str, gra
         return END_SKIPPED, "no_surface", "", ""
     if row == policy.ROW_EXEC:
         return END_EXECUTED, "", DECISION_DISPATCH_EXEC, ""
+    if isinstance(action, dict) and action.get("class") == policy.ACTION_GOAL:
+        # 同一行（A3）、不同的派发器：一个到点要交给"推进目标"而不是"跑工具"。
+        return END_EXECUTED, "", DECISION_DISPATCH_GOAL, ""
     return END_EXECUTED, "", DECISION_DISPATCH_TOOL, ""
 
 

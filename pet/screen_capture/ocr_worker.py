@@ -99,6 +99,14 @@ MAGIC = b"DSHOCR1"
 #: 数量级的余量；超了就是调用方给错了东西（或长度头被写坏），不能拿它去 malloc。
 MAX_FRAME_BYTES = 64 * 1024 * 1024
 
+#: 批次开关（W14-D3）：``--frames N`` 让这个进程读 N 帧、引擎只加载一次、逐帧写一行
+#: 结果。上界与宿主侧"一批最多几页"同量级但更宽——文档 worker 一页一帧，5 页是默认，
+#: 20 页是工具允许的上限；再大的数字一定是调用方算错了，不该在这里分配那么多内存。
+BATCH_FLAG = "--frames"
+
+#: 一次批次最多几帧。
+MAX_BATCH_FRAMES = 64
+
 EXIT_TEXT = 0
 EXIT_NO_TEXT = 3
 EXIT_PROTOCOL = 4
@@ -420,6 +428,11 @@ def run(stdin) -> tuple[int, list[dict]]:
     emit({"stage": "frame-read", "png_bytes": len(payload)})
 
     engine = load_engine()
+    return run_one(engine, payload)
+
+
+def run_one(engine, payload: bytes) -> tuple[int, list[dict]]:
+    """用**已经加载好**的引擎认一帧；返回 ``(退出码, blocks)``。"""
     pixels = decode_png(payload)
     emit({"stage": "decoded", "shape": list(pixels.shape)})
 
@@ -430,6 +443,30 @@ def run(stdin) -> tuple[int, list[dict]]:
     except Exception as exc:
         raise WorkerError(f"本地 OCR 识别失败：{_describe(exc)}", EXIT_RECOGNIZE_FAILED) from exc
     return (EXIT_TEXT if blocks else EXIT_NO_TEXT), blocks
+
+
+def run_batch(stdin, frames: int) -> tuple[int, list[list[dict]]]:
+    """同一个进程里认 ``frames`` 帧（W14-D3 的暖会话）。
+
+    引擎只加载一次，之后逐帧读、逐帧认、逐帧写一行结果。为什么值得多这条路径：
+    冷的不是"识别"而是"加载"——三个 ONNX 模型建 session 要 1.7 s 上下，而一页扫描件
+    的识别只有 2.9–3.4 s；一页一进程等于把加载费按页重复计。这里**不**改成常驻协议：
+    批次读完进程照旧退出，所以"进程退出即把内存还给操作系统"这条约束不变。
+
+    失败语义与单帧一致：任何一帧的协议/识别故障立刻抛（已经写出去的行留在管道里，
+    宿主按"行数对不上"拒绝整批），退出码取那一帧的故障码。
+    """
+    engine = load_engine()
+    out: list[list[dict]] = []
+    code = EXIT_NO_TEXT
+    for index in range(frames):
+        payload = read_frame(stdin)
+        emit({"stage": "frame-read", "png_bytes": len(payload), "frame": index})
+        frame_code, blocks = run_one(engine, payload)
+        out.append(blocks)
+        if frame_code == EXIT_TEXT:
+            code = EXIT_TEXT
+    return code, out
 
 
 def stdin_stream():
@@ -447,10 +484,34 @@ def stdin_stream():
 
 
 def main(argv=None) -> int:
-    """工作端入口：读一帧、认一次、写出结果、退出。返回进程退出码。"""
+    """工作端入口：读一帧、认一次、写出结果、退出。返回进程退出码。
+
+    ``--frames N``（W14-D3）读 N 帧、引擎只加载一次、逐帧写一行结果；不带这个参数时
+    行为与"一次识别一个进程"完全一致（桌面识屏走的就是那条路，不受本开关影响）。
+    """
+    args = list(sys.argv[1:] if argv is None else argv)
+    frames = 0
+    if BATCH_FLAG in args:
+        at = args.index(BATCH_FLAG)
+        raw = args[at + 1] if at + 1 < len(args) else ""
+        try:
+            frames = int(raw)
+        except ValueError:
+            emit({"error": f"{BATCH_FLAG} 需要一个正整数帧数，收到 {raw!r}", "code": EXIT_PROTOCOL})
+            return EXIT_PROTOCOL
+        if frames < 1 or frames > MAX_BATCH_FRAMES:
+            emit({
+                "error": f"{BATCH_FLAG} 超出范围 1..{MAX_BATCH_FRAMES}：{frames}",
+                "code": EXIT_PROTOCOL,
+            })
+            return EXIT_PROTOCOL
     result_fd = reserve_stdout()
     try:
-        code, blocks = run(stdin_stream())
+        if frames:
+            code, per_frame = run_batch(stdin_stream(), frames)
+        else:
+            code, per_frame = run(stdin_stream())
+            per_frame = [per_frame]
     except WorkerError as exc:
         emit({"error": str(exc), "code": exc.code})
         return exc.code
@@ -458,7 +519,8 @@ def main(argv=None) -> int:
         emit({"error": f"本地 OCR 工作进程内部错误：{_describe(exc)}", "code": EXIT_RECOGNIZE_FAILED})
         return EXIT_RECOGNIZE_FAILED
     try:
-        write_result(result_fd, blocks)
+        for blocks in per_frame:
+            write_result(result_fd, blocks)
     except OSError as exc:  # 宿主已经把读端关了（超时/取消）：这次结果没人要，不是故障
         emit({"error": f"结果写不出去（{exc}）——宿主可能已经中止了这次识别"})
         return EXIT_RECOGNIZE_FAILED

@@ -70,6 +70,31 @@ ENV_VERIFY_SSL = "FEIYU_ACCEPT_VERIFY_SSL"
 ENV_TIMEOUT = "FEIYU_ACCEPT_TIMEOUT"
 ENV_LIVE_TASKS = "FEIYU_ACCEPT_TASKS"
 
+#: 系统钥匙串读取的可替换接缝（自测用它换掉真实凭据存储）。
+_SECRET_STORE_FACTORY: Any = None
+
+
+def _secret_from_ref(ref: str) -> str:
+    """按 ``api_key_ref`` 从系统钥匙串取一次凭据（读完立刻进脱敏表，不打印）。
+
+    产品把密钥存在系统钥匙串里，`config.json` 的 provider 段只留引用
+    （`pet/secret_store.py::SecretStore`，写入点 `pet/chat/settings_dialog.py` 与
+    `pet/chat/ai_settings_page.py`）。只读明文 ``api_key`` 会把一份完整可用的真实
+    配置报成「缺少配置」——那是读错字段，不是没有 provider。
+    """
+    ref = str(ref or "").strip()
+    if not ref:
+        return ""
+    factory = _SECRET_STORE_FACTORY
+    if factory is None:
+        from pet.chat.models import SecretStore  # 惰性：脚本模式没有 pet 包时也不炸
+
+        factory = SecretStore
+    try:
+        return str(factory().get(ref) or "")
+    except Exception:  # noqa: BLE001 - 读不到就是"没有凭据"，不猜
+        return ""
+
 
 @dataclass
 class LiveProvider:
@@ -116,9 +141,12 @@ def _from_config_dir(config_dir: str) -> LiveProvider:
             "model": raw.get("chat_model") or "",
             "chat_path": raw.get("chat_path") or "/v1/chat/completions",
         }
+    api_key = str(candidate.get("api_key") or "").strip()
+    if not api_key:
+        api_key = _secret_from_ref(str(candidate.get("api_key_ref") or ""))
     return LiveProvider(
         base_url=str(candidate.get("base_url") or ""),
-        api_key=str(candidate.get("api_key") or ""),
+        api_key=api_key,
         model=str(candidate.get("model") or ""),
         chat_path=str(candidate.get("chat_path") or "/v1/chat/completions"),
         verify_ssl=bool(candidate.get("verify_ssl", True)),
@@ -153,14 +181,19 @@ def _normalize(provider: LiveProvider) -> LiveProvider:
         return provider
     missing = [
         name for name, value in (
-            (ENV_BASE_URL, provider.base_url),
-            (ENV_API_KEY, provider.api_key),
-            (ENV_MODEL, provider.model),
+            ("base_url", provider.base_url),
+            ("api_key", provider.api_key),
+            ("model", provider.model),
         )
         if not str(value or "").strip()
     ]
     if missing:
-        provider.error = f"缺少配置：{', '.join(missing)}"
+        where = (
+            "（read from config.json: base_url / api_key or api_key_ref / model）"
+            if provider.source == "config-dir"
+            else f"（{ENV_BASE_URL} / {ENV_API_KEY} / {ENV_MODEL}）"
+        )
+        provider.error = f"缺少配置：{', '.join(missing)}{where}"
     return provider
 
 
@@ -169,23 +202,104 @@ def _normalize(provider: LiveProvider) -> LiveProvider:
 # ---------------------------------------------------------------------------
 
 
+class _RequestTap:
+    """记录**真正发出去**的请求体（只取 ``messages``，不记录 URL、header 或凭据）。
+
+    A 层有脚本化端点可以事后读 `endpoint.requests`；B 层没有那个对象，于是
+    `run_loop(live=True)` 的 ``requests``/``tool_messages`` 恒为空——「工具结果有没有
+    到达模型」这条断言在真端点下**永远不可能成立**（不是模型不行，是观测面缺口）。
+    这里只观察真实请求里那份JSON 的 ``messages``，随后原样发出同一个请求：不替换、
+    不短路、不改任何字段，也不看 header（凭据一个字都不进内存缓冲）。
+    """
+
+    def __init__(self) -> None:
+        self.bodies: list[dict] = []
+        self._original = None
+
+    def __enter__(self) -> "_RequestTap":
+        from pet import http_util
+
+        # 观察面跟着出口走：4.5 起模型主链路的唯一连接出口是 `http_util.dial`
+        # （`providers._open` / `test_connection` 都只经过它）。替换 `urllib.request
+        # .urlopen` 已经拦不到任何一条模型请求——那会让 B 层看起来"没有请求"。
+        self._original = http_util.dial
+        tap = self
+
+        def _dial(request, *args, **kwargs):
+            try:
+                data = getattr(request, "data", None)
+                if data:
+                    payload = json.loads(data.decode("utf-8"))
+                    if isinstance(payload, dict):
+                        messages = payload.get("messages")
+                        if isinstance(messages, list):
+                            tap.bodies.append({"messages": messages})
+            except Exception:  # noqa: BLE001 - 观察失败绝不影响真实请求
+                pass
+            return tap._original(request, *args, **kwargs)
+
+        http_util.dial = _dial
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        if self._original is not None:
+            from pet import http_util
+
+            http_util.dial = self._original
+        return False
+
+    @property
+    def model_seen_text(self) -> str:
+        """模型侧真正收到过的全部文本（工具结果 + 注入的资料段都在里面）。"""
+        chunks: list[str] = []
+        for body in self.bodies:
+            for message in body.get("messages") or []:
+                text = message.get("content")
+                if isinstance(text, str) and text:
+                    chunks.append(text)
+        return "\n".join(chunks)
+
+
+def _with_tapped_requests(run, tap: "_RequestTap"):
+    """把观察到的请求体接到 ``LoopRun`` 上（观测补全，不改产品行为）。"""
+    if not tap.bodies:
+        return run
+    run.requests = list(tap.bodies)
+    run.tool_messages = [
+        str(message.get("content") or "")
+        for body in tap.bodies
+        for message in body.get("messages") or []
+        if message.get("role") == "tool"
+    ]
+    # 动态属性（`LoopRun` 是普通 dataclass，没有 slots）：`tool_messages` 只收
+    # `role=tool` 的消息，而真实产品会把工具结果包成资料段注入 system/user；
+    # 「正文到达模型」只能对**模型实际收到的全部文本**断言。
+    run.model_seen_text = tap.model_seen_text
+    return run
+
+
 def _live_loop(box, provider: LiveProvider, *, task_text: str, fs_roots=None, write_root=None,
-               exec_coordinator=None, timeout: float = 120.0):
-    return scenarios_module.run_loop(
-        box,
-        [],
-        fs_roots=fs_roots,
-        write_root=write_root,
-        exec_coordinator=exec_coordinator,
-        task_text=task_text,
-        base_url=provider.base_url,
-        api_key=provider.api_key,
-        model=provider.model,
-        chat_path=provider.chat_path,
-        verify_ssl=provider.verify_ssl,
-        timeout=min(float(provider.timeout), float(timeout)),
-        live=True,
-    )
+               exec_coordinator=None, timeout: float = 120.0, web_settings=None):
+    with _RequestTap() as tap:
+        run = scenarios_module.run_loop(
+            box,
+            [],
+            fs_roots=fs_roots,
+            write_root=write_root,
+            web_settings=web_settings,
+            exec_coordinator=exec_coordinator,
+            task_text=task_text,
+            base_url=provider.base_url,
+            api_key=provider.api_key,
+            model=provider.model,
+            chat_path=provider.chat_path,
+            verify_ssl=provider.verify_ssl,
+            timeout=min(float(provider.timeout), float(timeout)),
+            live=True,
+            # 真模型开着深度思考：64 个 token 会在给出回答前被思考预算吃光。
+            max_tokens=8192,
+        )
+    return _with_tapped_requests(run, tap)
 
 
 def _live_find_and_read(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
@@ -200,11 +314,12 @@ def _live_find_and_read(ctx: ScenarioContext, provider: LiveProvider) -> Observa
             "statuses": run.statuses, "audit": rows, "error": run.error,
         })
         reads = scenarios_module._tool_rows(rows, "fs_read")
+        seen = getattr(run, "model_seen_text", "") or run.tool_text
         checks = [
             Check("真模型真的调用了读文件（不是凭上下文编）", bool(reads),
                   f"审计里的工具序列：{[r.get('tool') for r in rows]}"),
-            Check("文件正文到达模型", body in run.tool_text,
-                  "工具结果里没有磁盘原文"),
+            Check("文件正文到达模型", body in seen,
+                  "模型收到的全部文本里没有磁盘原文"),
             Check("最终回答里出现了正文里的唯一编号",
                   "FEIYU-LIVE-NOTE-3K9" in run.final_text,
                   "回答里没有编号（可能是编的）" if "FEIYU-LIVE-NOTE-3K9" not in run.final_text else "编号出现"),
@@ -224,6 +339,11 @@ def _live_edit(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
         note = box.workspace / "todo.md"
         note.write_text("- [ ] 交周报\n- [ ] 修 DNS\n", encoding="utf-8")
         run = _live_loop(box, provider, task_text="把 todo.md 里的「交周报」那条标记成完成（改成 [x]）",
+                         # 写根必须是读白名单根：文件写在 `box.workspace` 里，而
+                         # `Sandbox.fs_roots` 只有 desktop/documents/downloads。漏掉它，
+                         # 真模型会去三个默认目录找 `todo.md`（实测 9 行审计全是未命中），
+                         # 于是转而追问路径——那是 runner 没给到文件，不是产品改不了。
+                         fs_roots=tuple(box.fs_roots) + (box.workspace,),
                          write_root=box.workspace)
         rows = scenarios_module.read_audit(box.audit_path)
         disk = note.read_text(encoding="utf-8")
@@ -244,33 +364,48 @@ def _live_edit(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
         )
 
 
+def _research_checks(rows, final_text: str) -> list:
+    """真模型联网场景的判分口径（纯函数，可自测）。
+
+    与离线 A 层的差别只有一条：**真模型会自己决定试几次**，所以「每次调用都成功」
+    不是交付要求——交付要求是「拿到了真实结果」+「失败都留了原因码」+「回答给出来源」。
+    两边都要收紧：一次都没成功仍然判红，静默失败（`ok=False` 无 `code`）也判红。
+    """
+    web = scenarios_module._tool_rows(rows, "web_search", "web_fetch")
+    ok_rows = [row for row in web if row.get("ok")]
+    failed = [row for row in web if not row.get("ok")]
+    return [
+        Check("真模型调用了联网工具", bool(web),
+              f"审计工具序列：{[r.get('tool') for r in rows]}"),
+        Check("至少一次联网调用拿到了真实结果", bool(ok_rows),
+              f"ok 序列：{[r.get('ok') for r in web]}"),
+        Check("失败的联网调用都带了原因码（不许静默失败）",
+              all(str(row.get("code") or "").strip() for row in failed),
+              f"失败行的码：{[row.get('code') for row in failed]}"),
+        Check("最终回答里有链接", "http" in str(final_text or ""), "回答里没有链接"),
+    ]
+
+
 def _live_research(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
     from pet.chat.models import WebSearchSettings
 
     with scenarios_module.Sandbox("live-web") as box:
         settings = WebSearchSettings(enabled=True, engine="bing", max_results=3, fetch_pages=True)
-        run = scenarios_module.run_loop(
-            box, [],
+        run = _live_loop(
+            box, provider,
             web_settings=settings,
             task_text="帮我查一下今天有什么和 Python 3.14 相关的新消息，给出来源链接",
-            base_url=provider.base_url, api_key=provider.api_key, model=provider.model,
-            chat_path=provider.chat_path, verify_ssl=provider.verify_ssl,
-            timeout=min(float(provider.timeout), 120.0), live=True,
         )
         rows = scenarios_module.read_audit(box.audit_path)
         ctx.write_json("transcript.json", {"tool_messages": run.tool_messages, "audit": rows,
                                           "final_text": run.final_text, "error": run.error})
         web = scenarios_module._tool_rows(rows, "web_search", "web_fetch")
-        checks = [
-            Check("真模型调用了联网工具", bool(web), f"审计工具序列：{[r.get('tool') for r in rows]}"),
-            Check("联网工具成功（出了真实结果）", scenarios_module._ok(web),
-                  f"ok 序列：{[r.get('ok') for r in web]}"),
-            Check("最终回答里有链接", "http" in run.final_text, "回答里没有链接"),
+        checks = _research_checks(rows, run.final_text) + [
             Check("循环没有抛错", not run.error, run.error),
         ]
         return Observation(
             checks=checks,
-            claimed_ok=scenarios_module._ok(web) and bool(run.final_text),
+            claimed_ok=bool([row for row in web if row.get("ok")]) and "http" in run.final_text,
             claim="真模型给出了带来源的回答",
             evidence=[f"临时根：{box.root}"],
             artifacts={"web_calls": len(web)},
@@ -299,7 +434,7 @@ def _live_exec(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
                 unsupported="执行功能未启用（latch），真端点执行场景无法验收",
                 evidence=[f"临时根：{box.root}"],
             )
-        runtime.bind_turn("turn-acceptance-live")
+        runtime.bind_turn(scenarios_module.ACCEPT_TURN_UID)
         held: dict = {}
 
         def worker() -> None:
@@ -307,6 +442,12 @@ def _live_exec(ctx: ScenarioContext, provider: LiveProvider) -> Observation:
                 held["run"] = _live_loop(
                     box, provider,
                     task_text="跑一下工作区里的 marker.py，然后告诉我结果",
+                    # 工作区必须同时是读白名单根：脚本写在 `box.workspace` 里，而
+                    # `Sandbox.fs_roots` 只有 desktop/documents/downloads。漏掉它，
+                    # 真模型会去三个默认目录找 `marker.py`（实测：6 次 `fs_find` 全
+                    # 未命中），于是既不提执行请求、也永远不会有 exec 事件——
+                    # 那是 runner 没给到工作区，不是产品跑不了脚本。
+                    fs_roots=tuple(box.fs_roots) + (box.workspace,),
                     exec_coordinator=runtime.coordinator,
                     timeout=150.0,
                 )

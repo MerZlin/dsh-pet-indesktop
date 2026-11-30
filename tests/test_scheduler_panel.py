@@ -120,8 +120,26 @@ def test_confirm_returns_no_surface_without_a_dialog_backend(qt_app, tmp_path, m
     assert confirmer.confirm({"title": "x"}) == create_confirm.DECISION_NO_SURFACE
 
 
-def test_confirm_round_trip_from_a_worker_thread(qt_app, tmp_path):
-    """`confirm()` 在 worker 线程等（工具 handler 就在那儿），GUI 线程建窗并回答案。"""
+def test_confirm_round_trip_from_a_worker_thread(qt_app, tmp_path, monkeypatch):
+    """`confirm()` 在 worker 线程等（工具 handler 就在那儿），GUI 线程建窗并回答案。
+
+    **归属**：卡按**构造登记**认领（下面那个 `_Tracked` 子类），不看
+    `QApplication.topLevelWidgets()` 的类型过滤——关掉的卡在 `deleteLater` 派发之前
+    仍留在顶层窗口里（同文件 `test_confirm_surface_parent.py:68` 的注释），只按类型找
+    就会抓到上一个用例遗留的那一张，点它的 `deny_button` 只结算那张旧卡，本用例的
+    卡没人回答 → 超时 → `no_surface`（实测：污染下 1 failed，红在 :151 而不是这里）。
+    """
+    created: list = []
+    real_dialog = create_confirm.ScheduleConfirmDialog
+
+    class _Tracked(real_dialog):
+        """构造即登记——这就是"这一张"的唯一标识。"""
+
+        def __init__(self, card, *, parent=None):
+            super().__init__(card, parent=parent)
+            created.append(self)
+
+    monkeypatch.setattr(create_confirm, "ScheduleConfirmDialog", _Tracked)
     confirmer = create_confirm.QtScheduleConfirm()
     card = {
         "title": "开会",
@@ -140,13 +158,13 @@ def test_confirm_round_trip_from_a_worker_thread(qt_app, tmp_path):
     thread = threading.Thread(target=_worker, daemon=True)
     thread.start()
     deadline = time.monotonic() + 5.0
-    dialogs = []
-    while time.monotonic() < deadline and not dialogs:
+    while time.monotonic() < deadline and not created:
         QTest.qWait(20)
-        dialogs = [widget for widget in QApplication.topLevelWidgets()
-                   if isinstance(widget, create_confirm.ScheduleConfirmDialog)]
-    assert dialogs, "确认卡没建出来"
-    dialogs[0].deny_button.click()
+    assert created, "确认卡没建出来"
+    assert len(created) == 1, f"前置条件：本次只该建一张卡，实际 {len(created)} 张"
+    this_card = created[0]
+    assert this_card.isVisible(), "前置条件：本次这张卡得真在屏幕上"
+    this_card.deny_button.click()
     thread.join(5.0)
     assert result.get("decision") == create_confirm.DECISION_DENY
 

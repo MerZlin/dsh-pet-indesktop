@@ -152,8 +152,8 @@ def test_request_level_limits_reject_before_any_file_content_is_read(workspace, 
     这条钉的是**顺序**，不是某个分支：把限长挪到类型校验/身份计算之后、或让
     `content_digest` 在大小检查之前跑，本用例立刻变红（`reads` 会多出一条）。
     调用链（当前实现）：`port.evaluate`（port.py:209）→ `checked_recipe`（:218）→
-    `validate_params`（schema.py:618，8192 bytes 限长在 :629，类型校验在 :647）→
-    `resolve_params` → `resolve_relpath`（schema.py:441，8 MiB 硬拒在 :477-484）→
+    `validate_params`（schema.py::validate_params：8192 bytes 限长与类型校验都在它里面）→
+    `resolve_params` → `resolve_relpath`（schema.py::resolve_relpath，8 MiB 硬拒也在它里面）→
     `_content_digests`（port.py:234 → identity.content_digest，读内容的唯一入口）。
     """
     port = _port(workspace)  # 先建 registry：它在启用期就算 exe 摘要，与本用例无关
@@ -357,7 +357,7 @@ def test_exe_identity_change_blocks_the_recipe(workspace):
 
 
 def test_recipes_table_is_the_only_source_of_truth(workspace):
-    """产品配方表仍是 §1.13 的 8 条（没有任何用户自定义入口）。"""
+    """产品配方表仍是**内置闭集**（没有任何用户自定义入口，也没有自由命令）。"""
     assert tuple(recipe.recipe_id for recipe in recipes.RECIPES) == (
         "py_version",
         "node_version",
@@ -367,4 +367,5 @@ def test_recipes_table_is_the_only_source_of_truth(workspace):
         "git_log_oneline",
         "py_run_file",
         "py_pytest",
+        "py_module",
     )

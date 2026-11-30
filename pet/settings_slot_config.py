@@ -369,6 +369,10 @@ class SlotRoutedConfig:
                 global_written=wrote_main and ok_main)
         return bool(ok_main and ok_slot)
 
+    def save_global_changes(self) -> bool:
+        """提交待写的全局设置，不提交另一路的每宠草稿。"""
+        return self._flush_main()
+
     def discard_unsaved_drafts(self) -> tuple[bool, str]:
         """作废本视图两路待写草稿，并把只读视图与共享内存退回**可信落盘状态**。
 

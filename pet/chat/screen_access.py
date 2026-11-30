@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QBuffer, QIODevice, QMetaObject, QObject, QRect, Qt, Slot
+from PySide6.QtCore import QMetaObject, QObject, QRect, Qt, Slot
 
+from .. import vision_payload
 from .agent_screen import CapturedFrame, ScreenCaptureError, ScreenOcrUnavailable, clamp_region
 
 
@@ -69,6 +70,9 @@ class QtScreenAccess:
     - ``capture``：隐藏自家窗口 → 等一帧 → 抓屏 →（可选）裁剪 → 还原窗口；
     - ``encode_png`` / ``ocr``：在 worker 线程做缩放/编码/本地 OCR。
 
+    抓哪块屏由**发起这一次抓屏的位置**决定（光标所在屏，见 :meth:`_screen`），每次
+    抓屏现取，问不出来才回落主屏——与快捷识屏同一口径。
+
     ``hider_factory`` / ``grabber`` / ``screen_getter`` / ``settler`` 全部可注入：
     offscreen 测试用假宿主钉死顺序与线程，不碰真实屏幕。
     """
@@ -84,8 +88,24 @@ class QtScreenAccess:
         return self._invoker.invoke(fn)
 
     def _screen(self):
+        """这一次抓屏要抓的屏：注入的钉死，否则现取**发起位置**所在屏。
+
+        判据与快捷识屏（``screen_capture.controller``）同一口径——光标所在的那块屏，
+        即"这张图是在哪块屏上要的"；问不出来（光标落在两屏之间、无桌面会话）才回落
+        主屏。旧实现在这里直接返回 ``primaryScreen()``：在副屏上让助手看一眼屏幕，
+        抓回来的是主屏的内容。
+
+        每次 ``capture()`` 都重算，**不在实例上留上一轮的结论**：适配器一个回合造一个、
+        一个回合里可被抓多次，缓存就等于首轮那块屏钉死到回合结束（显示器拔掉后还会
+        拿一块已经不存在的 ``QScreen`` 去抓帧）。
+        """
         if self._screen_getter is not None:
             return self._screen_getter()
+        from ..screen_capture.controller import screen_under_cursor
+
+        screen = screen_under_cursor()
+        if screen is not None:
+            return screen
         from PySide6.QtGui import QGuiApplication
 
         return QGuiApplication.primaryScreen()
@@ -159,26 +179,17 @@ class QtScreenAccess:
         )
 
     def encode_png(self, image, *, max_edge):
-        """worker 线程：长边缩到 ``max_edge`` 后编码 PNG（内存，不落盘）。"""
-        scaled = image
-        longest = max(int(image.width()), int(image.height()))
-        if max_edge > 0 and longest > max_edge:
-            scaled = image.scaled(
-                int(max_edge), int(max_edge),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        if scaled.isNull():
-            raise ScreenCaptureError("截图缩放失败")
-        buffer = QBuffer()
-        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise ScreenCaptureError("无法打开内存缓冲用于编码截图")
-        try:
-            if not scaled.save(buffer, "PNG"):
-                raise ScreenCaptureError("截图编码失败")
-            return bytes(buffer.data()), int(scaled.width()), int(scaled.height())
-        finally:
-            buffer.close()
+        """worker 线程：长边缩到 ``max_edge`` 后编码 PNG（内存，不落盘）。
+
+        缩放与编码走 ``vision_payload`` 的同一份实现（与框选问答的 JPEG 路径
+        共用几何规则与 QBuffer 编码管线），这里只钉住**格式选 PNG** 这一产品
+        决定：agent 内联图要求识别出的文字无损。失败抛
+        ``vision_payload.PayloadEncodeError``（``RuntimeError`` 子类），由
+        ``agent_screen`` 的编码边界收口成工具结果。
+        """
+        scaled = vision_payload.scale_qt_image(image, max_edge)
+        payload = vision_payload.encode_qt_image(scaled, "PNG")
+        return payload, int(scaled.width()), int(scaled.height())
 
     def ocr(self, image):
         """worker 线程：复用 screen_capture 的本地 OCR 引擎 seam。"""

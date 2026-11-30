@@ -36,6 +36,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import json
 
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
 
@@ -461,10 +462,10 @@ def test_capabilities_exposed_in_the_overlay_menu(tmp_path):
 def test_music_submenu_offers_every_player_a_launch_entry(tmp_path):
     """overlay 侧音乐子菜单给每个播放器一条「打开…给主人放歌」入口。
 
-    酷狗 / 汽水是后补的（此前只有网易云 / QQ音乐）：入口少了就是"用户按名字找不到
-    那个能放歌的项"。文案按 ``music_players`` 注册表逐键核对，不手抄标签（避免与
-    注册表漂移，也让四个键的映射抄错时立刻红）；窗口侧同一棵树由
-    ``test_menu_tree_matches_reference_petwindow`` 的逐项包含 + 兄弟顺序保证同源。
+    酷狗 / 汽水 / 波点是后补的（此前只有网易云 / QQ音乐）：入口少了就是"用户按名字
+    找不到那个能放歌的项"。文案与条目数都按 ``music_players`` 注册表逐键核对，不手抄
+    标签也不写死条数（注册表加播放器时这里不用改，抄错键/少一条才红）；窗口侧同一棵
+    树由 ``test_menu_tree_matches_reference_petwindow`` 的逐项包含 + 兄弟顺序保证同源。
     """
     from pet.music import players as music_players
 
@@ -477,11 +478,12 @@ def test_music_submenu_offers_every_player_a_launch_entry(tmp_path):
     finally:
         shell._delete_runtime_marker()
 
-    for key in ("netease", "qqmusic", "kugou", "soda"):
+    for key in music_players.player_keys():
         expected = f"打开{music_players.player_label(key)}给主人放歌"
         assert expected in labels, f"音乐子菜单缺 {key} 的启动入口：{labels}"
     launch = [text for text in labels if text.startswith("打开")]
-    assert len(launch) == len(set(launch)) == 4, f"启动入口重复或数量不对：{launch}"
+    assert len(launch) == len(set(launch)) == len(music_players.player_keys()), (
+        f"启动入口重复或数量与注册表（{len(music_players.player_keys())} 个播放器）不符：{launch}")
 
 
 def test_divination_entry_appears_when_app_shell_provides_the_callback(tmp_path):
@@ -829,6 +831,10 @@ def test_open_full_menu_at_rebuilds_menu_at_position(tmp_path, monkeypatch):
     anchor = shell.overlay.mapToGlobal(shell.sprite.rect().center())
 
     class _Menu:
+        """菜单替身：避让算式会读 ``sizeHint``/子菜单宽度，收口会调
+        ``findChildren``——替身按真实契约补齐（此前缺这两个方法时
+        ``release_menu_tree`` 在 Qt 槽边界抛 AttributeError 被静默吞掉）。"""
+
         def exec(self, pos):
             seen.append(("exec", QPoint(pos)))
 
@@ -837,6 +843,18 @@ def test_open_full_menu_at_rebuilds_menu_at_position(tmp_path, monkeypatch):
 
         def pos(self):
             return QPoint(anchor)
+
+        def sizeHint(self):  # noqa: N802 - Qt 命名
+            return QSize(160, 120)
+
+        def minimumSizeHint(self):  # noqa: N802 - Qt 命名
+            return QSize(160, 120)
+
+        def findChildren(self, *_types):  # noqa: N802 - Qt 命名
+            return []
+
+        def setLayoutDirection(self, _direction):  # noqa: N802 - Qt 命名
+            return None
 
     try:
         target_sprite = shell.sprite

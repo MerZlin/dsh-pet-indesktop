@@ -47,6 +47,8 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
+from . import terminal_reason
+
 log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------- 固定角色卡
@@ -112,8 +114,11 @@ _GUARD_SPLIT_RE = re.compile(
 
 #: 这些工具**不采用**模型句子：高风险 / 不可逆 / 要用户确认，先说事实不耍梗。
 #: ``fs_move`` 在列：它**真的把源文件搬走**（不是复制），卖萌盖住"东西去哪了"是坏体验。
+#: K4B 的复制/删除/恢复/批量同理（删除会把东西移走、恢复会改动用户当前内容、
+#: 批量一次动多处），目录新建虽然轻，也属于"改盘"这一档，一并先说事实。
 SOBER_TOOLS = frozenset({'exec_shell', 'fs_write', 'fs_edit', 'fs_undo', 'fs_move',
-                         'memory_forget'})
+                         'memory_forget', 'fs_mkdir', 'fs_copy', 'fs_delete',
+                         'fs_restore', 'fs_batch', 'fs_office_edit', 'fs_pdf_create'})
 
 _TARGET_CHARS = 32
 _QUERY_CHARS = 24
@@ -133,6 +138,10 @@ class _ToolSpec:
 TOOL_SPECS: dict[str, _ToolSpec] = {
     'fs_read': _ToolSpec(KIND_READ, '📁', '读取文件', '读完'),
     'fs_list': _ToolSpec(KIND_READ, '📁', '查看目录', '看完目录'),
+    # K4 发现类：找文件/找内容是「检索」口径，批量读取仍算「读」。
+    'fs_find': _ToolSpec(KIND_SEARCH, '🔍', '查找文件', '找完'),
+    'fs_grep': _ToolSpec(KIND_SEARCH, '🔍', '检索内容', '检索完'),
+    'fs_read_many': _ToolSpec(KIND_READ, '📁', '批量读取', '读完'),
     'web_search': _ToolSpec(KIND_SEARCH, '🔍', '搜索', '搜完'),
     'web_fetch': _ToolSpec(KIND_SEARCH, '📄', '阅读网页', '读完网页'),
     'memory_remember': _ToolSpec(KIND_EDIT, '🧠', '记住一件事', '记下了'),
@@ -141,16 +150,46 @@ TOOL_SPECS: dict[str, _ToolSpec] = {
     'fs_edit': _ToolSpec(KIND_EDIT, '✂️', '改文件', '改完'),
     'fs_undo': _ToolSpec(KIND_EDIT, '↩️', '撤销改动', '撤回完'),
     'fs_move': _ToolSpec(KIND_EDIT, '📦', '移动文件', '移动完'),
+    # K4B 目录操作：真实工具调用，活动行显示真实计数（不编造"已完成 N 个"）。
+    'fs_mkdir': _ToolSpec(KIND_EDIT, '📁', '新建目录', '建好了'),
+    'fs_copy': _ToolSpec(KIND_EDIT, '📁', '复制', '复制完'),
+    'fs_delete': _ToolSpec(KIND_EDIT, '🗑️', '移入删除区', '已移入删除区'),
+    'fs_restore': _ToolSpec(KIND_EDIT, '↩️', '恢复', '恢复完'),
+    'fs_batch': _ToolSpec(KIND_EDIT, '📦', '批量操作', '做完'),
+    # K4C 文档读 / Office 定点编辑 / PDF 生成：真实工具调用，活动行显示真实计数。
+    'fs_document': _ToolSpec(KIND_READ, '📄', '读取文档', '读完'),
+    'fs_office_edit': _ToolSpec(KIND_EDIT, '📝', '改文档', '改完'),
+    'fs_pdf_create': _ToolSpec(KIND_EDIT, '📄', '生成 PDF', '生成好了'),
     'screen_ocr': _ToolSpec(KIND_READ, '👀', '识别屏幕', '识别完'),
     'screen_look': _ToolSpec(KIND_READ, '👀', '看屏幕', '看完了'),
     'exec_shell': _ToolSpec(KIND_RUN, '🖥️', '跑一条命令', '跑完'),
-    'schedule_list': _ToolSpec(KIND_READ, '⏰', '查看定时任务', '看完了'),
+    # P2-a（2026-10-31 第三轮复审）：`⏰` 是**唯一**「读类工具与可挂播报的写类工具共用
+    # 图标」的地方。`schedule_list` 的完成词若只说「看完了」，那 `schedule_create/
+    # cancel/pause/resume` 那一轮的人设播报（`_start_line` 渲染成 `⏰ {voice}`）只要恰好
+    # 以它开头，就会被 `cards.step_tool_kind` 认成读，于是失败卡写下「只做了查看和读取，
+    # 文件没有被改动」——半句真、半句假。读类完成词必须带**自己的主题词**（这里就是
+    # 「定时任务」），守卫 `tests/test_chat_agent_progress.py::test_a_read_done_word_is_never_speakable_by_a_narratable_tool_on_the_same_glyph
+    # never_speakable_by_a_narratable_tool_on_the_same_glyph`。
+    'schedule_list': _ToolSpec(KIND_READ, '⏰', '查看定时任务', '看完定时任务'),
     'schedule_create': _ToolSpec(KIND_EDIT, '⏰', '建一条定时任务', '建好了'),
     'schedule_cancel': _ToolSpec(KIND_EDIT, '⏰', '取消定时任务', '取消好了'),
     'schedule_pause': _ToolSpec(KIND_EDIT, '⏰', '暂停定时任务', '暂停好了'),
     'schedule_resume': _ToolSpec(KIND_EDIT, '⏰', '恢复定时任务', '恢复好了'),
+    # K3 任务账本：真实工具调用（成功/失败由注册表收口），活动行显示真实计数。
+    'todo_write': _ToolSpec(KIND_EDIT, '📋', '更新任务账本', '账本更新完'),
+    # P1 播报名册：`ask_user`（`pet/chat/agent_ask.py`）问用户一句并**有界地**等回答。
+    # 它既不是读也不是写/跑，归"其他"；动作名说「提问」，不再笼统「正在调用工具」。
+    # glyph 取通用工具那一个（`_OTHER_SPEC.glyph`）是**有意的**：助手面板的步骤 glyph
+    # 是闭集（`pet/assistant/cards.py::_STEP_GLYPHS`），集合外的 glyph 会让这一步掉出
+    # 步骤条、emoji 还会漏进正文——闭集扩了之后换 glyph 是一行。
+    'ask_user': _ToolSpec(KIND_OTHER, '🛠', '提问', '问完了'),
 }
 _OTHER_SPEC = _ToolSpec(KIND_OTHER, '🛠', '调用工具', '做完了')
+
+#: 映射到"已停下"这一档的执行状态码（K5）：必须与 `tool_execution.STOP_CODES`
+#: 完全一致。这里不 import 执行层（渲染层不依赖执行层），改由守卫测试
+#: `tests/test_tool_execution_deadline.py` 钉住两边的码集合。
+STOP_PHASE_CODES = frozenset({'tool_cancelled', 'tool_timeout'})
 
 #: 拒绝口径的原因码（这些不是"执行失败"，是"没被执行"）。
 DENIED_CODES = frozenset({
@@ -161,19 +200,195 @@ DENIED_CODES = frozenset({
     'no_surface',
     'screen_rate_limited',
     'screen_unsupported_argument',
+    # P1（2026-10-31）：计划模式的只读闸**是闸门拦下**——不是工具出错，也不是用户拒绝
+    # （码见 `pet/assistant/plan_mode.CODE_READONLY`）。同一个码必须同时被
+    # `pet.chat.terminal_reason.TOOL_DENIED_CODES` 认下：播报层说"被拦下"、终态口径
+    # 说"工具出错"就是 R0 §4 I-3 那类缺陷。两表同档由
+    # `tests/test_assistant_terminal_codes.py` 钉住。
+    'plan_mode_readonly',
 })
 
+#: ``ask_user`` 的十个原因码（`pet/chat/agent_ask.py` 的 ``CODE_*``）→ 人话。
+#:
+#: **为什么单独一份、又被两张表同时展开**：这十个码说的都是"这一问怎么收的"（没人接 /
+#: 没等到回答 / 卡片没显示出来 / 选项太多 …），不是"工具内部出错"。渲染路径按失败档走
+#: （``DENIED_CODES`` 不动，面板上仍是「提问没成功：<人话>」），但它们同样要在拒绝档
+#: 答得出来——判档将来若变，文案不许掉回 ``ask_no_surface`` 这种英文码；两张表共用
+#: 这一个 dict，是为了同一件事只有一句措辞。
+#:
+#: 键与 `agent_ask` 的 ``CODE_*`` 常量逐个对应，句子与界面侧兜底
+#: （`pet/assistant/ask_card.CODE_TEXTS`）**逐字相同**：老会话落盘的 ``activity`` 行里
+#: 还留着原因码，重开时由界面兜底换成句子，新会话走这张表——两处不同，就是同一件事
+#: 在老会话与新会话里说两句不同的话。两条都由 `tests/test_chat_agent_progress.py` 钉住。
+ASK_REASON_TEXT = {
+    'ask_no_surface': '没有能回答的地方，这一问没有弹出来',
+    'ask_timeout': '没等到回答（时间到了）',
+    'ask_present_failed': '问题卡片没能显示出来',
+    'ask_surface_closed': '问题被撤下了，没拿到回答',
+    'ask_too_many_pending': '同时在等回答的问题太多',
+    'ask_question_too_long': '问题太长了，超过了上限',
+    'ask_empty_question': '没有给出要问的问题',
+    'ask_too_many_options': '选项太多了，超过了上限',
+    'ask_bad_options': '选项格式不对（要一组文字）',
+    'ask_empty_answer': '你回了空内容，没拿到信息',
+}
+
 #: 原因码 → 人话（错在工具一侧）。未登记但形态安全的码原样附上，绝不回显原文。
+#: D5/D6 两个**恢复事实**的人话（终止原因码也走这张表：`reason_text` 是唯一入口）。
+#: 键从 `terminal_reason` 取常量，不在这里抄一遍字符串——同一件事只有一处定义。
+RECOVERY_TEXT = {
+    terminal_reason.REASON_CONTEXT_RECOVERED: '超出上下文上限，已压缩早期历史重试',
+    terminal_reason.REASON_MODEL_FALLBACK: '主模型没响应，已切到备选模型',
+}
+
 REASON_TEXT = {
     'fs_not_found': '文件不在这里',
     'fs_no_path': '没给路径',
     'fs_is_directory': '那是个目录',
     'fs_not_directory': '那不是目录',
     'fs_too_large': '文件太大',
+    'fs_bad_offset': '起始位置不是整数',
+    'fs_bad_limit': '本页字数不是正整数',
+    'fs_limit_too_large': '这一页要的字数超过上限',
+    'fs_docx_unreadable': 'Word 正文读不出来',
     'fs_binary': '不是文本文件',
     'fs_decode': '编码不支持',
+    'fs_locked': '文件被别的程序占用',
+    'fs_permission': '没有读取这个文件的权限',
+    # K4 发现类（`pet/chat/fs_discovery.py` 的原因码）
+    'fs_bad_pattern': '匹配模式不对',
+    'fs_bad_regex': '正则表达式不对',
+    'fs_bad_max_depth': '层数不是整数',
+    'fs_depth_too_large': '层数超过上限',
+    'fs_bad_paths': '路径列表不对',
+    'fs_duplicate_path': '路径重复了',
+    'fs_budget_exhausted': '输出预算用完了',
+    'fs_read_many_partial': '有文件没读成',
+    'fs_read_many_failed': '这些文件都没读成',
     'fs_no_backup': '没有可撤销的备份',
     'fs_ambiguous_edit': '要替换的文本对不上',
+    'fs_file_changed_on_disk': '读取之后文件被别人改过了',
+    # K4B 目录操作（`pet/chat/fs_directory_ops.py` 的原因码）
+    'fs_exists': '那里已经有东西了',
+    'fs_is_root': '工作区根本身不能改',
+    'fs_link_escape': '链接不跟随',
+    'fs_target_exists': '目标位置已经有东西了',
+    'fs_same_path': '源和目标是同一个位置',
+    'fs_copy_not_file': '那不是普通文件或目录',
+    'fs_copy_failed': '复制没成功',
+    'fs_copy_mismatch': '复制出来的内容对不上',
+    'fs_copy_source_changed': '复制期间源文件变了',
+    'fs_copy_too_large': '太大了，超过复制上限',
+    'fs_copy_too_many': '文件/目录太多，超过复制上限',
+    'fs_copy_too_deep': '目录层数太深',
+    'fs_target_replaced': '目标被别的写入换掉了',
+    'fs_delete_failed': '没搬进删除区',
+    'fs_delete_verify_failed': '搬进删除区之后核对不上',
+    'fs_delete_not_file': '那不是普通文件或目录',
+    'fs_delete_scan_failed': '删除前读不了目录',
+    'fs_delete_too_many': '目录太大，没法先统计',
+    'fs_delete_journal_invalid': '删除记录不完整',
+    'fs_delete_backup_missing': '删除区里的备份不见了',
+    'fs_delete_backup_changed': '删除区里的那份被改动过',
+    'fs_delete_already_restored': '这次删除已经恢复过了',
+    'fs_no_delete_journal': '没有删除记录',
+    'fs_restore_failed': '恢复没成功',
+    'fs_restore_verify_failed': '恢复之后核对不上',
+    'fs_write_failed': '写盘没成功',
+    'fs_bad_operations': '操作列表不对',
+    'fs_batch_too_many': '一次最多 16 个操作',
+    'fs_batch_duplicate_id': 'operation_id 重复了',
+    'fs_batch_invalid_id': 'operation_id 不合法',
+    'fs_batch_invalid_op': '有不认识的操作类型',
+    'fs_batch_invalid_args': '有一项缺参数',
+    'fs_batch_partial': '有操作没成功',
+    'fs_batch_failed': '这些操作都没成功',
+    'duplicate_operation': '这一项之前已经做过，没有重复执行',
+    # K4C 文本/结构化（`pet/chat/fs_structured.py` 的原因码）
+    'fs_encoding_unsupported_char': '这份文件的编码表示不了新字符',
+    'fs_use_document': '这个文件要用 fs_document 读',
+    'fs_bad_view': '这个文件没有结构化视图',
+    'data_json_bad': 'JSON 解析失败',
+    'data_csv_bad': 'CSV/TSV 解析失败',
+    'data_xml_bad': 'XML 解析失败',
+    'data_xml_doctype': 'XML 带 DOCTYPE，没有解析',
+    'data_ini_bad': 'INI 解析失败',
+    'data_too_large': '内容太大，没法解析',
+    # K4C Office（`pet/chat/ooxml_edit.py` 的原因码）
+    'office_unsupported_format': '这个格式不支持定点编辑',
+    'office_use_office_edit': '表格/幻灯片要用 fs_office_edit',
+    'office_missing_cell': '没给单元格',
+    'office_missing_text': '没给要改的文字',
+    'office_too_large': 'Office 文件太大',
+    'xlsx_not_zip': '不是有效的 Excel 包',
+    'xlsx_encrypted': 'Excel 文档是加密的',
+    'xlsx_signed': 'Excel 文档带数字签名',
+    'xlsx_protected': 'Excel 文档受保护',
+    'xlsx_macro_inconsistent': '宏状态不一致，没敢改',
+    'xlsx_bad_sheet': '没有这个工作表',
+    'xlsx_bad_cell': '单元格写法不对',
+    'xlsx_bad_range': '单元格范围不对',
+    'xlsx_bad_value': '这个值写不进表格',
+    'xlsx_shared_strings_bad': '共享字符串表损坏',
+    'xlsx_no_sheet': '这里面没有工作表',
+    'xlsx_no_sheet_part': '文件里缺工作表部件',
+    'xlsx_no_workbook': '不是可读的表格',
+    'xlsx_corrupt_xml': '表格内容损坏',
+    'xlsx_edit_verify_failed': '改完核对不上，没有写入',
+    'xlsx_too_large': 'Excel 文件太大',
+    'xlsx_part_too_large': '包里有部件太大，改写要重打包整包',
+    'xlsx_sheet_parse_too_large': '这张工作表太大，没法整份解析',
+    'xlsx_package_too_large': '解压后总量太大',
+    'xlsx_shared_formula_unsupported': '共享/数组公式改不了',
+    'pptx_not_zip': '不是有效的 PowerPoint 包',
+    'pptx_encrypted': '幻灯片是加密的',
+    'pptx_signed': '幻灯片带数字签名',
+    'pptx_protected': '幻灯片受保护',
+    'pptx_bad_slide': '幻灯片页码不对',
+    'pptx_no_slide': '这里面没有幻灯片',
+    'pptx_no_slide_part': '文件里缺幻灯片部件',
+    'pptx_no_presentation': '不是可读的演示文稿',
+    'pptx_corrupt_xml': '幻灯片内容损坏',
+    'pptx_no_match': '这一页没有这段文字',
+    'pptx_ambiguous_edit': '这段文字在这一页里不唯一',
+    'pptx_edit_verify_failed': '改完核对不上，没有写入',
+    'pptx_too_large': 'PowerPoint 文件太大',
+    'pptx_part_too_large': '包里有部件太大，改写要重打包整包',
+    'pptx_package_too_large': '解压后总量太大',
+    'pptx_complex_range': '这段文字跨了换行/制表符，改不了',
+    'pptx_edit_control_char': '新文字里有换行/制表符，写不进一个文字片段',
+    'fs_created_already_undone': '这次生成已经撤销过了',
+    'fs_created_file_changed': '这份生成的文件后来被改过，不敢删',
+    'fs_created_missing': '生成的文件已经不在原处',
+    'fs_create_undo_failed': '删除生成的文件没成功',
+    'ooxml_corrupt_xml': 'Office 包内容损坏',
+    # B3 附件取材（`pet/chat/fs_structured.document_text` 的原因码）：这几种失败是
+    # **不同的事**，所以各给一句话——加密要密码、扫描件要 OCR、损坏要换文件。
+    'doc_encrypted': '文件加密了，需要密码',
+    'doc_no_text': '没有可提取的文字（可能是扫描件）',
+    'doc_empty': '文件里没有可读取的正文',
+    'doc_corrupt': '文件损坏或格式不对',
+    'doc_missing': '文件读不了',
+    'doc_too_large': '文件太大',
+    'doc_qt_unavailable': '本机缺少 PDF 阅读组件',
+    'doc_unsupported': '这种格式取不了正文',
+    'ooxml_encrypted': 'Office 包里有加密条目',
+    'ooxml_edit_verify_failed': '改完核对不上，没有写入',
+    'ooxml_edit_zip_write': '重新打包失败',
+    # K4C PDF（`pet/chat/pdf_document.py` 的原因码）
+    'pdf_not_found': 'PDF 不在这里',
+    'pdf_unreadable': 'PDF 读不出来',
+    'pdf_encrypted': 'PDF 是加密的',
+    'pdf_qt_unavailable': '本机没有 PDF 读取组件',
+    'pdf_bad_page_range': '页码不对',
+    'pdf_page_range_too_large': '一次要读的页太多',
+    'pdf_no_text': '这些页没有文字层',
+    'pdf_too_large': 'PDF 太大',
+    'pdf_create_encoding': '这些字符写不进 PDF',
+    'pdf_invalid_text': '正文不是文本',
+    'pdf_edit_unsupported': 'PDF 不支持原地编辑',
+    'pdf_suffix_required': 'PDF 路径要用 .pdf 后缀',
+    'fs_no_text': '没给正文',
     'memory_empty_text': '没给内容',
     'memory_lock_conflict': '记忆文件正被占用',
     'web_empty_query': '搜索词是空的',
@@ -185,8 +400,30 @@ REASON_TEXT = {
     'tool_args_mismatch': '参数与工具契约对不上',
     'tool_args_type': '参数类型与工具契约对不上',
     'tool_exception': '工具内部出错了',
+    # K5 执行状态（取消/超时/停下之后才做完）；与 `tool_execution` 的常量同名同义
+    'tool_cancelled': '这一轮停了，没做',
+    'tool_timeout': '超时了，停下了',
+    'tool_cancelled_finishing': '停下之后才做完的',
+    'tool_timeout_finishing': '超时之后才做完的',
+    # 9A4c 产物核验（`pet/chat/agent_tools.py` 出口那道闸）
+    'artifact_unverified': '说的和磁盘上不一致',
     'screen_capture_failed': '截屏失败',
     'screen_ocr_unavailable': '本机没有可用的文字识别',
+    # K3 任务账本（`pet/assistant/plan.py` 的原因码）
+    'plan_too_many': '清单最多 12 条',
+    'plan_duplicate': '有两项内容重复',
+    'plan_empty_text': '有一项没写内容',
+    'plan_invalid_status': '状态只能是待办/进行中/完成',
+    'plan_multiple_in_progress': '同时只能有一个进行中',
+    'plan_invalid_argument': '清单格式不对',
+    'plan_credential': '账本里不许写凭据',
+    'plan_path': '账本里不许写绝对路径',
+    'plan_write_failed': '账本没写进磁盘',
+    # P1 ask_user 的十个码：一份来源、两张表共用（见 :data:`ASK_REASON_TEXT`）。
+    **ASK_REASON_TEXT,
+    # D5/D6 的恢复事实（码在 `terminal_reason`，人话只在这里有一份）：它们是**终止
+    # 原因码**，会出现在步骤行/结论行的兜底路径上；不登记就只能吐出 `turn_*` 这种裸码。
+    **RECOVERY_TEXT,
 }
 
 #: 拒绝原因码 → 人话。
@@ -198,6 +435,11 @@ DENIED_TEXT = {
     'no_surface': '没有可用的确认窗口',
     'screen_rate_limited': '这一轮看屏幕的次数用完了',
     'screen_unsupported_argument': '这个参数不被支持',
+    # 计划模式只读期。文案与界面侧兜底 `plan_mode.READONLY_STEP_TEXT` **逐字相同**：
+    # 老会话落盘的 activity 行里还留着这个码，重开时由界面兜底替换，新会话走这张表。
+    'plan_mode_readonly': '计划模式里批准前不动手',
+    # ask_user 的十个码在拒绝档也各有一句（渲染实际走失败档，理由见 `ASK_REASON_TEXT`）。
+    **ASK_REASON_TEXT,
 }
 
 _SAFE_CODE_RE = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,47}$')
@@ -207,7 +449,8 @@ _PRIVATE_PATTERNS = (re.compile(r'[A-Za-z]:[\\/]'), re.compile(r'/(?:Users|home|
 _ECHO_MARKERS = ('【场景卡】', '【时间信息】', '【红线', '系统提示', 'system prompt',
                  '<|', '```')
 _SEARCH_GLYPHS = ('🔍', '📄')
-_TOOL_GLYPHS = ('📁', '🧠', '✍️', '✂️', '↩️', '📦', '👀', '🖥️', '🛠', '⏰', '❗', '🚫', '⏹')
+_TOOL_GLYPHS = ('📁', '🧠', '✍️', '✂️', '↩️', '📦', '👀', '🖥️', '🛠', '⏰', '📋',
+                '🗑️', '❗', '🚫', '⏹', '📄', '📝', '📊')
 
 
 def _credential_kind(text: str) -> str | None:
@@ -266,6 +509,55 @@ def line_bucket(line: str) -> str:
     if text.startswith(_TOOL_GLYPHS):
         return 'tool'
     return ''
+
+
+# ---------------------------------------------------------------- 编排 / 状态行
+#: **不是工具播报**的那些 `StreamEvent('status')` 行的形状（`re.fullmatch`）。
+#:
+#: 为什么需要这张表（缺陷 F1，2026-10-31）：`providers::_tool_rounds` 在规划之前先发一条
+#: 「正在判断是否需要使用工具…」，面板把它当步骤行收进步骤条（`cards.line_is_step` 为真），
+#: 于是它跟着真实工具行一起进 `cards.file_fact`。它没有工具 glyph、`step_tool_kind` 认不出，
+#: 旧口径把"认不出"一律当"可能有写操作"⇒ 整句返回空串。而**每个**真实回合的第一行都是它，
+#: 所以失败卡上那句「只做了查看和读取，文件没有被改动」在真实路径上永远不出现——方向安全，
+#: 功能死了。
+#:
+#: 它们是**编排事实**（在判断 / 在组织回答 / 预算或轮数用尽 / 无需工具），既不代表动过文件，
+#: 也不代表没动，所以 `file_fact` 跳过它们、不参与"是不是全是只读"的判定。登记按形状写
+#: （可变片段用 `.+`），不逐字抄 `providers` 里的每一条 f-string；守卫
+#: `tests/test_chat_agent_progress.py::test_every_status_literal_is_registered_as_orchestration`
+#: 用 AST 扫 `StreamEvent('status', <字面量>)`，新加一条编排文案没登记就红——漏登记的方向
+#: 虽然仍是安全的（退化成"认不出"⇒不说），但那正是本条缺陷本身。
+_ORCHESTRATION_PATTERNS = tuple(re.compile(pattern) for pattern in (
+    # 规划开场（每个真实回合的第一条 status）
+    r'正在判断是否需要(?:使用工具|联网)…',
+    # 规划收口：拿到资料 / 截图描述，进入回答
+    r'已获取(?:资料|截图描述)，正在组织回答…',
+    r'工具有失败，正在按失败事实回答…',
+    r'无需(?:工具|联网)，直接回答',
+    # 规划降级：工具/联网不可用、后续轮失败改用已有资料
+    r'.+不可用（.+），将直接回答',
+    r'第 .+ 轮.+失败（.+），改用已有资料回答',
+    # 预算与轮数上限
+    r'工具阶段的时间预算用完了（.+ 秒），不再继续规划；已经拿到的资料照常用',
+    r'已达工具调用轮数上限（.+ 轮），先按现有资料回答',
+    # D5/D6 两个**恢复事实**（压缩早期历史重试 / 切到备选模型重试）：同样是编排事实，
+    # 一次工具都没调过的那种回合也会出现（本条是 AST 守卫扫出来的，漏了会让那句真话
+    # 在同一批回合里重新消失）。
+    r'上下文超出模型上限，已把 .+ 条早期历史压缩成摘要，重试一次',
+    r'主模型没响应（.+），已切到「.+」重试一次',
+))
+
+
+def is_orchestration_line(line: str) -> bool:
+    """这一行 `StreamEvent('status')` 是不是**编排/状态**（不是工具播报）。
+
+    只认 :data:`_ORCHESTRATION_PATTERNS` 里登记过的形状：认不出的一律返回 `False`
+    ——调用方必须把它当"可能是工具"处理（宁可不说，别把"停下/截断"这类行豁免掉）。
+    """
+    text = str(line or '').strip()
+    if not text:
+        return False
+    return any(pattern.fullmatch(text) for pattern in _ORCHESTRATION_PATTERNS)
 
 
 # ---------------------------------------------------------------- 结果字面
@@ -417,10 +709,34 @@ def target_of(tool: str, args) -> str:
     """
     payload = args if isinstance(args, dict) else {}
     name = str(tool or '')
-    if name in ('fs_read', 'fs_list'):
+    if name in ('fs_read', 'fs_list', 'fs_find', 'fs_grep', 'fs_document'):
         return _basename(payload.get('path') or payload.get('target'))
+    if name == 'fs_read_many':
+        # 批量读取的目标是「几个文件」，逐个名字会把一行播报撑爆，也泄露了用户在看什么。
+        listed = payload.get('paths')
+        if isinstance(listed, (list, tuple)) and listed:
+            return f'{len(listed)} 个文件'
+        return ''
     if name in ('fs_write', 'fs_edit', 'fs_undo'):
         return _basename(payload.get('path'))
+    if name in ('fs_office_edit', 'fs_pdf_create'):
+        # 改文档/生成 PDF 都是"改盘"：只报文件名，单元格内容与正文一个字都不上播报。
+        return _basename(payload.get('path'))
+    if name in ('fs_mkdir', 'fs_delete', 'fs_restore'):
+        return _basename(payload.get('path'))
+    if name == 'fs_copy':
+        # 复制是「源留着、目标多一份」：两头都要说清，但**绝不能**两头都取 target
+        # （那会变成「副本 → 副本」，用户看不出源是哪个）。
+        source = _basename(payload.get('source'))
+        target = _basename(payload.get('target'))
+        pair = f'{source} → {target}' if source and target else (source or target)
+        return _clip(pair, _TARGET_CHARS * 2)
+    if name == 'fs_batch':
+        # 批量一次动多处：逐条名字会把一行撑爆，也泄露用户在整理什么；只报项数。
+        listed = payload.get('operations')
+        if isinstance(listed, (list, tuple)) and listed:
+            return f'{len(listed)} 个操作'
+        return ''
     if name == 'fs_move':
         # 移动把源文件**真的搬走**：源与目标都要说清（否则用户看不到东西去哪了），
         # 但只取最后一段名字——路径正文不上播报，也不插值任何文件内容。
@@ -449,10 +765,29 @@ def reason_text(code: str, *, denied: bool = False) -> str:
     return '被拦下了' if denied else '工具返回失败'
 
 
+def finishing_line(tool: str, code: str = '') -> str:
+    """``*_finishing`` 那条"**这一步其实已经做完**"的界面事实（K5 返工第 7 条）。
+
+    停止指令比动作完成先到的场合，用户看到的第一句是"做完这一步就停"，随后必须是
+    这一句：动作真的做完了、结果是真实的。它不是"取消成功"，也不是"失败"。
+    """
+    spec = spec_for(tool)
+    reason = '停下之后完成的' if str(code or '') != 'tool_timeout_finishing' else '超时之后完成的'
+    return f'{spec.glyph} {tool} 这一步已经做完（{reason}，结果有效）'.strip()
+
+
 def phase_of(ok: bool, code: str = '') -> str:
-    """终态归类：拒绝码 ≠ 失败码（前者是"没被执行"，后者是"执行了但没成"）。"""
+    """终态归类：拒绝码 ≠ 失败码（前者是"没被执行"，后者是"执行了但没成"），
+    取消码又有自己的一档（"这一轮停了"，界面上不该显示成"没成功"）。
+
+    K5 的 ``tool_cancelled`` / ``tool_timeout`` 都用 ``STOP_PHASE_CODES`` 判定：
+    两者都是"用户或预算叫停"，不是工具本身出错。``*_finishing`` 那条码表示动作
+    **已经做完**（``ok=True`` 时走成功分支，界面文案由 ``detail`` 说清"停下之后才做完"）。
+    """
     if ok:
         return PHASE_OK
+    if str(code or '') in STOP_PHASE_CODES:
+        return PHASE_CANCELLED
     return PHASE_DENIED if str(code or '') in DENIED_CODES else PHASE_FAIL
 
 
@@ -488,7 +823,8 @@ def start_progress(tool: str, args) -> ToolProgress:
 def result_progress(tool: str, args, *, ok: bool, code: str = '', detail: str = '') -> ToolProgress:
     spec = spec_for(tool)
     phase = phase_of(ok, code)
-    glyph = {PHASE_OK: spec.glyph, PHASE_FAIL: '❗', PHASE_DENIED: '🚫'}[phase]
+    glyph = {PHASE_OK: spec.glyph, PHASE_FAIL: '❗', PHASE_DENIED: '🚫',
+             PHASE_CANCELLED: '⏹'}[phase]
     return ToolProgress(str(tool or ''), phase, spec.kind, glyph, spec.label, spec.done,
                         target_of(tool, args), str(detail or ''), str(code or ''))
 
@@ -668,6 +1004,22 @@ class ProgressNarrator:
             return ()
         lines = self.flush()
         return tuple(lines) + tuple(self._accept(_NEUTRAL_CANCEL, critical=True))
+
+    def stopping(self, *, tool: str = '', cancel_mode: str = '') -> tuple[str, ...]:
+        """**按下停止的当下**如实说一句"接下来会发生什么"（K5）。
+
+        同步动作不会被杀线程打断，所以这里不能像 `cancelled()` 那样一律说"已停下"：
+        会合作取消的工具会说"下一步检查点停下"，不会中断的动作会说"做完就停"。
+        没有工具在跑时保持静默（旧行为），因为那时根本没有"收尾"这回事。
+        """
+        name = str(tool or '').strip()
+        if not name:
+            return ()
+        if str(cancel_mode or '') == 'cooperative':
+            line = f'⏹ 正在停下：{name} 会在下一个检查点停下'
+        else:
+            line = f'⏹ 正在停下：{name} 不能中途打断，做完这一步就停'
+        return tuple(self._accept(line, critical=True))
 
     def flush(self) -> tuple[str, ...]:
         """收口：把还在合并里的成功次数补成一句如实计数（轮末/换类/停下时调）。"""

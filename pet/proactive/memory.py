@@ -24,7 +24,7 @@
 
 为什么需要跨进程锁（真实产品路径，不是理论场景）：
     默认「独立设置页」是另一个进程（`python -m pet --settings`，
-    app.py:1704），其"清空记忆"入口 `modern_settings_dialog.py:1174`
+    app.py::PetInstance._try_open_settings_process），其"清空记忆"入口 `modern_settings_dialog.py::ModernSettingsDialog._on_pro_clear_memory`
     与主进程后台主动识屏 `pet/proactive/__init__.py` 的 record 写同一个文件。
     没有跨进程互斥时两边各自 读→改→写，后写的会把前一条挤掉；clear 也可能
     先删完返回，随后 in-flight 的旧快照把它复活（实测两进程各 25 条只剩
@@ -49,13 +49,20 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from PySide6.QtCore import QLockFile
+if TYPE_CHECKING:
+    from PySide6.QtCore import QLockFile
 
 from ..config import _is_replace_conflict, atomic_replace_with_retry
 
 log = logging.getLogger(__name__)
+
+
+def _qlock_file(path: Path) -> QLockFile:
+    from PySide6.QtCore import QLockFile
+
+    return QLockFile(str(path))
 
 #: 跨进程锁等待预算（ms）。真实竞争只有"设置页清空 vs 后台记录"这一类毫秒级
 #: 操作，所以这是安全阀而不是常规路径：超时即告警并**放弃本次修改**——
@@ -298,7 +305,7 @@ class ProactiveMemory:
         是两个事实。把前者当后者写下去，落盘的 payload 只含这一条新记录，盘上的
         旧记忆被整体覆写——这次丢的不是一条记忆，是全部。"""
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return
             try:
@@ -424,7 +431,7 @@ class ProactiveMemory:
         （读者只会看到"旧快照"或"没有文件"），又不会被读者手柄误判成失败。
         """
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:

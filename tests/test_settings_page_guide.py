@@ -268,8 +268,11 @@ def test_agent_box_and_phrase_box_are_prebuilt_widgets_in_the_table(tmp_path, mo
 def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
     """语音报时与节日提醒各自**自建卡片**交给「语音」域：语音报时整组占一张平卡
     （含基础设置 / 合成后端折叠编排 / 凭据组 / 语音 / 台词歌词的全部行），节日提醒按
-    何时提醒 / 提醒哪些日子 / 怎么提醒 / 你的生日 / 少用项 分卡。行数与行归属一个不变
-    ——只是不再由本域按「一组行」拼小分组（那样页面容器会散架、分组标题会跟着丢）。"""
+    何时提醒 / 提醒哪些日子 / 怎么提醒 / 少用项 分卡。行数与行归属一个不变
+    ——只是不再由本域按「一组行」拼小分组（那样页面容器会散架、分组标题会跟着丢）。
+
+    2026-10-31：「你的生日」整卡随它的唯一一行撤除（死开关收口），这里的卡片清单与
+    行归属表同步去掉它；其余每张卡的每一行仍逐条钉住（断言强度不变）。"""
     dialog = _dialog(tmp_path, monkeypatch)
     try:
         # 「语音」域现在是一层自建容器：顶层放一张「语音报时」平卡 + 节日页自建的卡片组。
@@ -278,7 +281,7 @@ def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
         top = _top_level_titles(_content(dialog, "语音"))
         assert top[:1] == ["语音报时"], top
         all_titles = [label.text() for label in _content(dialog, "语音").findChildren(QLabel, "sectionTitle")]
-        for title in ("语音报时", "何时提醒", "提醒哪些日子", "怎么提醒", "你的生日", "少用项"):
+        for title in ("语音报时", "何时提醒", "提醒哪些日子", "怎么提醒", "少用项"):
             assert title in all_titles, f"「语音」域丢了卡片：{title}"
         # 语音报时整组：既有行一个不少，外加 provider 化带来的引擎/后端字段行。
         voice_rows = [row.objectName().replace("settingRow_", "")
@@ -301,9 +304,7 @@ def test_voice_and_festival_domains_split_into_groups(tmp_path, monkeypatch):
                      "festival_reminder_count", "festival_reminder_times"),
             "提醒哪些日子": ("festival_reminder_cn", "festival_reminder_solar_terms",
                         "festival_reminder_west"),
-            "怎么提醒": ("festival_reminder_speak", "festival_reminder_animation",
-                     "festival_reminder_show_quote"),
-            "你的生日": ("festival_birthday",),
+            "怎么提醒": ("festival_reminder_speak", "festival_reminder_show_quote"),
             "少用项": ("festival_custom_quotes_cn", "festival_custom_quotes_west",
                     "festival_preview"),
         }
@@ -541,9 +542,12 @@ def test_anchor_bar_converges_in_both_directions(tmp_path, monkeypatch):
     """
     dialog = _dialog(tmp_path, monkeypatch)
     try:
-        # 1000×1000 下「常规」装得下（534px < 视口），「语音」装不下（2456px）——
+        # 1100 高下「常规」装得下（实测 834px < 1022px 视口），「语音」装不下（2028px）——
         # 一个对话框里同时拿到短页与长页两个样本。
-        dialog.resize(1000, 1000)
+        # 高度要给足余量：4.5.0 给「常规」加了「回收内存」组（+约 220px），
+        # 1000 高只剩 88px 余量，别的用例改了全局字体/缩放就会翻成"装不下"，
+        # 于是这条几何前提在整套里偶发失败。样本条件不该卡在 80px 的边界上。
+        dialog.resize(1000, 1100)
         dialog.show()
         app.processEvents()
         # 一轮一个域（都停在**当前页**上：非当前页不参与布局，量不到真几何）。
@@ -1144,7 +1148,10 @@ def test_pages_that_already_fit_get_no_past_end_padding(tmp_path, monkeypatch):
     """
     dialog = _dialog(tmp_path, monkeypatch)
     try:
-        dialog.resize(1600, 900)
+        # 1100 高：4.5.0 的「常规」页已长到 756px（1600 宽下），900 高只剩 66px
+        # 余量、"装得下"这个前提会被无关的全局字体/缩放差一点推翻。要让这条
+        # 判据问的还是"留白是否为 0"，就得给它一个真的装得下的窗口。
+        dialog.resize(1600, 1100)
         dialog.show()
         app.processEvents()
         for domain in ("常规", "文件识别"):

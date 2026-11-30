@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import pytest
 
+from pet import platform_facts
 from pet.agent_exec import audit, coordinator, job
 from tests.agent_exec_harness import (
     PYTHON,
@@ -33,7 +34,7 @@ from tests.agent_exec_harness import (
     submission,
 )
 
-pytestmark = pytest.mark.skipif(not job.IS_WINDOWS, reason="执行器依赖 Windows Job Object")
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
 
 WAIT = 60.0  # 宽预算：慢 runner 上真进程 + fsync 都不会挤爆它
 

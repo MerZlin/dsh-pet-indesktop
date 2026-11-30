@@ -42,6 +42,12 @@
 **落盘是原子的**：先写同目录临时文件、再用 ``os.replace`` 换名，最终路径上只可能完整
 文件或什么都不出现；查找侧还会核对 wav 头部声明的长度，半截产物既不上账也不被当成命中。
 
+**周期气泡也念**（issue #347）：预缓存的消费者有两条——点击链路（
+``AppShell.speak_self_talk``）与**周期气泡**（本模块的 ``on_periodic_self_talk``）。第二条
+放在这里的理由是它是同一份台词、同一条缓存、同一条音频通道的第二个入口：让路判断
+（开关 / 免打扰 / 静音 / 通道忙）只写一份（``periodic_yield_reason``），气泡显示仍归
+``window_alerts``；本模块不碰气泡，也不新起通道。
+
 **导入是惰性的**：合成链（``pet.tts`` / ``voice_chime`` / ``config``）一律在函数里 import
 ——``import pet.tts`` 实测 0.35s，而本模块随 ``pet.app`` 在启动路径上被 import；预缓存
 跑在后台线程，这笔成本放到那时付（与 ``voice_chime_service`` 的惰性口径一致）。
@@ -51,6 +57,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -67,6 +74,16 @@ TEMP_PREFIX = ".tmp-"
 DEFAULT_SERVER = "http://127.0.0.1:9880"
 SERVER_ENV = "DSH_PET_TTS_URL"
 SETTING_KEY = "self_talk_voice_precache_enabled"
+#: 周期气泡朗读开关（与点击朗读的 ``self_talk_speak_enabled`` **分开**）。默认关：
+#: 周期气泡 20–60 秒一次，默认开等于持续打扰（issue #347 的取舍）。
+PERIODIC_SETTING_KEY = "self_talk_periodic_speak"
+#: 周期这一拍在播放记录里的来源标签。与点击链路的「点击自言自语」**分开**：
+#: ``AppShell.speak_self_talk`` 原来是硬编码「点击自言自语」，周期那一拍真的念出来
+#: 之后日志仍写成"点击"，正是 #347"一段会话 11 条播放记录全是点击"的观感来源。
+PERIODIC_LOG_TAG = "周期自言自语"
+#: 语音音量键与"0 = 静音"的既有口径（0~100，见 ``pet/sprite_sound.py``）。
+VOLUME_KEY = "voice_chime_volume"
+DEFAULT_VOLUME = 80
 
 HEALTH_TIMEOUT = 1.5
 SYNTH_TIMEOUT = 300.0
@@ -552,3 +569,148 @@ def _run_quietly(config, configs, server) -> None:
                 _active = None
                 return
             config, configs, server = next_run
+
+
+# ------------------------------------------------- 周期气泡朗读（issue #347）
+#
+# 预缓存与点击朗读都已打通时，**周期气泡那条链路只显示不朗读**（issue 实测：一段会话
+# 11 条播放记录全是「点击自言自语」，周期气泡 0 条）。这一节只补"周期这一拍把显示的
+# 那句话送进通道"，合成/播放仍是同一条进程级通道（不新起音频通道、不新增网络/磁盘）。
+
+
+def periodic_speak_enabled(host) -> bool:
+    """周期气泡要不要朗读（缺键/配置读失败一律按默认关闭，与 config.py 同口径）。
+
+    刻意**不复用**点击朗读的 ``self_talk_speak_enabled``：那一行的文案是「点击台词
+    朗读」，让周期气泡跟着它开等于在没有开关的情况下把声音加到别人已选的交互上。
+    """
+    cfg = getattr(host, "cfg", None)
+    if cfg is None:
+        return False
+    try:
+        return bool(cfg.get(PERIODIC_SETTING_KEY, False))
+    except Exception:  # noqa: BLE001 - 一次读配置失败不该让周期链路炸掉
+        return False
+
+
+def _shell_of(host):
+    """宿主背后的壳：子宠宿主持 ``_shell``，主壳自己就是壳。只读，不建任何状态。"""
+    return getattr(host, "_shell", None) or host
+
+
+def _voice_muted(host) -> bool:
+    """语音音量 0 = 静音（与 ``pet/sprite_sound.py`` 的"0 是合法用户值"同一口径）。"""
+    cfg = getattr(host, "cfg", None)
+    if cfg is None:
+        return False
+    try:
+        return float(cfg.get(VOLUME_KEY, DEFAULT_VOLUME)) == 0.0
+    except Exception:  # noqa: BLE001 - 脏值按不静音处理（让通道自己判）
+        return False
+
+
+def periodic_yield_reason(host) -> str:
+    """周期这一拍要不要让路：``""`` = 可以念，否则返回让路原因（日志用）。
+
+    三道闸的次序即优先级：
+
+    1. **开关**：``self_talk_periodic_speak`` 关着就什么都不做（默认关）；
+    2. **静音 / 免打扰**：音量 0 念了也听不见；免打扰期间主动打扰型播报让路——
+       与报时、节日语音同一口径（"被丢弃的只有声音，气泡语义不变"），而**不**沿用
+       点击朗读的交互应答豁免（那是用户主动点出来的回应，周期气泡不是）；
+    3. **通道忙**：报时 / 节日 / 回复朗读 / **点击朗读**在播时直接放弃，且**不排队**
+       ——周期气泡错过一句，好过排队堆三句（issue #347 的建议）。通道是进程级唯一的
+       一条，所以"周期与点击抢同一个音频通道"在结构上不可能变成叠音。
+
+    读通道走宿主注入的只读桥（``action_sound_wiring.speech_channel_busy``，同一个
+    "语音正在念"判据，动作音效让路也用它）：**绝不为了判忙而懒创建通道**。
+    """
+    from .. import action_sound_wiring
+
+    if not periodic_speak_enabled(host):
+        return "开关关闭"
+    if _voice_muted(host):
+        return "语音音量为 0"
+    shell = _shell_of(host)
+    if action_sound_wiring.quiet_active(shell):
+        return "免打扰"
+    if action_sound_wiring.speech_channel_busy(shell):
+        return "音频通道忙"
+    return ""
+
+
+def _speaker_accepts_log_tag(speaker) -> bool:
+    """注入的朗读桥收不收 ``log_tag`` 关键字——**签名**说了算，不拿 ``TypeError`` 试。
+
+    生产桥是 ``AppShell.speak_self_talk``（收 ``log_tag``）；但注入点上还可能是
+    ``_slot_wrap`` 包出来的 ``*args/**kwargs`` 包装、单参替身（``list.append`` /
+    旧注入点）。用异常兜底重试会把桥**内部**的真实错误也当成"不支持这个关键字"，
+    然后再调一次——同一句就念两遍，正是本模块要防的事故形态。
+    """
+    try:
+        params = inspect.signature(speaker).parameters
+    except (TypeError, ValueError):  # 内建/取不到签名：按收处理（生产桥是 Python 方法）
+        return True
+    if "log_tag" in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def speak_periodic_self_talk(host, text) -> bool:
+    """把周期气泡**实际显示的那一句**交给音频通道读出来；返回是否真的送进去了。
+
+    落点复用点击朗读的同一个注入桥（``host.on_self_talk_speak`` 即
+    ``AppShell.speak_self_talk``）：同一条通道、同一份预缓存查找，所以周期与点击
+    抢不到两条通道，也踩不到"缓存文件对不上音色"那条坑。播放记录带
+    :data:`PERIODIC_LOG_TAG`，与点击那一路在日志里可区分。
+    """
+    stripped = str(text or "").strip()
+    if not stripped:
+        return False
+    reason = periodic_yield_reason(host)
+    if reason:
+        # debug：周期每 20–60 秒一拍，让路是常态（免打扰 / 通道忙），info 会刷屏
+        if reason != "开关关闭":
+            logger.debug("周期自言自语：%s，本次不朗读：%s", reason, stripped)
+        return False
+    speaker = getattr(host, "on_self_talk_speak", None)
+    if not callable(speaker):
+        # 没有桥 = 语音能力没接进来（无语音打包变体 / 未接线）：只出气泡
+        return False
+    try:
+        if _speaker_accepts_log_tag(speaker):
+            sent = speaker(stripped, log_tag=PERIODIC_LOG_TAG)
+        else:
+            sent = speaker(stripped)
+    except Exception:  # noqa: BLE001 - 念不出来也要保住气泡
+        logger.exception("周期自言自语语音播报失败")
+        return False
+    if sent is False:
+        # 桥明确拒收（语音模块未激活 / 通道建不起来）：只降级为"有气泡没声音"。
+        # 只认显式的 False——替身/桥返回 None 时的语义是"已经转交"，不当成失败。
+        logger.debug("周期自言自语：通道未接收，本次只出气泡：%s", stripped)
+        return False
+    logger.info("周期自言自语：朗读 %s", stripped)
+    return True
+
+
+def on_periodic_self_talk(host) -> None:
+    """周期自言自语**到点这一拍**的唯一入口：先显示，再把同一句念出来。
+
+    显示仍归 ``window_alerts.on_self_talk_timeout``（气泡 / 定时器重排一个字都不改），
+    这里只做周期链路特有的两件事：
+
+    1. **进这一拍前清掉"上一拍显示了什么"**——``_last_self_talk_text`` 是显示侧写的，
+       被挡下的一拍（审批气泡占用 / 飞行中 / 气泡门禁）不会改写它，不清空就会把上一句
+       当成这一拍的新显示**再念一遍**（也正是"同一句话念两遍"的唯一现实入口）；
+    2. 显示成功后按上述闸门念 ``_last_self_talk_text``（图片气泡那里显式记 ``None``，
+       于是自然不出声）。
+
+    点击链路不经过本函数（它走 ``window_alerts.show_click_self_talk``，自己在显示后
+    调 ``speak_click_self_talk``），所以一次点击只会念一次。
+    """
+    from .. import window_alerts
+
+    host._last_self_talk_text = None
+    window_alerts.on_self_talk_timeout(host)
+    speak_periodic_self_talk(host, getattr(host, "_last_self_talk_text", None))

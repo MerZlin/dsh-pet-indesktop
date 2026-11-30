@@ -34,6 +34,17 @@
   默认看不到它，正文一个字没改，设置页既有的「恢复」能原样救回来；重复 forget
   幂等、同一批 ADD+FORGET 视为撤回。旧的 `remove()`（设置页显式删除）保持物理删除。
 
+记忆服务的客户端（W15-D5A）：`ChatMemory` 的公共 API、四层、提炼与检索算法**一个字
+都没变**，变的只是持久落点——给了 `service=`（`pet/chat/memory_client.py` 的端口实现）
+之后读写都走那个客户端，GUI / 角色聊天 / Harness / headless 因此共用同一个写者
+（`pet-store` 的单写者线程 + 一次修改一个事务）。三条口径：① **读面共享、写面私有**
+（读用 `scope=None + persona_id`，看到"共享的用户偏好 + 这个角色私有的事实"；写仍只写
+persona 域，角色里的观察不许自己变成"用户的真实经历"）；② **拒绝是一条答复**
+（`credential` / `authorization_claim` / `automatic_promotion` 进 `last_reject`，
+`reject_notice()` 各给一句话，它们都不是"没记住"）；③ **命中次数不落服务**
+（`hits`/`last_hit_at` 是本地排序启发式，服务模式下只在进程内 `_hits_local`，重启从头
+计数——权威存"事实"，不存"读过几次"，这是已知差异不是遗漏）。
+
 并发口径（v2d 复核，**不改线程模型**）：`last_reject` / `last_clear_detail` 都是
 实例属性，不是线程局部状态。同一个 `ChatMemory` 被多个线程同时写时，A 线程的拒绝码
 理论上可能被 B 线程读到——所以它只能当**提示**用（决定说哪句话），不能当**事实**用
@@ -71,32 +82,58 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from PySide6.QtCore import QLockFile
+if TYPE_CHECKING:
+    from PySide6.QtCore import QLockFile
 
 from ..config import _is_replace_conflict, atomic_replace_with_retry
 from ..proactive.memory import (
     DEFAULT_LOCK_TIMEOUT_MS,
     _io_lock_for,
     _lock_for,
+    _qlock_file,
     _resolved,
     lock_path_for,
 )
 from .credential_shapes import credential_kind
+from .memory_client import (
+    kind_for_layer,
+    OP_ARCHIVE,
+    OP_PURGE,
+    OP_RESTORE,
+    ORIGIN_EXPLICIT_USER,
+    ORIGIN_EXTRACTED,
+    SCOPE_PERSONA,
+    MemoryDraft,
+    MemoryService,
+    MemoryServiceError,
+    legacy_source_ref,
+    records_to_legacy_entries,
+)
+from .memory_digest import DIGEST_REFRESH_SECONDS, DigestStore, render_digest_block
 from .memory_recall import (
     DEFAULT_LAYER,
     LAYERS,
     MAX_KEYWORDS,
     USER_CHAR_LIMIT,
     archive_stale_topics,
+    conflict_penalties,
     entries_digest,
+    entry_weight,
     extract_keywords,
     is_archived,
     layer_of,
     normalize_layer,
     recall,
     render_user_snapshot,
+)
+from .memory_tiers import (
+    eviction_key,
+    # 判据的唯一归属：淘汰档位与四因子权重都在 ``memory_tiers`` 里，这里只保留
+    # 私有名导入，既有调用点与用例的导入路径（``pet.chat.memory._is_priority_protected``）
+    # 一字不变。
+    is_priority_protected as _is_priority_protected,
 )
 from .session_store import SessionStore
 
@@ -156,13 +193,47 @@ REJECT_CREDENTIAL = "credential"
 CREDENTIAL_REJECT_NOTICE = "这条里有像密码或密钥的内容，我没写进记忆（凭据不该长期保存）。"
 
 
+#: 服务端拒绝码的两个新成员（与 Rust `MemoryRefusal` 逐字对齐）。
+REJECT_AUTHORIZATION = "authorization_claim"
+REJECT_AUTOMATIC_PROMOTION = "automatic_promotion"
+#: 「这条是在说授权」的那句话：记忆不记权限，说一声也不改变它（§15.2）。
+AUTHORIZATION_REJECT_NOTICE = (
+    "这条像是在说「以后都允许 / 不用再问了」。记忆不记授权——能不能做某件事只由执行策略决定，"
+    "跟我说一声也不改变它。"
+)
+AUTOMATIC_PROMOTION_REJECT_NOTICE = (
+    "这条是自动整理出来的，不能直接变成「你的真实经历」。你确认过之后我再记成共享偏好。"
+)
+
+
+#: 服务端拒绝码 → 本地拒绝码（说人话那一层只认这三个常量）。
+_REJECT_CODES = {
+    "credential": REJECT_CREDENTIAL,
+    "authorization_claim": REJECT_AUTHORIZATION,
+    "automatic_promotion": REJECT_AUTOMATIC_PROMOTION,
+}
+
+
+def _reject_code(reason: str) -> str:
+    """把权威侧的拒绝原因翻成本地拒绝码；认不出来就原样保留模式名（别静默成空）。"""
+    key = str(reason or "")
+    return _REJECT_CODES.get(key, key)
+
+
 def reject_notice(last_reject: str, *, fallback: str) -> str:
     """拒绝码 → 用户可见文案；不是凭据拒写就原样回 ``fallback``。
 
     v2d B7 的**说人话**开关：``add``/``apply_ops`` 只负责把拒绝码放进
     ``last_reject``，文案在各 UI 出口现拼（四个调用点共用这一句，避免各写一版）。
     """
-    return CREDENTIAL_REJECT_NOTICE if str(last_reject or "") == REJECT_CREDENTIAL else fallback
+    code = str(last_reject or "")
+    if code == REJECT_CREDENTIAL:
+        return CREDENTIAL_REJECT_NOTICE
+    if code == REJECT_AUTHORIZATION:
+        return AUTHORIZATION_REJECT_NOTICE
+    if code == REJECT_AUTOMATIC_PROMOTION:
+        return AUTOMATIC_PROMOTION_REJECT_NOTICE
+    return fallback
 
 
 #: FORGET 的软封存原因。与 dream 的 ``stale_fact`` / ``stale_topic`` 共用
@@ -279,8 +350,10 @@ def render_injection(
 ) -> str:
     """把记忆条目渲染成 system 末尾的「关于用户的记忆」段；无条目 → 空串。
 
-    选取优先级：hits 高 → 最近更新；段长有硬上限（`char_limit`），第一条放不下的
-    条目处截断（"超出按 hits/时间截"，不跳着拣短条目——顺序就是优先级）。
+    选取优先级：``entry_weight`` 高者在前（批 10C W3：来源权威 × 稳定性 ×
+    使用价值 × 分层衰减，见 ``memory_recall.entry_weight``；旧版是裸 hits）；
+    段长有硬上限（`char_limit`），第一条放不下的条目处截断（"超出按权重/时间截"，
+    不跳着拣短条目——顺序就是优先级）。上限本身没有放宽。
     v2b：默认**排除归档 topic**（后台提炼不再把归档条目喂回模型而静默复活）；
     显式 ``include_archived=True`` 才包含。
     v2d 边界：本函数是**旧注入段 / 后台提炼 prompt** 的渲染入口，v2d B5 的
@@ -293,7 +366,7 @@ def render_injection(
     moment = datetime.now().astimezone()
 
     def _key(entry: dict[str, Any]) -> tuple:
-        return (-int(entry.get("hits", 0) or 0), -_iso_sort_key(entry.get("updated_at")))
+        return (-entry_weight(entry, moment)[0], -_iso_sort_key(entry.get("updated_at")))
 
     section = _INJECT_HEADER
     for entry in sorted(entries, key=_key):
@@ -329,15 +402,6 @@ def _clean_keyword_list(value: Any) -> list[str]:
         if len(cleaned) >= MAX_KEYWORDS:
             break
     return cleaned
-
-
-def _is_priority_protected(entry: dict[str, Any]) -> bool:
-    """P3：manual 与 lesson 条目在限额淘汰里**优先保留**（不是永不删除）。
-
-    判据与 dream 的 §8.2 受保护字段表同源：``source == "manual"`` 或
-    ``layer "lesson"``。全库只剩这类条目且仍超限时照旧淘汰，并记一条 warning。
-    """
-    return str(entry.get("source", "")).strip().lower() == "manual" or layer_of(entry) == "lesson"
 
 
 def _keyword_jaccard(left: str, right: str) -> float:
@@ -401,7 +465,13 @@ def injection_text(
     """
     if not enabled:
         return ""
-    memory = ChatMemory(memory_path(config_dir, instance_id, character_id))
+    from . import memory_binding
+
+    memory = ChatMemory(
+        memory_path(config_dir, instance_id, character_id),
+        service=memory_binding.current(),
+        persona_id=memory_binding.persona_scope(character_id),
+    )
     entries = memory.load()
     dismissed = memory.load_decisions().dismissed
     user_section = render_user_snapshot(entries, now=now, dismissed=dismissed)
@@ -430,6 +500,10 @@ class MemoryPayload:
     session_key: str = ""
     note_hits: Callable[[list[str]], Any] | None = None
     dismissed: frozenset[str] = frozenset()
+    #: 温层里那一段近期纪要（日/周/月）的渲染文本；没有纪要时是空串。它**已经**
+    #: 拼进 ``text`` 的尾部（否则没人会去读第二个字段），单独留一份是为了让调用方
+    #: 与用例能分别量"热段"和"纪要段"各自占了多少预算。
+    digest_text: str = ""
 
 
 def memory_payload(
@@ -446,6 +520,13 @@ def memory_payload(
     （b）``MemoryPayload.dismissed`` → ``build_messages → augment_for_turn →
     recall``（命中段）。**只给 recall 传、不传 user 段**会让用户的「都留着」在
     恒定注入段永远不生效，而且不报错。
+
+    本批追加（三层存储）：温层里的**近期日/周/月纪要**拼在 ``text`` 尾部。它只在
+    纪要目录真的存在（也就是真的聊过天并被后台刷新过）时才出现，所以没有纪要的
+    用户目录里 ``payload.text`` 与本批之前逐字节相同（用例
+    ``test_digest_store_absent_keeps_payload_byte_identical`` 钉着）。两段各有
+    自己的硬上限（``HOT_CHAR_LIMIT`` / ``WARM_DIGEST_CHAR_LIMIT``），总量
+    ``memory_tiers.INJECT_TOTAL_CHAR_LIMIT`` 不随历史增长。
     """
     if not enabled:
         return MemoryPayload()
@@ -453,13 +534,34 @@ def memory_payload(
     if not entries:
         return MemoryPayload(session_key=str(memory.path))
     dismissed = memory.load_decisions().dismissed
+    hot_text = render_user_snapshot(
+        entries, char_limit=char_limit, dismissed=dismissed)
+    digest_text = _warm_digest_block(memory)
+    text = "\n\n".join(part for part in (hot_text, digest_text) if part)
     return MemoryPayload(
-        text=render_user_snapshot(entries, char_limit=char_limit, dismissed=dismissed),
+        text=text,
         entries=entries,
         session_key=str(memory.path),
         note_hits=memory.note_recalled,
         dismissed=dismissed,
+        digest_text=digest_text,
     )
+
+
+def _warm_digest_block(memory: "ChatMemory") -> str:
+    """温层纪要段（纯读、有界、失败静默）。
+
+    读一次 ``.memory-digest/digests.json``（mtime+size 缓存），挑在近期窗口内的
+    那几条渲染成一段。任何异常都只是"这一段没有"，绝不打断对话路径。
+    """
+    try:
+        records = DigestStore(memory.path.parent).warm()
+    except Exception:  # noqa: BLE001 - 纪要段是旁路，读失败就当没有
+        log.warning("记忆纪要读取失败（本轮不注入纪要段）: %s", memory.path.parent)
+        return ""
+    if not records:
+        return ""
+    return render_digest_block(records)
 
 
 def _fail_retry_delay(failures: int) -> float:
@@ -486,8 +588,10 @@ class _HitWriteQueue:
         self._last_sweep: float | None = None
         self._sweep_moment: datetime | None = None
         self._force = False
+        self._forced_batch = False
         self._thread: threading.Thread | None = None
         self._failures = 0
+        self._last_digest_refresh: float | None = None
         self._clock: Callable[[], datetime] = lambda: datetime.now().astimezone()
 
     # ------------------------------------------------------------ 入队 / 查询
@@ -561,6 +665,7 @@ class _HitWriteQueue:
                 # v2f L1：失败不在这里打完整 traceback；退避重试，连续失败到
                 # MAX_HIT_WRITE_ATTEMPTS 次后由下面统一记一条 warning 并放弃本批。
                 succeeded = None
+            forced = self._forced_batch
             with self._cond:
                 now = time.monotonic()
                 if succeeded is True:
@@ -591,6 +696,24 @@ class _HitWriteQueue:
                         self._cond.wait(
                             timeout=_fail_retry_delay(self._failures))
                 self._cond.notify_all()
+            if succeeded is True and not forced:
+                # 日/周/月纪要的**唯一**刷新点：同一条 daemon 线程、真正的后台
+                # （GUI 线程零磁盘写这条纪律不破），且每 ``DIGEST_REFRESH_SECONDS``
+                # 才真的跑一次。强制冲刷（``flush()``：测试与退出收口）不额外做
+                # 派生工作——那条路径上多写一份文件只会把退出拖长。
+                self._maybe_refresh_digests()
+
+    def _maybe_refresh_digests(self) -> None:
+        """低频刷新近期会话的日/周/月纪要（失败只记日志，绝不抛出）。"""
+        now = time.monotonic()
+        if (self._last_digest_refresh is not None
+                and now - self._last_digest_refresh < DIGEST_REFRESH_SECONDS):
+            return
+        self._last_digest_refresh = now
+        try:
+            DigestStore(self.path.parent).refresh()
+        except Exception:  # noqa: BLE001 - 摘要是派生数据，失败下一轮自愈
+            log.exception("记忆纪要刷新失败（已静默）: %s", self.path.parent)
 
     def _collect_locked(self) -> tuple[dict[str, datetime], datetime | None] | None:
         while True:
@@ -601,7 +724,9 @@ class _HitWriteQueue:
                 sweep = self._sweep_moment
                 self._sweep_moment = None
                 self._force = False
+                self._forced_batch = True
                 return (ids, sweep) if (ids or sweep is not None) else None
+            self._forced_batch = False
             ready: dict[str, datetime] = {}
             wait_for: float | None = None
             for entry_id, moment in self._pending.items():
@@ -626,7 +751,12 @@ class _HitWriteQueue:
         ids: dict[str, datetime],
         sweep_moment: datetime | None,
     ) -> bool | None:
-        memory = ChatMemory(self.path, clock=self._clock)
+        from . import memory_binding
+
+        # 命中计数是本地排序启发式（服务模式只在进程内记），构造点仍要走同一个绑定：
+        # 命中写回不该悄悄回到文件模式。
+        memory = ChatMemory(
+            self.path, clock=self._clock, service=memory_binding.current())
         return memory._apply_hit_batch(ids, sweep_moment)
 
 
@@ -691,8 +821,28 @@ class ChatMemory:
         max_entries: int = MAX_ENTRIES,
         max_total_chars: int = MAX_TOTAL_CHARS,
         lock_timeout_ms: int = DEFAULT_LOCK_TIMEOUT_MS,
+        service: "MemoryService | None" = None,
+        persona_id: str = "",
+        legacy_stopped: bool = False,
     ) -> None:
         self.path = _resolved(path)
+        #: 记忆服务客户端。给了它就是**唯一**的持久读写通道（GUI / 角色聊天 /
+        #: Harness / headless 走同一个写者，`pet-store` 的三张 memory 表）；
+        #: 不给则退回既有 `memory.json`（迁移之前的行为、以及服务起不来时的只读面）。
+        #: 迁移之后**不许**再往旧文件写：服务不可用时写入明确失败，不静默双写。
+        self._service = service
+        #: 角色私有作用域的身份（服务端按 scope=persona + 这个 id 隔离）。
+        #: 缺省取 `<角色目录>/memory.json` 的目录名；显式给就以显式给的为准。
+        self.persona_id = str(persona_id or "")
+        if service is not None and not self.persona_id:
+            self.persona_id = self.path.parent.name
+        #: 命中时间在服务模式下的进程内缓存：命中次数是**本地排序启发式**，
+        #: 不是权威事实，所以它不落服务（见 `note_recalled`）。
+        self._hits_local: dict[str, datetime] = {}
+        #: 迁移已完成（服务里已经是权威、旧 JSON 只剩回滚用途）⇒ **旧读路径停止**：
+        #: 读返回"读不到"、写明确失败，绝不拿一份过期副本当记忆继续用。
+        #: 判据只有一个：`memory_migration.legacy_stopped_for(path)` 读到的回执。
+        self._legacy_stopped = bool(legacy_stopped)
         self._clock = clock or (lambda: datetime.now().astimezone())
         self.max_entries = max(1, int(max_entries))
         self.max_total_chars = max(MAX_ENTRY_CHARS, int(max_total_chars))
@@ -727,6 +877,261 @@ class ChatMemory:
             delay = min(delay * 2, _RETRY_MAX_DELAY)
         raise AssertionError(f"重试循环不可达（attempts={attempts}）")
 
+    # ------------------------------------------------------------ 记忆服务（单写者）
+    #
+    # 服务模式下的两个唯一端口：读走 `_service_entries_strict`，写走 `_write` 的
+    # 服务分支。其余方法（add / apply_ops / update_layer / set_archived / remove /
+    # clear …）**一行都不用改语义**：它们照旧在那个端口上做"读→改→写"，
+    # 只是落点从一份 JSON 变成服务端的一次次 mutation（每次一个事务、单一写者）。
+    def _service_kwargs(self) -> dict[str, Any]:
+        return {"scope": SCOPE_PERSONA, "persona_id": self.persona_id}
+
+    def _service_entries_strict(self) -> list[dict[str, Any]] | None:
+        """服务端读；**读失败返回 None**（与 `_read_entries_strict` 同一口径）。"""
+        service = self._service
+        if service is None:
+            return []
+        try:
+            # 读面**不**限定 scope：`scope=None` + `persona_id` 让服务端按可见性规则
+            # 返回"共享的用户偏好 + 这个角色私有的事实"（§15.2：userProfile 共享、
+            # 人设 personaId 私有）。写面仍只写 persona 域——一条角色里的观察不许
+            # 自己变成"用户的真实经历"。
+            page = service.query(
+                limit=max(1, int(self.max_entries) * 2),
+                include_archived=True,
+                persona_id=self.persona_id,
+            )
+        except MemoryServiceError as exc:
+            log.warning("对话记忆服务读取失败: %s (%s)", self.path, exc)
+            return None
+        return records_to_legacy_entries(page.entries)
+
+    def _service_add_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        origin: str,
+    ) -> bool:
+        """把一条（本地形状的）条目写进服务。返回是否真的写成功。"""
+        service = self._service
+        if service is None:
+            return False
+        text = str(entry.get("text") or "")
+        if not text:
+            return False
+        draft = MemoryDraft(
+            scope=SCOPE_PERSONA,
+            scope_id=self.persona_id,
+            kind=kind_for_layer(entry.get("layer")),
+            text=text,
+            origin=origin,
+            source_refs=[legacy_source_ref("chat", digest=str(entry.get("source_digest") or ""))],
+            pinned=bool(entry.get("pinned")),
+            observed_at=str(entry.get("observed_at") or ""),
+            source_digest=str(entry.get("source_digest") or ""),
+            source_path=str(entry.get("source_path") or ""),
+        )
+        try:
+            reply = service.mutate(operation="add", draft=draft)
+        except MemoryServiceError as exc:
+            log.warning("对话记忆写入失败（服务不可用）: %s (%s)", self.path, exc)
+            return False
+        if reply.outcome == "refused":
+            self.last_reject = _reject_code(reply.reason)
+            log.warning(
+                "记忆写入被服务端拒绝（未落盘、未回显原文）: reason=%s detail=%s path=%s",
+                reply.reason, reply.detail, self.path)
+            return False
+        if reply.outcome == "conflict":
+            # 同一个 id 的 CAS 失配：这是调用方的错，不是"写成功"。
+            log.warning("对话记忆写入冲突（revision 已变）: %s", self.path)
+            return False
+        if entry.get("archived") and reply.entry is not None:
+            # 旧 API 允许"直接写一条已归档的条目"（dream 归档走这条路）。
+            return self._service_mutate(
+                OP_ARCHIVE, entry_id=reply.entry.id, expected=reply.entry.revision)
+        return True
+
+    def _service_mutate(
+        self,
+        operation: str,
+        *,
+        entry_id: str,
+        expected: int | None = None,
+    ) -> bool:
+        service = self._service
+        if service is None:
+            return False
+        try:
+            reply = service.mutate(
+                operation=operation,
+                entry_id=entry_id,
+                expected_revision=expected,
+            )
+        except MemoryServiceError as exc:
+            log.warning("对话记忆服务写入失败: %s (%s)", self.path, exc)
+            return False
+        if reply.outcome == "refused":
+            self.last_reject = _reject_code(reply.reason)
+            log.warning("记忆操作被服务端拒绝: reason=%s path=%s", reply.reason, self.path)
+            return False
+        return reply.outcome in ("applied", "replayed")
+
+    def _service_add(
+        self,
+        text: str,
+        *,
+        keywords: list[str],
+        explicit_layer: str | None,
+        source: str,
+    ) -> tuple[dict[str, Any], bool] | None:
+        """`add()` 的服务分支：一次 mutation 就够，不走本地读改写。"""
+        service = self._service
+        if service is None:
+            return None
+        layer = explicit_layer or DEFAULT_LAYER
+        entry = {
+            "id": "",
+            "text": text,
+            "source": str(source or "manual"),
+            "layer": layer,
+            "keywords": keywords,
+            "created_at": self._clock().isoformat(),
+            "updated_at": self._clock().isoformat(),
+            "hits": 1,
+        }
+        origin = ORIGIN_EXTRACTED if str(source or "") == "auto" else ORIGIN_EXPLICIT_USER
+        draft = MemoryDraft(
+            scope=SCOPE_PERSONA,
+            scope_id=self.persona_id,
+            kind=kind_for_layer(layer),
+            text=text,
+            origin=origin,
+            source_refs=[legacy_source_ref("chat")],
+        )
+        try:
+            reply = service.mutate(operation="add", draft=draft)
+        except MemoryServiceError as exc:
+            log.warning("对话记忆写入失败（服务不可用）: %s (%s)", self.path, exc)
+            return None
+        if reply.outcome == "refused":
+            self.last_reject = _reject_code(reply.reason)
+            log.warning(
+                "记忆写入被服务端拒绝（未落盘、未回显原文）: reason=%s detail=%s source=%s path=%s",
+                reply.reason, reply.detail, str(source or "manual"), self.path)
+            return None
+        if reply.outcome == "conflict":
+            log.warning("对话记忆写入冲突（revision 已变）: %s", self.path)
+            return None
+        if reply.entry is None:
+            log.warning("对话记忆写入回执缺少条目: %s", self.path)
+            return None
+        entry["id"] = reply.entry.id
+        entry["revision"] = reply.entry.revision
+        entry["created_at"] = reply.entry.created_at or entry["created_at"]
+        entry["updated_at"] = reply.entry.updated_at or entry["updated_at"]
+        created = reply.outcome == "applied"
+        if layer == "topic":
+            entry["last_hit_at"] = entry["updated_at"]
+        return entry, created
+
+    def _service_remove(self, entry_id: str) -> bool:
+        """`remove()` 的服务分支：显式删除 = 彻底删除（留墓碑，正文清空）。"""
+        return self._service_mutate(OP_PURGE, entry_id=str(entry_id))
+
+    def _service_clear(self) -> bool:
+        """`clear()` 的服务分支：把这个角色域内每一条都彻底删除，再清整理旁路目录。"""
+        service = self._service
+        if service is None:
+            return False
+        entries = self._service_entries_strict()
+        if entries is None:
+            self.last_clear_detail = "记忆服务读不到，本次没有清空"
+            return False
+        ok = True
+        for entry in entries:
+            ok &= self._service_mutate(
+                OP_PURGE, entry_id=str(entry.get("id")), expected=entry.get("revision"))
+        dream_gone, detail = self._remove_dream_dir()
+        problems = []
+        if not ok:
+            problems.append("有记忆条目没能删除（服务端拒绝）")
+        if not dream_gone:
+            problems.append(detail or "整理记录未能完全删除")
+        self.last_clear_detail = "；".join(problems)
+        return bool(ok and dream_gone)
+
+    def _write_via_service(self, entries: list[dict[str, Any]]) -> bool:
+        """把"读→改→写"算出来的新列表翻成服务端操作（按文本对齐，不认本地 id）。
+
+        为什么按文本对齐：本地条目 id 由本进程 `uuid4` 生成，服务端 id 是它自己算的
+        （`mem:<digest>`）。两者的**共同身份就是那条文本**（同 scope 同 kind 同文本
+        就是同一条记忆，去重规则本来如此），所以整表写入用文本对齐才不会把
+        "同一条记忆"当成两条。
+        """
+        service = self._service
+        if service is None:
+            return False
+        before = self._service_entries_strict()
+        if before is None:
+            return False
+        old_by_text = {str(item.get("text") or ""): item for item in before}
+        new_texts = {str(item.get("text") or "") for item in entries}
+        ok = True
+        # ① 封存 / 复活：只看匹配上的条目（文本没变，状态变了）
+        for entry in entries:
+            old = old_by_text.get(str(entry.get("text") or ""))
+            if old is None:
+                continue
+            if bool(entry.get("archived")) == bool(old.get("archived")):
+                continue
+            ok &= self._service_mutate(
+                OP_ARCHIVE if entry.get("archived") else OP_RESTORE,
+                entry_id=str(old.get("id")),
+                expected=old.get("revision"),
+            )
+        # ①b 换层（fact↔lesson↔topic）：文本没变、种类变了，是一条 revise 而不是新条目
+        for entry in entries:
+            old = old_by_text.get(str(entry.get("text") or ""))
+            if old is None or layer_of(entry) == layer_of(old):
+                continue
+            draft = MemoryDraft(
+                scope=SCOPE_PERSONA,
+                scope_id=self.persona_id,
+                kind=kind_for_layer(entry.get("layer")),
+                text=str(entry.get("text") or ""),
+                origin=ORIGIN_EXPLICIT_USER,
+                source_refs=[legacy_source_ref("chat")],
+                pinned=bool(entry.get("pinned")),
+            )
+            try:
+                reply = service.mutate(
+                    operation="revise",
+                    draft=draft,
+                    entry_id=str(old.get("id")),
+                    expected_revision=old.get("revision"),
+                )
+            except MemoryServiceError as exc:
+                log.warning("对话记忆换层失败: %s (%s)", self.path, exc)
+                ok = False
+                continue
+            if reply.outcome not in ("applied", "replayed"):
+                log.warning("对话记忆换层被拒绝: outcome=%s path=%s", reply.outcome, self.path)
+                ok = False
+        # ② 新增（自动提炼走这里：origin=extracted，落 persona 域，不是"用户的真实经历"）
+        for entry in entries:
+            if str(entry.get("text") or "") in old_by_text:
+                continue
+            origin = ORIGIN_EXTRACTED if str(entry.get("source") or "") == "auto" else ORIGIN_EXPLICIT_USER
+            ok &= self._service_add_entry(entry, origin=origin)
+        # ③ 彻底删除（旧 `remove()` 的语义就是真删）
+        for text, old in old_by_text.items():
+            if text in new_texts:
+                continue
+            ok &= self._service_mutate(
+                OP_PURGE, entry_id=str(old.get("id")), expected=old.get("revision"))
+        return ok
+
     def _read_entries_strict(self) -> list[dict[str, Any]] | None:
         """读当前记忆列表；**"读失败"与"不存在/合法空/损坏"严格区分**。
 
@@ -736,6 +1141,11 @@ class ChatMemory:
           （add/remove）据此知道"盘上有没有旧记忆"是未知的，必须放弃本次修改；
           纯读路径（load）把 None 降级成空列表展示，降级结果绝不进读改写链。
         """
+        if self._service is not None:
+            return self._service_entries_strict()
+        if self._legacy_stopped:
+            log.warning("对话记忆已迁移到记忆服务，旧 %s 不再作为读写来源", self.path)
+            return None
         try:
             if not self.path.is_file():
                 return []
@@ -769,8 +1179,10 @@ class ChatMemory:
         （``note_recalled`` 去抖窗口内的 ``last_hit_at``）在副本上先行生效。
         """
         entries = self._read_entries_strict()
-        moment = datetime.now().astimezone()
-        cached = _cached_hits(self.path)
+        moment = self._clock()
+        # 服务模式下命中时间只在进程内（`note_recalled` 不落服务），本地文件那套缓存
+        # 不属于这条路径，混用会把"上一次运行的文件命中"当成这一轮的。
+        cached = dict(self._hits_local) if self._service is not None else _cached_hits(self.path)
         loaded: list[dict[str, Any]] = []
         for entry in entries or []:
             item = dict(entry)
@@ -860,8 +1272,11 @@ class ChatMemory:
             return None
         explicit_layer = normalize_layer(layer_hint) if layer_hint else None
         keywords = extract_keywords(raw)
+        if self._service is not None:
+            return self._service_add(
+                raw, keywords=keywords, explicit_layer=explicit_layer, source=source)
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return None
             try:
@@ -1000,7 +1415,7 @@ class ChatMemory:
         if not normalized:
             return False
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:
@@ -1120,7 +1535,7 @@ class ChatMemory:
         """单条改层（UI 下拉）；目标不存在 = 已达成 → True。"""
         target = normalize_layer(layer)
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:
@@ -1154,7 +1569,7 @@ class ChatMemory:
         过期"（v2d P2-4 起 FORGET 也写这三个字段，所以这条更重要了）。
         """
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:
@@ -1197,6 +1612,12 @@ class ChatMemory:
         """
         ids = {str(item) for item in (entry_ids or [])}
         moment = now or self._clock()
+        if self._service is not None:
+            # 命中次数是本地排序启发式，不是权威事实：服务模式不落盘、不落服务，
+            # 只在进程内让"刚被召回"的条目排在前面（重启后从头开始计数）。
+            for entry_id in ids:
+                self._hits_local[entry_id] = moment
+            return
         _hit_queue_for(self.path).record(ids, moment, self._clock)
 
     def sweep_archive(self, *, now: datetime | None = None) -> None:
@@ -1218,7 +1639,7 @@ class ChatMemory:
         ``None`` = 写盘失败（拿不到锁 / 读失败 / 写失败），调用方保留批次重试。
         """
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return None
             try:
@@ -1276,13 +1697,30 @@ class ChatMemory:
                 qlock.unlock()
 
     def _enforce_limits(self, entries: list[dict[str, Any]], *, protected: tuple = ()) -> None:
-        """条目数 / 总字符超限：按 hits 少 + 最老淘汰；刚加入的条目受保护
+        """条目数 / 总字符超限：按 ``entry_weight`` 升序淘汰；刚加入的条目受保护
         （单条已截到 MAX_ENTRY_CHARS，必然能在预算内存活，循环必然终止）。
 
         P3（SPEC-v2c-dream §3）：淘汰键前加一个「受保护」分量——manual 与
         lesson 条目排**最后**，当且仅当非保护候选为空（全库只剩受保护条目）时
         才淘汰受保护条目并记一条 ``log.warning``。口径是**优先保留**，不是
         「永不删除」：预算必须仍然硬生效，不能因为保护而让库无界增长。
+
+        批 10C W3：淘汰键的中间分量从「hits 少」换成**多维权重**，并在权重之前
+        插入一个「冷条目」分量。
+
+        本批（三层存储）：挑谁先走的判据整体下沉到
+        ``memory_tiers.eviction_key``，档位是四档而不是两档——
+
+        1. 冷档（已归档 / 未决冲突落败方）先走：它们本来就不参与任何注入；
+        2. 一次性内容（非手钉的 ``topic``）次之：设计寿命就是会过时；
+        3. 普通事实（非手钉的 ``fact``）再次；
+        4. 受保护（manual / lesson / user 层）最后，当且仅当候选里只剩受保护条目
+           时才动它并记一条 ``log.warning``。
+
+        **淘汰权重不看创建时间年龄**：``memory_tiers.eviction_weight`` 用
+        ``last_hit_at``（没有才退到写入时间）算衰减，所以"旧"本身不是删除理由——
+        一条半年前说的过敏事实排在一条昨天的一次性话题之后。上限口径（条数 /
+        总字符）一个字都没动，只是"挑谁"换了判据。
         """
         protected_ids = {id(e) for e in protected}
 
@@ -1290,17 +1728,29 @@ class ChatMemory:
             return (len(entries) > self.max_entries
                     or sum(len(str(e.get("text", ""))) for e in entries) > self.max_total_chars)
 
+        # 未超限就**什么都不算**（绝大多数 add 走这条路）：既不去问时钟（测试里的
+        # 可注入时钟是有限序列），也不做两两冲突扫描。
+        if not over():
+            return
+        moment = self._clock()
+        # 冲突扫描每次淘汰只做一次（条目正文此时不会变，落败方集合对本轮有效）：
+        # 放进 while 里会让"超限 50 条"变成 50 次两两扫描。
+        # Astra P1：必须带上用户“都留着”的裁决；否则已裁决的冲突仍被当成
+        # 未决冷条先删，等于用户决定被容量逻辑推翻。
+        dismissed = self.load_decisions().dismissed
+        penalized = conflict_penalties(entries, now=moment, dismissed=dismissed)
+
+        def victim_key(entry: dict[str, Any]) -> tuple:
+            return eviction_key(
+                entry, moment,
+                conflict=str(entry.get("id", "") or "") in penalized)
+
         warned = False
         while over():
             candidates = [e for e in entries if id(e) not in protected_ids]
             if not candidates:
                 break
-            victim = min(
-                candidates,
-                key=lambda e: (1 if _is_priority_protected(e) else 0,
-                               int(e.get("hits", 0) or 0),
-                               _iso_sort_key(e.get("created_at"))),
-            )
+            victim = min(candidates, key=victim_key)
             if _is_priority_protected(victim) and not warned:
                 warned = True
                 log.warning(
@@ -1310,8 +1760,10 @@ class ChatMemory:
 
     def remove(self, entry_id: str) -> bool:
         """按 id 删除一条（跨进程互斥）；目标不存在 = 已达成 → True。"""
+        if self._service is not None:
+            return self._service_remove(entry_id)
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:
@@ -1329,7 +1781,12 @@ class ChatMemory:
                 qlock.unlock()
 
     def _write(self, entries: list[dict[str, Any]]) -> bool:
-        """同目录唯一临时文件 + fsync + 原子替换落盘（纪律同 proactive_memory._write）。"""
+        """写入记忆。服务模式下一次次 mutation；否则同目录唯一临时文件 + fsync + 原子替换。"""
+        if self._service is not None:
+            return self._write_via_service(entries)
+        if self._legacy_stopped:
+            log.warning("对话记忆已迁移到记忆服务，本次不写旧 %s", self.path)
+            return False
         payload = json.dumps({"version": 1, "entries": entries}, ensure_ascii=False, indent=2)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -1386,8 +1843,10 @@ class ChatMemory:
         ``last_clear_detail`` 供 UI 区分「拿不到锁」与「``.dream/`` 残留」。
         """
         self.last_clear_detail = ""
+        if self._service is not None:
+            return self._service_clear()
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 self.last_clear_detail = "记忆文件正被占用，请稍后再试"
                 return False
@@ -1587,7 +2046,7 @@ class ChatMemory:
         # 锁外预读快照：**不作删除依据**，只在锁内那一份之上"多留一条"。
         prefetched = self._trusted_entries_map()
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:
@@ -1720,7 +2179,7 @@ class ChatMemory:
         """
         moment = now or self._clock()
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return {"status": "locked", "detail": "记忆文件正被占用，请稍后再试"}
             try:
@@ -1937,7 +2396,7 @@ class ChatMemory:
         plan_id = plan.plan_id()
         started = time.monotonic()
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return module.DreamResult(ok=False, reason="locked", run_id=run_id,
                                           plan_id=plan_id)
@@ -2164,7 +2623,7 @@ class ChatMemory:
         moment = now or self._clock()
         run_id = str(run_id or module.new_run_id())
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return "locked"
             try:
@@ -2216,7 +2675,7 @@ class ChatMemory:
         """
         moment = now or self._clock()
         with self._lock:
-            qlock = QLockFile(str(self._lock_file))
+            qlock = _qlock_file(self._lock_file)
             if not self._try_file_lock(qlock):
                 return False
             try:

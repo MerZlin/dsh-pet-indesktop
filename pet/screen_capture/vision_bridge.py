@@ -17,8 +17,9 @@ import copy
 import logging
 from typing import Any
 
-from PySide6.QtCore import QBuffer, QIODevice, Qt
 from PySide6.QtGui import QImage
+
+from .. import vision_payload
 
 log = logging.getLogger("dsh-pet-standalone")
 
@@ -38,31 +39,15 @@ SELECTION_PROMPT = (
 def image_to_jpeg_bytes(image: QImage, *, max_edge: int, quality: int) -> bytes:
     """选区图 → 内存 JPEG bytes（缩到最长边 ``max_edge``）。
 
-    纯 Qt 编码（``QImage.save`` 到 ``QBuffer``）：不必把选区再绕一趟 PIL，
-    也就不会在无图片依赖的构建里引入新的导入路径。图是 slice-1 已经统一过的
-    8-bit sRGB，这里只做缩放与编码。
+    缩放与编码走 ``vision_payload`` 的同一份实现（与 agent 内联 PNG 路径共用
+    几何规则与 QBuffer 编码管线），这里只钉住**格式选 JPEG** 这一产品决定：
+    选区问答走的是整屏模型端点，图大一点就多几秒与几倍 token。图是 slice-1
+    已经统一过的 8-bit sRGB，编码器不做格式转换。
     """
     if image is None or image.isNull():
         raise ValueError("选区图为空，没有可发送的画面")
-    scaled = image
-    longest = max(int(image.width()), int(image.height()))
-    if max_edge > 0 and longest > max_edge:
-        scaled = image.scaled(
-            int(max_edge), int(max_edge),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        if scaled.isNull():
-            raise RuntimeError("选区图缩放失败")
-    buffer = QBuffer()
-    if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise RuntimeError("无法打开内存缓冲用于编码截图")
-    try:
-        if not scaled.save(buffer, "JPEG", int(quality)):
-            raise RuntimeError("截图编码 JPEG 失败")
-        return bytes(buffer.data())
-    finally:
-        buffer.close()
+    return vision_payload.encode_qt_image(
+        vision_payload.scale_qt_image(image, max_edge), "JPEG", quality)
 
 
 def resolve_chat_context(config) -> tuple[Any, str]:
@@ -91,13 +76,14 @@ class ChatVisionChannel:
         self._prompt = SELECTION_PROMPT if prompt is None else str(prompt)
 
     def __call__(self, image: QImage) -> str:
+        from .. import desktop_facts
         from .. import vision as vision_mod
 
         provider, system_prompt = resolve_chat_context(self._config)
         payload = image_to_jpeg_bytes(
             image, max_edge=vision_mod.MAX_EDGE, quality=vision_mod.JPEG_QUALITY,
         )
-        app_info = vision_mod.foreground_app_info()
+        app_info = desktop_facts.foreground_app_info()
         return vision_mod.ask_about_screen(
             payload, app_info, system_prompt, provider, user_text=self._prompt,
         )
@@ -144,8 +130,6 @@ class VisionConversation:
 
     def ask(self, text: str) -> str:
         """发一轮：首轮把图一起带上，之后纯文本。返回模型答复（同步阻塞）。"""
-        import base64
-
         from .. import vision as vision_mod
 
         if self._jpeg is None:
@@ -154,10 +138,10 @@ class VisionConversation:
         if not self._history:
             if self._context_text:
                 question += f"\n\n（附图的文字识别参考：{self._context_text}）"
-            b64 = base64.b64encode(self._jpeg).decode("ascii")
             self._history.append({"role": "user", "content": [
                 {"type": "text", "text": question},
-                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
+                {"type": "image_url",
+                 "image_url": {"url": vision_payload.data_uri(self._jpeg, "image/jpeg")}},
             ]})
         else:
             self._history.append({"role": "user", "content": question})

@@ -14,13 +14,18 @@
 3. **操作数形式由可信代码决定**（§2.1.7）：relpath 参数一律渲染为**绝对路径**，
    盘符开头天然不含前导 `-`，因此 `-foo.py` 这类文件名可以正常执行而不成为选项。
 
-关于参数类型的范围（**与 spec 的差异，需评审裁决**）：spec §1.2 与 §2.2 写死
-「首版实际使用的参数类型只有 `int` 与 `relpath`…不预留空类型面」。本阶段任务书
-要求 schema 覆盖 `enum` / `version` / `short_text` 三种尚未使用的类型。这里采取的
-折中：三种类型**校验严格实现**（基线规则取自 §2.2.1 的字符串契约，`version` /
-`short_text` 的额外收紧属 fail-closed 加严，见各函数注释），但**产品配方清单一律
-不声明它们**（`recipes.py` 只用 `int` / `relpath`），因此对模型可见的参数面仍与
-§1.2/§2.2 一致。
+关于参数类型的范围：spec §1.2 与 §2.2 写死「首版实际使用的参数类型只有 `int` 与
+`relpath`…不预留空类型面」。首版因此只声明了这两种；**Harness P0（2026-11-01）**
+新增的枚举 module 执行面第一次真正用到 `enum`（`py_module.module`），`py_pytest` /
+`py_module` 的受控 `-k` 表达式用到 `short_text` + `pattern`（字符面白名单，见
+`ParamSpec.pattern`）。`version` 仍无产品配方声明，精确的版本号由 `--version` 的
+输出承担，不需要模型填。三种类型的校验规则本身与首版一致（基线取自 §2.2.1 的
+字符串契约，额外收紧属 fail-closed 加严，见各函数注释）。
+
+**分模块配方（`ModuleVariant`）**：一条配方可以有多个「同一可执行文件 + 不同
+`-m <module>`」的变体，每个变体各自持有**逐模块 argv 白名单**与参数集；`module`
+选择器是 `enum`，取值只能来自变体表。合法键集合由选中的变体决定——因此
+「另一个模块的参数」在这条请求里就是未知参数，而不是被忽略的尾参。
 """
 
 from __future__ import annotations
@@ -51,6 +56,9 @@ MODEL_BODY_LIMIT_BYTES = 8 * 1024
 
 #: `argv` 里代表「解析出的可信绝对路径 exe」的占位符（§2.1 固定 argv 的 `PY`/`GIT`…）。
 EXE_PLACEHOLDER = "<exe>"
+#: 分模块配方 `argv` 里代表「本条变体的模块名」的占位符。变体 argv 必须**恰好出现一次**：
+#: 选择器的取值因此一定被 argv 消费掉，不存在「收了参数却没落到命令行」的形态。
+MODULE_PLACEHOLDER = "<module>"
 
 #: `cwd_role` 的两个取值（§2.1 的 cwd 表）。
 CWD_ROLE_SANDBOX = "sandbox_cwd"
@@ -123,18 +131,30 @@ def check_string_value(value: object, *, field_name: str = "参数") -> str:
 
 _PARAM_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _RECIPE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_MODULE_TOKEN_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*$")
 
 
 @dataclass(frozen=True, slots=True)
 class ParamRef:
-    """`argv` 模板里的参数槽位（§2.1「参数→argv 映射」）。"""
+    """`argv` 模板里的参数槽位（§2.1「参数→argv 映射」）。
+
+    `flag` 非空表示这个槽位是「固定选项 + 值」两段：参数**缺省**时两段一起不出现
+    （例如 `-k <表达式>`）。这是可选参数唯一被允许的落地形态——把它们塞成一个
+    字符串再拆词就等于把拼命令行的手艺交给运行时，那正是受控执行要禁掉的东西。
+    """
 
     name: str
+    flag: str = ""
 
     def __post_init__(self) -> None:
         if type(self.name) is not str or not _PARAM_NAME_RE.match(self.name):
             raise RecipeSchemaError(f"参数槽位名非法：{self.name!r}")
+        if self.flag:
+            if type(self.flag) is not str or len(self.flag) < 2 or not self.flag.startswith("-"):
+                raise RecipeSchemaError(f"参数槽位 {self.name}: flag 必须是 '-x' 形式的固定选项")
+            if any(_is_control(char) for char in self.flag):
+                raise RecipeSchemaError(f"参数槽位 {self.name}: flag 含控制字符")
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +192,10 @@ class ParamSpec:
     extensions: tuple[str, ...] = ()
     max_chars: int = 0
     identity_bytes_limit: int | None = None
+    #: `short_text` 的字符面白名单（`re.fullmatch` 口径）。空串 = 不额外限制。
+    #: 只允许 `short_text` 声明它：`-k` 表达式这类「必须是单个 argv 元素、且只需要
+    #: 一小撮字符」的值靠它封住 shell 元字符，而不是靠运行时过滤。
+    pattern: str = ""
 
     def __post_init__(self) -> None:
         if type(self.name) is not str or not _PARAM_NAME_RE.match(self.name):
@@ -180,6 +204,13 @@ class ParamSpec:
             raise RecipeSchemaError(f"{self.name}: 未知参数类型 {self.kind!r}")
         if type(self.required) is not bool:
             raise RecipeSchemaError(f"{self.name}: required 必须是 bool")
+        if self.pattern:
+            if self.kind != "short_text":
+                raise RecipeSchemaError(f"{self.name}: 只有 short_text 接受 pattern（{self.kind} 不接受）")
+            try:
+                re.compile(self.pattern)
+            except re.error as exc:
+                raise RecipeSchemaError(f"{self.name}: pattern 不是合法正则：{exc}") from exc
         object.__setattr__(self, "choices", tuple(self.choices))
         object.__setattr__(
             self, "extensions", tuple(str(item).lower() for item in self.extensions)
@@ -314,6 +345,12 @@ class ParamSpec:
             # 与 §2.1.7 的操作数纪律一致：本版没有为短文本准备安全操作数形式，
             # 因此选项形态的输入按 fail-closed 拒绝。
             raise RequestRejected("schema_invalid", f"{self.name} 不得以 '-' 开头")
+        if self.pattern and re.fullmatch(self.pattern, value) is None:
+            raise RequestRejected(
+                "schema_invalid",
+                f"{self.name} 含不允许的字符（受控字符面：字母数字与 {self.pattern} 里的标点，"
+                "不含引号/反斜杠/分号/管道/美元/尖括号/反引号）",
+            )
         return value
 
 
@@ -499,9 +536,84 @@ def _absolute_operand(target: str) -> str:
 # --------------------------------------------------------------------------
 
 
+def _check_argv_shape(owner: str, argv: tuple[object, ...], *, requires_module_token: bool) -> None:
+    """argv 模板的公共加载期检查（静态配方与模块变体共用一套口径）。"""
+    if not argv:
+        raise RecipeSchemaError(f"{owner}: argv 不得为空")
+    if argv[0] != EXE_PLACEHOLDER:
+        raise RecipeSchemaError(f"{owner}: argv[0] 必须是 {EXE_PLACEHOLDER}（exe 由可信侧解析，绝不查 PATH）")
+    for token in argv:
+        if isinstance(token, ParamRef):
+            continue
+        if type(token) is not str:
+            raise RecipeSchemaError(f"{owner}: argv 元素必须是 str 或 ParamRef")
+        if any(_is_control(char) for char in token):
+            raise RecipeSchemaError(f"{owner}: argv 字面量含控制字符")
+    module_tokens = sum(1 for token in argv if token == MODULE_PLACEHOLDER)
+    if requires_module_token and module_tokens != 1:
+        raise RecipeSchemaError(f"{owner}: argv 必须恰好含一个 {MODULE_PLACEHOLDER}（模块选择器要被命令行真正消费）")
+    if not requires_module_token and module_tokens:
+        raise RecipeSchemaError(f"{owner}: 静态配方的 argv 不含 {MODULE_PLACEHOLDER}（它只属于模块变体）")
+
+
+def _check_param_slots(owner: str, argv: tuple[object, ...], params: tuple[ParamSpec, ...]) -> None:
+    """参数 ↔ argv 槽位的双向对账（声明了就必须被消费，反之亦然）。"""
+    names = [spec.name for spec in params]
+    if len(set(names)) != len(names):
+        raise RecipeSchemaError(f"{owner}: 参数名重复")
+    slots = [token for token in argv if isinstance(token, ParamRef)]
+    slot_names = [token.name for token in slots]
+    if len(set(slot_names)) != len(slot_names):
+        raise RecipeSchemaError(f"{owner}: argv 里同一参数出现多次")
+    for slot in slot_names:
+        if slot not in names:
+            raise RecipeSchemaError(f"{owner}: argv 引用了未声明的参数 {slot!r}")
+    for spec in params:
+        hits = [token for token in slots if token.name == spec.name]
+        if not hits:
+            raise RecipeSchemaError(f"{owner}: 声明的参数 {spec.name!r} 没有 argv 槽位")
+        if spec.required:
+            if any(token.flag for token in hits):
+                raise RecipeSchemaError(f"{owner}: 必需参数 {spec.name!r} 必须是裸槽位")
+        elif not all(token.flag for token in hits):
+            # 可选参数只能以「固定选项 + 值」出现：缺省时两段一起消失，不留空元素。
+            raise RecipeSchemaError(f"{owner}: 可选参数 {spec.name!r} 必须带固定选项（否则缺省时只能留空元素）")
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleVariant:
+    """`python -m <module>` 的一个白名单变体（Harness P0 的逐模块 argv 白名单）。
+
+    每个变体自带完整 argv 与自己的参数集：`module=pytest` 有 `select`，`ruff` /
+    `mypy` / `compileall` 没有——因此「把 -k 传给 ruff」在校验层就是未知参数。
+    `timeout_cap=0` 表示继承配方级上限（配方级是各模块的最大值）。
+    """
+
+    module: str
+    argv: tuple[object, ...]
+    params: tuple[ParamSpec, ...] = ()
+    timeout_cap: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.module) is not str or not _MODULE_TOKEN_RE.match(self.module):
+            raise RecipeSchemaError(f"模块名非法：{self.module!r}（只能是小写字母开头的标识符）")
+        object.__setattr__(self, "argv", tuple(self.argv))
+        object.__setattr__(self, "params", tuple(self.params))
+        owner = f"模块 {self.module}"
+        _check_argv_shape(owner, self.argv, requires_module_token=True)
+        _check_param_slots(owner, self.argv, self.params)
+        if self.timeout_cap and (type(self.timeout_cap) is not int or not 1 <= self.timeout_cap <= 600):
+            raise RecipeSchemaError(f"{owner}: timeout_cap 必须是 0 或 1..600 的 int")
+
+
 @dataclass(frozen=True, slots=True)
 class Recipe:
-    """一条配方（§2.1 全量表字段 + schema 层的加载期校验）。"""
+    """一条配方（§2.1 全量表字段 + schema 层的加载期校验）。
+
+    **分模块配方**（`variants` 非空）不写 `argv` / `params`：argv 逐模块声明在变体里，
+    参数表由 `module` 选择器与各变体参数**推导**（同名参数必须在各变体里定义一致），
+    因此不存在「表里写了参数、命令行里没落」的形态。
+    """
 
     recipe_id: str
     min_tier: CapabilityTier
@@ -517,11 +629,22 @@ class Recipe:
     recipe_version: int = 1
     output_budget: OutputBudget = field(default_factory=OutputBudget)
     risk_notice: str = ""
+    #: 分模块配方的选择器参数名（`enum`，取值 = `variants` 的模块名，顺序一致）。
+    module_param: str = ""
+    variants: tuple[ModuleVariant, ...] = ()
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "variants", tuple(self.variants))
+        if type(self.module_param) is not str:
+            raise RecipeSchemaError(f"{self.recipe_id}: module_param 必须是 str")
         self._check_identity()
-        self._check_argv()
-        self._check_params()
+        if self.variants:
+            self._check_variants()
+        else:
+            if self.module_param:
+                raise RecipeSchemaError(f"{self.recipe_id}: 声明了 module_param 就必须给 variants")
+            self._check_argv()
+            self._check_params()
 
     def _check_identity(self) -> None:
         if type(self.recipe_id) is not str or not _RECIPE_ID_RE.match(self.recipe_id):
@@ -549,34 +672,39 @@ class Recipe:
 
     def _check_argv(self) -> None:
         object.__setattr__(self, "argv", tuple(self.argv))
-        if not self.argv:
-            raise RecipeSchemaError(f"{self.recipe_id}: argv 不得为空")
-        if self.argv[0] != EXE_PLACEHOLDER:
-            raise RecipeSchemaError(f"{self.recipe_id}: argv[0] 必须是 {EXE_PLACEHOLDER}（exe 由可信侧解析，绝不查 PATH）")
-        for token in self.argv:
-            if isinstance(token, ParamRef):
-                continue
-            if type(token) is not str:
-                raise RecipeSchemaError(f"{self.recipe_id}: argv 元素必须是 str 或 ParamRef")
-            if any(_is_control(char) for char in token):
-                raise RecipeSchemaError(f"{self.recipe_id}: argv 字面量含控制字符")
+        _check_argv_shape(self.recipe_id, self.argv, requires_module_token=False)
 
     def _check_params(self) -> None:
         object.__setattr__(self, "params", tuple(self.params))
-        names = [spec.name for spec in self.params]
-        if len(set(names)) != len(names):
-            raise RecipeSchemaError(f"{self.recipe_id}: 参数名重复")
-        slots = [token.name for token in self.argv if isinstance(token, ParamRef)]
-        if len(set(slots)) != len(slots):
-            raise RecipeSchemaError(f"{self.recipe_id}: argv 里同一参数出现多次")
-        for slot in slots:
-            if slot not in names:
-                raise RecipeSchemaError(f"{self.recipe_id}: argv 引用了未声明的参数 {slot!r}")
-        for spec in self.params:
-            if spec.name not in slots:
-                raise RecipeSchemaError(f"{self.recipe_id}: 声明的参数 {spec.name!r} 没有 argv 槽位")
-            if not spec.required:
-                raise RecipeSchemaError(f"{self.recipe_id}: argv 槽位参数必须是必需参数")
+        _check_param_slots(self.recipe_id, self.argv, self.params)
+
+    def _check_variants(self) -> None:
+        if self.argv:
+            raise RecipeSchemaError(f"{self.recipe_id}: 分模块配方的 argv 必须留空（argv 逐模块声明在 variants 里）")
+        if self.params:
+            raise RecipeSchemaError(
+                f"{self.recipe_id}: 分模块配方的参数由 module 选择器与各模块参数推导，不得另写 params"
+            )
+        if type(self.module_param) is not str or not _PARAM_NAME_RE.match(self.module_param):
+            raise RecipeSchemaError(f"{self.recipe_id}: module_param 非法：{self.module_param!r}")
+        modules = [variant.module for variant in self.variants]
+        if len(set(modules)) != len(modules):
+            raise RecipeSchemaError(f"{self.recipe_id}: 模块名重复")
+        union: dict[str, ParamSpec] = {}
+        for variant in self.variants:
+            for spec in variant.params:
+                if spec.name == self.module_param:
+                    raise RecipeSchemaError(
+                        f"{self.recipe_id}: 模块 {variant.module} 的参数 {spec.name!r} 与选择器同名"
+                    )
+                known = union.get(spec.name)
+                if known is not None and known != spec:
+                    raise RecipeSchemaError(
+                        f"{self.recipe_id}: 参数 {spec.name!r} 在不同模块里的定义不一致"
+                    )
+                union[spec.name] = spec
+        selector = ParamSpec(name=self.module_param, kind="enum", choices=tuple(modules))
+        object.__setattr__(self, "params", (selector, *union.values()))
 
     # ---- 查询与渲染 --------------------------------------------------------
 
@@ -590,18 +718,55 @@ class Recipe:
     def param_names(self) -> tuple[str, ...]:
         return tuple(spec.name for spec in self.params)
 
+    def variant_for(self, module: str) -> ModuleVariant:
+        for variant in self.variants:
+            if variant.module == module:
+                return variant
+        raise KeyError(module)
+
+    def argv_template_for(self, operands: Mapping[str, str]) -> tuple[object, ...]:
+        """本条请求实际要渲染的 argv 模板（分模块配方按选择器取变体）。"""
+        if not self.variants:
+            return self.argv
+        module_value = operands.get(self.module_param)
+        if type(module_value) is not str:
+            raise RecipeSchemaError(f"{self.recipe_id}: 缺少模块选择器 {self.module_param!r} 的操作数")
+        try:
+            return self.variant_for(module_value).argv
+        except KeyError:
+            raise RecipeSchemaError(f"{self.recipe_id}: 未知模块 {module_value!r}") from None
+
+    def timeout_for(self, values: Sequence[tuple[str, object]] = ()) -> int:
+        """本次请求可申请的单次上限（分模块配方按模块取，缺省继承配方级）。"""
+        if not self.variants:
+            return int(self.timeout_cap)
+        variant = self.variant_for(dict(values).get(self.module_param))
+        return int(variant.timeout_cap or self.timeout_cap)
+
     def build_argv(self, *, exe_path: str, operands: Mapping[str, str]) -> tuple[str, ...]:
         """可信侧生成最终 argv（§2.1.7）：`exe_path` 必须是解析出的绝对路径。"""
         if not os.path.isabs(exe_path):
             raise RecipeSchemaError(f"{self.recipe_id}: exe_path 必须是绝对路径（绝不查 PATH、绝不用工作区内同名程序）")
+        template = self.argv_template_for(operands)
+        module_name = ""
+        if self.variants:
+            module_name = str(operands[self.module_param])
         rendered: list[str] = []
-        for token in self.argv:
+        for token in template:
             if isinstance(token, ParamRef):
                 if token.name not in operands:
+                    if token.flag:
+                        continue  # 可选参数的「固定选项 + 值」两段一起消失
                     raise RecipeSchemaError(f"{self.recipe_id}: 缺少参数 {token.name!r} 的操作数")
+                if token.flag:
+                    rendered.append(token.flag)
                 rendered.append(operands[token.name])
+            elif token == EXE_PLACEHOLDER:
+                rendered.append(exe_path)
+            elif token == MODULE_PLACEHOLDER:
+                rendered.append(module_name)
             else:
-                rendered.append(exe_path if token == EXE_PLACEHOLDER else token)
+                rendered.append(token)
         return tuple(rendered)
 
 
@@ -615,10 +780,27 @@ def request_json_size(recipe_id: str, params: Mapping[str, object]) -> int:
     return len(canonical_json({"recipe_id": recipe_id, "params": dict(params)}).encode("utf-8"))
 
 
+def _request_specs(recipe: Recipe, params: Mapping[str, object]) -> tuple[ParamSpec, ...]:
+    """本条请求合法的参数声明表（分模块配方按选择器取变体）。
+
+    选择器本身先校验一次（类型 + 取值）：它决定「哪些键合法」，所以在键集合检查之前
+    就必须可信——这是 §2.2.1 三层顺序在分模块配方上的唯一细化，理由写在模块文档里。
+    """
+    if not recipe.variants:
+        return recipe.params
+    selector = recipe.spec(recipe.module_param)
+    if recipe.module_param not in params:
+        raise RequestRejected("schema_invalid", f"缺少必需参数 ['{recipe.module_param}']")
+    selector.validate(params[recipe.module_param])
+    variant = recipe.variant_for(params[recipe.module_param])
+    return (selector, *variant.params)
+
+
 def validate_params(recipe: Recipe, params: object) -> tuple[tuple[str, object], ...]:
     """§2.2.1 + §2.2.2/§2.2.3(1–8)：限长 → 键集合 → 逐参数类型/词法。
 
-    返回按配方声明顺序排列的 `(name, value)` 元组（值保持原样，供 §2.5.4 记录）。
+    返回按声明顺序排列的 `(name, value)` 元组（值保持原样，供 §2.5.4 记录）；
+    分模块配方的顺序是「选择器 + 该模块自己的参数」。
     """
     if not isinstance(params, Mapping):
         raise RequestRejected("schema_invalid", "params 必须是 JSON 对象")
@@ -631,21 +813,29 @@ def validate_params(recipe: Recipe, params: object) -> tuple[tuple[str, object],
             "schema_invalid", f"请求 JSON {size} bytes 超过上限 {REQUEST_JSON_MAX_BYTES} bytes"
         )
 
-    declared = {spec.name: spec for spec in recipe.params}
+    specs = _request_specs(recipe, params)
+    declared = {spec.name: spec for spec in specs}
     keys = list(params.keys())
     for key in keys:
         if type(key) is not str or key not in declared:
-            raise RequestRejected("schema_invalid", f"未知参数 {key!r}（不接受额外参数/尾参透传）")
+            detail = "不接受额外参数/尾参透传"
+            if recipe.variants:
+                # 让模型能自我纠正：这条请求的模块到底收哪几个参数。
+                detail = (
+                    f"module={params.get(recipe.module_param)!r} 只接受 "
+                    f"{sorted(declared)}；{detail}"
+                )
+            raise RequestRejected("schema_invalid", f"未知参数 {key!r}（{detail}）")
     if len(keys) != len(set(keys)):
         raise RequestRejected("schema_invalid", "参数键重复")
-    if len(keys) > len(recipe.params):
+    if len(keys) > len(specs):
         raise RequestRejected("schema_invalid", "参数个数多于配方声明")
-    missing = [spec.name for spec in recipe.params if spec.required and spec.name not in params]
+    missing = [spec.name for spec in specs if spec.required and spec.name not in params]
     if missing:
         raise RequestRejected("schema_invalid", f"缺少必需参数 {missing}")
 
     validated: list[tuple[str, object]] = []
-    for spec in recipe.params:
+    for spec in specs:
         if spec.name not in params:
             continue
         validated.append((spec.name, spec.validate(params[spec.name])))

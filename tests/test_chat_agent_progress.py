@@ -24,10 +24,13 @@ import threading
 
 import pytest
 
+from tests.helpers.chat_transport import record_requests, send_and_wait
+
+from pet.chat import agent_ask
 from pet.chat import agent_progress as ap
 from pet.chat import agent_tools as at
 from pet.chat.models import ProviderConfig, WebSearchSettings
-from pet.chat.providers import OpenAICompatibleProvider, StreamEvent
+from pet.chat.providers import OpenAICompatibleProvider, SAME_PROVIDER_ATTEMPTS, StreamEvent
 
 
 # ---------------------------------------------------------------- 假端点 / 夹具
@@ -87,6 +90,23 @@ def _tool_call(call_id, name, arguments):
 
 def _tool_round(content, *calls):
     return ('json', {'role': 'assistant', 'content': content, 'tool_calls': list(calls)})
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    """同 provider 重试的**策略**换成零等待（次数、分类、顺序全部照旧）。
+
+    本文件关心"失败有没有留下看得见的事实、密钥有没有进状态行"，不关心墙钟；
+    真实退避与 `Retry-After` 语义由 `tests/test_model_transport_recovery.py` 单独钉住。
+    规划轮与回答轮共用同一个策略常量（`providers.SAME_PROVIDER_RETRY`）。
+    """
+    from pet.chat import providers
+    from pet.chat import tool_execution as tx
+
+    monkeypatch.setattr(
+        providers, "SAME_PROVIDER_RETRY",
+        tx.RetryPolicy(max_attempts=providers.SAME_PROVIDER_ATTEMPTS, base_delay=0.0,
+                       max_delay=0.0, jitter=0.0, max_wait=10.0))
 
 
 def _no_tools():
@@ -641,11 +661,10 @@ def test_the_modern_chat_window_hands_the_cast_in_as_a_strict_guard(tmp_path, mo
     config.data["roleplay_cast"] = "李明，王芳"
     window = ChatWindow(config, "shenshen")
     captured: list = []
-    monkeypatch.setattr(window.service, "send",
-                        lambda messages, cfg, request_id=None: captured.append(cfg))
+    record_requests(monkeypatch, window, lambda messages, cfg: captured.append(cfg))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert captured, "发送路径没有被走到"
         sent_config = captured[0]
         assert sent_config.agent is None, "4.5.0 起现代窗不再构造 AgentRuntime"
@@ -721,6 +740,41 @@ def test_progress_never_leaks_paths_bodies_or_secrets():
     assert '…' in blob  # 长查询按上限截断
 
 
+def test_k4_discovery_tools_narrate_without_leaking_paths():
+    """K4 发现类工具的播报行：有图标、有动作名，但**不带路径正文**。
+
+    这些行会随回答写进 `ChatMessage.activity` 并落盘：`fs_grep` 的检索词、批量读取
+    的文件名都属于用户内容，播报只给「在做什么」和真实计数。
+    """
+    narrator = ap.ProgressNarrator()
+    find_start = ap.start_progress('fs_find', {'path': r'C:\Users\me\Desktop\报表\x.docx',
+                                              'pattern': '*.py'})
+    grep_start = ap.start_progress('fs_grep', {'path': '/home/u/notes/日记.md',
+                                              'pattern': '密钥在这里'})
+    many_start = ap.start_progress('fs_read_many', {'paths': ['a.py', 'b.py', 'c.py']})
+    lines = (narrator.narrate(find_start) + narrator.narrate(grep_start)
+             + narrator.narrate(many_start))
+    blob = ' '.join(lines)
+    assert '查找文件' in blob and '检索内容' in blob and '批量读取' in blob
+    assert '3 个文件' in blob
+    # 只留最后一段名字（与 fs_read/fs_list 同一口径）：父目录一律不上播报
+    assert 'x.docx' in blob and '日记.md' in blob
+    assert 'C:\\' not in blob and '/home/' not in blob and 'Desktop' not in blob
+    assert 'notes' not in blob
+    # 检索词属于用户内容，一个字符都不进播报
+    assert '密钥' not in blob
+    # 批量读取只说「几个文件」，不逐个点名
+    assert 'a.py' not in blob and 'b.py' not in blob
+
+    ok = ap.result_progress('fs_grep', {'path': 'a.txt', 'pattern': 'TODO'},
+                            ok=True, detail='2 条命中')
+    fail = ap.result_progress('fs_read_many', {'paths': ['a.txt']},
+                              ok=False, code='fs_read_many_partial')
+    text = ' '.join(narrator.narrate(ok) + narrator.narrate(fail))
+    assert '2 条命中' in text
+    assert '有文件没读成' in text, '原因码必须翻成人话，不许把部分失败说成成功'
+
+
 def test_line_bucket_keeps_old_and_new_glyphs_classified():
     assert ap.line_bucket('🔍 正在搜索：天气') == 'search'
     assert ap.line_bucket('📄 正在阅读：a.com') == 'search'
@@ -729,6 +783,8 @@ def test_line_bucket_keeps_old_and_new_glyphs_classified():
     assert ap.line_bucket('❗ 读取文件没成功：文件不在这里') == 'tool'
     assert ap.line_bucket('🚫 跑一条命令被拦下：你拒绝了') == 'tool'
     assert ap.line_bucket('⏹ 已停下，这一轮没做完') == 'tool'
+    # K4B 的删除图标也是工具行（它不能落进 search 档，否则面板摘要会把它当联网）
+    assert ap.line_bucket('🗑️ 已移入删除区:旧报告.txt') == 'tool'
     assert ap.line_bucket('我已经把资料整理好了') == ''
 
 
@@ -807,7 +863,7 @@ def test_provider_error_text_never_reaches_activity_with_a_credential(workspace)
     secret = 'sk-proj-' + 'Q7w8E9r0T1y2U3i4O5p6A7s8D9f0G1h2J3k4L5z6'
     message = f'Incorrect API key provided: {secret}. You can find your API key at ...'
     with _FakeEndpoint([
-        ('http', 500, message),
+        *(('http', 500, message) for _ in range(SAME_PROVIDER_ATTEMPTS)),
         _answer('好的，我直接回答'),
     ]) as ep:
         out = _run(_agent_config(ep.url, workspace))
@@ -860,11 +916,10 @@ def test_the_classic_chat_window_hands_both_guards_to_the_provider(tmp_path, mon
     config.data["roleplay_cast"] = "李明，王芳"
     window = LegacyChatWindow(config, "shenshen")
     captured: list = []
-    monkeypatch.setattr(window.service, "send",
-                        lambda messages, cfg, request_id=None: captured.append(cfg))
+    record_requests(monkeypatch, window, lambda messages, cfg: captured.append(cfg))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert captured, "发送路径没有被走到"
         sent_config = captured[0]
         assert sent_config.agent is None, "4.5.0 起经典窗也不再构造 AgentRuntime"
@@ -883,7 +938,10 @@ def test_a_later_tool_round_failure_is_reported_not_swallowed(workspace):
     secret = 'sk-proj-' + 'M4n5B6v7C8x9Z0l1K2j3H4g5F6d7S8a9P0o1I2u3'
     with _FakeEndpoint([
         _tool_round('', _tool_call('c1', 'fs_list', {'path': str(workspace)})),
-        ('http', 500, f'Incorrect API key provided: {secret}.'),
+        # 规划轮 500 走同 provider 有界重试：按 attempt 数把错误响应排满，
+        # 用尽之后才降级成"用已有资料回答"。
+        *(('http', 500, f'Incorrect API key provided: {secret}.')
+          for _ in range(SAME_PROVIDER_ATTEMPTS)),
         _answer('好的，我按已有资料回答'),
     ]) as ep:
         out = _run(_agent_config(ep.url, workspace))
@@ -980,3 +1038,319 @@ def test_web_fetch_target_only_ever_shows_a_validated_http_host():
         for line in lines:
             for leaked in ('private-note', 'passwd', 'alert(', 'text/html', '@', '\\'):
                 assert leaked not in line, (why, url, line)
+# ------------------------------------------------------------------ K3 任务账本
+def test_todo_write_has_a_progress_spec_and_its_detail_is_the_line():
+    """账本工具沿用既有播报口径：图标/动作名/完成说法都在同一张表里。"""
+    assert ap.spec_for('todo_write').glyph == '📋'
+    assert ap.spec_for('todo_write').label == '更新任务账本'
+    assert ap.line_bucket('📋 共 3 项 · 待办 1 · 完成 1') == 'tool'
+    progress = ap.result_progress(
+        'todo_write', {}, ok=True, detail='共 3 项 · 进行中「修 add()」· 待办 1 · 完成 1')
+    lines = ap.ProgressNarrator().narrate(progress)
+    assert lines == ('📋 共 3 项 · 进行中「修 add()」· 待办 1 · 完成 1',)
+    # 计划正文不进 target（target 只放文件名/主机名这类短目标）
+    assert ap.target_of('todo_write', {'items': [{'text': '修 add()'}]}) == ''
+
+
+@pytest.mark.parametrize('code, expected', [
+    ('plan_too_many', '清单最多 12 条'),
+    ('plan_duplicate', '有两项内容重复'),
+    ('plan_empty_text', '有一项没写内容'),
+    ('plan_invalid_status', '状态只能是待办/进行中/完成'),
+    ('plan_multiple_in_progress', '同时只能有一个进行中'),
+    ('plan_credential', '账本里不许写凭据'),
+    ('plan_path', '账本里不许写绝对路径'),
+    ('plan_write_failed', '账本没写进磁盘'),
+])
+def test_plan_reason_codes_have_plain_language(code, expected):
+    assert ap.reason_text(code) == expected
+    assert ap.reason_text(code, denied=False) != code
+
+
+def test_failed_todo_update_never_reads_as_success():
+    progress = ap.result_progress('todo_write', {}, ok=False, code='plan_too_many')
+    assert progress.phase == ap.PHASE_FAIL
+    line = ap.ProgressNarrator().narrate(progress)[0]
+    assert '没成功' in line
+    assert '待办' not in line and '完成' not in line
+
+
+# ------------------------------------------------------------------ P1 播报名册补齐
+#: `ask_user` 的全部原因码。**从内核常量取，不抄字面量**：`agent_ask` 加一个码，
+#: 这一份清单跟着长，下面每条用例也跟着红——"新码没进表"不可能悄悄发生。
+ASK_CODES = tuple(
+    value for name, value in sorted(vars(agent_ask).items())
+    if name.startswith('CODE_') and isinstance(value, str))
+
+
+def test_ask_user_has_its_own_progress_spec_instead_of_the_default_tool_line():
+    """`ask_user` 进 `TOOL_SPECS`：动作名说「提问」，不再笼统「正在调用工具」。"""
+    spec = ap.spec_for('ask_user')
+    assert spec is not ap._OTHER_SPEC, 'ask_user 必须有自己的口径，不许走默认那条'
+    assert spec.label == '提问'
+    assert spec.done == '问完了'
+    assert spec.kind == ap.KIND_OTHER, '它既不是读也不是写/跑，归到「其他」那一档'
+    # glyph 取的是**通用工具 glyph**（`_OTHER_SPEC.glyph`）。原因不是省事：助手面板的
+    # 步骤 glyph 是闭集（`pet/assistant/cards._STEP_GLYPHS`，属 `pet/assistant/**`，
+    # 本批禁改），`❓` 不在其中——用它这一行会掉出步骤条、emoji 会漏进正文（实测见
+    # `docs/PR-REPORT-PROGRESS-VOCAB-2026-10-31.md`）。闭集扩了之后换 glyph 是一行。
+    assert spec.glyph == ap._OTHER_SPEC.glyph
+
+
+def test_ask_user_start_line_names_the_action_never_the_question():
+    """问句正文属于隐私：播报只说「正在提问」，一个字都不带问题内容。"""
+    lines = ap.ProgressNarrator().narrate(
+        ap.start_progress('ask_user', {'question': '用户家的门牌号是多少'}))
+    assert lines == (f'{ap.spec_for("ask_user").glyph} 正在提问',), lines
+    assert ap.target_of('ask_user', {'question': '门牌号是多少'}) == ''
+    assert ap.target_of('ask_user', {'question': '门牌号', 'options': ['蓝']}) == ''
+
+
+def test_every_ask_reason_code_reads_as_plain_language():
+    """十个原因码一个不落：上屏的是人话，不是 `ask_no_surface` 这种英文码。"""
+    assert len(ASK_CODES) >= 10, ASK_CODES
+    for code in ASK_CODES:
+        sentence = ap.ASK_REASON_TEXT[code]
+        assert sentence and not sentence.isascii(), (code, sentence)
+        assert ap.reason_text(code) == sentence, code
+        # 两张文案表都答得出来：将来判档换了（失败 ↔ 拒绝），文案不会掉回英文码。
+        assert ap.reason_text(code, denied=True) == sentence, code
+        line = ap.ProgressNarrator().narrate(
+            ap.result_progress('ask_user', {'question': '这题怎么答'}, ok=False,
+                               code=code))[0]
+        assert code not in line, f'原因码原样上屏了：{line!r}'
+        assert sentence in line, f'没有换成一句人话：{line!r}'
+
+
+def test_the_core_ask_wording_is_one_sentence_with_the_panel_fallback():
+    """同一件事只有一句可见措辞：核心表与界面兜底**逐字相同**。
+
+    为什么必须相等：老会话落盘的 `activity` 行里还留着原因码，重开时由界面侧的
+    `ask_card.readable_step` 换成句子；新会话走核心表。两处不同 = 同一件事在
+    "老会话"与"新会话"里说两句不同的话。
+    """
+    from pet.assistant import ask_card as ask_card_mod
+
+    assert ask_card_mod.CODE_TEXTS == ap.ASK_REASON_TEXT
+    assert set(ask_card_mod.CODE_TEXTS) == set(ASK_CODES)
+
+
+def test_ask_codes_stay_in_the_failure_bucket_not_the_gate_bucket():
+    """ask 码**不**进 `DENIED_CODES`：可见契约是「提问没成功：…」。
+
+    这不是漏了——`DENIED_CODES` 决定的是"被闸门拦下"这一档，同时还要被
+    `pet.chat.terminal_reason` 的两个集合覆盖（`tests/test_assistant_terminal_codes.py`
+    钉住）。把"没问到答案"改判成"被拦下"会同时改掉面板上那句已经被用例钉住的
+    可见措辞；要改是产品裁决，不是补表。
+    """
+    for code in ASK_CODES:
+        assert code not in ap.DENIED_CODES, code
+        assert ap.phase_of(False, code) == ap.PHASE_FAIL, code
+        line = ap.ProgressNarrator().narrate(
+            ap.result_progress('ask_user', {'question': 'x'}, ok=False, code=code))[0]
+        assert '没成功' in line, line
+
+
+def test_plan_mode_readonly_is_a_gate_denial_with_the_panel_wording():
+    """只读期的拒绝：`🚫 被拦下` + 一句人话，不再是 `❗ 没成功：plan_mode_readonly`。"""
+    from pet.assistant import plan_mode as plan_mode_mod
+
+    code = plan_mode_mod.CODE_READONLY
+    assert code in ap.DENIED_CODES
+    assert ap.DENIED_TEXT[code] == plan_mode_mod.READONLY_STEP_TEXT
+    assert ap.phase_of(False, code) == ap.PHASE_DENIED
+    line = ap.ProgressNarrator().narrate(
+        ap.result_progress('fs_write', {'path': 'notes.txt'}, ok=False, code=code))[0]
+    assert line.startswith('🚫'), line
+    assert code not in line and '计划模式' in line, line
+    assert '没成功' not in line, line
+
+
+def test_the_panel_fallbacks_are_live_but_become_no_ops_for_the_new_lines():
+    """面板侧那两道 `readable_step` **必须留着**，补表之后对**新行**自动变 no-op。
+
+    它们是给**已经落盘的旧行**兜底的：老会话里的 activity 还带着英文码，重开时只有
+    它们能换成人话。所以判据不是"删掉它们"，而是"新行进来时一个字都不动"。
+    """
+    from pet.assistant import ask_card as ask_card_mod
+    from pet.assistant import plan_mode as plan_mode_mod
+
+    lines = []
+    for code in ASK_CODES:
+        lines.extend(ap.ProgressNarrator().narrate(
+            ap.result_progress('ask_user', {'question': '这题怎么答'}, ok=False,
+                               code=code)))
+    lines.extend(ap.ProgressNarrator().narrate(
+        ap.result_progress('fs_write', {'path': 'notes.txt'}, ok=False,
+                           code=plan_mode_mod.CODE_READONLY)))
+    assert len(lines) == len(ASK_CODES) + 1, lines
+    for line in lines:
+        assert ask_card_mod.readable_step(line) == line, line
+        assert plan_mode_mod.readable_step(line) == line, line
+    # 旧行（还带着码）仍然被它们救回来——兜底不是装饰
+    old = '🛠 调用工具没成功：ask_no_surface'
+    assert ask_card_mod.readable_step(old) != old
+    old_plan = '🛠 写文件没成功：plan_mode_readonly'
+    assert plan_mode_mod.readable_step(old_plan) != old_plan
+
+
+def test_the_ask_lines_stay_step_lines_in_the_assistant_panel():
+    """glyph 留在助手面板的步骤 glyph 闭集里：进行中/完成/失败行仍是"步骤行"。"""
+    from pet.assistant import cards as cards_mod
+
+    glyph = ap.spec_for('ask_user').glyph
+    start = ap.ProgressNarrator().narrate(ap.start_progress('ask_user', {'question': 'x'}))
+    assert cards_mod.split_step_glyph(start[0])[0] == glyph, start
+    for progress in (ap.start_progress('ask_user', {'question': 'x'}),
+                     ap.result_progress('ask_user', {'question': 'x'}, ok=True),
+                     ap.result_progress('ask_user', {'question': 'x'}, ok=False,
+                                        code=agent_ask.CODE_TIMEOUT)):
+        line = ap.ProgressNarrator().narrate(progress)[0]
+        assert cards_mod.line_is_step(line), line
+        assert cards_mod.split_step_glyph(line)[0], f'glyph 没被认出来：{line!r}'
+    assert ap.line_bucket(f'{glyph} 正在提问') == 'tool'
+    assert ap.line_bucket('❗ 提问没成功：没等到回答（时间到了）') == 'tool'
+
+
+# ------------------------------------------------------------------ P2-a 播报词的归属
+#: 同一图标下"读类完成词"能被**另一档工具那一轮的播报**原样说开头，`step_tool_kind`
+#: 就会把那条播报认成读（`cards.file_fact` 于是写下"只做了查看和读取"）。第三轮复审用
+#: 682 种组合扫出最后 8 种：`⏰` 下 `schedule_list` 的完成词是 `看完了`，而
+#: `schedule_create/cancel/pause/resume` 允许挂人设播报 ⇒ 播报恰好以 `看完了` 开头、
+#: 这一轮又在结果行之前失败的那次，卡上写「只做了查看和读取，文件没有被改动」。
+#: 判据是"专属"：读类完成词必须与它**自己的**标签共享一段 ≥2 字的主题词——只有动作
+#: 一个字的说法（`看完了` / `读完`）谁都说得出来，不算专属。
+READ_KINDS = (ap.KIND_READ, ap.KIND_SEARCH)
+
+
+def _topic_shared(done: str, label: str) -> str:
+    """`done` 与 `label` 共享的最长 ≥2 字片段（空串 = 这个完成词没有主题词）。"""
+    for size in range(len(done), 1, -1):
+        for start in range(0, len(done) - size + 1):
+            piece = done[start:start + size]
+            if piece in label:
+                return piece
+    return ""
+
+
+def test_a_read_done_word_is_never_speakable_by_a_narratable_tool_on_the_same_glyph():
+    """P2-a 守卫：同一个图标下，读类工具的完成词必须是它自己才说得出的说法。"""
+    collisions: list[str] = []
+    for tool, spec in ap.TOOL_SPECS.items():
+        if spec.kind not in READ_KINDS:
+            continue
+        # 播报只挂给不在 `SOBER_TOOLS` 里的工具（`attach_voice`），所以只有同一图标下
+        # 存在这样一档**写/其他类**工具时，才存在"它说的话被认成读"的撞面。
+        narratable = sorted(
+            other for other, other_spec in ap.TOOL_SPECS.items()
+            if other_spec.glyph == spec.glyph
+            and other_spec.kind not in READ_KINDS
+            and other not in ap.SOBER_TOOLS)
+        if not narratable:
+            continue
+        collisions.append(f"{tool}{spec.done}⊂{narratable}")
+        assert _topic_shared(spec.done, spec.label), (
+            f"{tool} 的完成词 {spec.done!r} 没有自己的主题词（标签是 {spec.label!r}），"
+            f"同图标下 {narratable} 的人设播报可以原样说开头 ⇒ 那条播报会被认成读")
+    assert collisions, "这条守卫扫了个空：没有任何图标的读类完成词存在撞面"
+
+
+# ---------------------------------------------------------------- F1 编排/状态行
+#: f-string 里的可变片段在判据里填这个（形状按 `.+` 匹配，填什么都行）。
+_FILLER = "X"
+
+
+def _status_argument_texts(node) -> list:
+    """`StreamEvent('status', X)` 的 X 若是字面量，返回它会变成的那些文本。
+
+    只认字面量：`Name` / 调用（播报器渲染出来的工具行、`finishing_line`）**不是**
+    编排文案，不归这张表管，也不该被它管。
+    """
+    import ast
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant):
+                parts.append(str(value.value))
+            else:
+                parts.append(_FILLER)
+        return ["".join(parts)]
+    if isinstance(node, ast.IfExp):
+        return _status_argument_texts(node.body) + _status_argument_texts(node.orelse)
+    return []
+
+
+def _status_literal_texts(source: str) -> list:
+    """源码里每一条 `StreamEvent('status', <字面量>)` 会产出的文本（含条件表达式的两支）。"""
+    import ast
+
+    texts: list = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Name) and func.id == "StreamEvent"):
+            continue
+        if len(node.args) < 2:
+            continue
+        kind = node.args[0]
+        if not (isinstance(kind, ast.Constant) and kind.value == "status"):
+            continue
+        texts.extend(_status_argument_texts(node.args[1]))
+    return texts
+
+
+def test_every_status_literal_is_registered_as_orchestration():
+    """F1 守卫：`providers` 里每一条**字面量** status 行都必须登记进编排表。
+
+    为什么要有这条守卫：这些行没有工具 glyph、`step_tool_kind` 认不出，`cards.file_fact`
+    靠 `ap.is_orchestration_line` 把它们与"认不出的工具"分开。漏登记的方向是安全的
+    （退化成"不说"），但那正是 F1 本身——失败卡上那句真话又被顶掉了。新写的 status
+    文案要么登记（编排事实），要么改成经 `ProgressNarrator` 渲染的工具行（那就不是
+    字面量，也不会被这条守卫扫到）。
+    """
+    from pathlib import Path
+
+    from pet.chat import providers as pv
+
+    source = Path(pv.__file__).read_text(encoding="utf-8")
+    texts = _status_literal_texts(source)
+    assert len(texts) >= 8, f"这条守卫扫到的样本太少（{len(texts)}），判据可能失灵：{texts}"
+    missing = [text for text in texts if not ap.is_orchestration_line(text)]
+    assert missing == [], f"这些 status 字面量没有登记成编排/状态行：{missing}"
+
+
+def test_no_narrated_tool_line_is_classified_as_orchestration():
+    """反向守卫（防"新加工具被编排表吞掉"）：每个工具的真实播报行都不许算编排。
+
+    加工具只需在 `TOOL_SPECS` 登记，这条用例自动把它算进来——它的开始/成功/失败三种
+    播报行都必须仍被当成**工具行**，否则那个工具留下的步骤会被 `file_fact` 跳过。
+    """
+    narratable = sorted(ap.TOOL_SPECS)
+    assert len(narratable) >= 20, narratable
+    swallowed = []
+    for tool in narratable:
+        narrator = ap.ProgressNarrator()
+        for progress in (ap.start_progress(tool, {}),
+                         ap.result_progress(tool, {}, ok=True),
+                         ap.result_progress(tool, {}, ok=False, code="tool_fake_failure")):
+            for line in narrator.narrate(progress):
+                if ap.is_orchestration_line(line):
+                    swallowed.append((tool, line))
+    assert swallowed == [], swallowed
+
+
+def test_orchestration_lines_say_nothing_but_also_never_excuse_a_real_step():
+    """`is_orchestration_line` 只认登记过的形状：停下/截断/工具行一律 `False`。"""
+    assert ap.is_orchestration_line("正在判断是否需要使用工具…") is True
+    assert ap.is_orchestration_line("") is False
+    for line in ("⏹ 已停下，这一轮没做完",
+                 "…后面还有步骤，先不逐条报了",
+                 "已按用户要求停下（未完成）",
+                 "📁 正在复制",
+                 "📁 fs_copy 这一步已经做完（停下之后完成的，结果有效）",
+                 "我没有动过你的文件"):
+        assert ap.is_orchestration_line(line) is False, line

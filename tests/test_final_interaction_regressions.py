@@ -179,6 +179,17 @@ def _write(events_dir: Path, name: str, *records) -> None:
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _age_bridge_files(events_dir: Path, seconds: float = 600.0) -> None:
+    """把桥目录里所有 ``dsh*.jsonl`` 的 mtime 拨旧（"这次写入不算活证据"）。
+
+    D2.3 A1 起「近 N 秒有活写入」是在线的第三条判据（``_BRIDGE_WRITE_FRESH_S``）：
+    要测"整体离线"，夹具里就不许有任何近期写入——刚写进去的那条记录本身也是证据。
+    """
+    stamp = time.time() - seconds
+    for path in events_dir.glob("dsh*.jsonl"):
+        os.utime(path, (stamp, stamp))
+
+
 @pytest.fixture(autouse=True)
 def _dsh_probe_pinned_online(monkeypatch):
     """把 DSH 探活（真连 3080/19387/38080 + 枚举 OS 进程）钉成「在线」。
@@ -547,6 +558,10 @@ def test_offline_probe_override_clears_pending_and_stops_converging(tmp_path, mo
     离线那一拍的可观测语义：offline 收敛撤掉屏上常驻提醒、清空本地 pending 真值，
     且此后的桥接记录不再进收敛器（``_on_parsed_record`` 早退）——这正是「记录被
     消费」要求探活在线的机制。
+
+    "既无端口/进程、也无近期写入"才是离线（D2.3 A1 的第三条判据）：因此每次写入
+    之后都要把桥文件 mtime 拨旧，否则那次写入本身就是"写者还活着"的证据，判出来
+    的会是"在线"，这条用例就测不到 offline 分支了。
     """
     monkeypatch.setattr(harness_launcher, "is_running", lambda port: False)
     monkeypatch.setattr(harness_launcher, "desktop_process_running", lambda: False)
@@ -558,12 +573,13 @@ def test_offline_probe_override_clears_pending_and_stops_converging(tmp_path, mo
         _write(mon.events_dir, "dsh-1001.jsonl",
                {"event": "approval/request", "tool": "bash", "rpcId": "r-off",
                 "sessionId": "s-1"})
+        _age_bridge_files(mon.events_dir)
         mon._poll()   # 第 1 拍不探活（_online 仍是 None）：记录照旧被消费
         # 收敛信号第 4 位是发出时的代次（F3：消费侧据此丢弃旧代次排队信号）
         assert ("", "waiting_approval", "approval/request", mon._emit_gen) in converged
         assert len(mgr.pending_interactions_for("dsh")) == 1
 
-        mon._poll()   # 第 2 拍触发探活：钉成跑不通 ⇒ 真离线
+        mon._poll()   # 第 2 拍触发探活：一条证据都不成立 ⇒ 真离线
         assert mon._online is False, "钉死的探活必须落到离线"
         assert ("waiting_approval", "offline", "", mon._emit_gen) in converged, \
             f"离线收敛必须发生：{converged}"
@@ -575,6 +591,7 @@ def test_offline_probe_override_clears_pending_and_stops_converging(tmp_path, mo
         _write(mon.events_dir, "dsh-1001.jsonl",
                {"event": "approval/request", "tool": "pwsh", "rpcId": "r-off2",
                 "sessionId": "s-1"})
+        _age_bridge_files(mon.events_dir)
         mon._poll()
         assert converged == [], f"离线期间记录不得喂收敛器：{converged}"
     finally:

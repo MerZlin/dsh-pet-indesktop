@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -32,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import model
+from .. import platform_facts
 
 __all__ = ["SchedulerPanel"]
 
@@ -275,9 +275,9 @@ class SchedulerPanel(QDialog):
         target = str(paths.get("tasks"))
         directory = os.path.dirname(target) or "."
         try:
-            if sys.platform == "win32":
+            if platform_facts.is_windows():
                 os.startfile(directory)  # noqa: S606 - 打开资源管理器是用户显式动作
-            elif sys.platform == "darwin":
+            elif platform_facts.is_macos():
                 subprocess.Popen(["open", directory])  # noqa: S603,S607
             else:
                 subprocess.Popen(["xdg-open", directory])  # noqa: S603,S607

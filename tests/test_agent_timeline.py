@@ -22,6 +22,16 @@ from pet.chat.models import ChatMessage, ChatSession
 TZ = datetime.now().astimezone().tzinfo
 CHAR = "shenshen"
 
+#: 本文件「今天」与 `load_day` 内部的 `now` 必须来自**同一个**时刻。
+#: `load_day` 拿自己那个 `now` 做"最多回看 7 天 / 不许看未来"的截断
+#: （`pet/chat/agent_timeline.py:559-565`），而时刻原先是在用例侧与产品侧各取一次；
+#: 一旦 T1→T2 跨过午夜，`result.day` 变成 `today-5` 且 `future` 不再是未来，
+#: 两条断言同时翻红（实测：污染下 `date(2026,10,25) != date(2026,10,30)-6d`）。
+#: 修法按 `AGENTS.md` 的纪律：**只取一次时刻**，之后每一处 `load_day` 都显式传
+#: `now=FROZEN_NOW`——产品侧的 `datetime.now()` 因此一次都不会被读到，跨午夜无从下手。
+FROZEN_NOW = datetime.now().astimezone()
+TODAY = FROZEN_NOW.date()
+
 
 def _iso(day, hour, minute, second=0):
     return datetime(day.year, day.month, day.day, hour, minute, second, tzinfo=TZ).isoformat(timespec="seconds")
@@ -72,7 +82,7 @@ def _session_with_turn(day, turn_id, text, *, session_id="s1", reply="回答"):
 
 
 def test_timeline_groups_same_turn_into_one_task(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     text = "帮我看看下载里的报告，再念一下屏幕上的字"
     _write_session(tmp_path, _session_with_turn(day, "turn-1", text))
     _write_audit(tmp_path, [
@@ -81,7 +91,7 @@ def test_timeline_groups_same_turn_into_one_task(tmp_path):
         _audit_row(ts=_iso(day, 10, 0, 2), tool="screen_ocr", turn="turn-1", session="s1", duration_ms=33.0),
     ])
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert len(result.tasks) == 1
     task = result.tasks[0]
     assert task.kind == "turn"
@@ -93,7 +103,7 @@ def test_timeline_groups_same_turn_into_one_task(tmp_path):
 
 
 def test_timeline_legacy_lines_without_turn_are_minute_grouped_and_labelled(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_read"),
         _audit_row(ts=_iso(day, 9, 0, 30), tool="fs_read"),
@@ -101,7 +111,7 @@ def test_timeline_legacy_lines_without_turn_are_minute_grouped_and_labelled(tmp_
         _audit_row(ts=_iso(day, 9, 2, 0), tool="fs_read"),
     ])
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert len(result.tasks) == 3
     assert [task.started for task in result.tasks] == sorted(
         [task.started for task in result.tasks], reverse=True,
@@ -113,7 +123,7 @@ def test_timeline_legacy_lines_without_turn_are_minute_grouped_and_labelled(tmp_
 
 
 def test_timeline_only_reads_bounded_tail(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     rows = [_audit_row(ts=_iso(day, 0, 0, 1), tool="ancient_tool", args={"path": "x" * 300})]
     rows.extend(
         _audit_row(ts=_iso(day, 1, 0, 0), tool="fs_list", args={"path": "y" * 300})
@@ -127,7 +137,7 @@ def test_timeline_only_reads_bounded_tail(tmp_path):
     assert tail.lines_seen <= 2000
     assert all(record["tool"] != "ancient_tool" for record in tail.records)
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert result.truncated is True
     assert result.audit_lines <= 2000
     assert result.audit_bytes <= 512 * 1024
@@ -135,7 +145,7 @@ def test_timeline_only_reads_bounded_tail(tmp_path):
 
 
 def test_timeline_skips_corrupt_lines_without_failing(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     path = Path(tmp_path) / "chat-agent-audit.jsonl"
     path.write_text(
         "\n".join([
@@ -147,14 +157,14 @@ def test_timeline_skips_corrupt_lines_without_failing(tmp_path):
         encoding="utf-8",
     )
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert result.skipped_lines == 2
     tools = [tool.name for task in result.tasks for tool in task.tools]
     assert "fs_list" in tools and "fs_read" in tools
 
 
 def test_timeline_never_contains_screen_content(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     (Path(tmp_path) / "screen-secret.png").write_bytes(b"SCREEN_SECRET")
     # 会话里有任意正文（含敏感词）但没有文件识别 marker：时间线不得把它当标题/摘要。
     session = ChatSession.create(CHAR, "test", "sys")
@@ -176,7 +186,7 @@ def test_timeline_never_contains_screen_content(tmp_path):
         encoding="utf-8",
     )
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     rendered = repr(result)
     assert "SCREEN_SECRET" not in rendered
     assert "screen-secret.png" not in rendered
@@ -194,13 +204,13 @@ def test_timeline_shows_basename_with_full_path_in_detail(tmp_path):
     from pet.chat.agent_timeline_dialog import AgentTimelineDialog
 
     qapp = QApplication.instance() or QApplication([])
-    day = datetime.now().date()
+    day = TODAY
     full_path = r"C:\Users\me\Documents\secret\report.txt"
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 10, 0), tool="fs_read", args={"path": full_path}),
     ])
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     tool = result.tasks[0].tools[0]
     assert tool.path_basename == "report.txt"
     assert tool.path_full == full_path
@@ -231,7 +241,7 @@ def test_timeline_shows_basename_with_full_path_in_detail(tmp_path):
 
 
 def test_timeline_aggregates_proactive_memory_without_window_title(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     (Path(tmp_path) / "proactive_screen_memory.json").write_text(
         json.dumps({"entries": [{
             "ts": datetime(day.year, day.month, day.day, 9, 30, tzinfo=TZ).timestamp(),
@@ -242,7 +252,7 @@ def test_timeline_aggregates_proactive_memory_without_window_title(tmp_path):
         encoding="utf-8",
     )
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert len(result.tasks) == 1
     task = result.tasks[0]
     assert task.kind == "proactive"
@@ -253,21 +263,21 @@ def test_timeline_aggregates_proactive_memory_without_window_title(tmp_path):
 
 
 def test_timeline_day_boundary_uses_local_timezone(tmp_path):
-    today = datetime.now().date()
+    today = TODAY
     yesterday = today - timedelta(days=1)
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(yesterday, 23, 59, 59), tool="fs_list"),
         _audit_row(ts=_iso(today, 0, 0, 1), tool="fs_read"),
     ])
 
-    today_result = load_day(tmp_path, "", CHAR, today)
-    yesterday_result = load_day(tmp_path, "", CHAR, yesterday)
+    today_result = load_day(tmp_path, "", CHAR, today, now=FROZEN_NOW)
+    yesterday_result = load_day(tmp_path, "", CHAR, yesterday, now=FROZEN_NOW)
     assert [tool.name for task in today_result.tasks for tool in task.tools] == ["fs_read"]
     assert [tool.name for task in yesterday_result.tasks for tool in task.tools] == ["fs_list"]
 
 
 def test_timeline_shows_file_digest_from_session_with_basename_only(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     session = ChatSession.create(CHAR, "test", "sys")
     session.session_id = "digest-1"
     session.messages = [
@@ -278,7 +288,7 @@ def test_timeline_shows_file_digest_from_session_with_basename_only(tmp_path):
     ]
     _write_session(tmp_path, session)
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     digest_tasks = [task for task in result.tasks if task.kind == "file_digest"]
     assert len(digest_tasks) == 1
     task = digest_tasks[0]
@@ -290,10 +300,10 @@ def test_timeline_shows_file_digest_from_session_with_basename_only(tmp_path):
 
 
 def test_timeline_day_navigation_is_capped_at_seven_days(tmp_path):
-    today = datetime.now().date()
-    result = load_day(tmp_path, "", CHAR, today - timedelta(days=30), now=datetime.now())
+    today = TODAY
+    result = load_day(tmp_path, "", CHAR, today - timedelta(days=30), now=FROZEN_NOW)
     assert result.day == today - timedelta(days=6)
-    future = load_day(tmp_path, "", CHAR, today + timedelta(days=1), now=datetime.now())
+    future = load_day(tmp_path, "", CHAR, today + timedelta(days=1), now=FROZEN_NOW)
     assert future.day == today
 
 
@@ -305,7 +315,7 @@ def test_digest_stays_on_its_day_after_session_is_modified_later(tmp_path):
     """
     import os
 
-    today = datetime.now().date()
+    today = TODAY
     yesterday = today - timedelta(days=1)
     session = ChatSession.create(CHAR, "test", "sys")
     session.session_id = "cross-day"
@@ -321,11 +331,11 @@ def test_digest_stays_on_its_day_after_session_is_modified_later(tmp_path):
     later = datetime(today.year, today.month, today.day, 9, 5, tzinfo=TZ).timestamp()
     os.utime(path, (later, later))
 
-    yesterday_tasks = [task for task in load_day(tmp_path, "", CHAR, yesterday).tasks
+    yesterday_tasks = [task for task in load_day(tmp_path, "", CHAR, yesterday, now=FROZEN_NOW).tasks
                        if task.kind == "file_digest"]
     assert len(yesterday_tasks) == 1
     assert "yesterday.txt" in yesterday_tasks[0].title
-    today_tasks = [task for task in load_day(tmp_path, "", CHAR, today).tasks
+    today_tasks = [task for task in load_day(tmp_path, "", CHAR, today, now=FROZEN_NOW).tasks
                    if task.kind == "file_digest"]
     assert today_tasks == []
 
@@ -335,7 +345,7 @@ def test_audit_tail_read_stays_bounded_when_file_grows_after_stat(tmp_path, monk
 
     旧实现 ``handle.read()`` 不带参数，会一路读到新 EOF——上限只在 stat 那一刻成立。
     """
-    day = datetime.now().date()
+    day = TODAY
     path = _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 10, 0), tool="fs_list", args={"path": "x" * 300})
         for _ in range(20)
@@ -365,7 +375,7 @@ def test_digest_survives_title_lookup_budget(tmp_path):
 
     旧实现两份用途共用 50 个文件预算：标题先把预算用尽，摘要整天为 0 且无提示。
     """
-    day = datetime.now().date()
+    day = TODAY
     for index in range(60):
         session = _session_with_turn(day, f"turn-{index}", f"第 {index} 个回合")
         session.session_id = f"s{index}"
@@ -384,7 +394,7 @@ def test_digest_survives_title_lookup_budget(tmp_path):
         for index in range(60)
     ])
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     digests = [task for task in result.tasks if task.kind == "file_digest"]
     assert len(digests) == 1, [task.kind for task in result.tasks]
     assert "keep.txt" in digests[0].title
@@ -394,18 +404,18 @@ def test_budget_exhausted_title_is_not_reported_as_missing_record(tmp_path, monk
     """预算用尽要说「这次没读到」，不许谎报「会话记录已不可用」（中 8 的文案半边）。"""
     from pet.chat import agent_timeline as timeline
 
-    day = datetime.now().date()
+    day = TODAY
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 10, 0), tool="fs_list", turn="turn-1", session="gone"),
     ])
-    missing = load_day(tmp_path, "", CHAR, day)
+    missing = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     turn = next(task for task in missing.tasks if task.kind == "turn")
     assert turn.note == timeline.NOTE_SESSION_MISSING
     assert turn.title == timeline.TITLE_SESSION_MISSING
 
     # 预算为 0：一次文件都读不到，此时必须说「本次没读到」而不是「记录已不可用」。
     monkeypatch.setattr(timeline, "MAX_SESSION_FILES", 0)
-    limited = load_day(tmp_path, "", CHAR, day)
+    limited = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     turn = next(task for task in limited.tasks if task.kind == "turn")
     assert turn.note == timeline.NOTE_SESSION_BUDGET
     assert turn.title == timeline.TITLE_SESSION_BUDGET
@@ -443,7 +453,7 @@ def test_file_digest_marker_prefix_has_single_source():
 # 否则本角色的时间线会把别人的行显示成「无标题任务」。
 
 def test_load_day_filters_rows_by_character(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     _write_session(tmp_path, _session_with_turn(day, "turn-1", "角色的任务"))
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list", turn="turn-1", session="s1"),
@@ -451,11 +461,11 @@ def test_load_day_filters_rows_by_character(tmp_path):
                    session="s9", character="assistant"),
     ])
 
-    own = load_day(tmp_path, "", CHAR, day)
+    own = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert [tool.name for task in own.tasks for tool in task.tools] == ["fs_list"]
     assert own.tasks[0].title == "角色的任务"
 
-    assistant = load_day(tmp_path, "", "assistant", day)
+    assistant = load_day(tmp_path, "", "assistant", day, now=FROZEN_NOW)
     assert [tool.name for task in assistant.tasks for tool in task.tools] == ["fs_write"]
     # 助手那边没有会话文件反查标题 → 如实说「不可用」，不是把角色的标题拿过来
     assert assistant.tasks[0].title == "无标题任务（会话记录不可用）"
@@ -463,12 +473,12 @@ def test_load_day_filters_rows_by_character(tmp_path):
 
 def test_load_day_keeps_legacy_rows_without_character(tmp_path):
     """老审计行没有 character 字段（写这两者之前的版本）：不许因为过滤而丢。"""
-    day = datetime.now().date()
+    day = TODAY
     row = _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_read")
     row.pop("character")
     _write_audit(tmp_path, [row])
 
-    result = load_day(tmp_path, "", CHAR, day)
+    result = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert [tool.name for task in result.tasks for tool in task.tools] == ["fs_read"]
 
 
@@ -476,7 +486,7 @@ def test_load_day_keeps_legacy_rows_without_character(tmp_path):
 # 丢历史），对**助手**是错的：助手的时间线会把角色早期那些没有 character 的匿名行
 # 全部继承下来，用户看到的是别人的工具记录。所以严格策略是显式开关，默认不变。
 def test_load_day_strict_ownership_drops_anonymous_rows(tmp_path):
-    day = datetime.now().date()
+    day = TODAY
     anonymous = _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_read")
     anonymous.pop("character")
     _write_audit(tmp_path, [
@@ -485,37 +495,37 @@ def test_load_day_strict_ownership_drops_anonymous_rows(tmp_path):
                    character="assistant"),
     ])
 
-    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True)
+    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True, now=FROZEN_NOW)
     assert [tool.name for task in strict.tasks for tool in task.tools] == ["fs_list"]
 
     # 同一份数据，角色侧的默认口径不变：匿名老行照留（助手那行照旧不属于角色）。
-    legacy_default = load_day(tmp_path, "", CHAR, day)
+    legacy_default = load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW)
     assert [tool.name for task in legacy_default.tasks for tool in task.tools] == ["fs_read"]
 
 
 def test_load_day_strict_ownership_still_keeps_rows_that_own_themselves(tmp_path):
     """严格 ≠ 空：真正属于本命名空间的行照旧逐条读出（含没有 turn 的老式行）。"""
-    day = datetime.now().date()
+    day = TODAY
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 9, 0, 0), tool="fs_list", character="assistant"),
         _audit_row(ts=_iso(day, 10, 0, 1), tool="fs_write", turn="t9", session="s9",
                    character=CHAR),
     ])
 
-    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True)
+    strict = load_day(tmp_path, "", "assistant", day, strict_ownership=True, now=FROZEN_NOW)
     assert [tool.name for task in strict.tasks for tool in task.tools] == ["fs_list"]
 
 
 def test_load_day_without_character_id_keeps_every_character(tmp_path):
     """不传 character_id = 旧行为（全量），供不知道归属的调用方沿用。"""
-    day = datetime.now().date()
+    day = TODAY
     _write_audit(tmp_path, [
         _audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list", turn="t1", session="s1"),
         _audit_row(ts=_iso(day, 10, 0, 1), tool="fs_write", turn="t2",
                    session="s2", character="assistant"),
     ])
 
-    result = load_day(tmp_path, "", "", day)
+    result = load_day(tmp_path, "", "", day, now=FROZEN_NOW)
     assert sorted(tool.name for task in result.tasks for tool in task.tools) == [
         "fs_list", "fs_write"]
 
@@ -524,11 +534,12 @@ def test_load_day_reads_an_alternate_audit_filename(tmp_path):
     """`audit_filename` 参数默认是旧文件名；显式传别的文件名时只读那一份。"""
     from pet.chat.agent_timeline import EMPTY_AUDIT
 
-    day = datetime.now().date()
+    day = TODAY
     _write_audit(tmp_path, [_audit_row(ts=_iso(day, 10, 0, 0), tool="fs_list")])
     assert EMPTY_AUDIT == "chat-agent-audit.jsonl"
 
-    assert [t.name for task in load_day(tmp_path, "", CHAR, day).tasks for t in task.tools] == [
+    assert [t.name for task in load_day(tmp_path, "", CHAR, day, now=FROZEN_NOW).tasks for t in task.tools] == [
         "fs_list"]
     assert load_day(
-        tmp_path, "", CHAR, day, audit_filename="assistant-agent-audit.jsonl").tasks == ()
+        tmp_path, "", CHAR, day, audit_filename="assistant-agent-audit.jsonl",
+        now=FROZEN_NOW).tasks == ()

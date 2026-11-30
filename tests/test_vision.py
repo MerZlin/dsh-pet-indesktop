@@ -280,3 +280,37 @@ def test_post_vision_messages_keeps_the_endpoint_and_key_discipline(monkeypatch)
     assert "独立视觉服务未配置 API Key" in str(exc_info.value)
     assert captured == {}, "视觉 Key 缺失时绝不应发起请求（聊天 Key 不得外发）"
 
+
+def test_foreground_app_info_hides_own_process(monkeypatch):
+    """issue #369 P1：前台就是本进程时，不把自家窗口标题喂给视觉模型。
+
+    这时标题可能是用户刚输入的私人对话；而且"桌宠看见了自己"本身没有信息量。
+    """
+    import os
+
+    from pet import desktop_facts
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "pid": os.getpid(), "process": "python.exe", "title": "肥鱼助手 · 我的私人对话",
+        "hwnd": 1, "rect": (0, 0, 10, 10),
+    })
+    assert desktop_facts.foreground_app_info() == ""
+
+
+def test_foreground_app_info_keeps_other_process(monkeypatch):
+    """别的进程仍按原格式返回；拿不到 pid 的旧探针也不因本判据被吃掉。"""
+    import os
+
+    from pet import desktop_facts
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "pid": os.getpid() + 1, "process": "notepad.exe", "title": "笔记.txt",
+        "hwnd": 2, "rect": (0, 0, 10, 10),
+    })
+    assert desktop_facts.foreground_app_info() == "notepad.exe | 笔记.txt"
+
+    monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {
+        "process": "legacy.exe", "title": "旧探针", "hwnd": 3, "rect": (0, 0, 1, 1),
+    })
+    assert desktop_facts.foreground_app_info() == "legacy.exe | 旧探针"
+

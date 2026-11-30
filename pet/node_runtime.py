@@ -22,6 +22,7 @@ import re
 import shutil
 from pathlib import Path
 from typing import Iterable, Mapping
+from . import platform_facts
 
 # POSIX：常见的包管理器 bin 目录（存在即前置）
 _POSIX_ABS_BIN_DIRS = (
@@ -85,7 +86,7 @@ _WIN_VAR_PATTERN = re.compile(r"%([^%]+)%")
 
 def _is_windows() -> bool:
     """平台判定（独立成函数，测试可替换）。"""
-    return os.name == "nt"
+    return platform_facts.is_windows()
 
 
 def _home() -> Path:

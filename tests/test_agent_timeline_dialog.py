@@ -89,30 +89,38 @@ def test_dialog_open_is_under_time_budget(tmp_path):
 
 
 def test_settings_row_lives_in_the_assistant_drawer(tmp_path, monkeypatch):
-    """4.5.0 助手分离：任务记录入口搬到**助手设置抽屉**（AI 设置页不再有这一行）。
+    """4.5.0 助手分离：任务记录入口搬到助手侧（AI 设置页不再有这一行）。
 
     原用例钉的是"行被某个域认领、不掉进待分类"；搬走之后同一件事变成
-    "助手抽屉里有这一行、AI 设置页没有"——两侧都验，防止搬家搬到一半。
+    "助手侧有入口、AI 设置页没有"——两侧都验，防止搬家搬到一半。
+    A5 改写（2026-10-29）：助手设置页里的那条行只是**重复导航**（页内入口只有一个），
+    撤掉之后入口落在助手面板顶栏「更多 › 任务记录」上。所以这里钉三件事：
+    ① 助手设置页不再有第二行入口；② `task_log_requested` 信号仍在（面板接线不破）；
+    ③ AI 设置页仍然没有这一行、也没掉进「待分类」。
     """
     import pet.modern_settings_dialog as settings_mod
     from pet.assistant.settings import AssistantSettingsDrawer
-    from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
+    from pet.modern_settings_dialog import ModernSettingsDialog
 
     _qapp()
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
 
     drawer = AssistantSettingsDrawer(Config(base=tmp_path))
     try:
-        row = drawer.findChild(SettingRow, "settingRow_chat_agent_timeline")
-        assert row is not None, "助手设置抽屉必须有「任务记录」这一行"
-        button = drawer.findChild(QPushButton, "assistantTaskLogBtn")
-        assert button is not None and button.text() == "打开任务记录"
+        assert drawer.findChild(object, "settingRow_chat_agent_timeline") is None, (
+            "助手设置页不再有第二个「任务记录」入口（A5 撤重复导航）")
+        assert drawer.findChild(QPushButton, "assistantTaskLogBtn") is None
+        # 信号与页面实例是"可撤的只有那一行"的边界：信号必须还在
+        emitted: list[int] = []
+        drawer.task_log_requested.connect(lambda: emitted.append(1))
+        drawer.task_log_requested.emit()
+        assert emitted == [1], "task_log_requested 信号必须保留（面板还接着它）"
     finally:
         drawer.deleteLater()
 
     dialog = ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
     try:
-        assert dialog.findChild(SettingRow, "settingRow_chat_agent_timeline") is None
+        assert dialog.findChild(object, "settingRow_chat_agent_timeline") is None
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert "待分类（开发期）" not in labels
     finally:

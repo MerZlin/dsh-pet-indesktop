@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from pet import catalog
 from pet import perfstats
+from pet import platform_facts
 from pet import window as window_mod
 from pet.webm_clip import WebMClip
 
@@ -335,7 +336,7 @@ class TestWindowInstrumentation:
         fake.setMask = lambda mask: None
         fake.clearMask = lambda: None
         fake.mask = lambda: QRegion()
-        monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="posix"))
+        monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
         perfstats.enable()
         try:
             window_mod.PetWindow._sync_mask(fake)

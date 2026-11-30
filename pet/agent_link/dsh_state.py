@@ -21,12 +21,17 @@ glob ``dsh*.jsonl``，兼容旧版单文件 ``dsh.jsonl``）。
   （旧桥/自定义通道的 UI 级审批事件）进入 waiting_approval、approval/decided 解锁；
   question/requested 进入 waiting_question、question/resolved 解锁。裸
   approval/asked **不参与锁存**（普通工具调用也会被宿主打上这个标记，见
-  ``_EVENT_TO_STATE`` 的说明）；锁存超时兜底由 ``tick()`` 完成。
+  ``_EVENT_TO_STATE`` 的说明）；锁存超时兜底由 ``tick()`` 完成，并且**必须点名**：
+  超时的那一刻产出到期事实（见下），否则消费侧只知道"状态回 working"，屏上那条
+  常驻卡留到下一次 idle / 整体离线才消失。
 
 输出以元组列表返回（不直接 emit 信号，Qt 边界全部留在 DshMonitor）：
-``("state", from_state, to_state, source_event)`` 与
-``("user_message", session_id, text)``；from_state 为 "" 表示首个状态，
-source_event 为触发该状态的桥接事件名（探活驱动的基线切换为 ""）。
+``("state", from_state, to_state, source_event)``、
+``("user_message", session_id, text)`` 与
+``("latch_expired", kind, session_id, identities)``；from_state 为 "" 表示首个状态，
+source_event 为触发该状态的桥接事件名（探活驱动的基线切换为 ""）。第三种是**锁存
+超时**的到期事实：它带 kind + 会话 + 精确身份，消费侧据此只收口到期那一条交互卡
+（见 :meth:`DshStateConverger.tick`）。
 """
 
 from __future__ import annotations
@@ -38,11 +43,24 @@ from collections import OrderedDict
 from enum import Enum
 from typing import Optional
 
+from .interaction_identity import (
+    interaction_identity,
+    interaction_kind,
+    interaction_session,
+)
+
 log = logging.getLogger("dsh-pet-standalone")
 
 # 审批锁存兜底：若 approval/decided 长时间未到，强制解除审批态回 working，
-# 避免桌宠卡死在 waiting_approval（DSH 异常漏发 decided 的防线）。
+# 避免桌宠卡死在 waiting_approval（DSH 异常漏发 decided 的防线）。到期那一刻
+# 还要产出``("latch_expired", …)``到期事实（带 kind + 会话 + 精确身份）：
+# 只把状态改回 working 的话，消费侧无从知道"屏上哪一条常驻卡该收口"。
 APPROVAL_LATCH_TIMEOUT_S = 120.0
+
+#: 单个写者一次锁存里记住的交互身份上界。同一写者可以合法地同时持有多条审批/
+#: 问题（锁存本身仍是单个布尔：先到的那条决定"在等"），到期时按这些身份逐条
+#: 点名收口；超过上界只丢**最老**的登记（丢的是记忆，不是别的写者的卡）。
+LATCH_TARGETS_MAX = 4
 
 
 class DshState(str, Enum):
@@ -252,7 +270,7 @@ class TurnCompletionTracker:
     已由摄入账本（``BaseAgentMonitor._event_ledger``）挡住，这里只保证身份唯一。
 
     追的是 **live** 记录：``ByteOffsetTailer`` 回填之后才读到的字节才会到达
-    ``observe``——历史记录到不了这里，所以「返回身份」本身就等于「接上之后真的
+    ``ingest``——历史记录到不了这里，所以「返回身份」本身就等于「接上之后真的
     发生了一次回合收尾」。
     """
 
@@ -328,11 +346,19 @@ class TurnCompletionTracker:
 
     # ---------------------------------------------------------------- 回合起点
     def _observe_start(self, record: dict, event: str, session: str,
-                       source_turn: str, owner: str) -> None:
-        """更新回合账本（起点本身不出身份）。
+                       source_turn: str, owner: str) -> bool:
+        """更新回合账本,并回答"这条记录**开了**一个新回合吗"（起点身份不在这里出）。
 
         三段：带回合号（绑定表）、真实 user/message（至多刷新 LRU）、旧式 turn/start
         （原判据 + 发号）。
+
+        返回值就是"开了新回合"的唯一判定，``ingest`` 把它原样交给呈现侧当
+        ``dsh_turn_started`` 的触发条件——所以一个真实回合只会被报**一次**起点：
+        ``turn/start`` 带回合号先记账，随后那条真人 ``user/message`` 落在"本会话已有
+        回合号记忆"的分支上，只刷新 LRU、不算新起点。呈现侧若自己拿
+        ``map_event_to_state(...) is THINKING`` 数，同一个回合会被数成 5（真实桥每
+        回合 1 条 turn/start + 4 条 user/message），这正是真实监控证据里
+        ``turn_started: 5 / turn_completed: 0`` 的来源。
         """
         step = str(record.get("step") or "")
         if session and source_turn:
@@ -341,37 +367,38 @@ class TurnCompletionTracker:
                 # 也**不推进当前回合状态**——让迟到的旧回合起点顶掉新回合的记录，
                 # 新回合的收尾就会退回旧 token（消费侧当成重复投递吞掉）。
                 self._touch_turn(session)
-                return
+                return False
             token = self._bind_turn(session, source_turn)
             known = self._tokens.get(session)
             if known is not None and self._is_older_turn(source_turn, known[3]):
                 # 旧回合的**首次**投递（它的起点此前没被读到，如回填跳过）：给它一个
                 # 稳定身份，但不推进当前回合状态。它此前没绑定过 = 从没产出过身份，
                 # 所以不会撞上消费者已经见过的那个。
-                return
+                return False
             self._remember_turn(session, (token, step, owner, source_turn))
-            return
+            return True
         if event == "user/message":
             if not is_human_user_message(record):
-                return  # 注入上下文不是回合入口，也不该占会话表
+                return False  # 注入上下文不是回合入口，也不该占会话表
             known = self._tokens.get(session)
             if known is None:
                 self._remember_turn(session, (self._next_token(), "", owner, ""))
-                return
+                return True
             if known[3]:
                 # 本会话已经有带回合号的回合：这条消息属于那个回合（真实桥里每回合
                 # 4-5 条 user/message），发号点在这一回合自己的 turn/start / turn/end。
                 self._touch_turn(session)
-                return
+                return False
             # 旧桥（本会话没有回合号记忆）：真人消息仍是新的回合入口 → 发新号；但
             # **不覆盖**已记录的 step / owner / sourceTurn——覆盖会让镜像副本的起点
             # 判据失去比对基准。
             self._remember_turn(session, (self._next_token(), known[1], known[2], known[3]))
-            return
+            return True
         # 旧式 turn/start（无回合号 / 无会话）
         if self.is_duplicate_start(record, owner):
-            return
+            return False
         self._remember_turn(session, (self._next_token(), step, owner, ""))
+        return True
 
     def is_duplicate_start(self, record: dict, owner: str = "") -> bool:
         """这条 live 回合起点是不是**已经在跟的同一回合**的镜像副本。
@@ -421,25 +448,38 @@ class TurnCompletionTracker:
             return False
         return prev_writer != writer
 
-    def observe(self, record: dict, cursor: Optional[tuple] = None,
-                owner: str = "") -> Optional[tuple]:
-        """喂一条 live 桥接记录：是回合**成功**收尾事件时返回其身份，否则 None。
+    def ingest(self, record: dict, cursor: Optional[tuple] = None,
+               owner: str = "") -> tuple[bool, Optional[tuple]]:
+        """喂一条 live 桥接记录：返回 ``(这条记录开了一个新回合吗, 完成身份或 None)``。
 
-        回合起点只更新账本（恒返回 None）；收尾（``map_event_to_state`` 得 SUCCESS，
-        即 ``turn/end`` 且 reasonKind 不是 aborted/error）按**它自己所属回合**的 token
-        出身份：带回合号查绑定表（查不到就地立绑定），没带回合号用会话表，两者都取不到
-        才退回摄入游标。
+        这是监视器该用的**唯一**入口——"回合起点"与"回合收尾"在这里一次判完，
+        呈现侧不再自己拿 ``map_event_to_state(...) is THINKING`` 写第二套起点判据
+        （那样同一个真实回合会被数成 5 个起点，见 ``_observe_start``）。
+
+        三档：
+
+        - 回合起点事件 → 交给 ``_observe_start``，用它的返回值（是否**新**回合）回答
+          第一项；起点恒不出完成身份；
+        - 其余收敛为 THINKING 的记录（``AgentStatus{thinking}``，旧桥 / 自定义通道
+          的聚合基线）→ 也算本写者开了新回合，但没有回合号可记账，只报不改账本；
+        - ``map_event_to_state`` 得 SUCCESS 的收尾（``turn/end`` 且 reasonKind 不是
+          aborted/error）按**它自己所属回合**的 token 出身份：带回合号查绑定表（查不到
+          就地立绑定），没带回合号用会话表，两者都取不到才退回摄入游标。
         """
         if not isinstance(record, dict):
-            return None
+            return False, None
         event = str(record.get("event") or "")
         session = str(record.get("sessionId") or record.get("session_id") or "")
         source_turn = str(record.get(_SOURCE_TURN_FIELD) or "")
         if event in _TURN_START_EVENTS:
-            self._observe_start(record, event, session, source_turn, str(owner or ""))
-            return None
-        if map_event_to_state(record) is not DshState.SUCCESS:
-            return None
+            opened = self._observe_start(record, event, session, source_turn,
+                                         str(owner or ""))
+            return opened, None
+        state = map_event_to_state(record)
+        if state is DshState.THINKING:
+            return True, None
+        if state is not DshState.SUCCESS:
+            return False, None
         step = str(record.get("step") or "")
         if session and source_turn:
             token = self._bound_token(session, source_turn)
@@ -447,13 +487,19 @@ class TurnCompletionTracker:
                 # 这个回合的起点没读到（中途挂载 / 回填跳过）：就地立绑定，让它和
                 # 后续重投递落在同一个身份上。
                 token = self._bind_turn(session, source_turn)
-            return ("turn-end", session, step, token)
+            return False, ("turn-end", session, step, token)
         if session or step:
             known = self._tokens.get(session)
-            return ("turn-end", session, step, known[0] if known is not None else 0)
+            return False, ("turn-end", session, step,
+                           known[0] if known is not None else 0)
         if cursor is None:
-            return None
-        return ("turn-end-cursor", str(cursor[0]), cursor[1], int(cursor[2]))
+            return False, None
+        return False, ("turn-end-cursor", str(cursor[0]), cursor[1], int(cursor[2]))
+
+    def observe(self, record: dict, cursor: Optional[tuple] = None,
+                owner: str = "") -> Optional[tuple]:
+        """``ingest`` 的薄封装：只要完成身份（起点判定见 :meth:`ingest`）。"""
+        return self.ingest(record, cursor, owner)[1]
 
 
 def candidate_ports(port: Optional[int] = None) -> list[int]:
@@ -528,16 +574,82 @@ _SCOPE_STATE_PRIORITY = {
 }
 
 
+class _LatchTarget:
+    """一条"这次锁存正在等"的交互身份（到期事实的载荷）。
+
+    ``identities`` 是 ``interaction_identity`` 归一后的字段表（缺失为 ""），
+    ``session`` 走 ``interaction_session``——与登记端**同一份**判定，否则超时
+    事实点名不到台账里那条交互。``kind`` 与 pending 台账同词（approval /
+    question / cordis）。
+    """
+
+    __slots__ = ("kind", "session", "identities")
+
+    def __init__(self, kind: str, session: str, identities: dict) -> None:
+        self.kind = kind
+        self.session = session
+        self.identities = identities
+
+    def key(self) -> tuple[str, str, tuple]:
+        """去重键：同一逻辑交互的重投递不得在表里占两个名额。"""
+        return (self.kind, self.session,
+                tuple((name, self.identities.get(name, ""))
+                      for name in self.identities))
+
+    def fact(self) -> tuple:
+        """``tick()`` 的到期事实（消费侧按 kind + 会话 + 身份精确收口）。"""
+        return ("latch_expired", self.kind, self.session, dict(self.identities))
+
+
+def latch_target(record: dict) -> Optional[_LatchTarget]:
+    """这条请求记录对应的交互身份；说不出是哪一条时返回 None。
+
+    ``None`` 的两种来源都**不**污染已有登记：裸 ``AgentStatus.waiting_approval``
+    （只有状态、没有请求）与缺全部身份字段的旧帧——它们都无法与台账里某一条配对，
+    把上一个已点名的目标顶掉只会让真正到期的那条永远收不了口。
+    """
+    kind = interaction_kind(record)
+    if not kind:
+        return None
+    identities = interaction_identity(record)
+    if not any(identities.values()):
+        return None
+    return _LatchTarget(kind, interaction_session(record, kind), identities)
+
+
+def remember_latch_target(targets: list, target: Optional[_LatchTarget]) -> None:
+    """把本次锁存等待的一条交互记进 ``targets``（去重 + 有界，最老的先丢）。"""
+    if target is None:
+        return
+    key = target.key()
+    if any(existing.key() == key for existing in targets):
+        return
+    targets.append(target)
+    while len(targets) > LATCH_TARGETS_MAX:
+        targets.pop(0)
+
+
+def _expiry_facts(targets: list) -> list[tuple]:
+    """到期事实（一条交互一条）：先于状态边沿发出，消费侧据此精确收口常驻卡。"""
+    return [target.fact() for target in targets]
+
+
 class _WriterScope:
     """单个桥写者（一个 DSH 实例）的状态机：独立状态 + 独立锁存。
 
     多实例串扰的三个来源都在这里收口：状态（一个实例的 idle 曾把另一个实例的 busy
     顶掉）、审批锁存、问题锁存（A 的 resolved 曾解开 B 的锁存）。``seq`` 是稳定递增
     的更新序号，只用于折叠时同优先级打平（取最近更新的那个），不是时钟。
+
+    ``approval_targets`` / ``question_targets`` 是**本次锁存正在等**的交互身份
+    （``_LatchTarget``）：锁存本身仍是单个布尔（先到的那条决定"在等"），到期时
+    按这些身份逐条点名收口。解锁路径（resolved / decided / 回合收尾 / 超时）一律
+    清空——留着它们只会在下一次锁存里点名到上一轮的交互。
     """
 
     __slots__ = ("state", "seq", "pending_approval", "approval_since",
-                 "pending_question", "question_since")
+                 "pending_question", "question_since",
+                 "approval_targets", "question_targets")
 
     def __init__(self) -> None:
         self.state: Optional[DshState] = None
@@ -546,6 +658,20 @@ class _WriterScope:
         self.approval_since: Optional[float] = None
         self.pending_question = False
         self.question_since: Optional[float] = None
+        self.approval_targets: list[_LatchTarget] = []
+        self.question_targets: list[_LatchTarget] = []
+
+    def release_approval(self) -> None:
+        """解除审批锁存（状态位 + 计时起点 + 已点名的交互身份一起清）。"""
+        self.pending_approval = False
+        self.approval_since = None
+        self.approval_targets.clear()
+
+    def release_question(self) -> None:
+        """解除问题锁存（同上）。"""
+        self.pending_question = False
+        self.question_since = None
+        self.question_targets.clear()
 
 
 class DshStateConverger:
@@ -561,7 +687,7 @@ class DshStateConverger:
     只产出一条折叠态——否则一个实例的 idle 会把另一个实例的 busy 顶掉（假完成、
     动画切回待机），A 的 ``question/resolved`` 会解开 B 的问题锁存（气泡自动消失）。
     折叠次序见 :meth:`_fold`；``handle_record`` 的 ``owner`` 参数就是写者归属
-    （摄入侧给出，见 ``pet/agent_link/__init__.py::record_owner``）。
+    （摄入侧给出，见 ``pet/agent_link/writer_scope.py::record_owner``）。
     """
 
     SCOPE_REGISTRY_MAX = SCOPE_REGISTRY_MAX
@@ -755,6 +881,10 @@ class DshStateConverger:
         **绝不产出 success**：写者消失不是回合完成，消费侧据此只撤归属它的常驻
         交互，不排定完成确认（``_emit_edge`` 的 source 恒为空串，没有"回合收尾"
         的来源标记）。别的写者的状态/锁存原样保留——这正是它优于"整体清空"的地方。
+
+        这里也**不**产 ``latch_expired``：写者退役是一个归属事实，消费侧按
+        ``owner`` 收口（``AgentLinkManager._on_dsh_scope_retired``）比逐条点名更
+        完整；到期事实只由 :meth:`tick` 产出。
         """
         out: list[tuple] = []
         key = str(owner or "")
@@ -818,8 +948,7 @@ class DshStateConverger:
         # 回到 working（agent 仍在 running）
         if event in ("approval/decided", "cordis/request-run-resolved"):
             was_latched = scope.pending_approval
-            scope.pending_approval = False
-            scope.approval_since = None
+            scope.release_approval()
             if was_latched:
                 scope.state = DshState.WORKING
                 scope.seq = self._next_seq()
@@ -829,8 +958,7 @@ class DshStateConverger:
         # question/resolved：解除**本写者**的问题锁存，回到 working
         if event == "question/resolved":
             was_latched = scope.pending_question
-            scope.pending_question = False
-            scope.question_since = None
+            scope.release_question()
             if was_latched:
                 scope.state = DshState.WORKING
                 scope.seq = self._next_seq()
@@ -842,10 +970,8 @@ class DshStateConverger:
             # 放在锁存闸之前：中止会终结整轮，本写者的审批/问题锁存一并解除（否则
             # 岛一直等待，超时又被 working 顶回）。**只解本写者**：另一个实例还在
             # 等的审批/问题不受影响。
-            scope.pending_approval = False
-            scope.approval_since = None
-            scope.pending_question = False
-            scope.question_since = None
+            scope.release_approval()
+            scope.release_question()
             scope.state = DshState.IDLE
             scope.seq = self._next_seq()
             after = self._fold()
@@ -866,10 +992,8 @@ class DshStateConverger:
             # 消费侧（agent_link）据此把呈现管线注入 error：桌宠撤忙碌动画、
             # 岛亮红态、排定失败口径的收尾检查；绝不能落在通用路径（source 丢失、
             # 锁存闸会把这条收尾整个吞掉，岛一直等待、桌宠永远忙碌）。
-            scope.pending_approval = False
-            scope.approval_since = None
-            scope.pending_question = False
-            scope.question_since = None
+            scope.release_approval()
+            scope.release_question()
             scope.state = DshState.ERROR
             scope.seq = self._next_seq()
             after = self._fold()
@@ -883,6 +1007,9 @@ class DshStateConverger:
         if state is DshState.WAITING_APPROVAL:
             scope.pending_approval = True
             scope.approval_since = self._clock()
+            # 记下这次锁存到底在等哪一条交互（说不出身份的 AgentStatus 基线不占位，
+            # 也**不**顶掉已点名的目标——顶掉就只能等 idle 来收口那张卡了）。
+            remember_latch_target(scope.approval_targets, latch_target(record))
             scope.state = state
             scope.seq = self._next_seq()
             self._emit_edge(out, before, source=event)
@@ -892,6 +1019,7 @@ class DshStateConverger:
         if state is DshState.WAITING_QUESTION:
             scope.pending_question = True
             scope.question_since = self._clock()
+            remember_latch_target(scope.question_targets, latch_target(record))
             scope.state = state
             scope.seq = self._next_seq()
             self._emit_edge(out, before, source=event)
@@ -934,6 +1062,13 @@ class DshStateConverger:
 
         只对**真的超时**的写者解锁；时间没到就什么都不做——不能拿 TTL 去动还在
         合法等待中的 pending（那会把用户还在看的常驻气泡判成失效）。
+
+        到期那一拍除了把聚合态放回 working，还要**点名**：每条被这次锁存记住的
+        交互各产出一条 ``("latch_expired", kind, session, identities)``。消费侧
+        （``AgentLinkManager``）据此用既有 identity matcher 精确收口那一张常驻卡
+        ——只改状态的话，气泡要等到下一次 idle / 整体离线才消失。到期事实与状态
+        边沿**互相独立**：另一个写者还锁存时折叠态没变（``_emit_edge`` 零产出），
+        到期事实依然要发，否则 A 的卡就跟着 B 的等待一起挂着。
         """
         out: list[tuple] = []
         before = self._fold()
@@ -941,16 +1076,20 @@ class DshStateConverger:
         for scope in self._scopes.values():
             if scope.pending_approval and scope.approval_since is not None:
                 if now - scope.approval_since >= APPROVAL_LATCH_TIMEOUT_S:
-                    log.warning("DSH 审批锁存超时，强制解除审批态")
-                    scope.pending_approval = False
-                    scope.approval_since = None
+                    log.warning(
+                        "DSH 审批锁存超时，强制解除审批态（到期交互 %s 条）",
+                        len(scope.approval_targets))
+                    out.extend(_expiry_facts(scope.approval_targets))
+                    scope.release_approval()
                     scope.state = DshState.WORKING
                     scope.seq = self._next_seq()
             if scope.pending_question and scope.question_since is not None:
                 if now - scope.question_since >= APPROVAL_LATCH_TIMEOUT_S:
-                    log.warning("DSH 问题锁存超时，强制解除问题态")
-                    scope.pending_question = False
-                    scope.question_since = None
+                    log.warning(
+                        "DSH 问题锁存超时，强制解除问题态（到期交互 %s 条）",
+                        len(scope.question_targets))
+                    out.extend(_expiry_facts(scope.question_targets))
+                    scope.release_question()
                     scope.state = DshState.WORKING
                     scope.seq = self._next_seq()
         self._emit_edge(out, before)

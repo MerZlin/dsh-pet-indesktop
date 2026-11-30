@@ -24,8 +24,18 @@ search_aliases = ["助手", "agent", "干活", "任务", "assistant"]
 requires = ["chat"]
 optional_deps = ["vision", "voice"]
 menu_action_ids = ["assistant"]
-config_keys = ["assistant_persona"]
+config_keys = ["assistant_persona", "assistant_harness_engine", "assistant_harness_approval",
+  "assistant_harness_root", "assistant_harness_args", "assistant_harness_script",
+  "assistant_harness_verify", "assistant_harness_timeout", "assistant_reasoning_expanded",
+  "assistant_keep_running_on_close"]
 needs_network = true
 needs_paid = true
-needs_external_process = false
+# R2-Wiring：助手回合默认交给 Rust Harness（`pet-harness` 子进程）执行，
+# 所以这一项从 false 改成 true —— 打包/门控要按"会起外部进程"对待。
+needs_external_process = true
 entry_names = ["「肥鱼助手」面板与设置抽屉"]
+# 随包数据根：助手读的技能树在 assets/skills（harness_session.py），不在 pet/assistant/
+# 下面，所以它得由本声明认领。写成声明而不是构建脚本里的一行，好处是**归属与闸门一起
+# 走**：助手在 no-chat 变体里被整包排除，这份数据也就不随那个变体走。
+# 生成侧：scripts/packaging_datas.py（三端 --add-data 的唯一真相源）。
+bundled_data = ["assets/skills"]

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from pet import harness_launcher as hl
+from pet import platform_facts
 
 
 @pytest.fixture(autouse=True)
@@ -758,11 +759,14 @@ _REAL_TERMINATE_PROCESS_TREE = hl._terminate_process_tree
 def _patch_posix(monkeypatch, calls, *, pgid=4321, own_pgrp=9999):
     """命名空间级假 os/signal：只换本函数用到的成员，不动全局 os.name
     （pathlib 等会按 os.name 实例化路径类）；Windows 的 signal 没有
-    SIGKILL，钉一个带齐常量的假 signal（sig 用 15/9 断言）。"""
+    SIGKILL，钉一个带齐常量的假 signal（sig 用 15/9 断言）。
+
+    平台分支本身走 ``pet.platform_facts``（唯一事实来源）：这里显式钉
+    "不是 Windows"，不再靠假 ``os.name`` 间接翻面。"""
     import types
 
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
     monkeypatch.setattr(hl, "os", types.SimpleNamespace(
-        name="posix",
         getpgid=lambda pid: pgid,
         getpgrp=lambda: own_pgrp,
         killpg=lambda pg, sig: calls.append(("pg", pg, sig)),

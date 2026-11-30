@@ -70,7 +70,11 @@ class AuditTail:
 
 @dataclass(frozen=True)
 class TimelineTool:
-    """任务里的一次工具调用（或老数据里同 tool 的聚合行）。"""
+    """任务里的一次工具调用（或老数据里同 tool 的聚合行）。
+
+    K7：``duration_provided`` 把"真的记了耗时"和"这一行没有耗时字段"分开。审计一直
+    在写 ``duration_ms``，但老行/畸形行没有——那种行显示 0ms 是在说一句假话。
+    """
 
     name: str
     ok: bool
@@ -80,6 +84,7 @@ class TimelineTool:
     path_full: str = ""
     detail: str = ""
     count: int = 1
+    duration_provided: bool = True
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,10 @@ class TimelineTask:
     digest: str = ""
     session_id: str = ""
     character_id: str = ""
+    #: 这条任务的耗时里**至少一步**是真的记过的（否则界面写「未提供」而不是 0ms）
+    total_provided: bool = True
+    #: 每一步都有有效耗时（False = 合计只是**已知部分的下界**，界面要标 ``≥``）
+    total_complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -144,6 +153,20 @@ def _local_date(moment: datetime) -> date:
 def _basename(path: str) -> str:
     text = str(path or "")
     return text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+
+
+def _has_duration(value) -> bool:
+    """这一行**真的**记了耗时吗（K7）：数字才算，缺失/字符串/布尔/容器一律不算。
+
+    "没有读数"与"读数就是 0"必须分开——审计一直写 float，所以真 0 是合法的。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return number == number and number not in (float("inf"), float("-inf"))
 
 
 def _row_owned_by(record: dict, character_id: str, *, strict: bool = False) -> bool:
@@ -230,18 +253,44 @@ def read_audit_tail(
             record["result_chars"] = int(raw_record.get("result_chars") or 0)
         except (TypeError, ValueError):
             record["result_chars"] = 0
-        try:
-            record["duration_ms"] = float(raw_record.get("duration_ms") or 0.0)
-        except (TypeError, ValueError):
+        raw_duration = raw_record.get("duration_ms")
+        if _has_duration(raw_duration):
+            record["duration_ms"] = float(raw_duration)
+            record["duration_provided"] = True
+        else:
+            # 缺失 / 字符串 / 布尔 / NaN / Infinity / 容器：数值位回到 0.0（老读侧
+            # 口径不变），但**标记为未提供**——合计、行文案与耗时列都不许用它
+            # （P2-7：畸形值不得进入 total，NaN 也不许变成 0ms）。
             record["duration_ms"] = 0.0
+            record["duration_provided"] = False
         record["_ts"] = moment
         records.append(record)
     return AuditTail(tuple(records), len(lines), len(raw), truncated, skipped,
                      bytes_hit, lines_hit)
 
 
+def _sum_durations(records) -> tuple:
+    """``(已知耗时合计, 真的给了耗时的条数)``——只加**有效**读数（P2-7）。
+
+    畸形/缺失的行一个字节都不进合计：它们既不是 0 毫秒，也不能被当成 0 悄悄摊进
+    总数里。调用方据 ``(合计, 有数条数, 总条数)`` 判断合计是完整、部分还是未提供。
+    """
+    total = 0.0
+    counted = 0
+    for record in records:
+        if not record.get("duration_provided"):
+            continue
+        value = record.get("duration_ms")
+        if not _has_duration(value):
+            continue
+        total += float(value)
+        counted += 1
+    return total, counted
+
+
 def _tool(record: dict, *, name: str | None = None, count: int = 1,
-          duration_ms: float | None = None) -> TimelineTool:
+          duration_ms: float | None = None,
+          duration_provided: bool | None = None) -> TimelineTool:
     args = record.get("args") if isinstance(record.get("args"), dict) else {}
     path = str(args.get("path") or "")
     details = []
@@ -253,6 +302,7 @@ def _tool(record: dict, *, name: str | None = None, count: int = 1,
     if count > 1:
         details.append(f"count={count}")
     total = float(record.get("duration_ms") or 0.0) if duration_ms is None else float(duration_ms)
+    provided = bool(record.get("duration_provided")) if duration_provided is None else bool(duration_provided)
     return TimelineTool(
         name=name or str(record.get("tool") or ""),
         ok=bool(record.get("ok")),
@@ -262,6 +312,7 @@ def _tool(record: dict, *, name: str | None = None, count: int = 1,
         path_full=path,
         detail="; ".join(details),
         count=count,
+        duration_provided=provided,
     )
 
 
@@ -426,15 +477,19 @@ def _legacy_tasks(records: list[dict]) -> list[TimelineTask]:
 
     tasks = []
     for tool, group in groups:
-        total = sum(float(item.get("duration_ms") or 0.0) for item in group)
+        total, counted = _sum_durations(group)
+        provided = counted > 0
         name = tool if len(group) == 1 else f"{tool} × {len(group)}"
         tasks.append(TimelineTask(
             kind="legacy",
             started=group[0]["_ts"].astimezone(),
             title="较早记录，无回合归属",
             label="较早记录，无回合归属",
-            tools=(_tool(group[0], name=name, count=len(group), duration_ms=total),),
+            tools=(_tool(group[0], name=name, count=len(group), duration_ms=total,
+                         duration_provided=provided),),
             total_ms=total,
+            total_provided=provided,
+            total_complete=counted == len(group),
         ))
     return tasks
 
@@ -554,13 +609,17 @@ def load_day(
             title, note = TITLE_SESSION_BUDGET, NOTE_SESSION_BUDGET
         else:
             title, note = TITLE_SESSION_MISSING, NOTE_SESSION_MISSING
+        tools = tuple(_tool(record) for record in group)
+        total_ms, counted = _sum_durations(group)
         tasks.append(TimelineTask(
             kind="turn",
             started=group[0]["_ts"].astimezone(),
             title=title,
             label="任务",
-            tools=tuple(_tool(record) for record in group),
-            total_ms=sum(float(item.get("duration_ms") or 0.0) for item in group),
+            tools=tools,
+            total_ms=total_ms,
+            total_provided=counted > 0,
+            total_complete=counted == len(group),
             note=note,
             session_id=session_id,
             character_id=str(character_id or ""),

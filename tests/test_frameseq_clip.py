@@ -30,6 +30,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication
 
+from pet import frameseq_clip as frameseq_clip_mod
 from pet import frameseq_provision
 from pet.frameseq_clip import FrameSeqClip
 from pet.library import MovieLibrary
@@ -205,7 +206,12 @@ def test_empty_dir_fails_clean(tmp_path):
         clip.close()
 
 
-def test_decode_layer_compat_noops(tmp_path):
+def test_decode_layer_compat_surface(tmp_path):
+    """解码层兼容面：WarmClip/WebMClip 同形接口在帧序列 clip 上不得抛。
+
+    （原名 ``test_decode_layer_compat_noops``：当时三个 throttle 方法确是裸
+    ``return``。2026-10-30 省电模式接线后它们有真实语义，故改名并补断言。）
+    """
     d = tmp_path / "clip"
     _make_frames(d)
     clip = FrameSeqClip(d)
@@ -217,10 +223,243 @@ def test_decode_layer_compat_noops(tmp_path):
         assert clip.decode_throttle_divisor == 1  # property（与 WebMClip 同形）
         assert clip.decode_pace_external is False
         clip.set_decode_pace_external(True)
+        assert clip.decode_pace_external is True        # 2026-10-30：不再是空实现
+        clip.set_decode_pace_external(False)
         clip.set_decode_throttle(2)
+        assert clip.decode_throttle_divisor == 2        # 2026-10-30：不再是空实现
         clip.set_recycle_minutes(5)
+        assert clip.recycle_seconds == 300.0            # 2026-10-30：不再是空实现
         clip.clear_display_frame()
         assert clip.currentImage() is None
+    finally:
+        clip.close()
+
+
+# ---------------------------------------------------------------- 省电模式：闲置降帧接口
+# 背景（实测见 docs/PR-REPORT-CPU-IDLE-FPS-2026-10-30.md）：``idle_low_fps_enabled``
+# （设置页「省电模式」）此前只在 legacy ``pet/window.py`` 被消费，而 overlay 是默认
+# 拓扑 → 开关勾了等于没勾；帧序列 clip 这一侧连"能被节流"的入口都没有
+# （``set_decode_throttle`` / ``set_decode_pace_external`` / ``set_recycle_minutes``
+# 三个方法体是裸 ``return``）。本节锁住这三条入口的真实语义。
+
+_ONE_FRAME_INTERVAL_MS = round(1000 / 24.0)     # 素材 24fps → 42ms/帧
+_HALF_RATE_INTERVAL_MS = round(1000 / 24.0 * 2)  # 除数 2 → 83ms/帧
+
+
+def _seed_pending(clip, count: int) -> None:
+    """把 0..count-1 帧直接塞进 pending（跳过真实解码，只测播放节拍语义）。"""
+    img = QImage(2, 2, QImage.Format.Format_ARGB32)
+    clip._pending = {i: img for i in range(count)}
+
+
+def test_decode_throttle_halves_presented_frames_and_keeps_wall_time(tmp_path):
+    """省电档 = 隔帧呈现 + **时长不变**（不是慢放）。
+
+    除数的两个动作必须同时发生，缺一条都不算"降帧"：① 帧表间隔 ×除数（呈现
+    节拍变慢）；② 每拍前进除数帧（源时间线照原速走）。只做①是慢放；只做②是
+    丢帧但不省解码。两条都做 ⇒ 同样时长里呈现帧数减半、解码次数减半（省的就是
+    这里），这正是 legacy ``_is_reduced_publish_frame`` 的"帧号能被除数整除"语义。
+    """
+    d = tmp_path / "clip"
+    _make_frames(d, count=6)
+    clip = FrameSeqClip(d)
+    try:
+        assert clip.decode_throttle_divisor == 1
+        clip.set_decode_throttle(2)
+        assert clip.decode_throttle_divisor == 2
+        assert clip._timer.interval() == _HALF_RATE_INTERVAL_MS
+        # 24fps 素材 → 12fps 呈现；源时间线仍是 24fps（3 拍走 6 帧）
+        presented_fps = 1000.0 / clip._timer.interval()
+        assert 11.9 <= presented_fps <= 12.2, presented_fps
+        assert 23.9 <= presented_fps * 2 <= 24.4, presented_fps * 2
+
+        _seed_pending(clip, 6)
+        hits, ended = [], []
+        clip.frameChanged.connect(hits.append)
+        clip.finished.connect(lambda: ended.append(1))
+        clip._running = True
+        for _ in range(3):
+            clip._advance()
+        assert hits == [2, 4], hits       # 每拍前进 2 帧（不是 1 帧的慢放）
+        assert ended == [1], "越过末帧后仍必须发 finished（链式续播依赖它）"
+    finally:
+        clip.close()
+
+
+def test_throttled_playback_requests_every_other_frame_through_prefetch(tmp_path):
+    """真实预取链（异步 worker）下也成立：省电档只取偶数帧、不卡死。
+
+    种子帧用例盖不到"向 worker 请求了哪一帧"这条；这里走完整链路
+    （start → 帧定时器 → _request → 独立线程解码 → queued 交付）。
+    """
+    d = tmp_path / "clip"
+    _make_frames(d, count=10)
+    clip = FrameSeqClip(d)
+    hits = []
+    clip.frameChanged.connect(hits.append)
+    try:
+        clip.set_decode_throttle(2)
+        clip.start()
+        _pump_until(lambda: len(hits) >= 4, timeout_s=5.0)
+        assert hits[0] == 0
+        assert hits == list(range(0, hits[-1] + 1, 2)), hits   # 只有偶数帧
+    finally:
+        clip.close()
+
+
+def test_default_divisor_presents_every_frame(tmp_path):
+    """回归守卫：省电关（默认档）时逐帧呈现、间隔 42ms，与接线前逐位一致。"""
+    d = tmp_path / "clip"
+    _make_frames(d, count=6)
+    clip = FrameSeqClip(d)
+    try:
+        assert clip.decode_throttle_divisor == 1
+        assert clip._interval_ms() == _ONE_FRAME_INTERVAL_MS
+        _seed_pending(clip, 6)
+        hits = []
+        clip.frameChanged.connect(hits.append)
+        clip._running = True
+        for _ in range(3):
+            clip._advance()
+        assert hits == [1, 2, 3], "默认档必须逐帧推进（跳帧会改变观感）"
+        # 显式推 1（= 关档位）与"从未推过"逐位相同：连定时器都不碰（真 no-op）
+        before = clip._timer.interval()
+        clip.set_decode_throttle(1)
+        assert clip._timer.interval() == before, "no-op 推送不许产生任何副作用"
+        assert clip._interval_ms() == _ONE_FRAME_INTERVAL_MS
+        assert clip.decode_throttle_divisor == 1
+    finally:
+        clip.close()
+
+
+def test_decode_throttle_is_idempotent_and_clamps_illegal_values(tmp_path):
+    """重复推送 / 非法值：不炸、不改档、钳到合法域（1 = 不节流）。"""
+    d = tmp_path / "clip"
+    _make_frames(d)
+    clip = FrameSeqClip(d)
+    try:
+        clip.set_decode_throttle(2)
+        assert (clip.decode_throttle_divisor, clip._timer.interval()) == (
+            2, _HALF_RATE_INTERVAL_MS)
+        clip.set_decode_throttle(2)        # 重复推送：幂等 no-op
+        assert (clip.decode_throttle_divisor, clip._timer.interval()) == (
+            2, _HALF_RATE_INTERVAL_MS)
+        for bad in (0, -5, "x", None, object(), 1.9):
+            clip.set_decode_throttle(bad)  # 非法值：不抛
+            assert clip.decode_throttle_divisor == 1, bad
+            assert clip._timer.interval() == _ONE_FRAME_INTERVAL_MS
+    finally:
+        clip.close()
+
+
+def test_decode_pace_external_records_flag_idempotently(tmp_path):
+    """外部 pace 接管标志：可读、幂等、真值化（异常值不炸）。"""
+    d = tmp_path / "clip"
+    _make_frames(d)
+    clip = FrameSeqClip(d)
+    try:
+        assert clip.decode_pace_external is False
+        clip.set_decode_pace_external(True)
+        assert clip.decode_pace_external is True
+        clip.set_decode_pace_external(True)          # 幂等
+        assert clip.decode_pace_external is True
+        clip.set_decode_pace_external("yes")         # 异常值：真值化，不炸
+        assert clip.decode_pace_external is True
+        clip.set_decode_pace_external(False)
+        assert clip.decode_pace_external is False
+        clip.set_decode_pace_external(None)
+        assert clip.decode_pace_external is False
+    finally:
+        clip.close()
+
+
+def test_recycle_minutes_normalizes_like_webm_clip(tmp_path):
+    """回收阈值归一化与 WebMClip 同口径：>0 夹 [2,120] 分钟，0/非法 = 关闭。"""
+    d = tmp_path / "clip"
+    _make_frames(d)
+    clip = FrameSeqClip(d)
+    try:
+        assert clip.recycle_seconds == 0.0            # 默认关（帧序列无子进程可回收）
+        clip.set_recycle_minutes(5)
+        assert clip.recycle_seconds == 300.0
+        clip.set_recycle_minutes(5)                   # 幂等
+        assert clip.recycle_seconds == 300.0
+        for off in (0, -3, "abc", None):
+            clip.set_recycle_minutes(off)
+            assert clip.recycle_seconds == 0.0, off
+        clip.set_recycle_minutes(1)                   # 低于下限 → 夹到 2 分钟
+        assert clip.recycle_seconds == 120.0
+        clip.set_recycle_minutes(999)                 # 高于上限 → 夹到 120 分钟
+        assert clip.recycle_seconds == 7200.0
+    finally:
+        clip.close()
+
+
+def test_recycle_minutes_releases_boundary_leftovers_only_when_due(tmp_path, monkeypatch):
+    """回收阈值在**圈边界**生效：到期才丢残留预取帧，未到期与接线前一致。
+
+    帧序列 clip 没有 ffmpeg 子进程可杀，``recycle_seconds`` 的落点是"圈末丢弃
+    上一圈残留的预取帧"（``_pending`` 里除当前显示帧外的到货帧）。显示槽
+    （``_img``/``_pm``）一律不动——回收不许造成画面闪断。
+    """
+    clock = [1000.0]
+    monkeypatch.setattr(frameseq_clip_mod, "_now", lambda: clock[0])
+
+    def _drive_to_boundary(clip, count: int) -> None:
+        _seed_pending(clip, count)
+        clip._running = True
+        for _ in range(count - 1):
+            clip._advance()                       # cur: 0 → count-1
+        # 本圈永远消费不到的残留帧（上一圈/预热寄存的到货帧）。**必须种在最后一次
+        # ``_advance`` 之前**：窗口结算（``_prefetch_window``）本身就会淘汰窗口外的
+        # 条目，所以残留只能活在"已经走到末帧、还没跨圈"这一小段里——跨圈那一拍
+        # （``nxt`` 越界）先发 ``finished``、再按阈值回收，中途不结算窗口。
+        clip._pending[count + 40] = QImage(2, 2, QImage.Format.Format_ARGB32)
+        clip._advance()                           # 越界：finished（+ 到期才回收）
+
+    d = tmp_path / "clip"
+    _make_frames(d, count=4)
+
+    # ① 关闭回收（0）：残留帧照旧留着（与接线前逐位一致）
+    clip = FrameSeqClip(d)
+    try:
+        _drive_to_boundary(clip, 4)
+        assert 44 in clip._pending, clip._pending
+    finally:
+        clip.close()
+
+    # ② 已配置但未到期：不回收
+    clip = FrameSeqClip(d)
+    try:
+        clip.set_recycle_minutes(5)               # 300s
+        clock[0] += 100.0
+        _drive_to_boundary(clip, 4)
+        assert 44 in clip._pending, clip._pending
+    finally:
+        clip.close()
+
+    # ③ 已到期：圈末丢弃残留预取帧，显示槽不动
+    clip = FrameSeqClip(d)
+    try:
+        clip.set_recycle_minutes(5)               # 300s
+        clock[0] += 301.0
+        _seed_pending(clip, 4)
+        clip._running = True
+        for _ in range(3):
+            clip._advance()                       # cur: 0 → 3
+        shown = clip.currentImage()
+        assert shown is not None
+        # 残留种在跨圈那一拍之前（同 ``_drive_to_boundary``：中途结算窗口会淘汰它）
+        clip._pending[44] = QImage(2, 2, QImage.Format.Format_ARGB32)
+        clip._advance()                           # 越界：finished + 圈末回收
+        assert clip._pending == {}, clip._pending
+        after = clip.currentImage()
+        assert after is not None and after.cacheKey() == shown.cacheKey(), \
+            "回收不得动当前显示帧（否则画面闪断）"
+        assert clip.recycle_seconds == 300.0, "回收只重置计时，不改配置"
+        clock[0] += 1.0
+        _drive_to_boundary(clip, 4)               # 计时已重置：紧接着的圈末不回收
+        assert 44 in clip._pending, clip._pending
     finally:
         clip.close()
 
@@ -325,9 +564,242 @@ def test_shared_prefetch_thread_shutdown_and_recreate(tmp_path):
     clip.close()
 
 
+def test_about_to_quit_hook_connects_without_unique_connection_warning(tmp_path):
+    """#408：``aboutToQuit`` 不得带 ``UniqueConnection`` 连普通函数。
+
+    ``Qt.ConnectionType.UniqueConnection`` 只对 QObject 成员函数指针生效。连普通
+    函数时 Qt 打一条 ``QObject::connect(...): unique connections require a
+    pointer to member function of a QObject subclass`` 警告，**并丢弃整条连接**
+    （本机实测 ``receivers() == 0``、``emit()`` 零次调用 ⇒ 退出收口这条路是死的，
+    只剩 atexit 兜底，而 atexit 跑在 Qt 拆解之后，正是注释里那条 0xC0000409 的
+    窗口）。本用例只钉「不再出这条警告」，接收者数量由下一条用例钉。
+    """
+    from PySide6.QtCore import qInstallMessageHandler
+
+    _make_frames(tmp_path, count=2)
+    messages: list[str] = []
+    previous = qInstallMessageHandler(lambda _m, _c, msg: messages.append(msg))
+    try:
+        frameseq_clip_mod._shutdown_shared_prefetch()   # 清池，逼懒建走 connect
+        clip = FrameSeqClip(tmp_path)
+    finally:
+        qInstallMessageHandler(previous)
+        clip.close()
+        frameseq_clip_mod._shutdown_shared_prefetch()
+
+    offenders = [m for m in messages if "unique connections require" in m]
+    assert offenders == [], f"aboutToQuit 连接用法仍非法：{offenders}"
+
+
+def test_about_to_quit_hook_is_live_and_connected_once(tmp_path):
+    """#408：``aboutToQuit`` 上必须真有接收者，且反复懒建只加一个。
+
+    改前实测 ``app.receivers(SIGNAL("aboutToQuit()")) == 0``：普通函数 +
+    ``UniqueConnection`` 被 Qt 整条丢弃，于是「只连一次」与「连上了」两件事同时
+    是假的。改后是 QObject 成员 + 显式去重（``_hook_about_to_quit``），
+    3 条线程的 3 次 connect 尝试收敛成 1 个接收者。
+    """
+    from PySide6.QtCore import SIGNAL
+
+    signal_name = SIGNAL("aboutToQuit()")
+    _make_frames(tmp_path, count=2)
+
+    frameseq_clip_mod._shutdown_shared_prefetch()
+    first = FrameSeqClip(tmp_path)                      # 懒建 3 线程 → 3 次接线尝试
+    after_first = app.receivers(signal_name)
+    assert after_first >= 1, (
+        "aboutToQuit 上没有任何接收者：共享预取线程的退出收口在生产路径上是死的"
+    )
+
+    frameseq_clip_mod._shutdown_shared_prefetch()
+    second = FrameSeqClip(tmp_path)                     # 再建 3 线程 → 再 3 次
+    assert app.receivers(signal_name) == after_first, (
+        "重复懒建不得叠加 aboutToQuit 连接（显式去重必须生效）"
+    )
+    second.close()
+    first.close()
+    frameseq_clip_mod._shutdown_shared_prefetch()
+
+
+def test_concurrent_lazy_creation_fills_pool_exactly_once():
+    """#408 ③：8 个线程同时"首次"建池，池只许铺满 ``PREFETCH_THREADS`` 条。
+
+    生产依据：``MovieLibrary._warm_objects`` 用 ``threading.Thread`` 并发预热，
+    预热 worker 经 ``movie()`` 建 clip 时就会走到 ``_shared_prefetch_thread()``。
+    "先检查再创建"没有互斥时，两个线程能在同一个窗口里各自 add 一条线程
+    （改前实测 8 线程 barrier 并发 → 池里 4 条，5/5 次；见
+    ``.scratch/45-release/fragments/fix-408.md``）。
+    """
+    from PySide6.QtCore import SIGNAL
+
+    signal_name = SIGNAL("aboutToQuit()")
+    # 先顺序建一次池把钩子接上，再清池：这样"并发不得叠加第二条连接"是精确断言，
+    # 不依赖本文件里谁先跑（"首次建池就撞上并发"那条由子进程用例覆盖）
+    frameseq_clip_mod._shutdown_shared_prefetch()
+    frameseq_clip_mod._shared_prefetch_thread()
+    frameseq_clip_mod._shutdown_shared_prefetch()
+    receivers_before = app.receivers(signal_name)
+
+    barrier = threading.Barrier(8)
+    errors: list[str] = []
+
+    def work() -> None:
+        try:
+            barrier.wait(timeout=10)
+            frameseq_clip_mod._shared_prefetch_thread()
+        except BaseException as exc:      # noqa: BLE001 —— 线程里的异常必须带回来
+            errors.append(repr(exc))
+
+    try:
+        workers = [threading.Thread(target=work) for _ in range(8)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        assert errors == [], f"并发建池抛异常：{errors}"
+        assert len(frameseq_clip_mod._shared_threads) == frameseq_clip_mod.PREFETCH_THREADS, (
+            "并发建池多铺了线程："
+            f"{len(frameseq_clip_mod._shared_threads)} != {frameseq_clip_mod.PREFETCH_THREADS}"
+        )
+        assert app.receivers(signal_name) == receivers_before, (
+            "并发建池叠加了 aboutToQuit 连接（退出收口会被跑多遍）"
+        )
+    finally:
+        frameseq_clip_mod._shutdown_shared_prefetch()
+
+
+#: 子进程脚本：真 QApplication + 真 ``aboutToQuit.emit()``，量 ①②③ 三件事。
+#: 独立进程的理由（不是洁癖）：本进程的 ``aboutToQuit`` 上会挂着别的模块
+#: （``pet/app.py``、``pet/chat/service.py``、``pet/overlay_shell.py``）的收口，
+#: 在共享 pytest 进程里 emit 一次等于把它们的真实退出路径也跑一遍。
+_CHILD_QUIT_SCRIPT = r'''
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import threading
+import time
+
+from PySide6.QtCore import SIGNAL, qInstallMessageHandler
+from PySide6.QtWidgets import QApplication
+
+messages = []
+qInstallMessageHandler(lambda _m, _c, msg: messages.append(msg))
+app = QApplication([])
+
+import psutil          # noqa: E402 —— requirements.txt 已声明的运行期依赖
+from pet import frameseq_clip as fc
+
+process = psutil.Process()
+signal_name = SIGNAL("aboutToQuit()")
+baseline_native = process.num_threads()
+baseline_receivers = app.receivers(signal_name)
+
+# 首次建池从 8 个普通 Python 线程并发进入：生产里 MovieLibrary._warm_objects 的
+# 预热 worker 就是这么建的（也正因如此，接收者可能落在没有 Qt 事件循环的线程上）。
+barrier = threading.Barrier(8)
+errors = []
+
+
+def _work():
+    try:
+        barrier.wait(timeout=30)
+        fc._shared_prefetch_thread()
+    except BaseException as exc:          # noqa: BLE001 —— 子进程里如实上报
+        errors.append(repr(exc))
+
+
+workers = [threading.Thread(target=_work) for _ in range(8)]
+for worker in workers:
+    worker.start()
+for worker in workers:
+    worker.join()
+
+pool = list(fc._shared_threads)
+warned = [m for m in messages if "unique connections require" in m]
+print("CHILD_ERRORS %d" % len(errors))
+print("CHILD_THREADS %d" % fc.PREFETCH_THREADS)
+print("CHILD_POOL %d" % len(pool))
+print("CHILD_RUNNING_BEFORE %d" % sum(1 for t in pool if t.isRunning()))
+print("CHILD_RECEIVERS %d" % (app.receivers(signal_name) - baseline_receivers))
+print("CHILD_WARNINGS %d" % len(warned))
+
+app.aboutToQuit.emit()                    # 与 exec() 退出是同一条信号
+
+deadline = time.monotonic() + 5.0         # 有界总等待：正常瞬时（收口是同步的）
+for thread in pool:
+    thread.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+
+print("CHILD_POOL_AFTER %d" % len(fc._shared_threads))
+print("CHILD_FINISHED_AFTER %d" % sum(1 for t in pool if t.isFinished()))
+print("CHILD_RUNNING_AFTER %d" % sum(1 for t in pool if t.isRunning()))
+print("CHILD_NATIVE_DELTA_AFTER %d" % (process.num_threads() - baseline_native))
+print("CHILD_PYTHON_THREADS_AFTER %d" % len(threading.enumerate()))
+print("CHILD_END")
+'''
+
+
+def _run_quit_child(tmp_path):
+    """跑子进程脚本，返回 (CompletedProcess, markers 字典)。"""
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    script = tmp_path / "frameseq_quit_child.py"
+    script.write_text(_CHILD_QUIT_SCRIPT, encoding="utf-8")
+    env = dict(os.environ)
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(repo_root)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else []))
+    proc = subprocess.run(
+        [sys.executable, str(script)],
+        cwd=str(tmp_path), env=env, capture_output=True, text=True,
+        timeout=180, encoding="utf-8", errors="replace",
+    )
+    marks = {}
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].startswith("CHILD_") and parts[1].lstrip("-").isdigit():
+            marks[parts[0]] = int(parts[1])
+    return proc, marks
+
+
+def test_about_to_quit_emit_really_shuts_prefetch_pool_down(tmp_path):
+    """#408 ①②③（真 QApplication、真 emit、独立进程）：警告清零 + 退出真收口。
+
+    这是 #408 的"功能性"那一半：改前 ``aboutToQuit`` 上根本没有接收者
+    （``receivers()==0``），``emit()`` 之后 3 条预取线程照旧 running——退出收口
+    只剩 atexit 兜底，而 atexit 跑在 QApplication 拆解之后。本用例逐条钉住：
+
+    ① 建池全程零 ``unique connections require`` 警告；
+    ② emit 之后池清空、每条 QThread ``isFinished()``、进程原生线程数回落、
+       Python 线程无残留（``threading.enumerate()`` 只剩 MainThread）；
+    ③ 8 个线程并发首次建池后，``aboutToQuit`` 上恰好 1 个接收者、池恰好
+       ``PREFETCH_THREADS`` 条。
+
+    ③ 的并发入口还顺带盖住了"接收者建在预热 worker 线程上"这条：那种线程没有
+    Qt 事件循环，auto 连接会退化成 queued，emit 之后槽永远不跑（改前实测）。
+    """
+    proc, marks = _run_quit_child(tmp_path)
+    out, err = proc.stdout or "", proc.stderr or ""
+    assert proc.returncode == 0, f"stdout={out}\nstderr={err}"
+    assert "CHILD_END" in out, f"子进程没跑完：stdout={out}\nstderr={err}"
+    assert marks["CHILD_ERRORS"] == 0, out
+    # ③ 并发建池：线程数恰好、接收者恰好 1、零 Qt 警告
+    assert marks["CHILD_POOL"] == marks["CHILD_THREADS"], out
+    assert marks["CHILD_RUNNING_BEFORE"] == marks["CHILD_THREADS"], out
+    assert marks["CHILD_RECEIVERS"] == 1, out
+    assert marks["CHILD_WARNINGS"] == 0, out
+    # ② 真 emit 之后：真收口、真退出、真没泄漏
+    assert marks["CHILD_POOL_AFTER"] == 0, out
+    assert marks["CHILD_FINISHED_AFTER"] == marks["CHILD_THREADS"], out
+    assert marks["CHILD_RUNNING_AFTER"] == 0, out
+    assert marks["CHILD_NATIVE_DELTA_AFTER"] == 0, out
+    assert marks["CHILD_PYTHON_THREADS_AFTER"] == 1, out
+
+
 def test_decode_layer_attrs_are_properties():
     """decode_throttle_divisor/decode_pace_external 必须与 WebMClip 同形
-    （property 只读）——window.py:2646/decode_fanout.py:329 按属性读，
+    （property 只读）——`webm_clip.py::WebMClip.decode_throttle_divisor` / `frameseq_clip.py::FrameSeqClip.decode_throttle_divisor`，消费方按属性读，
     普通方法会在 FrameSeqClip 路径 TypeError（4.4b 评审实测）。"""
     assert isinstance(FrameSeqClip.__dict__["decode_throttle_divisor"], property)
     assert isinstance(FrameSeqClip.__dict__["decode_pace_external"], property)
@@ -384,6 +856,11 @@ def decode_probe(monkeypatch, tmp_path):
     probe = _DecodeProbe()
     probe.scope = _os.path.normcase(str(tmp_path))
     monkeypatch.setattr(frameseq_clip, "QImage", probe)
+    # C2：本 fixture 的口径是"真实解码发生了几次"，而解码帧复用层（命中就不解）
+    # 恰好会改变这个数字——断言强度不变的前提是本用例跑在**无复用层**的路径上。
+    # 只在本 fixture 内关掉（C2 那一路的命中/共享由 tests/test_frame_cache.py 覆盖）。
+    monkeypatch.setattr(frameseq_clip.frame_cache, "ENABLED", False)
+    frameseq_clip.frame_cache.clear()
     return probe
 
 
@@ -754,9 +1231,48 @@ def test_invalid_meta_frames_falls_back_and_empty_dir_still_fails(
 
 # --------------------------------------------- M1：帧表去物化（2026-09-28）
 def _live_path_count() -> int:
-    """进程内活着的 ``pathlib.Path`` 对象数（"帧表是否常驻 Path"的直接证据）。"""
+    """进程内活着的 ``pathlib.Path`` 对象数（"帧表是否常驻 Path"的直接证据）。
+
+    ``gc.get_objects()`` 里也有 ``weakref.proxy``：代理目标一旦回收，``isinstance``
+    会对那个代理抛 ``ReferenceError``（分片全量里实测过：探针自己被一个已死的
+    代理打断，与帧表无关）。所以先按 ``type()`` 摘掉弱引用代理（不 deref 就不会
+    炸），再数**判得出类型**的对象——只回答"现在还有多少 Path 活者"。
+    """
     gc.collect()
-    return sum(1 for obj in gc.get_objects() if isinstance(obj, Path))
+    proxies = weakref.ProxyTypes
+    alive = 0
+    for obj in gc.get_objects():
+        if type(obj) in proxies:       # 代理不会是 Path；碰它才会抛 ReferenceError
+            continue
+        try:
+            if isinstance(obj, Path):
+                alive += 1
+        except ReferenceError:         # 其它已失效的弱引用包装：判不了类型，不计
+            continue
+    return alive
+
+
+def test_live_path_count_survives_a_dead_weakref_proxy():
+    """探针不许被 gc 里"已死的弱引用代理"打断（分片全量实测：ReferenceError）。
+
+    ``weakref.proxy`` 自身被 gc 追踪；目标回收后仍留在 ``gc.get_objects()`` 里，
+    对它做 ``isinstance`` 会抛 ``ReferenceError: weakly-referenced object no longer
+    exists``——那是探针崩了，不是帧表常驻 Path。这条用例把那个形状固定下来：
+    存活计数必须跳过代理，且仍数得见真正活着的 Path。
+    """
+    class _Victim:
+        pass
+
+    victim = _Victim()
+    proxy = weakref.proxy(victim)
+    del victim
+    gc.collect()
+    keeper = [proxy]                        # 容器活着 ⇒ 代理仍在 gc 遍历结果里
+    hoard = [Path(f"/tmp/live-{index}.webp") for index in range(3)]
+    try:
+        assert _live_path_count() >= 3      # 不抛且数得见真 Path
+    finally:
+        del hoard, keeper
 
 
 def test_play_path_never_lists_frames_when_meta_is_authoritative(

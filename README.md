@@ -116,6 +116,7 @@ Android 原生悬浮桌宠已提供本地测试版构建入口，支持 Android 
 ### Linux（x86_64）
 
 1. **获取**：到 [Releases](https://github.com/MerZlin/dsh-pet-indesktop/releases) 页面，在对应版本的 Assets 里下载 `dsh-pet-standalone-webm-chat-linux-x86_64.zip`（或无 Chat 版 `dsh-pet-standalone-webm-linux-x86_64.zip`）。若你手上的版本没有附 Linux 产物，请到 [Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues) 反馈——**不要自己去 Actions 页面点构建**，那是维护者发布流程的一部分。
+   - **系统基线**：发布包要求 glibc ≥ 2.35、libstdc++（GLIBCXX）≥ 3.4.30，即 **Ubuntu 22.04 及以上**可直跑（22.04 基线自 2026-11 issue #432 修复起生效；**此前所有已发布的 Linux 包**都在 Ubuntu 24.04 基线构建，22.04 上启动会报 `GLIBC_2.38 not found`，需等修复后的重新构建；更老的发行版如 Ubuntu 20.04 请从源码运行）。
 2. **解压**：得到 `dsh-pet-standalone-webm-chat/` 目录，运行其中的同名二进制：
    ```bash
    unzip dsh-pet-standalone-webm-chat-linux-x86_64.zip
@@ -183,7 +184,7 @@ config-slot-0.json               # 主宠的每宠设置（多宠时另有 confi
 config-slot-N.json               # 其它桌宠各自的设置
 config.json.pre-slot0-migration.bak   # 上述迁移前的 config.json 备份（只在做过迁移的目录里）
 sessions/<character_id>/<session_id>.json      # 主宠会话；其它桌宠为 sessions-slot-N/
-pet.log
+pet-<pid>.log                    # 运行日志（每个进程一份，按 PID 命名；1MB 滚动保留 2 份）
 ```
 
 配置格式当前为 **v4**（`config.json` 的 `version` 字段；每宠档案 `config-slot-N.json` 同版），并兼容历史平铺字段，例如 `chat_api_url`、`chat_api_key`、`chat_model`、`chat_system_prompt` 和 `chat_enabled`。
@@ -270,10 +271,11 @@ python scripts/cleanup_mei_cache.py --delete
 ### Agent 联动（默认关闭）
 
 - 内置 DSH 桥接插件（`integrations/dsh-pet-bridge`）与 Claude hooks 安装器：感知 AI Agent 状态并切换动作，支持开始干活、过程汇报、任务完成三种气泡反馈，右键 Agent 联动子菜单可独立开关。
+- **装桥插件不需要 Node / pnpm / 联网**：桥插件零运行时依赖、随桌宠一起打包，打开 DSH 联动的安装动作只是把它**本地复制**进 dsh 的 profile（`~/.dsh/profiles/<名字>/node_modules/@dsh-pet/bridge`）并校验文件摘要，离线机器与没装过 Node 的机器同样能装；装完会提示「重启 DSH 后才加载」（检测到 DSH 正在运行时会明说）。注意区分两件事：**DSH web 自己首次启动仍会拉取组件**（`npx @deepseek-ai/dsh` / dsh 自举，见下文「一键启动 dsh」），那是 dsh 自己的下载链，桌宠无法替它消除。
 - **DSH 富事件状态**：thinking（思考）/ working（干活，带工具名）/ attention（需确认）/ error / idle 多态呈现，多会话按 attention > error > working > thinking > idle 聚合，子代理不抢状态；审批与提问为**纯提示常驻气泡**（引导回 DSH 界面处理），同一 Agent 的并发审批/提问按 `interaction_id` 互不覆盖。
 - **开机即按配置装配**：重启后已开启的 Agent 联动与主动识屏直接生效，不再需要手动展开一次菜单或开关一次设置对话框。
 - **自定义联动 Agent**：在 `config.json` 的 `agent_link.custom_agents` 里声明任意 Agent（key / 显示名 / 事件文件路径），桌宠即对其 JSONL 事件文件做只读监听，联动行为与内置 Agent 一致——不改代码即可接入任何能写本地文件的 Agent，协议详见 [`docs/AGENT_LINK_PROTOCOL.md`](docs/AGENT_LINK_PROTOCOL.md)。
-- **一键启动 DSH**：本机已在跑 dsh web（含官方 3080）时直接复用，不再拉起第二个实例；Windows 上 node/pnpm 解析覆盖 nvm-windows/nvm/fnm/Volta/scoop 等布局，也可用 `pnpm_bin` 配置键手动指定 pnpm 入口。
+- **一键启动 DSH**：本机已在跑 dsh web（含官方 3080）时直接复用，不再拉起第二个实例；Windows 上 node 解析覆盖 nvm-windows/nvm/fnm/Volta/scoop 等布局。
 
 ### 看看屏幕（Chat 版）
 
@@ -498,6 +500,8 @@ characters/                          ← 外部角色根目录（见下方两个
 
 把新角色的 `videos` 放进去后，**右键桌宠重新打开菜单即可看到新角色**，选中即热加载——不需要重新打包或重启程序。透明 WebM 素材的制作方法见 [`docs/ASSET-PIPELINE.md`](docs/ASSET-PIPELINE.md)。
 
+**从设置页下载的角色包装在哪**：默认装到上表里「exe 同目录」那一列（桌宠装在 D 盘就落 D 盘）。那个位置真的写不进去（比如装在 `Program Files` 又没管理员权限）才自动改用用户数据目录，设置页会写明这次落在哪儿。以前装在用户数据目录里的角色包不会丢：它们仍会在设置页列出来（带「旧位置」标记）并正常播放，也能照常停用或安排删除。
+
 ## AI 对话使用教程（Chat 版）
 
 ### 零基础快速配置（小白照抄版）
@@ -652,7 +656,7 @@ assets/characters/<character_id>/manifest.json
 
 ## 反馈与求助
 
-- **报告问题 / 提建议**：[GitHub Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues)。请附上版本号（「设置」侧栏底部与「设置 → 更新」都会显示当前版本）、系统与桌面环境、复现步骤；能附日志更好——日志是数据目录下的 `pet.log`（位置见 [数据目录](#数据目录)），提交前请扫一眼其中不含 API Key 等隐私内容（程序本身不会把 Key 写进日志）。
+- **报告问题 / 提建议**：[GitHub Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues)。请附上版本号（「设置」侧栏底部与「设置 → 更新」都会显示当前版本）、系统与桌面环境、复现步骤；能附日志更好——日志是数据目录下的 `pet-<pid>.log`（每个进程一份，按 PID 命名；位置见 [数据目录](#数据目录)），提交前请扫一眼其中不含 API Key 等隐私内容（程序本身不会把 Key 写进日志）。
 - **备用下载渠道**：右键菜单 / 托盘菜单的「更新 / 帮助」下有「检查更新」「GitHub 项目页」「夸克网盘下载」（Windows 备用渠道）。
 - **先自查这三处**：[已知限制](#已知限制)、[AI 对话的常见错误码](#常见错误码说明)、[安装常见问题](#windows安装包setupexe)（找不到桌宠、自启不生效）。
 - **联网功能异常**（歌词取不到、语音不出声、更新检查失败）先看 [`docs/NETWORK-PROXY-AND-VPN-2026-09-22.md`](docs/NETWORK-PROXY-AND-VPN-2026-09-22.md)：系统代理 / VPN 对不同功能的影响不一样，文档里有 30 秒排查法。

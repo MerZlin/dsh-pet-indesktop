@@ -1056,12 +1056,12 @@ def _make_lifecycle_rig(tmp_path, monkeypatch) -> _Rig:
 
     worker 主体替成空实现只是为了不引入后台 1.5s 轮询与本机端口探测——``start()``
     的代次自增、tailer/账本/tracker 复位全部照常执行，而这正是 L01/L02 要验的启停
-    机制。``schedule_link_refresh_check`` 会去扫真实 DSH profile（陈旧时跑 pnpm），
+    机制。``schedule_bridge_selfcheck`` 会去扫真实 DSH profile（陈旧则本地复制刷新），
     与本任务无关，一并替掉。
     """
     rig = _make_rig(tmp_path, monkeypatch)
     monkeypatch.setattr(agent_link.DshMonitor, "_work_loop", lambda self, gen: None)
-    monkeypatch.setattr(agent_link.DshMonitor, "schedule_link_refresh_check",
+    monkeypatch.setattr(agent_link.DshMonitor, "schedule_bridge_selfcheck",
                         lambda self, spawn=None: None)
     rig.mgr.cfg.data["agent_link"]["dsh"] = False
     rig.mon._running = False

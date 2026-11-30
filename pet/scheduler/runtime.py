@@ -7,7 +7,7 @@
 
 **为什么在场判定不新造探测器**（D8）：三源全是既有信号——免打扰取
 `quiet_mode.shared_quiet_state().suppression_active()`，挂起/锁屏由 `session_watcher` 的
-`on_suspend_change` 回填，空闲秒数取 `vision.get_system_idle_seconds()`（一次
+`on_suspend_change` 回填，空闲秒数取 `desktop_facts.get_system_idle_seconds()`（一次
 `GetLastInputInfo`），呈现面取共享 proxy 的 `has_presentation_target()`。本模块只做转发。
 """
 
@@ -17,9 +17,12 @@ import functools
 import hashlib
 import logging
 import threading
+from typing import TYPE_CHECKING
 
 from . import engine, policy
-from .service import SchedulerService, ServiceDelivery
+
+if TYPE_CHECKING:
+    from .service import SchedulerService
 
 __all__ = [
     "UNMOUNTED_TOOLS",
@@ -84,9 +87,9 @@ def presence_provider(app):
         except Exception:  # noqa: BLE001 - 免打扰取不到按"没有免打扰"
             log.debug("读取免打扰状态失败", exc_info=True)
         try:
-            from .. import vision
+            from .. import desktop_facts
 
-            idle_s = float(vision.get_system_idle_seconds())
+            idle_s = float(desktop_facts.get_system_idle_seconds())
         except Exception:  # noqa: BLE001 - Windows 之外没有 GetLastInputInfo
             idle_s = 0.0
         try:
@@ -153,7 +156,11 @@ def _config_fingerprint(config) -> tuple:
 
     - `chat_agent_fs_roots` → 只读白名单根（`_fs_tools(roots)`）；
     - `chat_agent_write_enabled` → 写工具到底挂不挂；
-    - `chat_agent_write_root` → `write_tools(root)` 把工作区根**固定在闭包**里；
+    - `chat_agent_write_root` → `write_tools(root, **write_authorization(config))` 把工作区
+      根与写授权的三个注入面**固定在闭包**里。三个面里只有"档位提供者"是活的（它每次写
+      现读**已落盘**的 `chat_agent_write_trust_mode`），确认面与记录面在调度器里恒为空
+      （这里没有确认窗）。那一键仍然进本指纹：多重建一次只是慢一拍，而"改了设置、旧注册表
+      还在按旧口径判"是安全缺陷——把档位键列进来让这条不变量在选择快照式实现时也成立；
     - `chat_settings().web_search` 的 `enabled` / `fetch_pages` / `engine` /
       `max_results` / `api_key_ref` / `api_key`（摘要）→ 联网那一族。`_web_tools`
       把整份设置对象闭包进去了，所以**改了引擎、条数、Key 都必须重建**，只盯
@@ -173,6 +180,10 @@ def _config_fingerprint(config) -> tuple:
         str(config.get("chat_agent_fs_roots", "") or ""),
         _write_enabled(config),
         str(config.get("chat_agent_write_root", "") or ""),
+        # 写授权档位（2026-10-31）：档位提供者每次写现读已落盘那一份，所以这一项不是
+        # "让它生效"的前提，而是"改了档位必须重建注册表"这条不变量的显式登记（见
+        # `_config_fingerprint` 文档）。取原始值：脏值由 `exec_trust.write_trust` 收口。
+        str(config.get("chat_agent_write_trust_mode", "") or ""),
         bool(web is not None and getattr(web, "enabled", False)),
         bool(getattr(web, "fetch_pages", True)),
         str(getattr(web, "engine", "") or ""),
@@ -374,8 +385,16 @@ def _build_registry(config, character: str) -> tuple[object | None, bool]:
             )
             # 刻意**不**传只读根：定时任务里 fs_move 只能搬工作区内部，
             # 免得「到点了把下载里的文件移走」这种无人确认的真删除。
-            tools.extend(write_tools(root))
-        memory_tools, lesson_source, memory_ok = _memory_face(
+            #
+            # 写授权三档（P7 接线）：三个注入面取自 `agent_tools.write_authorization`
+            # ——与聊天/助手那条装配点**同一份实现**（两处一致不是靠复制粘贴保证的）。
+            # 调度器**没有确认窗口**（到点无人值守），所以只要档位是 `confirm`，或者
+            # 是 `workspace` 而这一步要覆盖/移动，判定就落到"需要确认"→ 这里没有确认面
+            # → `no_surface` fail-closed：任务失败、理由可读、**一个字节都不写**。
+            # 这是刻意的：不是崩溃，也不是悄悄放行（出厂默认 `always` 时行为一个字不变）。
+            tools.extend(write_tools(
+                root, **agent_tools_module.write_authorization(config)))
+        memory_tools, lesson_source, dismissed_source, memory_ok = _memory_face(
             config, character, agent_tools_module)
         tools.extend(memory_tools)
         if not tools:
@@ -384,6 +403,7 @@ def _build_registry(config, character: str) -> tuple[object | None, bool]:
             tools,
             audit=_tool_audit(config, character, agent_tools_module),
             lesson_source=lesson_source,
+            dismissed_source=dismissed_source,
         ), memory_ok
     except Exception:  # noqa: BLE001 - 装配失败 → 动作记 failed/tool_error
         log.exception("定时任务工具面装配失败")
@@ -391,17 +411,19 @@ def _build_registry(config, character: str) -> tuple[object | None, bool]:
 
 
 def _memory_face(config, character: str, agent_tools_module):
-    """`(记忆工具, 红线网关, 是否完整)`：character 缺失或路径解析不了 → 记忆一律不挂。
+    """`(记忆工具, 红线网关, 裁决集合, 是否完整)`：character 缺失或路径解析不了 → 记忆一律不挂。
 
     两者必须一起装：只给工具不给 `lesson_source`，定时的写动作就绕过了动作红线
-    （`fs_write` 的定时路径此前正在裸奔——这正是本批次要修的第二个洞）。
+    （`fs_write` 的定时路径此前正在裸奔——这正是本批次要修的第二个洞）。裁决集合
+    （`dismissed_source`）与条目同源同文件：少了它，用户已裁决「都留着」的冲突键会被
+    当成未决冷档，红线去砍掉一方不该砍的教训。
 
-    第三个返回值是"这次记忆面是不是**完整**装配了"：解析失败时 `False`，让缓存层
+    第四个返回值是"这次记忆面是不是**完整**装配了"：解析失败时 `False`，让缓存层
     不把"少了记忆"的降级结果钉住（见 :func:`_build_registry`）。`character` 缺失是
     **有意的** fail-closed（一句长期事实记进谁的记忆不能靠猜），所以仍算完整。
     """
     if not character:
-        return [], None, True
+        return [], None, None, True
     try:
         from ..chat.memory import memory_path
 
@@ -410,11 +432,14 @@ def _memory_face(config, character: str, agent_tools_module):
         )
     except Exception:  # noqa: BLE001 - 路径解析失败 → 只少掉记忆这一族
         log.warning("定时任务记忆路径解析失败（本角色不挂记忆工具，也不挂红线网关）")
-        return [], None, False
-    tools = agent_tools_module._memory_tools(path)  # noqa: SLF001 - 同包工厂
+        return [], None, None, False
+    tools = agent_tools_module._memory_tools(  # noqa: SLF001 - 同包工厂
+        path, character_id=str(character or ''))
     # 红线网关：同一份记忆既是工具的存储，也是动作前约束的来源（与对话侧同款惰性读取）。
     lesson_source = functools.partial(agent_tools_module._load_entries, path)  # noqa: SLF001
-    return tools, lesson_source, True
+    dismissed_source = functools.partial(  # noqa: SLF001 - 同包工厂
+        agent_tools_module._load_dismissed, path)
+    return tools, lesson_source, dismissed_source, True
 
 
 def _tool_audit(config, character: str, agent_tools_module):
@@ -459,6 +484,8 @@ def build_service(app) -> SchedulerService | None:
     config_dir = getattr(config, "dir", None)
     if config_dir is None:
         return None
+    from .service import SchedulerService, ServiceDelivery
+
     instance_id = str(getattr(config, "instance_id", "") or "")
     presence = presence_provider(app)
 
@@ -478,6 +505,7 @@ def build_service(app) -> SchedulerService | None:
         enabled_provider=lambda: bool(config.get("scheduler_enabled", False)),
         coordinator_provider=_peek_coordinator,
         tool_runner=make_tool_runner(config),
+        goal_submit=__import__("pet.scheduler.goal_submit", fromlist=["make_goal_submit"]).make_goal_submit(app),
         confirmed_by=confirmer,
         # 开关变化要通知装配层：关 → 交还待办 tick，开 → 重新接管（单一内核）。
         # 面板只调 `on_enabled_changed()`，所以这条接线必须在这里，不能指望面板

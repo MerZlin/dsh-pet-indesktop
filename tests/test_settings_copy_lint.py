@@ -91,6 +91,9 @@ _ROW_WHITELIST: dict[str, frozenset[str]] = {
     "shift_drag": frozenset({"SHIFT"}),
     # 直播软件名（用户自己的工具）。
     "stream_capture": frozenset({"OBS"}),
+    # 内存单位：这一行讲的就是"工作集多大"，用户按 MB 理解阈值；换成"兆字节"反而
+    # 与系统里其它地方（任务管理器）对不上。
+    "mem_min_size_mb": frozenset({"MB"}),
 }
 
 
@@ -230,20 +233,95 @@ def test_per_pet_rows_never_promise_a_global_scope(tmp_path, monkeypatch):
         dialog.close()
 
 
-def test_agent_timeline_row_passes_lint_without_whitelist(tmp_path):
-    """「任务记录」行搬到助手设置抽屉后，仍必须自己过文案 lint、不许加白名单。"""
+def test_agent_timeline_row_is_gone_and_still_needs_no_whitelist(tmp_path):
+    """「任务记录」在助手设置页的那一行撤掉之后，这一项的落差要留在检查面上。
+
+    原文（A5 之前）从助手抽屉里取出那一行跑文案 lint。A5（2026-10-29）撤掉了这条
+    重复导航（页内入口只剩顶栏「更多」），所以这里改成两条**方向相反**的守卫：
+    ① 那一行真的不在了（撤干净，不是藏起来）；② 这个 key 仍然不在白名单里——
+    哪天有人把它加回设置页，文案 lint 会照旧要求它自己过。
+    """
     from pet.assistant.settings import AssistantSettingsDrawer
+
+    key = "chat_agent_timeline"
+    assert key not in _ROW_WHITELIST
 
     drawer = AssistantSettingsDrawer(Config(base=tmp_path))
     try:
-        row = next(
-            row for row in drawer.findChildren(SettingRow)
-            if row.objectName() == "settingRow_chat_agent_timeline"
-        )
-        key = "chat_agent_timeline"
-        assert key not in _ROW_WHITELIST
-        hits = _tokens(f"{row.label.text()}\n{row.hint_label.text()}")
-        assert hits == frozenset()
-        assert not _in_disclosure(row)
+        assert drawer.findChild(object, f"settingRow_{key}") is None, (
+            "助手设置页不该再有第二个「任务记录」入口")
+        assert not [row for row in drawer.findChildren(SettingRow)
+                    if row.objectName() == f"settingRow_{key}"]
     finally:
         drawer.deleteLater()
+
+
+#: 模型输出预算相关的行：它们说的是用户的**偏好**（「最大输出 Token」）与服务商报的
+#: **模型事实**（窗口 / 模型最大输出），两样都不是要普通用户自己去调的技术参数。
+#: 固定数字建议（例如「开启思考后调到 8192 以上」）把模型侧的技术参数作业推给了用户：
+#: 他不知道这个数怎么来的、换模型就作废，而真正该负责的那一半（模型上限）已经由
+#: `model_limit_facts` 从服务商接口自动读。所以这些行的文案里不许再出现数字建议。
+_TOKEN_BUDGET_ROWS = (
+    "thinking_mode",
+    "reasoning_effort",
+    "context_window",
+)
+
+#: 三位以上整数：Token 数、窗口大小这类量级都落在这里（「5–120 秒」「100%」不受影响）。
+#: 上下文覆盖行中 700k/500k/256k 是用户明确要求的可选档位，不是对输出长度的建议。
+_NUMBER_ADVICE = re.compile(r"\d{3,}")
+_CONTEXT_PRESET_NUMBERS = {"700", "500", "256"}
+
+
+def test_token_budget_rows_never_hand_the_user_a_fixed_number(tmp_path, monkeypatch):
+    """这五行只说「这是你的偏好 / 这是模型事实」，不写任何固定数字建议。
+
+    修前的事实：`pet/chat/ai_settings_page.py` 的「深度思考」行写着「开启后建议把
+    「最大输出 Token」调到 8192 以上」，「最大输出 Token」行也重复了一遍「建议 8192
+    以上」——真实设置页上因此摆着两条模型侧技术建议，而用户改这个数既不知道为什么，
+    换一个模型又立刻作废。
+    """
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        rows = {row.objectName()[len("settingRow_"):]: row
+                for row in dialog.findChildren(SettingRow)}
+        scanned = 0
+        offenders = []
+        for key in _TOKEN_BUDGET_ROWS:
+            row = rows.get(key)
+            if row is None:
+                continue
+            scanned += 1
+            found = _NUMBER_ADVICE.findall(f"{row.label.text()}\n{row.hint_label.text()}")
+            if key == "context_window":
+                found = [number for number in found if number not in _CONTEXT_PRESET_NUMBERS]
+            if found:
+                offenders.append(f"{key}: {found} | {row.hint_label.text()}")
+        assert scanned >= 3, (
+            f"只扫到 {scanned} 行可见模型参数（键名或域装配变了），本用例会假绿")
+        assert not offenders, (
+            "输出预算行的文案出现固定数字建议（模型参数是模型事实，由接口自动读；"
+            "用户这边只有偏好）：\n" + "\n".join(offenders)
+        )
+    finally:
+        dialog.close()
+
+
+def test_thinking_row_promises_only_what_the_ui_already_does(tmp_path, monkeypatch):
+    """「深度思考」行只许诺两件已经实现的事：可折叠的思考过程、跟随默认不额外发参数。
+
+    不许出现的第三种说法是"达到上限自动续写 / 截断后自动接着写"——代码里没有这条
+    恢复路径，写进文案就是把没实现的能力当成既成事实卖出去。
+    """
+    dialog = _dialog(tmp_path, monkeypatch)
+    try:
+        row = next((item for item in dialog.findChildren(SettingRow)
+                    if item.objectName() == "settingRow_thinking_mode"), None)
+        assert row is not None, "深度思考行不见了（域装配变了）"
+        hint = row.hint_label.text()
+        assert "可折叠" in hint, hint
+        assert "不额外发送参数" in hint, hint
+        for promise in ("自动续写", "自动补全", "截断后继续", "自动恢复", "自动接着写"):
+            assert promise not in hint, f"文案许诺了未实现的能力：{promise} | {hint}"
+    finally:
+        dialog.close()

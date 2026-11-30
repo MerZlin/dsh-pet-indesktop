@@ -24,12 +24,13 @@ from __future__ import annotations
 
 import base64
 import ctypes
+import locale
 import os
 import re
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
+from . import platform_facts
 
 PERF_LOG_USERS_SID = "S-1-5-32-559"
 
@@ -70,7 +71,7 @@ class GrantResult:
 
 
 def is_supported() -> bool:
-    return sys.platform == "win32"
+    return platform_facts.is_windows()
 
 
 def mark_granted() -> None:
@@ -340,7 +341,13 @@ def grant(*, run=subprocess.run, sid: str | None = None, powershell: str | None 
     deadline = int(now() + GRANT_TIMEOUT_S - DEADLINE_MARGIN_S)
     try:
         proc = run(build_command(sid, powershell, deadline), capture_output=True, text=True,
-                   timeout=GRANT_TIMEOUT_S, creationflags=_NO_WINDOW)
+                   timeout=GRANT_TIMEOUT_S, creationflags=_NO_WINDOW,
+                   # powershell 是控制台程序，输出按**控制台代码页**写（中文 Windows
+                   # 上 936，与 locale.getpreferredencoding 同值 ⇒ 这里写的就是原先
+                   # 隐式生效的那一个，中文解析口径不变）。本函数只读返回码，但读
+                   # 线程的 UnicodeDecodeError 会变成一条无人处理的线程异常（issue
+                   # #410），errors="replace" 把它降级成替换字符。
+                   encoding=locale.getpreferredencoding(False), errors="replace")
     except subprocess.TimeoutExpired:
         return GrantResult("unknown", "等待授权超时：超时后才批准的请求不会执行；"
                                       "若已在超时前批准，注销或重启电脑后生效")

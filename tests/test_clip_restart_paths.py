@@ -52,16 +52,23 @@ class FakeClip(QObject):
         super().__init__(parent)
         self.fail = fail
         self._running = False
+        self._soft_parked = False
         self.speed = 1.0
         self.jump_calls = 0
         self.start_calls = 0
         self.stop_calls = 0
+        self.clear_park_calls = 0
         self._pm = QPixmap(2, 2)
         self._pm.fill()
 
     def stop(self):
         self._running = False
         self.stop_calls += 1
+
+    def clear_park(self):
+        """圈末软停驻留的公开口（``clip_protocol.ParkClearable``）：要求从头播。"""
+        self._soft_parked = False
+        self.clear_park_calls += 1
 
     def start(self):
         self.start_calls += 1
@@ -422,7 +429,12 @@ def _restart_helper_or_skip():
 
 
 def test_restart_helper_contract_clears_park_and_resets_flag(app, tmp_path):
-    """出口契约：清驻留态 → 回首帧 → 复位 `_ended_fired` → start()；返回值即结果。"""
+    """出口契约：清驻留态 → 回首帧 → 复位 `_ended_fired` → start()；返回值即结果。
+
+    "清驻留"必须走播放器声明的控制口（``clip_protocol.ParkClearable``）：窗口
+    按字段名直接写会在驻留标记改名后静默失效，退化表现是动画从圈边界续播而不是
+    从帧 0 重来。
+    """
     _restart_helper_or_skip()
     lib = FakeLibrary()
     win = _make_win(tmp_path, lib)
@@ -432,9 +444,12 @@ def test_restart_helper_contract_clears_park_and_resets_flag(app, tmp_path):
         clip._soft_parked = True  # 圈末软停驻留（移动续圈的真实起点）
         win._ended_fired = True
         jumps0, starts0 = clip.jump_calls, clip.start_calls
+        clears0 = clip.clear_park_calls
 
         assert win._restart_current_clip(catalog.DRAG) is True
 
+        assert clip.clear_park_calls == clears0 + 1, (
+            "清驻留必须走 ParkClearable 声明的控制口（clear_park()）")
         assert clip._soft_parked is False, "必须清软停驻留态，保证 start() 走 fresh start"
         assert clip.jump_calls == jumps0 + 1, "必须回首帧"
         assert clip.start_calls == starts0 + 1, "必须重新起播"
@@ -544,3 +559,62 @@ def test_move_middle_loop_restart_position_never_regresses_on_sync_emit(app, tmp
     finally:
         win.close()
         app.processEvents()
+
+
+# ---------------------------------------------------------------------------
+# 切动画也必须清驻留（同一公开控制口）
+# ---------------------------------------------------------------------------
+
+def test_switch_clears_park_through_the_declared_port(app, tmp_path):
+    """`_switch` 切动画要从头播：驻留必须经 `clear_park()` 清，不能直接写字段。
+
+    旧写法 `movie._soft_parked = False` 把播放器的实现细节变成窗口的写口——
+    标记一改名就静默失效，表现成"切回去的动画从圈边界续播而不是从帧 0"。
+    """
+    lib = FakeLibrary()
+    win = _make_win(tmp_path, lib)
+    try:
+        clip = lib.movie(catalog.IDLE)
+        clip._soft_parked = True          # 上一次播放停在圈末驻留
+        clears0 = clip.clear_park_calls
+
+        assert win._switch(catalog.IDLE) is True
+
+        assert clip.clear_park_calls == clears0 + 1, "切动画必须走 clear_park()"
+        assert clip._soft_parked is False, "驻留必须真的被清掉"
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_capability_helpers_skip_clips_without_the_face():
+    """能力面缺席 = 跳过（不是 AttributeError），且绝不替它留私写痕迹。
+
+    GifClip / 帧序列 / 旧替身本来就没有驻留与显示槽清理；窗口这边只问
+    ``clip_protocol`` 声明的面。旧写法（``movie._soft_parked = False``）会在
+    这类对象上凭空造出一个私有属性——那正是"窗口知道播放器内部"的痕迹。
+    """
+    class Bare:
+        pass
+
+    bare = Bare()
+    PetWindow._clear_park(bare)
+    PetWindow._clear_display_slot(bare)
+    PetWindow._clear_display_slot(None)       # 库中查不到该名（已换角色）
+    assert not hasattr(bare, '_soft_parked'), "不得在无该面的对象上写私有字段"
+
+    class Declared:
+        def __init__(self):
+            self.park_calls = 0
+            self.display_calls = 0
+
+        def clear_park(self):
+            self.park_calls += 1
+
+        def clear_display_frame(self):
+            self.display_calls += 1
+
+    declared = Declared()
+    PetWindow._clear_park(declared)
+    PetWindow._clear_display_slot(declared)
+    assert (declared.park_calls, declared.display_calls) == (1, 1)

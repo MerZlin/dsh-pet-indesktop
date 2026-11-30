@@ -54,6 +54,7 @@ from pet.island.segments import (
     STATE_UNSUPPORTED,
     UNKNOWN_TEXT,
 )
+from pet import platform_facts
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ def machine_architecture() -> str:
     变量），既违反本模块"零子进程"的契约，又比读两个环境变量贵几个数量级——而它每次
     ``snapshot()``/空闲轮询都会被问到。
     """
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return ""
     native = (os.environ.get("PROCESSOR_ARCHITEW6432")
               or os.environ.get("PROCESSOR_ARCHITECTURE") or "")
@@ -214,7 +215,7 @@ def platform_problem() -> str:
     随包后端（**只分发 x64**）。读不出架构时**不据此降级**——只在明确看出是 ARM64 或
     其它架构时才说"没有这个能力"，不把"环境里没有 PROCESSOR_*"当成"不支持"。
     """
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return PLATFORM_UNSUPPORTED_REASON
     arch = machine_architecture()
     if not arch or arch in _X64_ARCHITECTURES:

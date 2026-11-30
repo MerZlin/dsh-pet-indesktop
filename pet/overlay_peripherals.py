@@ -7,7 +7,7 @@ on_fullscreen_changed / on_cursor_visibility_changed 与 multi_window_shared
 
 - 全屏探测 1Hz（platform_win._fg_fullscreen_probe）：前台出现全屏应用 →
   隐藏 overlay；退出 → 恢复。配置门 auto_hide_fullscreen（默认 True）。
-- 光标可见性 20Hz（vision.get_cursor_visibility）：HIDDEN 持续 ≥0.2s →
+- 光标可见性 20Hz（desktop_facts.get_cursor_visibility）：HIDDEN 持续 ≥0.2s →
   自动穿透（游戏/全屏应用抢走光标时让出鼠标）；SHOWING → 恢复。
   配置门 cursor_hidden_passthrough（默认 True）；**且**只在有可见 overlay
   时跑（O2：隐藏期窗口不收输入，探测出的穿透态不可观测，纯属空转——
@@ -19,11 +19,11 @@ on_fullscreen_changed / on_cursor_visibility_changed 与 multi_window_shared
 from __future__ import annotations
 
 import logging
-import sys
 import time
 import weakref
 
 from PySide6.QtCore import QObject, QTimer, Signal
+from . import platform_facts
 
 _FULLSCREEN_POLL_MS = 1000
 _CURSOR_POLL_MS = 50
@@ -34,7 +34,7 @@ class OverlayVisibilityGate:
     """「本进程还有可见 overlay 吗」的登记处（O2）。
 
     隐藏的 overlay 不接收任何输入，光标可见性探测（20Hz 的
-    ``vision.get_cursor_visibility``）探测出的穿透态不可观测，纯属空转；
+    ``desktop_facts.get_cursor_visibility``）探测出的穿透态不可观测，纯属空转；
     但全屏探测不能停——它是全屏避让后恢复显示的唯一路径。
 
     为什么用进程级登记而不是壳层直接接线：本批文件范围不含 ``overlay_shell``，
@@ -110,12 +110,12 @@ class FullscreenCursorWatcher(QObject):
         super().__init__(parent)
         self._clock = clock
         if fullscreen_probe is None or cursor_probe is None:
-            if sys.platform == "win32":
+            if platform_facts.is_windows():
                 from . import platform_win
-                from . import vision
+                from . import desktop_facts
                 fullscreen_probe = fullscreen_probe or (
                     lambda: platform_win._fg_fullscreen_probe()[0])
-                cursor_probe = cursor_probe or vision.get_cursor_visibility
+                cursor_probe = cursor_probe or (lambda: desktop_facts.get_cursor_visibility())
         self._fullscreen_probe = fullscreen_probe or (lambda: False)
         self._cursor_probe = cursor_probe or (lambda: "UNKNOWN")
         self._overlay_visibility = (

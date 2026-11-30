@@ -39,10 +39,14 @@ except Exception:  # 消毒失败不挡测试
 
 @pytest.fixture
 def non_macos_overlay_topology(monkeypatch):
-    """同 DPR 单窗算法族显式选择非 macOS，平台分支由 macOS 专项覆盖。"""
-    import pet.overlay_shell as overlay_mod
+    """同 DPR 单窗算法族显式选择非 macOS，平台分支由 macOS 专项覆盖。
 
-    monkeypatch.setattr(overlay_mod, "_IS_MACOS", False, raising=False)
+    打桩点是 ``pet.platform_facts.is_macos``——平台事实的唯一来源（F5）。
+    原先这里改的是 ``pet.overlay_shell._IS_MACOS``，只对壳自己的那份快照生效。
+    """
+    from pet import platform_facts
+
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: False)
 
 
 @pytest.fixture(autouse=True)
@@ -143,20 +147,20 @@ def _no_modal_save_failure_choice(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_dsh_profile_write(monkeypatch):
-    """禁止测试触发对**真实** ~/.dsh/profiles 的桥接 link 自检。
+    """禁止测试触发对**真实** ~/.dsh/profiles 的桥接自检。
 
-    产品在启动路径会自检桥接 link（陈旧则跑 `pnpm add` 刷成当前构建，见
-    DshMonitor.schedule_link_refresh_check）；测试若启用 dsh 联动又没打桩，
-    那个后台线程会读到开发者/CI 机器上的真实 profile 并真的执行 pnpm，
-    改写用户配置——测试绝对不许有这种副作用。这里只拦"起真线程"这一步，
-    自检逻辑本身仍可测（用例自行注入 spawn，或直接调 refresh_stale_bridge_links）。
+    产品在启动路径会自检桥接副本（陈旧则本地复制刷新，见
+    DshMonitor.schedule_bridge_selfcheck）；测试若启用 dsh 联动又没打桩，
+    那个后台线程会读到开发者/CI 机器上的真实 profile 并真的改写用户配置——
+    测试绝对不许有这种副作用。这里只拦"起真线程"这一步，自检逻辑本身仍可测
+    （用例自行注入 spawn，或直接调 refresh_stale_bridge_installs）。
     """
     try:
         from pet.agent_link import DshMonitor
     except Exception:
         return
     monkeypatch.setattr(
-        DshMonitor, "_spawn_link_check", staticmethod(lambda target: None),
+        DshMonitor, "_spawn_bridge_selfcheck", staticmethod(lambda target: None),
     )
 
 
@@ -386,6 +390,15 @@ def _close_qt_top_level_widgets():
         from PySide6.QtCore import QCoreApplication, QEvent
         from PySide6.QtWidgets import QApplication
         app = QApplication.instance()
+        # 探测线程的模块级登记表先收一遍：它盖的是**嵌入式**设置页那类窗口
+        # （`settings_host` 里的 `ai_window()` 不是顶层窗口，下面那轮
+        # `topLevelWidgets()` 看不见它）。不收，解释器退出时清模块全局会把仍在
+        # 跑的 QThread 交给 `~QThread` → qFatal（0xC0000409，偶发就看进程退码）。
+        try:
+            from pet.assistant.ai_settings import shutdown_live_probes
+            shutdown_live_probes(2000)
+        except Exception:
+            pass
         if app is not None:
             _diag_sweep_reset()
             for widget in list(app.topLevelWidgets()):
@@ -393,6 +406,13 @@ def _close_qt_top_level_widgets():
                     if not shiboken6.isValid(widget):
                         continue  # C++ 侧已销毁的半死窗口：跳过
                     _diag_sweep(widget, 'pre')  # 只读取证：见 _diag_sweep（默认不写）
+                    # 窗口自持的线程必须在 DeferredDelete **之前**收口：`deleteLater`
+                    # 不走 closeEvent，而 Qt 6.11 的 `QThread::~QThread` 见到仍在跑的
+                    # 线程就 qFatal（进程 abort、0xC0000409，没有 Python 异常）。
+                    # getattr 探测而不是 import 具体类：这条纪律对任何未来的窗口成立。
+                    shutdown = getattr(widget, '_shutdown_live_for_tests', None)
+                    if callable(shutdown):
+                        shutdown()
                     widget.deleteLater()
                     # 接收者定向：只处理这一个对象的 DeferredDelete，不触碰共享队列里
                     # 其他对象的删除任务与排队事件。
@@ -616,3 +636,29 @@ def pytest_runtest_logreport(report):
             _diag_none_sample(report.nodeid)
         except Exception:
             pass  # 取证绝不能让用例变红
+
+
+@pytest.fixture(autouse=True)
+def _legacy_assistant_engine(monkeypatch):
+    """助手默认引擎是 Rust Harness（R2-Wiring）；既有用例按进程内引擎的行为写成。
+
+    只设覆盖用的环境变量，不改任何产品的默认值：需要 Harness 的用例显式写
+    `assistant_harness_engine`（**显式配置优先于这个覆盖**）或直接构造
+    `HarnessAssistant(engine=...)`，因此两套引擎的测试互不干扰。
+    """
+    monkeypatch.setenv("DSH_PET_ASSISTANT_ENGINE", "off")
+
+
+@pytest.fixture(autouse=True)
+def _drain_shared_harness_supervisors():
+    """supervisor 注册表是模块级状态（按 state_dir 共享）：逐用例清空。
+
+    串味的代价不是一条断言红，而是留下一个**真实子进程**（`serve`）跨用例继续占着
+    store 的 lease，后续用例起服务会被它拒掉。只有已经 import 过该模块的用例才付
+    这份清理（没碰 Harness 的用例零开销）。
+    """
+    yield
+    module = sys.modules.get("pet.harness_client.supervisor")
+    reset = getattr(module, "reset_shared_supervisors_for_tests", None) if module else None
+    if reset is not None:
+        reset()

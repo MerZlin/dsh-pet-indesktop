@@ -39,14 +39,14 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import math
 from dataclasses import dataclass
 from typing import Any
 
-from .agent_tools import ToolOutcome, ToolSpec
+from .. import vision_payload
+from .agent_tools import RESULT_BUDGET_SCREEN_OCR, ToolOutcome, ToolSpec
 
 log = logging.getLogger(__name__)
 
@@ -346,6 +346,10 @@ def screen_tools(runtime) -> list:
             "[x1,y1,x2,y2] 指定区域；越界或非法会改为全屏并在结果里说明。每回合最多抓屏 2 次。",
             _ocr_parameters(),
             lambda args: _screen_ocr(access, args, budget=budget),
+            # 只读（不落盘、不改任何状态），但**不**声明 concurrent_safe：两个屏幕工具
+            # 共用同一份 GUI 抓屏适配器与 `runtime.screen_budget` 计数容器，在拿到
+            # "那条通道可重入"的证据之前，声明并发就是一句不能兑现的承诺。
+            read_only=True, result_budget=RESULT_BUDGET_SCREEN_OCR,
         ),
     ]
     if bool(getattr(runtime, "vision_ready", False)):
@@ -357,6 +361,9 @@ def screen_tools(runtime) -> list:
             _look_parameters(),
             lambda args: _screen_look(
                 access, getattr(runtime, "pending_images", None), args, budget=budget),
+            # 同上：只读但不并发。**没有结果预算**——它的证据是那张图片（走视觉通道），
+            # planner 里只有一行很短的说明，本来就不可能把上下文撑爆。
+            read_only=True,
         ))
     return tools
 
@@ -450,10 +457,9 @@ def attach_pending_images(messages, images) -> list:
         note = "；".join(questions)[:SCREEN_LOOK_QUESTION_MAX_CHARS]
         parts.append({"type": "text", "text": f"（关于截图：{note}）"})
     for image in pending:
-        encoded = base64.b64encode(image.png).decode("ascii")
         parts.append({
             "type": "image_url",
-            "image_url": {"url": f"data:image/png;base64,{encoded}"},
+            "image_url": {"url": vision_payload.data_uri(image.png, "image/png")},
         })
     outgoing[index] = {**message, "content": parts}
     return outgoing

@@ -27,19 +27,25 @@ from __future__ import annotations
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from .settings_widgets import SettingRow, SettingsSection, SettingsTabContainer
+from .settings_pet_controls import BUBBLE_CLICK_THROUGH_HINT
 
 TAB_KEYS = ("click", "self_talk", "weather", "divination", "hotkeys")
 TAB_LABELS = ("点击与音效", "自言自语", "天气", "趣味", "快捷键")
 
 
-def _page(dialog, title: str, sections: list[tuple[str, list[SettingRow]]]) -> QWidget:
-    """标签页内容 = 若干 ``SettingsSection`` 竖排（与域页里的组渲染一致）。"""
+def _page(dialog, title: str, sections: list[tuple]) -> QWidget:
+    """标签页内容 = 若干 ``SettingsSection`` 竖排（与域页里的组渲染一致）。
+
+    元组第三项为真 = 高级折叠组（与骨架 ``page_content`` 同一口径）：低频参数
+    （例如「看看屏幕」的外部截图命令）放在折叠层，术语不必压成大白话。
+    """
     content = QWidget(dialog)
     layout = QVBoxLayout(content)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(18)
-    for section_title, rows in sections:
-        layout.addWidget(SettingsSection(section_title, rows, content))
+    for section_title, rows, *options in sections:
+        layout.addWidget(
+            SettingsSection(section_title, rows, content, advanced=bool(options and options[0])))
     layout.addStretch(1)
     return content
 
@@ -55,6 +61,19 @@ def build_click_rows(dialog) -> list[SettingRow]:
         # 或用户自定义覆盖；没有素材时打开也不会有声音（不伪造）。
         SettingRow("action_sound_enabled", "动作音效", "动画播放时播放该动作的专属音效（随角色包下发，或用自定义 wav 覆盖）。默认关闭；语音报时 / 歌词播放 / 点击音效正在发声时自动让路，不会打断它们。", dialog.action_sound_check),
         SettingRow("action_sound_volume", "动作音效音量", "调整动作音效的音量（全局生效，与其它音效各自独立）。", dialog.action_sound_volume_spin),
+        # 音效包导入 + 逐段试听（issue #344b）：整块界面住在
+        # ``pet/settings_domains/sound_pack.py``。导入落在自定义覆盖层（配置目录的
+        # ``sounds/actions/``），运行时索引 5 秒保鲜期自动生效；试听不看开关、只走
+        # 唯一播放出口。只收 .wav，其余文件逐条拒绝并写明原因。
+        SettingRow(
+            "action_sound_pack",
+            "动作音效包",
+            "导入一个音效包（目录或 zip）并逐段试听。导入的内容落在自定义覆盖层，"
+            "最多 5 秒后生效、不用重启；只收 .wav，其它格式会逐条说明原因。"
+            "试听按「动作音效音量」发声，不受开关影响。",
+            dialog.action_sound_pack_panel,
+            stacked=True,
+        ),
     ]
     # 「点击显示余额」是灵动岛模块的子能力（余额查询链）：岛未激活时不出现
     # （控件保留、配置不丢；运行时入口已被 show_balance 挡住）。
@@ -123,7 +142,7 @@ def build_self_talk_rows(dialog) -> list[SettingRow]:
     图片目录、配图概率是**两条链路共读**的同一份配置，显隐跟「周期或点击任一开启」
     （见 ``ModernSettingsDialog._update_self_talk_content_controls``）。
     """
-    return [
+    rows = [
         SettingRow(
             "self_talk_bubble_style",
             "气泡方案",
@@ -131,26 +150,46 @@ def build_self_talk_rows(dialog) -> list[SettingRow]:
             dialog.bubble_style_select,
         ),
         SettingRow("self_talk", "气泡自言自语", "让桌宠偶尔显示一条随机思考气泡。", dialog.self_talk_check),
-        SettingRow("self_talk_duration", "显示时间", "每条文字或图片气泡保持显示的时间。", dialog.self_talk_duration_spin),
-        SettingRow("self_talk_min", "最短间隔", "上一条气泡消失后，到下一条出现前的最短空闲时间。", dialog.min_spin),
-        SettingRow("self_talk_max", "最长间隔", "上一条气泡消失后，到下一条出现前的最长空闲时间。", dialog.max_spin),
-        SettingRow("self_talk_texts", "候选内容", "每行一条；留空时恢复内置文本。", dialog.texts_edit, stacked=True),
-        SettingRow(
-            "self_talk_images",
-            "图片目录",
-            "从目录中的常见图片格式随机选择；默认使用内置彩蛋图片池，留空时只显示文本。",
-            dialog.self_talk_image_dir_picker,
-            stacked=True,
-        ),
-        SettingRow("self_talk_image_scale", "配图大小", "气泡里配图的显示尺寸（100% 为默认）。", dialog.self_talk_image_scale_spin),
-        SettingRow(
-            "self_talk_image_chance",
-            "配图概率",
-            "点击/定时自言自语时显示配图的概率，其余显示文本；0% 表示只出文本。"
-            "图片目录里往往有几十张图，这一项决定文本还能不能轮到（默认 30%）。",
-            dialog.self_talk_image_chance_spin,
-        ),
     ]
+    # 「周期气泡朗读」是语音模块的增强（与「点击台词朗读」同一条既有规则：模块未激活
+    # 时整行不出现，控件保留、配置不丢，重新激活后原样回来）。位置紧跟它要朗读的那个
+    # 开关——先有气泡，才谈"念这一拍"。
+    from . import feature_activation as _fa
+
+    if _fa.is_active("voice"):
+        rows.append(
+            SettingRow(
+                "self_talk_periodic_speak",
+                "周期气泡朗读",
+                "周期气泡出现时把这句话也念出来，音色与语速沿用语音报时。"
+                "默认关闭——气泡每隔几十秒一次，一直出声比较吵；免打扰期间不出声，气泡照旧。",
+                dialog.self_talk_periodic_speak_check,
+            )
+        )
+    rows.extend(
+        [
+            SettingRow("self_talk_duration", "显示时间", "每条文字或图片气泡保持显示的时间。", dialog.self_talk_duration_spin),
+            SettingRow("self_talk_min", "最短间隔", "上一条气泡消失后，到下一条出现前的最短空闲时间。", dialog.min_spin),
+            SettingRow("self_talk_max", "最长间隔", "上一条气泡消失后，到下一条出现前的最长空闲时间。", dialog.max_spin),
+            SettingRow("self_talk_texts", "候选内容", "每行一条；留空时恢复内置文本。", dialog.texts_edit, stacked=True),
+            SettingRow(
+                "self_talk_images",
+                "图片目录",
+                "从目录中的常见图片格式随机选择；默认使用内置彩蛋图片池，留空时只显示文本。",
+                dialog.self_talk_image_dir_picker,
+                stacked=True,
+            ),
+            SettingRow("self_talk_image_scale", "配图大小", "气泡里配图的显示尺寸（100% 为默认）。", dialog.self_talk_image_scale_spin),
+            SettingRow(
+                "self_talk_image_chance",
+                "配图概率",
+                "点击/定时自言自语时显示配图的概率，其余显示文本；0% 表示只出文本。"
+                "图片目录里往往有几十张图，这一项决定文本还能不能轮到（默认 30%）。",
+                dialog.self_talk_image_chance_spin,
+            ),
+        ]
+    )
+    return rows
 
 
 def build_interaction_domain(dialog) -> QWidget:
@@ -176,7 +215,16 @@ def build_interaction_domain(dialog) -> QWidget:
                             "鼠标穿透",
                             "开启后桌宠不接收鼠标事件，点击穿透到下层窗口。",
                             dialog.mouse_through_check,
-                        )
+                        ),
+                        # 气泡独立鼠标穿透（issue #367）：与上一行同族（"点了会穿过去"），
+                        # 只是对象是气泡而不是桌宠本体，所以摆在它下面而不是塞进
+                        # 「自言自语」——用户找"点不动/点到了"时会先看这一组。
+                        SettingRow(
+                            "bubble_click_through",
+                            "气泡鼠标穿透",
+                            BUBBLE_CLICK_THROUGH_HINT,
+                            dialog.bubble_click_through_check,
+                        ),
                     ],
                 ),
                 ("点击反馈", build_click_rows(dialog)),
@@ -211,9 +259,10 @@ def build_interaction_domain(dialog) -> QWidget:
     # 第五个同级任务：全局快捷键（"用户怎么唤出它"）。默认全不绑，见 settings_hotkeys。
     from .settings_hotkeys import build_hotkey_rows
 
+    hotkey_sections = [("快捷键", build_hotkey_rows(dialog))]
     tabs.addTab(
         TAB_KEYS[4],
         TAB_LABELS[4],
-        _page(dialog, TAB_LABELS[4], [("快捷键", build_hotkey_rows(dialog))]),
+        _page(dialog, TAB_LABELS[4], hotkey_sections),
     )
     return tabs

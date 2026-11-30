@@ -14,6 +14,7 @@ import threading
 import time
 
 import shiboken6
+from . import platform_facts
 
 _fs_monotonic = time.monotonic
 
@@ -53,8 +54,7 @@ def fs_watch_loop(host, *, monotonic=None) -> None:
     """
     clock = monotonic if monotonic is not None else _fs_monotonic
     stop = host._fs_stop
-    # Phase 1：避免纯桌宠启动即加载 PIL；该线程真正需要检测光标时才导入。
-    from . import vision as vision_mod
+    from . import desktop_facts
     polls = 0
     consecutive_errors = 0
     next_fullscreen = clock() + 1.0
@@ -67,7 +67,7 @@ def fs_watch_loop(host, *, monotonic=None) -> None:
             return
         if host._cursor_hidden_passthrough_enabled():
             try:
-                visibility = vision_mod.get_cursor_visibility()
+                visibility = desktop_facts.get_cursor_visibility()
                 if shiboken6.isValid(host) is False:
                     return
                 host.cursor_visibility_changed.emit(visibility)
@@ -123,7 +123,7 @@ def watch_required(host) -> bool:
     # teardown can race the polling thread during test/process shutdown.
     if os.environ.get('QT_QPA_PLATFORM', '').lower() == 'offscreen':
         return False
-    return os.name == 'nt' and (host.auto_hide_fullscreen or host._cursor_hidden_passthrough_enabled())
+    return platform_facts.is_windows() and (host.auto_hide_fullscreen or host._cursor_hidden_passthrough_enabled())
 
 
 def cursor_transition_blocked(host) -> bool:

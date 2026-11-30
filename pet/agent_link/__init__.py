@@ -12,6 +12,9 @@
    - error -> 气泡提示 ("好像遇到报错了…")
    - sleeping -> 待机
    - idle -> 待机
+   **自己的助手**走同一对落点（`assistant_mirror.py`：干活 / 等你回答 / 等你批准
+   计划 / 完成 / 失败 / 停止 → `request_link_anim` / `request_link_idle`），两条通路
+   只在那个既有接缝汇合，外部 agent 的去抖/节流/完成确认一行不变；
 5. 低功耗：功能默认全关，每个 Agent 独立开关；隐藏时全线 pause()，显示时 resume()；
 6. 写入外部配置/hooks 前必须弹窗征得用户明确同意。
 """
@@ -23,40 +26,71 @@ import fnmatch
 import json
 import logging
 import os
-import re
-import shutil  # compatibility namespace for existing integrations/tests
-import subprocess
 import sys
 import threading
 import time
+import uuid
 import weakref
 from collections import OrderedDict, deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from stat import S_ISREG
 from typing import Any, Callable
-from urllib.parse import unquote
 
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox
 
 from . import cost as agent_cost_mod
+from . import bridge_install
+from .. import config_write_lock as cwl
 from .. import harness_launcher
+from .. import platform_facts
 from ..click_sound import play_sound, resolve_builtin_sound
+from .event_delivery import EventIdentityLedger as EventIdentityLedger
+from .event_delivery import record_identity as _delivery_record_identity
 from .event_protocol import parse_agent_event
+from .assistant_mirror_link import AssistantMirrorLink
 from .event_normalizer import normalize_event
+from .legacy_event_mapping import (
+    # 两张表在本模块不直接读（消费者是监视器与测试），按显式再导出写出：
+    # 重导出必须是**同一对象**，任何 dict()/set() 副本都会让原地修改分叉成两份。
+    DEFAULT_EVENT_STATE_MAP as DEFAULT_EVENT_STATE_MAP,
+    VALID_STATES as VALID_STATES,
+    cursor_line_state,
+    cursor_line_tool,
+    normalize_event_state,
+    opencode_event_state,
+    opencode_event_tool,
+)
+from .tailers import (
+    _BRIDGE_INSTANCE_FILE_RE,
+    _BRIDGE_NON_EVENT_FILE_PATTERNS,
+    _BRIDGE_STALE_CLEANUP_LIMIT as _BRIDGE_STALE_CLEANUP_LIMIT,
+    _BRIDGE_STALE_FILE_AGE_S as _BRIDGE_STALE_FILE_AGE_S,
+    ByteOffsetTailer,
+    DirGlobTailer,
+)
+from .writer_liveness import _bridge_writer_alive
+from .writer_scope import (
+    _BRIDGE_OWNER_KEY,
+    _evict_inactive_owner_files,
+    record_owner,
+)
+from .interaction_identity import (
+    INTERACTION_ID_FIELDS,
+    interaction_identity,
+    interaction_kind,
+    interaction_session,
+)
 from .dsh_state import (
     SCOPE_REGISTRY_MAX,
-    DshState,
     DshStateConverger,
     TurnCompletionTracker,
     candidate_ports as _dsh_state_candidate_ports,
     fold_writer_states,
-    map_event_to_state,
 )
 from ..model_access_tracker import ModelAccessTracker
-from ..node_runtime import augmented_path as _augmented_path
-from ..node_runtime import global_node_modules_roots
 
 from ..persona_phrases import PhrasePicker
 from ..persona_template import CONDITIONAL_PARAMETERS, LEGACY_HIDDEN_PARAMETERS
@@ -137,36 +171,86 @@ def _cordis_requires_approval(data: dict) -> bool:
     return data.get("requiresApproval") is True
 
 
-def _which(name: str) -> str | None:
-    """Node runtime lookup with the historical ``shutil.which`` seam retained."""
-    try:
-        return shutil.which(name, path=_augmented_path())
-    except TypeError:  # compatibility with tests/integrations patching which(name)
-        return shutil.which(name)
-
 # ----------------------------------------------------------------------
-# DSH 桥接安装辅助（绕开 dsh CLI 的空格路径缺陷）
+# DSH 桥接安装辅助：本地复制 + 校验，不需要 node / pnpm / registry
 # ----------------------------------------------------------------------
-# 背景：`dsh plugin` 在 Windows 上会把含空格的插件路径经 cmd.exe 二次解析拆碎
-# （dsh runPlugin 的 spawnSync shell:true 引号处理缺陷，已实测：node 直调
-# bin.js 同样复现），且 `pnpm install <dir>` 在 pnpm 11 中没有 add 语义、
-# 旧实现还会把 profiles 目录下的 node_modules 当 profile 并触发整批回滚。
-# 因此桥接插件的安装/卸载改为：
-#   node <pnpm CLI> add|remove <pkg>   —— 数组传参，不经任何 cmd 中转；
-# 并自行维护 profile 的 dsh.profile.bundles 层（等价于 dsh plugin add 的
-# reconcile 产物）。安装产物与 dsh 版本无关，EAC 桌面端 / 原生 CLI 均可加载。
+# 旧链跑 `node <pnpm CLI> add <目录>`（pnpm 缺失时还会 `npm install -g pnpm`
+# 去网上下载）——普通用户因此被迫自备 Node 与 registry，离线机器上直接失败。
+# 但 dsh 的 profile 加载契约（@deepseek-ai/dsh-app-boot 的 resolveBundleDir）
+# 只要求 `<profile>/node_modules/@dsh-pet/bridge/package.json` 能被 Node 的
+# node_modules 查找顺序找到，并在 profile 的 `dsh.profile.bundles` 里登记包名：
+# 没有 lockfile 要求，也没有 pnpm 要求。桥插件本身零运行时依赖、随桌宠打包，
+# 于是安装退化成「复制 + 校清单」，全过程在 pet/agent_link/bridge_install.py；
+# 本模块只负责挑 profile、维护清单登记与给用户的话。
 #
-# pnpm 入口的定位见 _find_pnpm_cli：npm 全局安装、nvm / nvm-windows 版本目录、
-# pnpm ≤10 的 pnpm.cjs、包装脚本、独立 pnpm.exe 都要认（issue：桌宠找不到 pnpm）。
+# **并发口径**：安装 / 自检刷新 / 卸载都是**按 profile 的跨进程事务**——整段
+# （sweep、复制、清单读改写、删除）共用 `<profile>/.config-write.lock`
+# （`pet/config_write_lock.py`）。两个不变量因此成立：①装=先副本后清单、
+# 卸=先清单后副本，中间不会插进另一个写者；②自检在锁内**重读**清单并重算
+# registered/installed/陈旧，用户刚关掉联动（卸载先注销再删副本）后迟到的自检
+# 就不会把插件装回去。清单形状不认（合法 JSON 数组、dsh/profile/dependencies
+# 不是对应结构）时一律拒绝修改并如实报失败，绝不覆盖用户文件。
 
 DSH_PLUGIN_NAME = "@dsh-pet/bridge"
 DSH_PROFILE_HOME = Path(os.environ.get("DSH_HOME", str(Path.home() / ".dsh")))
 
-# Windows 探测/安装子进程隐藏窗口（与 harness_launcher 同款）：桌宠是无控制台
-# 的 GUI 进程，node/cmd 子进程不隐藏会弹出可见终端窗口。
-_HIDDEN_KWARGS: dict = (
-    {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-)
+#: 「DSH 是不是正在跑」的端口探测总预算（秒）。见 _dsh_runtime_hint：本机实测
+#: 端口不通又不立刻拒绝时每个候选最多 0.5 s（is_running 的硬编码超时），
+#: 因此只探两个 web 端口、预算按两次算；桌面端另走进程判定。
+_RUNTIME_PROBE_BUDGET_SECONDS = 1.1
+#: DSH web 的端口候选（官方默认 3080 + 桌宠 launcher 的避让端口）。
+#: 桌面端（19387）不在这里：它有独立且更便宜的进程判定。
+_RUNTIME_PROBE_PORTS = (3080,)
+
+#: 「桥目录里还有人在写」的新鲜窗口（秒）。它是 DSH 在线的**第三条判据**
+#: （见 ``DshMonitor._bridge_write_recent``），也是「桥没装」诊断的证据之一。
+#:
+#: 为什么是 180 s：
+#: - **远大于探活节拍**（1.5 s × 2 = 3 s）与 tail 扫描上界（5 s）——两拍之间的
+#:   空档不可能把一条活着的链路判成离线；
+#: - **大于审批锁存兜底** ``dsh_state.APPROVAL_LATCH_TIMEOUT_S``（120 s）：新鲜度
+#:   窗口不许比产品自己愿意保持的锁存还短，否则一次静默两分钟就会先撤掉用户还在
+#:   看的审批气泡、再判离线——误伤的破坏性远大于多等一分钟；
+#: - **远小于「十分钟前」这类陈旧文件**：写者真死了之后最长三分钟收回离线，而
+#:   它的忙态与常驻交互由 ``_maybe_probe_dead_writers`` 的 pid 探活（≈60 s 一拍）
+#:   更早收回——两档速度：状态回收 60 s 不变，在线判定 180 s。
+_BRIDGE_WRITE_FRESH_S = 180.0
+#: 已判「桥没装」后的复查节流（秒）：廉价的新鲜度检查每拍都做（新写入立刻翻回
+#: 在线），只有"读文件找 bridge/diagnostic"这一步按此节流，避免持续读盘。
+_BRIDGE_ABSENT_RECHECK_S = 30.0
+#: 「桥有证据但零事件」的观察窗（秒）：刚开联动的头一分钟没有事件是正常的。
+_NO_EVENTS_GRACE_S = 60.0
+#: 判「桥有证据」时最多读几个文件、每个读多少字节：``bridge/diagnostic`` 是插件
+#: ``apply()`` 写的第一条记录（在文件最前），首 64 KiB 足够，且只读最新的几个。
+_BRIDGE_EVIDENCE_SCAN_FILES = 8
+_BRIDGE_EVIDENCE_SCAN_BYTES = 65536
+
+
+def _newest_bridge_write_ns(directory: Path, pattern: str = "dsh*.jsonl") -> int:
+    """桥目录里最新的写入时刻（ns，epoch 口径）；没有匹配文件 / 读不到 → 0。
+
+    枚举用 ``os.scandir``：Windows 上目录项自带 mtime，排序不需要额外系统调用
+    （本机 stat 病态昂贵，见 :class:`DirGlobTailer` 的类注释）。与文件 mtime 同一
+    时钟口径，可直接和 ``time.time()`` 相减。
+
+    它只回答"最近有没有人写"，**不**回答"写的是不是当前插件"——后者由
+    ``DshMonitor._bridge_evidence`` 用 ``bridge/diagnostic`` 补。
+    """
+    newest = 0
+    try:
+        with os.scandir(directory) as scan:
+            for entry in scan:
+                if not fnmatch.fnmatch(entry.name, pattern):
+                    continue
+                try:
+                    if not entry.is_file():
+                        continue
+                    newest = max(newest, entry.stat().st_mtime_ns)
+                except OSError:
+                    continue
+    except OSError:
+        return 0
+    return newest
 
 
 def _real_profiles() -> list[Path]:
@@ -183,361 +267,219 @@ def _real_profiles() -> list[Path]:
     )
 
 
-# pnpm / npm 的 JS 入口在包内的相对路径：不同版本/安装方式各不相同
-# （pnpm 10 及以前是 bin/pnpm.cjs，pnpm 11 起是 bin/pnpm.mjs）。
-_JS_CLI_NAMES: dict[str, tuple[str, ...]] = {
-    "pnpm": ("pnpm.mjs", "pnpm.cjs", "pnpm.js"),
-    "npm": ("npm-cli.js", "npm-cli.cjs", "npm-cli.mjs"),
-}
-_JS_CLI_SUFFIXES = {".js", ".cjs", ".mjs"}
-# 包管理器生成的包装脚本（Windows 的 .cmd/.ps1、POSIX 的无扩展名 shell 脚本）
-_SHIM_NAMES: dict[str, tuple[str, ...]] = {
-    "pnpm": ("pnpm.cmd", "pnpm.exe", "pnpm.bat", "pnpm.ps1", "pnpm"),
-    "npm": ("npm.cmd", "npm.exe", "npm.bat", "npm.ps1", "npm"),
-}
-_PNPM_MISSING_HINT = (
-    "需要 pnpm，自动安装失败。可手动运行 npm install -g pnpm，"
-    "或在配置里设置 pnpm_bin（也可用环境变量 DSH_PNPM_BIN）指定 pnpm 的"
-    "可执行文件 / 目录 / JS 入口路径"
-)
-
-# 配置里的手动指定（config 键 pnpm_bin）：属于"环境特殊又不想改环境变量"的兜底。
-# 优先级：config.pnpm_bin → DSH_PNPM_BIN → 内置自动发现（见 _find_pnpm_cli）。
-# config 是应用自己的持久偏好，所以排在环境变量之前；空值表示未配置。
-_configured_pnpm_bin = ""
+def _manifest_has_plugin(pkg: dict) -> bool:
+    deps = pkg.get("dependencies") if isinstance(pkg, dict) else None
+    return isinstance(deps, dict) and DSH_PLUGIN_NAME in deps
 
 
-def set_configured_pnpm_bin(value: str | None) -> None:
-    """设置手动指定的 pnpm 入口（config.pnpm_bin）；空值 = 回到自动发现。"""
-    global _configured_pnpm_bin
-    _configured_pnpm_bin = str(value or "").strip()
+def _manifest_bundles(pkg: dict) -> list:
+    """``dsh.profile.bundles`` 的层列表；任一层不是对象时按空表（脏形状不猜）。"""
+    dsh = pkg.get("dsh") if isinstance(pkg, dict) else None
+    profile = dsh.get("profile") if isinstance(dsh, dict) else None
+    bundles = profile.get("bundles") if isinstance(profile, dict) else None
+    return bundles if isinstance(bundles, list) else []
 
 
-def configured_pnpm_bin() -> str:
-    """当前生效的手动指定值（空串 = 未配置）。"""
-    return _configured_pnpm_bin
+#: 我们能安全改的 profile 清单形状。字段缺失或显式 ``null`` 算「没有」（写的时候
+#: 补出来），有值但不是对象/数组 = 用户写了别的东西，一个字节都不许覆盖。
+def _manifest_shape_problems(pkg: dict) -> list[str]:
+    problems: list[str] = []
+    deps = pkg.get("dependencies")
+    if deps is not None and not isinstance(deps, dict):
+        problems.append("dependencies 不是 JSON 对象")
+    dsh = pkg.get("dsh")
+    if dsh is None:
+        return problems
+    if not isinstance(dsh, dict):
+        problems.append("dsh 不是 JSON 对象")
+        return problems
+    profile = dsh.get("profile")
+    if profile is None:
+        return problems
+    if not isinstance(profile, dict):
+        problems.append("dsh.profile 不是 JSON 对象")
+        return problems
+    bundles = profile.get("bundles")
+    if bundles is not None and not isinstance(bundles, list):
+        problems.append("dsh.profile.bundles 不是 JSON 数组")
+    return problems
 
 
-def _is_js_cli(path: Path) -> bool:
-    return path.suffix.lower() in _JS_CLI_SUFFIXES
+def _manifest_for_update(profile_dir: Path) -> tuple[dict | None, str, str]:
+    """读 profile 清单并判「能不能安全改」：``(清单, 不可改原因, 状态)``。
 
+    状态沿用 :func:`pet.config_write_lock.read_json_dict` 的分类
+    （``ok``/``missing``/``corrupt``/``not-object``/``unreadable``）。
 
-def _is_direct_cli(path: Path) -> bool:
-    """能脱离 node 直接执行的入口（独立 pnpm.exe、.cmd/.ps1、POSIX shell 脚本）。"""
-    suffix = path.suffix.lower()
-    return not suffix or suffix in {".exe", ".cmd", ".bat", ".ps1"}
-
-
-def _dedupe_paths(paths) -> list[Path]:
-    seen: set[str] = set()
-    result: list[Path] = []
-    for path in paths:
-        key = str(path)
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(path)
-    return result
-
-
-def _js_cli_candidates(root: Path, package: str) -> list[Path]:
-    """某个根目录下 JS 入口的所有已知落点。
-
-    root 可能是 node 安装根（`.../v18.20.5`、`.../v18.20.5/bin`、nodejs 安装目录），
-    也可能是全局 `node_modules` 根——两种都要覆盖，POSIX（nvm/lib/node_modules）
-    与 Windows（nvm-windows/AppData）布局才都不会漏。
+    原因非空 = 这个 profile **一个字节都不许写**：合法 JSON 数组、``dsh`` /
+    ``dsh.profile`` / ``dependencies`` 不是对应结构时，我们改不动又不能不登记，
+    硬改就是覆盖用户自己写的内容（旧实现甚至把 ``dependencies`` 直接换成空对象）。
     """
-    names = _JS_CLI_NAMES.get(package, ())
-    subdirs = (
-        ("node_modules", package, "bin"),
-        ("lib", "node_modules", package, "bin"),
-        ("node_modules", package, "dist"),
-        ("lib", "node_modules", package, "dist"),
-        (package, "bin"),
-        (package, "dist"),
-    )
-    return [root.joinpath(*sub, name) for sub in subdirs for name in names]
+    manifest = Path(profile_dir) / "package.json"
+    data, status = cwl.read_json_dict(manifest)
+    if status == "ok" and data is not None:
+        problems = _manifest_shape_problems(data)
+        return data, "；".join(problems), status
+    reason = {
+        "missing": "文件不存在",
+        "corrupt": "不是合法 JSON",
+        "not-object": "顶层不是 JSON 对象",
+        "unreadable": "读不出来（权限不足或被别的进程占着）",
+    }.get(status, "内容不可信")
+    return None, reason, status
 
 
-def _shim_target(shim: Path, package: str) -> Path | None:
-    """从包装脚本正文里抠出真正的 JS 入口。
+def _plugin_spec(bundle_dir: Path) -> str:
+    """依赖条目写的来源规格：与旧 pnpm 安装产物逐字一致（``link:<随包目录>``）。
 
-    npm/pnpm 生成的 `.cmd`/`.ps1`/shell 包装都写着真实入口的相对路径
-    （`"%dp0%\\node_modules\\pnpm\\bin\\pnpm.mjs"`、`$basedir/../lib/...`），
-    按固定布局硬猜会漏（issue：nvm 用户只能改源码）。
+    它只记来源，不参与加载——dsh 认的是 ``<profile>/node_modules`` 里的真实目录
+    与 ``dsh.profile.bundles``；用户之后自己跑 pnpm 时这条 ``link:`` 也是本地路径。
     """
+    return f"link:{bundle_dir}"
+
+
+def _manifest_records_plugin(pkg: dict, bundle_dir: Path) -> bool:
+    """清单是否已经把插件登记成「当前构建」：依赖条目 + bundles 层都要对。"""
+    deps = pkg.get("dependencies")
+    spec = deps.get(DSH_PLUGIN_NAME) if isinstance(deps, dict) else None
+    return spec == _plugin_spec(bundle_dir) and DSH_PLUGIN_NAME in _manifest_bundles(pkg)
+
+
+def _write_manifest_atomic(profile_dir: Path, pkg: dict) -> None:
+    """写 profile 清单：先写同目录临时文件再原子替换（不留半个 JSON）。
+
+    备份不在这里做——调用方只在「确实要改」时先调用 :func:`_backup_manifest`，
+    这样幂等重装不会每次产一份 ``package.json.bak-*``。
+    """
+    manifest = profile_dir / "package.json"
+    temp = profile_dir / f".package.json.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
-        text = shim.read_text(encoding="utf-8", errors="ignore")
-    except Exception:
-        return None
-    pattern = re.compile(
-        r"""["']([^"'\r\n]*[/\\]%s(?:-cli)?\.(?:mjs|cjs|js))["']""" % re.escape(package)
-    )
-    for raw in pattern.findall(text):
-        token = raw.strip()
-        relative = False
-        for prefix in ("%~dp0", "%dp0%", "$basedir", "${basedir}"):
-            if token.lower().startswith(prefix.lower()):
-                token = token[len(prefix):].lstrip("\\/")
-                relative = True
-                break
-        if not token:
-            continue
-        candidate = Path(token)
-        if relative or not candidate.is_absolute():
-            candidate = shim.parent / candidate
+        temp.write_text(
+            json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        os.replace(temp, manifest)
+    except OSError:
         try:
-            candidate = candidate.resolve()
+            temp.unlink()
         except OSError:
             pass
-        if candidate.is_file():
-            return candidate
-    return None
+        raise
 
 
-def _resolve_cli_hint(hint: Path, package: str) -> Path | None:
-    """把 DSH_PNPM_BIN 之类的提示解析成可用入口（文件 / 目录 / 包装脚本）。"""
-    if hint.is_dir():
-        for name in _SHIM_NAMES.get(package, ()):
-            candidate = hint / name
-            if candidate.is_file():
-                target = _shim_target(candidate, package)
-                if target:
-                    return target
-                if _is_js_cli(candidate) or _is_direct_cli(candidate):
-                    return candidate
-        for candidate in _js_cli_candidates(hint, package):
-            if candidate.is_file():
-                return candidate
-        for name in _JS_CLI_NAMES.get(package, ()):
-            candidate = hint / name
-            if candidate.is_file():
-                return candidate
-        return None
-    if not hint.is_file():
-        return None
-    if _is_js_cli(hint):
-        return hint
-    target = _shim_target(hint, package)
-    if target:
-        return target
-    return hint if _is_direct_cli(hint) else None
-
-
-def _package_roots() -> list[Path]:
-    """pnpm / npm / dsh 全局包可能落脚的根目录（版本管理器 + 包管理器）。"""
-    roots: list[Path] = []
-    for name in ("pnpm", "npm", "node"):
-        found = _which(name)
-        if not found:
-            continue
-        path = Path(found)
-        roots.extend([path, path.parent, path.parent.parent])
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        roots.extend([resolved, resolved.parent, resolved.parent.parent])
-    roots.extend(global_node_modules_roots())
-    for var in ("PNPM_HOME", "NVM_SYMLINK", "NVM_HOME", "NVM_DIR", "VOLTA_HOME"):
-        value = (os.environ.get(var) or "").strip()
-        if not value:
-            continue
-        root = Path(value)
-        roots.extend([root, root / "bin"])
-        if var in {"NVM_HOME", "NVM_DIR"}:
-            try:
-                roots.extend(sorted(p for p in root.glob("v*") if p.is_dir()))
-            except OSError:
-                pass
-    return _dedupe_paths(roots)
-
-
-def _find_pnpm_cli() -> str | None:
-    """定位 pnpm 的 JS CLI 入口，不触发安装。
-
-    覆盖真实世界里互相打架的多种安装方式（issue：只会一种布局就全漏）：
-    1. config 里手动指定的 `pnpm_bin`（文件 / 目录 / 包装脚本）——优先级最高；
-    2. `DSH_PNPM_BIN` 环境变量（同样的语义，给不想改配置的人）；
-    3. PATH 上的 pnpm（包装脚本解析出真实 JS 入口；POSIX 软链解析到 .cjs）；
-    4. 各版本管理器 / 包管理器根目录下的 `node_modules|lib/node_modules/pnpm/bin/pnpm.{mjs,cjs,js}`；
-    5. 独立安装的 `pnpm.exe`（无需 node，直接执行）。
-
-    手动指定**失效**（路径不存在 / 解析不出来）时只记警告并回落到自动发现——
-    配错一个路径不该让桥接彻底装不上。
-    """
-    for source, hint in (
-        ("config.pnpm_bin", _configured_pnpm_bin),
-        ("DSH_PNPM_BIN", os.environ.get("DSH_PNPM_BIN") or ""),
-    ):
-        hint = (hint or "").strip()
-        if not hint:
-            continue
-        found = _resolve_cli_hint(Path(hint).expanduser(), "pnpm")
-        if found is not None:
-            log.info("pnpm 入口取自 %s: %s", source, found)
-            return str(found)
-        log.warning("%s 指向的 pnpm 不可用，回落到自动发现: %s", source, hint)
-
-    roots: list[Path] = []
-    direct_fallbacks: list[Path] = []
-    for name in _SHIM_NAMES["pnpm"]:
-        shim = _which(name)
-        if not shim:
-            continue
-        path = Path(shim)
-        if _is_js_cli(path) and path.is_file():
-            return str(path)
-        target = _shim_target(path, "pnpm")
-        if target:
-            return str(target)
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        if resolved != path and _is_js_cli(resolved) and resolved.is_file():
-            return str(resolved)
-        if path.is_file():
-            if path.suffix.lower() == ".exe":
-                return str(path)  # 独立安装的 pnpm.exe：自带运行时，不该再拼 node
-            # .cmd/.bat 包装：优先找出它背后真正的 JS 入口（cmd 中转会把含空格
-            # 的参数拆碎），只在实在找不到时兜底直接调它。
-            direct_fallbacks.append(path)
-        roots.extend([path.parent, path.parent.parent, resolved.parent, resolved.parent.parent])
-    roots.extend(_package_roots())
-
-    for root in _dedupe_paths(roots):
-        for candidate in _js_cli_candidates(root, "pnpm"):
-            if candidate.is_file():
-                return str(candidate)
-    if direct_fallbacks:
-        return str(direct_fallbacks[0])
-    for root in _dedupe_paths(roots):
-        for name in _SHIM_NAMES["pnpm"]:
-            candidate = root / name
-            if candidate.is_file() and _is_direct_cli(candidate):
-                return str(candidate)
-    return None
-
-
-def _npm_cli() -> str | None:
-    """定位 npm 的 JS CLI 入口（由 node 直调，绕开 .cmd 的空格引号坑）。"""
-    roots: list[Path] = []
-    npm = _which("npm")
-    if npm:
-        path = Path(npm)
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        if resolved.name in _JS_CLI_NAMES["npm"] and resolved.is_file():
-            return str(resolved)
-        target = _shim_target(path, "npm")
-        if target:
-            return str(target)
-        roots.extend([path.parent, path.parent.parent, resolved.parent])
-    roots.extend(_package_roots())
-    for root in _dedupe_paths(roots):
-        for candidate in _js_cli_candidates(root, "npm"):
-            if candidate.is_file():
-                return str(candidate)
-    return None
-
-
-def _pnpm_cli() -> str | None:
-    """定位 pnpm 的 JS CLI；缺失时尝试通过 npm 全局安装一次。"""
-    cli = _find_pnpm_cli()
-    if cli:
-        return cli
-    node = _which("node")
-    npm_cli = _npm_cli()
-    if not node or not npm_cli:
-        return None
+def _backup_manifest(profile_dir: Path) -> bool:
+    """改清单前留一份 ``package.json.bak-<时间戳>``；失败返回 False（不半改）。"""
+    manifest = profile_dir / "package.json"
+    backup = profile_dir / f"package.json.bak-{time.strftime('%Y%m%d-%H%M%S')}"
     try:
-        proc = subprocess.run(
-            [node, npm_cli, "install", "-g", "pnpm"],
-            capture_output=True, text=True, timeout=300, shell=False,
-            env={**os.environ, "PATH": _augmented_path()},
-            **_HIDDEN_KWARGS,
-        )
-    except Exception:
-        return None
-    if proc.returncode != 0:
-        return None
-    return _find_pnpm_cli()
-
-
-def _pnpm_command() -> list[str] | None:
-    """pnpm 的可执行命令前缀（JS 入口经 node 直调；独立可执行直接跑）。
-
-    Windows 上 `.cmd/.bat` 必须经 cmd 启动（与 harness_launcher._wrap_cmd 同款
-    实测结论）；`.exe`（pnpm 独立安装）自带运行时，不能再拼 node。
-    """
-    cli = _pnpm_cli()
-    if not cli:
-        return None
-    path = Path(cli)
-    if _is_js_cli(path):
-        node = _which("node")
-        return [node, str(path)] if node else None
-    suffix = path.suffix.lower()
-    if suffix in {".cmd", ".bat"}:
-        return ["cmd.exe", "/c", str(path)]
-    if suffix == ".ps1":
-        return [
-            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
-            "-File", str(path),
-        ]
-    return [str(path)]
-
-
-def _run_pnpm(profile_dir: Path, *args: str) -> tuple[int, str]:
-    """node 直调 pnpm CLI（数组传参，无 cmd 中转），返回 (返回码, 合并输出)。"""
-    command = _pnpm_command()
-    if command is None:
-        if _which("node") is None:
-            return 127, "找不到 node，请先安装 Node.js"
-        return 127, _PNPM_MISSING_HINT
-    try:
-        proc = subprocess.run(
-            [*command, *args], capture_output=True, text=True,
-            timeout=300, shell=False, cwd=str(profile_dir),
-            env={**os.environ, "PATH": _augmented_path()},
-            **_HIDDEN_KWARGS,
-        )
-        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-    except Exception as exc:
-        return -1, str(exc)
-
-
-def _read_manifest(profile_dir: Path) -> dict | None:
-    try:
-        return json.loads((profile_dir / "package.json").read_text(encoding="utf-8"))
-    except Exception:
-        return None
-
-
-def _manifest_has_plugin(pkg: dict) -> bool:
-    return DSH_PLUGIN_NAME in ((pkg.get("dependencies") or {}) or {})
-
-
-def _manifest_set_bundle(pkg: dict, profile_dir: Path, present: bool) -> bool:
-    """保持 dsh.profile.bundles 与插件安装状态一致，返回是否发生写入。"""
-    bundles = (
-        pkg.setdefault("dsh", {}).setdefault("profile", {})
-        .setdefault("bundles", [])
-    )
-    has = DSH_PLUGIN_NAME in bundles
-    if present and not has:
-        bundles.append(DSH_PLUGIN_NAME)
-    elif not present and has:
-        bundles.remove(DSH_PLUGIN_NAME)
-    else:
+        backup.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
+    except OSError:
+        log.exception("桥接插件改动前备份 profile 清单失败: %s", profile_dir)
         return False
-    (profile_dir / "package.json").write_text(
-        json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    _prune_manifest_backups(profile_dir)
     return True
+
+
+def _set_plugin_record(profile_dir: Path, present: bool,
+                       bundle_dir: Path | None = None) -> bool:
+    """把「桥插件已装（或已卸）」写进 profile 清单，返回是否真的改了。
+
+    整段（锁内读 → 合 → 备份 → 原子写）在 profile 锁里跑：清单是 dsh 的加载入口，
+    并发写者把彼此的更新吞掉就会留下「``dsh.profile.bundles`` 指向解析不到的包」。
+    没有变化就不写（幂等重装不产备份、不动 mtime）；写入本身是原子的：先落副本、
+    后写清单，且清单不允许半截。
+
+    形状不认（合法 JSON 数组 / ``dsh``、``dsh.profile``、``dependencies`` 不是对应
+    结构）时抛 :class:`ValueError`，**不覆盖用户文件**——调用方据此报可见失败。
+    """
+    if present and bundle_dir is None:
+        raise ValueError("登记插件必须给出随包目录")
+    manifest_path = Path(profile_dir) / "package.json"
+    with bridge_install.locked_profile(profile_dir):
+        pkg, reason, _status = _manifest_for_update(profile_dir)
+        if pkg is None or reason:
+            raise ValueError(f"{manifest_path} 不可安全修改：{reason}")
+        had_dep_field = isinstance(pkg.get("dependencies"), dict)
+        deps = dict(pkg["dependencies"]) if had_dep_field else {}
+        bundles = list(_manifest_bundles(pkg))
+        if present:
+            spec = _plugin_spec(bundle_dir)
+            if deps.get(DSH_PLUGIN_NAME) == spec and DSH_PLUGIN_NAME in bundles:
+                return False
+            deps[DSH_PLUGIN_NAME] = spec
+            pkg["dependencies"] = deps
+            if DSH_PLUGIN_NAME not in bundles:
+                bundles.append(DSH_PLUGIN_NAME)
+        else:
+            if DSH_PLUGIN_NAME not in deps and DSH_PLUGIN_NAME not in bundles:
+                return False
+            deps.pop(DSH_PLUGIN_NAME, None)
+            if had_dep_field:
+                pkg["dependencies"] = deps
+            bundles = [name for name in bundles if name != DSH_PLUGIN_NAME]
+        dsh = pkg.get("dsh")
+        if not isinstance(dsh, dict):
+            dsh = {}
+            pkg["dsh"] = dsh
+        profile_section = dsh.get("profile")
+        if not isinstance(profile_section, dict):
+            profile_section = {}
+            dsh["profile"] = profile_section
+        profile_section["bundles"] = bundles
+        if not _backup_manifest(profile_dir):
+            raise OSError(errno.EACCES, "profile 清单备份失败")
+        _write_manifest_atomic(profile_dir, pkg)
+        return True
+
+
+def _staleness_reasons(plugin: Path, pkg: dict, installed: str) -> list[str]:
+    """profile 与随包不一致的具体原因（空列表 = 一致，自检不用动它）。"""
+    reasons: list[str] = []
+    if installed == "broken":
+        reasons.append("已安装的副本不完整")
+    elif installed == "outdated":
+        reasons.append("已安装的副本与随包内容不一致")
+    elif installed == "linked":
+        # 旧 pnpm 安装留下的 junction / 符号链接：内容可能正是随包那一份，但它指向
+        # profile 之外（2026-11-02：那种链接被 Windows 判成不可信装入点，dsh 起不来），
+        # 必须迁移成本地副本。
+        reasons.append("已安装的是旧版安装留下的链接（需要换成本地副本）")
+    elif installed == "absent":
+        reasons.append("还没把副本装进 profile")
+    if not _manifest_records_plugin(pkg, plugin):
+        reasons.append("profile 清单里的登记与当前构建不一致")
+    return reasons
+
+
+def _dsh_runtime_hint() -> str:
+    """DSH 正在运行时返回一句「观察到的运行状态」，否则空串。
+
+    插件只在 DSH **启动时**被加载：装完不重启等于没装。判定复用既有探针
+    （端口候选见 dsh_state.candidate_ports，桌面端进程见 harness_launcher），
+    只连本机回环、不联网。
+
+    端口探测有**总预算**：``harness_launcher.is_running`` 每次最多等 0.5 s，
+    而本机实测「端口上没有服务、但连接不是立刻被拒」时三个候选就吃掉 1.5 s
+    （见 PR 报告的实测表）——安装气泡没必要为此晚 1.5 秒。预算用尽就跳过剩下的
+    端口：3080 排在候选第一位，常见情形第一跳就有答案。
+    """
+    budget_deadline = time.monotonic() + _RUNTIME_PROBE_BUDGET_SECONDS
+    ports = list(_RUNTIME_PROBE_PORTS)
+    if harness_launcher.DEFAULT_PORT not in ports:
+        ports.append(harness_launcher.DEFAULT_PORT)
+    try:
+        for port in ports:
+            if time.monotonic() >= budget_deadline:
+                break
+            if harness_launcher.is_running(port):
+                return f"检测到 DSH 正在运行（端口 {port} 有服务在听）"
+    except Exception:
+        log.debug("DSH 端口探测失败（不影响安装结果）", exc_info=True)
+    try:
+        if harness_launcher.desktop_process_running():
+            return "检测到 DSH 桌面端进程正在运行"
+    except Exception:
+        log.debug("DSH 桌面端进程探测失败（不影响安装结果）", exc_info=True)
+    return ""
 
 
 # dsh-app-boot initProfile 的等价产物（见该包 lib/index.js）：新装 dsh 从未
@@ -553,33 +495,68 @@ _PROFILE_PATCH_TEMPLATE = (
 _PROFILE_PNPM_WORKSPACE = "packages:\n  - .\n\nnodeLinker: hoisted\n"
 
 
-def _ensure_profile(profile_dir: Path) -> bool:
+@dataclass(frozen=True)
+class _ProfileBootstrapOutcome:
+    """``_ensure_profile`` 的结论：补建成功 / 安装意图已失效 / 真失败，三者可分。
+
+    ``cancelled`` 必须和「补不出来」分开：前者是「用户关掉了联动，我们一个文件都
+    没建」，后者是「该建但建不出来」。混成一句会让用户看到「自动补齐默认 web
+    profile 失败」这种莫名其妙的诊断（他甚至没有在安装）。
+    """
+
+    ok: bool = False
+    cancelled: bool = False
+    detail: str = ""
+
+
+def _ensure_profile(profile_dir: Path) -> _ProfileBootstrapOutcome:
     """按 dsh initProfile 三件套补齐 profile（幂等：已有文件一律不动）。
 
     manifest（web 预设 bundles）+ cordis.patch.yml + pnpm-workspace.yaml。
     bundles 层与 dependencies 不同：只声明层列表，无需安装即可加 link: 依赖。
+    ``pnpm-workspace.yaml`` 是给**用户自己**跑 pnpm 时用的设置（hoisted，让插件
+    与 dsh 共用同一个 cordis 实例）；我们自己的安装不需要它。
+
+    补建也在 profile 锁里：三个文件里有一个是 dsh 的加载入口，另一个进程同时
+    补同一个 profile 时不能各写半个。
+
+    **安装意图要在这把锁里、mkdir 与任何业务文件之前再判一次**。锁外那一跳只省掉
+    「连目录都不建」的副作用，真正承担正确性的是锁内这一跳：旧安装线程完全可能在
+    我们等锁的这段时间里被用户关掉联动作废（卸载那边已经把副本与登记删干净），
+    拿到锁后再建出三件套，就等于给一个已经关掉的功能凭空造出一个 profile。
     """
+    if install_cancelled():
+        return _ProfileBootstrapOutcome(cancelled=True)
     try:
-        profile_dir.mkdir(parents=True, exist_ok=True)
-        manifest = profile_dir / "package.json"
-        if not manifest.exists():
-            manifest.write_text(json.dumps({
-                "name": f"dsh-profile-{profile_dir.name}",
-                "private": True,
-                "dependencies": {},
-                "dsh": {"profile": {"bundles": list(_WEB_PROFILE_BUNDLES),
-                                     "patchReload": "live"}},
-            }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        patch = profile_dir / "cordis.patch.yml"
-        if not patch.exists():
-            patch.write_text(_PROFILE_PATCH_TEMPLATE, encoding="utf-8")
-        workspace = profile_dir / "pnpm-workspace.yaml"
-        if not workspace.exists():
-            workspace.write_text(_PROFILE_PNPM_WORKSPACE, encoding="utf-8")
-        return True
-    except OSError:
+        with bridge_install.locked_profile(profile_dir):
+            if install_cancelled():
+                log.info("DSH profile 补建已取消（联动已关闭/代次已作废）：%s",
+                         profile_dir)
+                return _ProfileBootstrapOutcome(cancelled=True)
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            manifest = profile_dir / "package.json"
+            if not manifest.exists():
+                manifest.write_text(json.dumps({
+                    "name": f"dsh-profile-{profile_dir.name}",
+                    "private": True,
+                    "dependencies": {},
+                    "dsh": {"profile": {"bundles": list(_WEB_PROFILE_BUNDLES),
+                                         "patchReload": "live"}},
+                }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            patch = profile_dir / "cordis.patch.yml"
+            if not patch.exists():
+                patch.write_text(_PROFILE_PATCH_TEMPLATE, encoding="utf-8")
+            workspace = profile_dir / "pnpm-workspace.yaml"
+            if not workspace.exists():
+                workspace.write_text(_PROFILE_PNPM_WORKSPACE, encoding="utf-8")
+            return _ProfileBootstrapOutcome(ok=True)
+    except cwl.ConfigWriteError as exc:
         log.exception("补齐 dsh profile 失败: %s", profile_dir)
-        return False
+        return _ProfileBootstrapOutcome(detail=str(exc) or "profile 写锁不可用")
+    except OSError as exc:
+        log.exception("补齐 dsh profile 失败: %s", profile_dir)
+        return _ProfileBootstrapOutcome(
+            detail=bridge_install.human_os_error("补齐 dsh profile", exc, profile_dir))
 
 
 def _prune_manifest_backups(profile_dir: Path, keep: int = 5) -> None:
@@ -598,1020 +575,56 @@ def _prune_manifest_backups(profile_dir: Path, keep: int = 5) -> None:
             log.debug("清理过期 manifest 备份失败: %s", stale)
 
 
-def _uninstall_manifest_without_pnpm(profile_dir: Path, pkg: dict) -> dict | None:
-    """没有 pnpm 时的纯 JSON 卸载：备份 → 删依赖条目 → 清 bundles → 写回。
+#: 「这次安装还算不算数」的有效性回调。用 ContextVar 而不是给 ``install_bridge``
+#: 加参数：判断要发生在**每个 profile 的锁内、任何 sweep/复制/登记之前**，而入口
+#: 只有后台安装线程一处；写成参数就得穿过所有转发层（各处的 install_bridge 替身
+#: 只转发 ``cls``，加参数会把它们全部打红），写成上下文则谁都不用改签名。ContextVar
+#: 天然按线程隔离：两个安装线程（快速连点开/关）各判各的，不会互相污染。
+_INSTALL_INTENT: ContextVar[Callable[[], bool] | None] = ContextVar(
+    "dsh_bridge_install_intent", default=None)
 
-    无 pnpm 不能直接报成功：manifest 里的 ``link:`` 条目还指着即将被删除的
-    程序目录，dsh 启动解析失败会拖垮整个插件树（2026-09 事故同型）。返回写回
-    后的 manifest；备份或写入失败返回 None（保留原文件，绝不半改）。
+
+@contextmanager
+def install_intent(is_live: Callable[[], bool] | None):
+    """登记「这次安装意图是否仍然有效」：``is_live()`` 返回 True = 已经不作数了。
+
+    调用方（后台安装线程）用它把 token 代次交给安装链自己去判；没有登记意图的
+    调用方（用户手动同步安装、测试）行为不变。
     """
-    manifest = profile_dir / "package.json"
-    backup = profile_dir / f"package.json.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    token = _INSTALL_INTENT.set(is_live)
     try:
-        backup.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
-    except OSError:
-        log.exception("卸载桥接插件前备份失败，保留原 package.json: %s", profile_dir)
-        return None
-    _prune_manifest_backups(profile_dir)
-    deps = pkg.get("dependencies")
-    if isinstance(deps, dict):
-        deps.pop(DSH_PLUGIN_NAME, None)
-    bundles = ((pkg.get("dsh") or {}).get("profile") or {}).get("bundles")
-    if isinstance(bundles, list) and DSH_PLUGIN_NAME in bundles:
-        bundles.remove(DSH_PLUGIN_NAME)
-    try:
-        manifest.write_text(
-            json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-    except OSError:
-        log.exception("卸载桥接插件写入失败: %s", profile_dir)
-        return None
-    return pkg
-
-
-def _remove_linked_plugin_dir(profile_dir: Path) -> None:
-    """清掉 profile/node_modules 下的插件链接；失败只记日志（尽力而为）。
-
-    pnpm 的本地目录依赖在 Windows 上是 junction：``os.rmdir`` 只摘掉重解析点
-    本身，不会递归删掉链接目标里的文件；符号链接走 unlink。真实目录不动。
-    """
-    link = profile_dir / "node_modules" / "@dsh-pet" / "bridge"
-    try:
-        if link.is_symlink():
-            link.unlink()
-        elif link.is_dir():
-            link.rmdir()
-        elif link.exists():
-            link.unlink()
-    except OSError as exc:
-        log.debug("清理桥接插件链接失败(%s): %s", profile_dir, exc)
-
-
-# ---------------------------------------------------------------------------
-# 依赖规格体检（issue：桥接装不上，报错只说 pnpm 失败，看不出是哪条依赖）
-#
-# profile 的 package.json 里可能有**指向本地磁盘**的依赖（`link:` / `file:` /
-# 裸相对路径 / 绝对路径），而路径里往往嵌着会变的东西：打包构建目录名、
-# 文件名里的版本号、本机绝对路径。目录改名或版本升级后 spec 就指向不存在的
-# 路径，pnpm 解析失败。这里只做**诊断**：指名是哪条依赖、并给出"疑似应改为"
-# 的候选路径；绝不自动改用户的 package.json。
-# ---------------------------------------------------------------------------
-
-_LOCAL_SPEC_PREFIXES = ("link:", "file:")
-# 非本地规格：版本区间 / registry / git / 远端压缩包等，不存在"路径是否存在"的问题
-_REMOTE_SPEC_PREFIXES = (
-    "http:", "https:", "git:", "git+", "github:", "gitlab:", "bitbucket:",
-    "workspace:", "npm:", "portal:", "patch:", "catalog:",
-)
-_PATHLIKE_SPEC = re.compile(r"^(?:\.{1,2}[\\/]|[\\/]{1,2}|[A-Za-z]:[\\/])")
-_VERSION_TOKEN = re.compile(r"(\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+)?)")
-_WINDOWS_DRIVE_ABS = re.compile(r"^/[A-Za-z]:[\\/]")
-
-
-def _path_spec_target(spec: str, profile_dir: Path) -> Path | None:
-    """把依赖规格解析成本地路径；非路径型规格返回 None。
-
-    pnpm 除了 `link:` / `file:`，也接受裸相对路径（`./x`、`../x`）与绝对路径，
-    这些同样会在目标不存在时让安装失败，必须一起检查。
-    """
-    text = (spec or "").strip()
-    if not text:
-        return None
-    lowered = text.lower()
-    if lowered.startswith(_REMOTE_SPEC_PREFIXES):
-        return None
-    raw: str | None = None
-    for prefix in _LOCAL_SPEC_PREFIXES:
-        if lowered.startswith(prefix):
-            raw = text[len(prefix):]
-            break
-    if raw is None:
-        if not _PATHLIKE_SPEC.match(text):
-            return None
-        raw = text
-    raw = unquote(raw.strip())
-    if raw.lower().startswith("file://"):
-        raw = raw[len("file://"):]
-    raw = raw.strip()
-    if not raw:
-        return None
-    if _WINDOWS_DRIVE_ABS.match(raw):  # file:///W:/x → W:/x
-        raw = raw[1:]
-    path = Path(raw)
-    if not path.is_absolute():
-        path = profile_dir / path
-    try:
-        return path.resolve()
-    except OSError:
-        return path
-
-
-def _version_key(name: str) -> tuple:
-    """挑"更新的同类"时的排序键：按数字段比较，非版本名退化为名字序。"""
-    numbers = [int(part) for part in re.findall(r"\d+", name)][:4]
-    padded = tuple(numbers + [0] * (4 - len(numbers)))
-    return (*padded, name)
-
-
-def _newest(paths: list[Path]) -> Path:
-    return max(paths, key=lambda p: _version_key(p.name))
-
-
-def _bounded_children(folder: Path, cap: int = 200) -> list[Path]:
-    """有界列举目录内容：依赖体检绝不能因为一个超大目录卡住启动路径。"""
-    out: list[Path] = []
-    try:
-        for entry in folder.iterdir():
-            out.append(entry)
-            if len(out) >= cap:
-                break
-    except OSError:
-        return []
-    return out
-
-
-def _safe_is_dir(path: Path) -> bool:
-    """目录判定不得让权限/竞态错误逃逸。
-
-    `Path.is_dir()` 只在路径**不存在**时返回 False；祖先目录没有搜索权限时会抛
-    PermissionError（CI ubuntu 实测：tmp 落在 snap private /tmp 下直接 EACCES）。
-    本模块的探测跑在「安装失败文案」与「启动自检」路径上——那里绝不允许抛异常。
-    """
-    try:
-        return path.is_dir()
-    except OSError:
-        return False
-
-
-def _safe_mtime(path: Path) -> float:
-    """mtime 排序键：stat 失败（EACCES/竞态）退化为 0.0，不值得让体检崩掉。"""
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def _suggest_path_replacement(
-    missing: Path, *, max_ancestors: int = 5, scan_cap: int = 200,
-) -> Path | None:
-    """为一个不存在的路径找"疑似替代"。
-
-    两类真实场景：
-    1. 名字里带版本：`pkg-0.12.80.tgz` → 磁盘上是 `pkg-0.13.6.tgz`；
-    2. 上层目录改名：`dist-onedir/<旧构建名>/.../dsh-pet-bridge` → 新构建名下的同一相对路径。
-    只做有界扫描，且只给建议（绝不自动改写用户的 package.json）。
-
-    全程用 `_safe_*` 探测：任何文件系统错误都退化为"没有建议"，绝不往外抛。
-    """
-    parent = missing.parent
-    if _safe_is_dir(parent):
-        match = _VERSION_TOKEN.search(missing.name)
-        if match:
-            prefix, suffix = missing.name[:match.start()], missing.name[match.end():]
-            siblings = [
-                entry for entry in _bounded_children(parent, scan_cap)
-                if entry.name.startswith(prefix) and entry.name.endswith(suffix)
-            ]
-            if siblings:
-                return _newest(siblings)
-
-    parts = missing.parts
-    for depth in range(1, min(max_ancestors, len(missing.parents) - 1) + 1):
-        base = missing.parents[depth]
-        if not _safe_is_dir(base):
-            continue
-        tail = parts[-depth:]
-        matches = [
-            candidate for entry in _bounded_children(base, scan_cap)
-            if _safe_is_dir(entry)
-            for candidate in [entry.joinpath(*tail)]
-            if _safe_is_dir(candidate)
-        ]
-        if matches:
-            return max(matches, key=_safe_mtime)
-    return None
-
-
-def _missing_dependency_specs(profile_dir: Path, pkg: dict) -> list[str]:
-    """profile 里指向不存在路径的依赖（pnpm 会因此安装失败），一行一条。"""
-    deps = pkg.get("dependencies") if isinstance(pkg, dict) else None
-    if not isinstance(deps, dict):
-        return []
-    findings: list[str] = []
-    for name, spec in deps.items():
-        target = _path_spec_target(str(spec), profile_dir)
-        if target is None or target.exists():
-            continue
-        line = f"{name} 指向不存在的路径：{spec}"
-        suggestion = _suggest_path_replacement(target)
-        if suggestion is not None:
-            line += f"（疑似应改为 {suggestion}）"
-        findings.append(line)
-    return findings
-
-
-def _dependency_spec_hint(profile_dir: Path, pkg: dict, *, limit: int = 2) -> str:
-    """把缺失依赖压成一句可拼进报错的提示；没有问题时返回空串。"""
-    findings = _missing_dependency_specs(profile_dir, pkg)
-    if not findings:
-        return ""
-    shown = "；".join(findings[:limit])
-    more = f"（另有 {len(findings) - limit} 条同类问题）" if len(findings) > limit else ""
-    return f"；依赖路径缺失：{shown}{more}"
-
-
-def _spec_with_replacement(spec: str, target: Path) -> str:
-    """按原 spec 的写法生成修正后的 spec（保留 ``link:`` / ``file:`` 前缀）。"""
-    text = str(spec).strip()
-    lowered = text.lower()
-    for prefix in _LOCAL_SPEC_PREFIXES:
-        if lowered.startswith(prefix):
-            return f"{text[:len(prefix)]}{target}"
-    return str(target)
-
-
-def _repair_missing_dependency_specs(profile_dir: Path, pkg: dict) -> list[str]:
-    """把**能唯一确定**的坏依赖路径改写掉，返回改动说明；改前先备份 package.json。
-
-    只在安装失败后的恢复动作里调用——用户此刻的意图就是"装上"，而坏 spec 是
-    拦路石（web-rc8-test 现场：package.json 指着不存在的 0.12.80，磁盘上是 0.13.6）。
-    找不到唯一候选的条目一律不动（宁可不修，不可乱改）；lockfile 不在这里碰，
-    由重跑的 pnpm 自己重生成。
-    """
-    deps = pkg.get("dependencies") if isinstance(pkg, dict) else None
-    if not isinstance(deps, dict):
-        return []
-    changes: list[tuple[str, str, str]] = []
-    for name, spec in deps.items():
-        target = _path_spec_target(str(spec), profile_dir)
-        if target is None or target.exists():
-            continue
-        suggestion = _suggest_path_replacement(target)
-        if suggestion is None:
-            continue
-        changes.append((name, str(spec), _spec_with_replacement(str(spec), suggestion)))
-    if not changes:
-        return []
-    manifest = profile_dir / "package.json"
-    backup = profile_dir / f"package.json.bak-{time.strftime('%Y%m%d-%H%M%S')}"
-    try:
-        backup.write_text(manifest.read_text(encoding="utf-8"), encoding="utf-8")
-    except OSError:
-        log.exception("依赖路径修正前备份失败，放弃修正: %s", profile_dir)
-        return []
-    _prune_manifest_backups(profile_dir)
-    for name, _old, new in changes:
-        deps[name] = new
-    try:
-        manifest.write_text(
-            json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-    except OSError:
-        log.exception("依赖路径修正写入失败: %s", profile_dir)
-        return []
-    return [f"{name}: {old} → {new}" for name, old, new in changes]
-
-
-def _run_pnpm_repairing_specs(profile_dir: Path, *args: str) -> tuple[int, str, list[str]]:
-    """跑 pnpm；失败且存在可唯一修正的坏依赖路径时，修正后重试一次。
-
-    返回 (返回码, 输出, 修正说明列表)。修正会备份 package.json，并由 pnpm
-    在重试时重新生成 lockfile。
-    """
-    rc, out = _run_pnpm(profile_dir, *args)
-    if rc == 0:
-        return rc, out, []
-    pkg = _read_manifest(profile_dir)
-    if pkg is None:
-        return rc, out, []
-    repaired = _repair_missing_dependency_specs(profile_dir, pkg)
-    if not repaired:
-        return rc, out, []
-    log.warning(
-        "依赖路径已按探测结果修正并重试 pnpm %s: %s", " ".join(args), "；".join(repaired),
-    )
-    rc2, out2 = _run_pnpm(profile_dir, *args)
-    return rc2, out2, repaired
-
-
-# 标准统一状态词汇
-VALID_STATES = {"idle", "thinking", "working", "attention", "sleeping", "error"}
-
-# 通用事件名到统一状态的默认映射
-DEFAULT_EVENT_STATE_MAP = {
-    # 常用生命周期
-    "SessionStart": "idle",
-    "SessionEnd": "idle",
-    "UserPromptSubmit": "thinking",
-    "thinking": "thinking",
-    # 工具与执行
-    "PreToolUse": "working",
-    "PostToolUse": "working",
-    "PostToolUseFailure": "error",
-    "Stop": "attention",
-    "StopFailure": "error",
-    "SubagentStop": "attention",
-    "error": "error",
-    "idle": "idle",
-}
-
-
-def normalize_event_state(event_name: str, explicit_state: str = "") -> str:
-    """根据事件名或显式 state 字段规范化为标准状态词汇。
-
-    返回空串表示「不认识的事件，忽略」——绝不把未知事件默认当成 working
-    （Cursor 等的 transcript 行类型繁杂，默认 working 会导致过度触发）。
-    """
-    if explicit_state and explicit_state in VALID_STATES:
-        return explicit_state
-    return DEFAULT_EVENT_STATE_MAP.get(event_name, "")
-
-
-def cursor_line_state(data: dict) -> str:
-    """Cursor agent-transcripts 真实格式（{role, message:{content:[...]}}）→ 状态。
-
-    - role=user：用户刚发话 → thinking
-    - role=assistant 且 content 含 tool_use → working
-    - role=assistant 纯文本（回合结束）→ idle
-    其他一律忽略（""）。显式 state/event 字段（统一协议通道）优先。
-    """
-    explicit = str(data.get("state", "") or "")
-    if explicit:
-        return normalize_event_state("", explicit)
-    role = str(data.get("role", "") or "").lower()
-    if role == "user":
-        return "thinking"
-    if role == "assistant":
-        content = data.get("message", {})
-        if isinstance(content, dict):
-            content = content.get("content")
-        if isinstance(content, list):
-            for c in content:
-                if isinstance(c, dict) and c.get("type") == "tool_use":
-                    return "working"
-        return "idle"
-    # 兼容 type/event 事件名字段（统一协议通道或 Claude 风格事件名）
-    return normalize_event_state(str(data.get("type") or data.get("event") or ""))
-
-
-def cursor_line_tool(data: dict) -> str:
-    """从 Cursor transcript 行提取 tool_use 的工具名（content 块里的 name）。取不到返回 ""。"""
-    if not isinstance(data, dict):
-        return ""
-    if str(data.get("role", "") or "").lower() != "assistant":
-        return ""
-    content = data.get("message", {})
-    if isinstance(content, dict):
-        content = content.get("content")
-    if isinstance(content, list):
-        for c in content:
-            if isinstance(c, dict) and c.get("type") == "tool_use":
-                return str(c.get("name", "") or "").strip()
-    return ""
-
-
-def opencode_event_state(event_type: str, data_raw: str) -> str:
-    """OpenCode 本地 SQLite event 表（type, data JSON）→ 状态。
-
-    - message.updated 且 role=user → thinking
-    - part type=step-start → working；reasoning → thinking；step-finish → idle
-      （reason="tool-calls" 表示模型停笔等工具结果，回合未完，忽略）
-    - session.created → idle
-    其余忽略。data 解析失败返回 ""。"""
-    try:
-        data = json.loads(data_raw) if isinstance(data_raw, str) else {}
-    except (ValueError, TypeError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    if event_type.startswith("message.updated"):
-        role = str((data.get("info") or {}).get("role", ""))
-        return "thinking" if role == "user" else ""
-    if event_type.startswith("message.part.updated"):
-        part = data.get("part") or {}
-        pt = str(part.get("type", ""))
-        if pt == "step-finish" and str(part.get("reason") or "") == "tool-calls":
-            return ""
-        return {"step-start": "working", "reasoning": "thinking", "step-finish": "idle"}.get(pt, "")
-    if event_type.startswith("session.created"):
-        return "idle"
-    return ""
-
-
-def opencode_event_tool(event_type: str, data_raw: str) -> str:
-    """从 OpenCode 事件提取工具名（message.part.updated 且 part.type=="tool" 时
-    part.tool 即工具名，如 read/bash/edit）。取不到返回 ""。"""
-    if not event_type.startswith("message.part.updated"):
-        return ""
-    try:
-        data = json.loads(data_raw) if isinstance(data_raw, str) else {}
-    except (ValueError, TypeError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    part = data.get("part") or {}
-    if str(part.get("type", "")) != "tool":
-        return ""
-    return str(part.get("tool", "") or "").strip()
-
-
-# 桥目录陈旧文件的清理口径（N1，2026-09-29）：
-# - 超龄线 24h：写者只要还在写，mtime 就会变新，超龄即"写者已不活跃"；
-# - 单拍最多体检/清理 8 个（从最旧端起步）：升级后首拍面对上百个历史死文件时
-#   不砸盘，也避免为全部历史文件每拍各做一次进程探活（一次判定 = 3 次系统调用）；
-#   目录 mtime 会因删除而变化 → 下一拍立刻重扫，几拍内自然清空；
-# - pid 从桥文件名 ``dsh-<pid>.jsonl``（integrations/dsh-pet-bridge/index.js
-#   的 INSTANCE_FILE）解析；旧版单实例 ``dsh.jsonl`` 无 pid 线索，一律保留。
-_BRIDGE_STALE_FILE_AGE_S = 24 * 3600.0
-_BRIDGE_STALE_CLEANUP_LIMIT = 8
-_BRIDGE_INSTANCE_FILE_RE = re.compile(r"^dsh-(\d+)\.jsonl$")
-
-
-#: 探活的错误分类口径（**只分类，绝不提权**）：
-#: - Win ``OpenProcess`` 失败时 ``ERROR_INVALID_PARAMETER(87)`` = 没有这个 pid → 确定已死
-#:   （同 ``slot_manager.pid_alive`` 的既有判定口径）；``ERROR_ACCESS_DENIED(5)`` =
-#:   进程存在但探不动（受保护进程 / 别的用户 / 更高完整性级别 / 更早的会话）→ **判不了**；
-#: - POSIX ``os.kill(pid, 0)`` 只有 ``ESRCH`` 才证明"没有这个 pid"；``EPERM``/``EACCES``
-#:   说明进程存在但无权发信号 → 同样判不了。
-#: 判不了就报判不了：把它判死会撤掉**活着**的写者的忙态与待处理交互（用户还在等的
-#: 气泡消失）。为此不申请任何更高权限（不改令牌、不加 SeDebugPrivilege）。
-_WIN_ERROR_ACCESS_DENIED = 5
-_WIN_ERROR_INVALID_PARAMETER = 87
-_WIN_STILL_ACTIVE = 259
-_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-
-
-def _os_kill_signal_0(pid: int) -> None:
-    """POSIX 探活的 OS 边界（单独成函数 = 单测可分别注入 ESRCH / EPERM）。"""
-    os.kill(pid, 0)
-
-
-def _win32_kernel32():
-    """Windows 探活的 OS 边界（单独成函数 = 单测可在任何平台注入假 kernel32）。"""
-    import ctypes
-    return ctypes.windll.kernel32
-
-
-def _probe_writer_pid_posix(pid: int) -> bool | None:
-    """POSIX 三态探活：只有 ``ESRCH``（没有这个 pid）与超出 pid 范围算确定已死。"""
-    try:
-        _os_kill_signal_0(int(pid))
-        return True
-    except OverflowError:
-        # 超出 pid_t 表示范围的 pid 抛的不是 OSError：这样的 pid 不可能存在。
-        return False
-    except OSError as exc:
-        if exc.errno == errno.ESRCH:
-            return False
-        # EPERM/EACCES（进程存在但无权探它）与任何未知 errno：判不了，绝不判死。
-        log.debug("桥文件写者探活不可判定 pid=%s errno=%s", pid, exc.errno)
-        return None
-
-
-def _probe_writer_pid_windows(pid: int) -> bool | None:
-    """Windows 三态探活：只有"没有这个 pid"与"退出码已不是 STILL_ACTIVE"算确定已死。"""
-    import ctypes
-
-    kernel32 = _win32_kernel32()
-    try:
-        # 最小必要权限（只查、不改）：权限越大越容易在受保护进程上被拒绝。
-        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-    except OverflowError:
-        # 超出 Win32 进程 ID 表示范围的 pid（ctypes 按 c_int 转换时溢出）：不可能存在。
-        return False
-    if not handle:
-        err = int(kernel32.GetLastError())
-        if err == _WIN_ERROR_INVALID_PARAMETER:
-            return False        # 没有这个 pid：确定已死
-        if err == _WIN_ERROR_ACCESS_DENIED:
-            # 进程**存在**但我们查不了它（受保护进程/别的用户/更高完整性级别/更早的
-            # 会话）：判不了存活之外的任何事。绝不为此提权（口径见上方常量注释）。
-            log.debug("桥文件写者探活不可判定（拒绝访问）pid=%s", pid)
-            return None
-        # 其余错误码同样判不了。
-        log.debug("桥文件写者探活不可判定 pid=%s winerr=%s", pid, err)
-        return None
-    try:
-        # 句柄打得开 ≠ 进程还活着：进程被 TerminateProcess、父进程还握着句柄时，
-        # 进程对象不销毁、OpenProcess 一路成功——只有退出码仍是 STILL_ACTIVE 才算活。
-        # 退出码是 DWORD：Windows 上 C ``long`` 就是 32 位（``wintypes.DWORD`` 即
-        # ``c_ulong``），这里直接用 c_ulong，省掉只在 Windows 存在的 ``ctypes.wintypes``
-        # 导入（本函数的注入式单测要在 Linux/macOS 上跑）。
-        code = ctypes.c_ulong()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-            # 句柄在手却读不到退出码：异常情况，判不了存活，也不判死。
-            log.debug("桥文件写者退出码读取失败 pid=%s", pid)
-            return None
-        return code.value == _WIN_STILL_ACTIVE
+        yield
     finally:
-        kernel32.CloseHandle(handle)
+        _INSTALL_INTENT.reset(token)
 
 
-def _bridge_writer_alive(pid: int) -> bool | None:
-    """桥文件写者（``dsh-<pid>.jsonl``）是否还活着。
+def install_cancelled() -> bool:
+    """当前安装意图是否已失效（没有登记意图 = 永远有效）。
 
-    True = 存活；False = **确定**已死；**None = 判定失败**（权限拒绝/平台探活异常），
-    调用方按保守处理——不清理、不退役、照常轮询。
-
-    为什么本模块自守这份三态、而不是复用 ``slot_manager.pid_alive``：后者的布尔语义
-    被多处消费（本批**不动它**），而它的 bool 把"权限拒绝"与"没有这个 pid"压成同一个
-    False。多实例场景下那是一次**误判死亡**：探不动活着的写者 → 撤掉它的忙态与待处理
-    交互。分类细则见 :func:`_probe_writer_pid_windows` / :func:`_probe_writer_pid_posix`；
-    陈旧文件清理（:meth:`DirGlobTailer._cleanup_stale_dead_writers`）与活跃写者探活
-    （:meth:`DshMonitor._maybe_probe_dead_writers`）共用这一处判定。
+    判不了（回调自己抛异常）按**已失效**处理：宁可不装，也不替已经关掉联动的用户
+    装回去。
     """
-    if pid <= 0:
-        return None
+    guard = _INSTALL_INTENT.get()
+    if guard is None:
+        return False
     try:
-        if sys.platform == "win32":
-            return _probe_writer_pid_windows(pid)
-        return _probe_writer_pid_posix(pid)
+        return bool(guard())
     except Exception:
-        log.debug("桥文件写者探活失败 pid=%s", pid, exc_info=True)
-        return None
-
-
-# ----------------------------------------------------------------------
-# 桥写者归属（多 DSH 实例分区）
-# ----------------------------------------------------------------------
-#: 桥接插件在唯一写盘出口（index.js ``writeRecord``）盖的**信封**字段：本次插件
-#: 启动生成的 UUID。它是插件自己的信封，不是 DSH 字段——桌宠也不拿它冒充上游协议。
-_BRIDGE_INSTANCE_FIELD = "inst"
-#: 摄入侧把推出来的写者归属写回记录用的**内部标注**键（下划线前缀 = 我们自己的
-#: 摄入标注，不进任何持久化、不进对话模板）。生命周期记录与 typed state 都靠它按
-#: 写者过滤；缺失（直调/非摄入路径）时下游按"不知道归属"保守处理。
-_BRIDGE_OWNER_KEY = "_scope"
-
-
-def record_owner(record: dict, cursor: tuple | None = None) -> str | None:
-    """这条桥接记录属于哪个写者（多 DSH 实例分区）；给不出归属时返回 None。
-
-    - **新桥**（有插件 boot UUID ``inst``）→ ``inst:<uuid>``；
-    - **旧桥**（无 ``inst``）→ ``file:<路径>:<文件身份>``，文件身份取摄入游标里的
-      那个（Win: ino+ctime_ns / POSIX: dev+ino）。**不单用 pid**：pid 会被系统
-      复用，同一路径、同一 pid 重启后的新写者是另一个写者；同一路径被轮转/替换
-      （bridge 超限 rename）后文件身份也变——这正是游标里那个身份存在的理由；
-    - 两者都没有（无游标：直调、非 tail 路径）→ None，调用方按"归属未知"处理。
-    """
-    if isinstance(record, dict):
-        inst = str(record.get(_BRIDGE_INSTANCE_FIELD) or "").strip()
-        if inst:
-            return f"inst:{inst}"
-    if cursor is None:
-        return None
-    try:
-        path_key = str(cursor[0])
-        file_id = cursor[1]
-    except (IndexError, TypeError):
-        return None
-    return f"file:{path_key}:{file_id}"
-
-
-def _evict_inactive_owner_files(owner_files: OrderedDict[str, str], active: set[str],
-                                *, max_entries: int) -> list[str]:
-    """把「写者 → 最近一次写盘文件」映射压回容量内，返回被淘汰的 owner（纯函数）。
-
-    **只淘汰非活跃写者，从最老的开始**。为什么不能按插入次序 FIFO 直接淘汰最老的
-    （旧实现）：这张表是活跃写者存活探活的**唯一** pid 来源
-    （:meth:`DshMonitor._maybe_probe_dead_writers` 的候选必须"写者还在表里"），而
-    插件每重载一次就是一个新 boot UUID = 一个新写者（被收敛器拒接状态分片的写者照样
-    在这里登记映射）。FIFO 会把**正忙 / 正等用户输入**的写者的映射挤掉：那条写者的
-    进程死掉后没有 pid 可探，忙态与待处理交互永远留在桌宠里（永远忙、气泡撤不掉）。
-
-    淘汰是可逆的：被淘汰的写者下次写盘会重新登记。全部条目都活跃时**不淘汰**——
-    宁可让表暂时超容量，也不丢活跃写者的探活线索；活跃写者数被收敛器的 scope 注册表
-    上界钉死（``dsh_state.SCOPE_REGISTRY_MAX``），所以表的实际上界是
-    ``max(max_entries, 活跃写者数)``。
-    """
-    evicted: list[str] = []
-    if len(owner_files) <= max_entries:
-        return evicted
-    for key in [k for k in owner_files if k not in active]:
-        if len(owner_files) <= max_entries:
-            break
-        owner_files.pop(key, None)
-        evicted.append(key)
-    return evicted
-
-
-class DirGlobTailer:
-    """目录下按 glob 匹配多个 jsonl 文件的增量 tail（新文件发现 + 淘汰）。
-
-    用于多 DSH 实例各自写入 dsh-{pid}.jsonl 的场景（P0-2 多实例分区写入）。
-    每个实例一个文件，桌宠侧读全部 dsh*.jsonl（含旧版单实例的 dsh.jsonl），
-    避免 Windows 上多进程并行写同一文件的行交织。
-
-    兼容旧版单文件语义：保留 ``_initial_backfill_done`` 属性（读写代理到所有
-    子 tailer），供测试强制关闭 backfill 直接读取已有内容。
-    """
-
-    def __init__(self, directory: Path | str, pattern: str = "dsh*.jsonl",
-                 scan_interval: float = 5.0, max_files: int = 64) -> None:
-        self.directory = Path(directory)
-        self.pattern = pattern
-        self.scan_interval = scan_interval
-        self.max_files = max_files
-        self._last_scan = 0.0
-        self._last_directory_mtime_ns: int | None = None
-        self._tailers: dict[str, ByteOffsetTailer] = {}
-        self._initial_backfill_done: bool = False
-        # 本拍被确认「写者已死且已清理」的文件路径（消费者据此退役对应写者 scope）
-        self._confirmed_dead: set[str] = set()
-
-    @property
-    def _initial_backfill_done(self) -> bool:
-        """兼容旧测试：返回子 tailer 的 backfill 状态（任一子 tailer 未完成即 False）。"""
-        for t in self._tailers.values():
-            if not t._initial_backfill_done:
-                return False
+        log.warning("DSH 桥接安装意图判定失败，按已取消处理", exc_info=True)
         return True
 
-    @_initial_backfill_done.setter
-    def _initial_backfill_done(self, value: bool) -> None:
-        # 新创建的 tailer 也继承此值
-        self._cached_backfill_value = value
-        for t in self._tailers.values():
-            t._initial_backfill_done = value
 
-    def reset(self) -> None:
-        self._last_scan = 0.0
-        self._last_directory_mtime_ns = None
-        for t in self._tailers.values():
-            t.reset()
-        self._tailers.clear()
-        self._confirmed_dead.clear()
+@dataclass(frozen=True)
+class _BridgeInstallOutcome:
+    """单个 profile 的安装事务结果。
 
-    def take_confirmed_dead(self) -> set[str]:
-        """取出并清空「已被确认写者已死」的文件路径集合（退役 scope 用）。
-
-        确认口径沿用 :meth:`_cleanup_stale_dead_writers` 的保守三连（超龄 + 文件名
-        带 pid + 探活明确返回 False）；判定不了存活的**不进**这个集合——宁可让一个
-        死写者的状态多留一拍，也不误退役活写者的 scope。
-        """
-        dead = self._confirmed_dead
-        self._confirmed_dead = set()
-        return dead
-
-    def _scan(self, now: float) -> None:
-        # F-PERF P3：scan_interval 此前只存不用——每拍全量枚举（最多 64 文件，
-        # 每个都要 listdir+匹配）纯浪费。现在两级早退：
-        # 1) 距上次扫描不足 scan_interval **且目录 mtime_ns 未变** → 直接返回
-        #    缓存的前次结果（本轮不枚举、不新建/淘汰 tailer）；
-        # 2) 其余情况（间隔到点 / 目录变了 / mtime 读不到）全量枚举。
-        # 目录 mtime 是"文件增删"的即时信号：新文件写入当拍即可发现（既有
-        # 语义 test_discovers_new_files_during_scan_throttle_and_keeps_offsets
-        # 要求）；分辨粗/拿不到 mtime 的文件系统由上界 scan_interval 兜底，
-        # 发现延迟不超过 scan_interval（默认 5s，不擅自加大）。
-        if (now - self._last_scan) < self.scan_interval and not self._directory_changed():
-            return
-        self._last_scan = now
-        try:
-            if not self.directory.is_dir():
-                self._last_directory_mtime_ns = None
-                return
-            # 与下面的目录枚举同一次 try：目录存在即顺手记下 mtime，供下一拍早退比对
-            self._last_directory_mtime_ns = self.directory.stat().st_mtime_ns
-            chosen = self._scan_candidates()
-        except Exception:
-            log.debug("桥目录扫描异常", exc_info=True)
-            return
-        candidates = {str(f) for f in chosen}
-        for stale in [k for k in self._tailers if k not in candidates]:
-            del self._tailers[stale]
-        for fkey in candidates:
-            if fkey not in self._tailers:
-                t = ByteOffsetTailer(fkey)
-                t._initial_backfill_done = getattr(self, "_cached_backfill_value", False)
-                self._tailers[fkey] = t
-
-    def _scan_candidates(self) -> list[Path]:
-        """本轮该轮询的文件：按 **mtime 倒序** 取前 ``max_files``（活跃优先）。
-
-        旧实现按文件名字典序取前 max_files——实机（2026-09-29）桥目录里积了
-        172 个陈旧 ``dsh-*.jsonl``（6 个写者还活着，其中最新写入的文件写于 2.5
-        小时前），它排在名字序第 74 位，被 64 名的预算挤出扫描集合：那个会话
-        的状态事件桌宠一条都读不到（功能缺陷）。文件名的 pid 大小与"哪个会话
-        还活着"无关，只有 mtime 能表达活跃度。
-
-        顺手清掉「写者进程已死 **且** 超过 ``_BRIDGE_STALE_FILE_AGE_S`` 未写入」
-        的陈旧文件，清理失败的留在磁盘上（只是不再轮询）。
-
-        枚举用 ``os.scandir`` 而非 ``Path.glob``：Windows 上目录项自带 mtime，
-        排序所需的每个文件时间戳零额外系统调用（本机 stat 病态昂贵，见类注释）。
-        """
-        entries: list[tuple[int, str, str]] = []
-        with os.scandir(self.directory) as scan:
-            for entry in scan:
-                if not fnmatch.fnmatch(entry.name, self.pattern):
-                    continue
-                try:
-                    if not entry.is_file():
-                        continue
-                    mtime_ns = entry.stat().st_mtime_ns
-                except OSError:
-                    continue  # 枚举期被删/无权限：当拍忽略，下一拍再来
-                entries.append((mtime_ns, entry.name, entry.path))
-        entries.sort(key=lambda item: item[0])  # 升序：最旧在前（清理从最旧端起）
-        dead = self._cleanup_stale_dead_writers(entries)
-        if dead:
-            # 交接给消费者（DshMonitor）：这些文件的写者已被确认死亡，归属它们的
-            # 状态/锁存与常驻交互都要退役。只记录已确认的那部分，不在这里做消费
-            # 侧的事（Tailer 不懂状态机）。
-            self._confirmed_dead |= dead
-        live = [path for _mtime_ns, _name, path in entries if path not in dead]
-        live.reverse()                          # 翻回 mtime 倒序（活跃优先）
-        return [Path(path) for path in live[: self.max_files]]
-
-    def _cleanup_stale_dead_writers(self, entries: list[tuple[int, str, str]]) -> set[str]:
-        """清理「写者 pid 已死且超龄」的桥文件，返回判定为死的路径集合。
-
-        ``entries`` 按 mtime 升序（最旧在前）。单拍最多体检 ``_BRIDGE_STALE_CLEANUP_LIMIT``
-        个，两个理由：① 升级后首拍面对上百个历史死文件时不砸盘（目录 mtime 变化
-        会让下一拍立刻重扫，几拍内自然清空）；② 一次存活性判定是三次系统调用
-        （OpenProcess + GetExitCodeProcess + CloseHandle），不能对全部历史文件
-        每拍各来一次。从**最旧**端起步，被删的空位下一拍自然让位。
-
-        保守三连（任一不成立就保留）：未超过 ``_BRIDGE_STALE_FILE_AGE_S``（活着的
-        写者一写入 mtime 就变新，下一拍自动回到候选集）、文件名匹配不上
-        ``dsh-<pid>.jsonl``（旧版单实例 ``dsh.jsonl`` 等无 pid 线索）、存活判定
-        失败（``None``，见 :func:`_bridge_writer_alive`）——宁可多留一个死文件，
-        绝不误删活会话正在写的桥文件。
-        """
-        now = time.time()
-        dead: set[str] = set()
-        probes = 0
-        for mtime_ns, name, path in entries:
-            if probes >= _BRIDGE_STALE_CLEANUP_LIMIT:
-                break
-            if (now - mtime_ns / 1e9) < _BRIDGE_STALE_FILE_AGE_S:
-                break                    # 进入未超龄区间：更"新"的一律不必看
-            match = _BRIDGE_INSTANCE_FILE_RE.match(name)
-            if match is None:
-                continue                 # 无 pid 线索：不探活、不清理
-            probes += 1
-            if _bridge_writer_alive(int(match.group(1))) is not False:
-                continue                 # 活着 / 判定不了存活：一律保留
-            dead.add(path)
-            try:
-                os.remove(path)
-            except OSError:
-                pass                     # 被写者打开/无权限：留在磁盘上，只是不轮询
-        return dead
-
-    def _directory_changed(self) -> bool:
-        """目录 mtime_ns 是否变了（读不到 = 视为变了：宁可多扫一次不漏文件）。"""
-        try:
-            current = self.directory.stat().st_mtime_ns
-        except OSError:
-            return True
-        return current != self._last_directory_mtime_ns
-
-    def read_new_lines(self) -> list[str]:
-        """读取本轮新增行（无游标的兼容出口）。"""
-        return [line for line, _cursor in self.read_new_lines_with_cursors()]
-
-    def read_new_lines_with_cursors(self) -> list[tuple[str, tuple]]:
-        """读取本轮全部子文件的 (行, 读取游标)；游标语义见 :class:`ByteOffsetTailer`。
-
-        多文件（多 DSH 实例分区写入）下同一个逻辑事件可能由两个写者各写一份：
-        带源 ID 的事件由身份账本去重，无源 ID 的事件按各自文件的游标区分
-        （不同的写者 = 不同的文件身份，不是同一次读取）。
-        """
-        # 扫描节流的时钟用 monotonic：它是纯间隔比较，墙上时钟被 NTP/手动改时
-        # 不能把「多久没扫描」算歪（后拨会让新一轮扫描迟迟不来）。
-        now = time.monotonic()
-        self._scan(now)
-        items: list[tuple[str, tuple]] = []
-        for tailer in self._tailers.values():
-            items.extend(tailer.read_new_lines_with_cursors())
-        return items
-
-
-class ByteOffsetTailer:
-    """有界 Byte-Offset 文件增量行读取器。
-
-    特性：
-    - 记录上次读取的 byte offset；
-    - 启动时若 offset 为 0 且文件已有内容，执行 backfill 防护（移动到末尾），防止重放历史事件；
-    - 文件截断/轮转（当前大小 < offset）时安全重置到头部；
-    - 单次读取最大字节数有界（如 64KB），防止大文件卡顿；
-    - 零外部依赖，毫秒级读取。
+    ``cancelled`` = 安装意图在锁内已失效（什么都没动，且**必须**停止整批）。
     """
 
-    def __init__(self, file_path: Path | str, max_chunk_bytes: int = 65536) -> None:
-        self.file_path = Path(file_path)
-        self.offset: int = 0
-        self.max_chunk_bytes = max_chunk_bytes
-        self._initial_backfill_done = False
-        self._partial: bytes = b""  # 跨读取边界的未完成行缓冲（防止半行被丢弃）
-        self._discard_until_newline = False  # 超长行丢弃模式：跳到下一个换行再恢复
-        self._file_id: tuple[int, ...] | None = None  # 文件身份（Win: ino+ctime_ns / POSIX: dev+ino），识别同路径轮转新文件
-
-    def reset(self) -> None:
-        self.offset = 0
-        self._initial_backfill_done = False
-        self._partial = b""
-        self._discard_until_newline = False
-        self._file_id = None
-
-    def read_new_lines(self) -> list[str]:
-        """读取文件自上次 offset 以来的全部完整新增行（无游标的兼容出口）。"""
-        return [line for line, _cursor in self.read_new_lines_with_cursors()]
-
-    def take_confirmed_dead(self) -> set[str]:
-        """单文件 tail 没有"写者已死"的判定（那是 ``DirGlobTailer`` 的分区清理
-        才有的事）：恒返回空集，让消费方可以无差别调用。"""
-        return set()
-
-    def read_new_lines_with_cursors(self) -> list[tuple[str, tuple]]:
-        """读取新增完整行，每行带上**读取游标** ``(文件路径, 文件身份, 行首字节偏移)``。
-
-        游标是摄入去重所需的**进程内身份**（G2 事件标识）：同一文件、同一文件
-        身份、同一字节位置的字节被第二次投递（写者截断后把同一段内容写回、
-        备份还原、copy-rotate）可据此判定为同一次读取；文件轮转/替换后
-        ``file_id`` 变化，同一路径的 offset=0 **不会**与旧文件的 offset=0 碰撞。
-        **这不是上游给的 ID**，只是我们自己的摄入口径——文档与日志都如实标注，
-        不冒称"上游给了 ID"。
-
-        半行处理：若读取末尾不是换行符（行被 chunk 截断或写入方尚未写完），
-        未完成部分存入 _partial，下次读取时拼回——绝不把半行当整行解析。
-
-        F-PERF P3：``is_file()`` 与紧随的 ``stat()`` 合并成一次 ``stat()``
-        （``is_file`` 本身就是一次 stat + S_ISREG 判定）。这条轮询每拍对每个
-        tail 文件各做两次系统调用，实机 py-spy 在 GUI 侧抓到 15.6% 时间耗在
-        stat 上（本机 stat 病态昂贵）。语义不变：读不到 / 不是普通文件 → 按
-        「文件不存在」返回空，绝不抛。
-        """
-        try:
-            st = self.file_path.stat()
-            if not S_ISREG(st.st_mode):
-                return []
-            size = st.st_size
-            # 文件身份识别（应对 bridge rename 轮转出同路径新文件）：
-            # Windows 用 (ino, ctime_ns)——ctime 是创建时间，追加不变、轮转变化；
-            # POSIX 的 ctime 是 inode 变更时间（每次追加都变），只能用 (dev, ino)。
-            if os.name == "nt":
-                file_id = (st.st_ino, st.st_ctime_ns)
-            else:
-                file_id = (st.st_dev, st.st_ino)
-        except (OSError, AttributeError):
-            return []
-
-        # 启动时的首次初始化：若未指定 offset 则跳至当前末尾（backfill 防护）
-        if not self._initial_backfill_done:
-            self._initial_backfill_done = True
-            self.offset = size
-            self._file_id = file_id
-            self._partial = b""
-            return []
-
-        # 文件被截断，或被轮换成同路径的新文件（bridge rename 后新文件可能
-        # 在下次轮询前就长到不小于旧 offset，只看 size 会永久跳过新文件前部）
-        if size < self.offset or (self._file_id is not None and file_id != self._file_id):
-            self.offset = 0
-            self._partial = b""
-            self._discard_until_newline = False  # 旧文件的超长行丢弃状态不得泄漏进新文件
-        self._file_id = file_id
-
-        if size == self.offset:
-            return []
-
-        bytes_to_read = min(size - self.offset, self.max_chunk_bytes)
-        read_start = self.offset          # 本次读的起点（文件内绝对偏移）
-        try:
-            with open(self.file_path, "rb") as f:
-                f.seek(self.offset)
-                chunk = f.read(bytes_to_read)
-                self.offset = f.tell()
-        except OSError as exc:
-            log.warning("读取 tail 文件失败 %s: %s", self.file_path, exc)
-            return []
-
-        partial_len = len(self._partial)
-        chunk = self._partial + chunk
-        # chunk 首字节在文件中的绝对偏移：上次遗留的半行正好紧挨在本次读的起点之前
-        chunk_start = read_start - partial_len
-
-        # 超长行丢弃模式：上个 chunk 已确认某行超过上限，跳到下一个换行再恢复
-        if self._discard_until_newline:
-            idx = chunk.find(b"\n")
-            if idx == -1:
-                return []
-            chunk = chunk[idx + 1:]
-            chunk_start += idx + 1
-            self._discard_until_newline = False
-
-        if chunk and not chunk.endswith(b"\n"):
-            # 末尾是不完整的半行：留到下次拼接
-            idx = chunk.rfind(b"\n")
-            if idx == -1:
-                self._partial = chunk
-                chunk = b""
-            else:
-                self._partial = chunk[idx + 1:]
-                chunk = chunk[: idx + 1]
-            # 防呆：单行超过上限时进入丢弃模式（跳过该超长行剩余部分，
-            # 避免把它的"后半截"误当成一条新事件解析）
-            if len(self._partial) > self.max_chunk_bytes:
-                log.warning("tail 行超过 %d 字节上限，丢弃该超长行: %s", self.max_chunk_bytes, self.file_path)
-                self._partial = b""
-                self._discard_until_newline = True
-        else:
-            self._partial = b""
-
-        # 按**字节**切行再逐行解码，而不是先整体 decode 再 splitlines()：
-        # 每行的行首字节偏移要准，解码后倒推字节位置会被多字节字符算歪（游标是
-        # 去重身份的一部分，算歪即误判）。utf-8-sig 兼容 PowerShell Add-Content
-        # -Encoding UTF8 在文件首行写入的 BOM（逐行解码时只对首行有实际影响）。
-        result: list[tuple[str, tuple]] = []
-        offset = chunk_start
-        parts = chunk.split(b"\n")
-        last_index = len(parts) - 1
-        for index, raw in enumerate(parts):
-            line_offset = offset
-            offset += len(raw) + 1
-            if index == last_index and not raw:
-                continue                  # 末尾换行切出的空段
-            line = raw.decode("utf-8-sig", errors="replace").strip()
-            if line:
-                result.append((line, (str(self.file_path), file_id, line_offset)))
-        return result
-
-
-# ----------------------------------------------------------------------
-# 事件身份（G2）：同一逻辑事件只允许进入呈现管线一次
-# ----------------------------------------------------------------------
-#: 记录身份的**源 ID** 字段与别名归一（按优先级）。顺序与桥接自己的交互身份
-#: 一致（``integrations/dsh-pet-bridge/index.js`` 的 ``interactionIdentity``：
-#: ``requestId || rpcId || approvalId || callId``），保证两条记录只要桥接认为是
-#: 同一个交互，我们算出来的身份也相同。**这些字段是桥接真实写出的字段**
-#: （逐个核实过），不是我们编造的一套 ID 体系。
-_SOURCE_ID_FIELDS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("request", ("requestId", "request_id")),
-    ("rpc", ("rpcId", "rpc_id")),
-    ("approval", ("approvalId", "approval_id")),
-    ("call", ("callId", "call_id")),
-)
-
-
-class EventIdentityLedger:
-    """摄入去重账本：同一逻辑事件只允许**一次**进入呈现管线。
-
-    键 = **来源 + 会话 + 事件名 + 源 ID**（有源 ID 时），否则 **代次 + 读取游标**
-    （文件身份 + 行首字节偏移）——见 ``BaseAgentMonitor._record_identity``。
-    它挡的是"同一份源事件被投递了两次"（桥接重发 / 多写者各写一份 / 写者截断后
-    把同一段内容写回被重读），**不是**性能节流：同文本不同事件（不同 ID、不同
-    游标）永远是两条合法事件，所以文本不进键。
-
-    - **有界**：最多 ``max_entries`` 条，超出按插入次序淘汰最老的（FIFO）；
-    - **有 TTL**：条目超过 ``ttl_s`` 即视为过期。上游重投递的合理窗口远小于它；
-      "过期后可能重放" 是本轮明确的诚实边界——账本只在内存、不跨重启持久化，
-      因此**不承诺**崩溃后的 exactly-once，文档与提示文案都不得暗示更强保证。
-    - **关监测即清**：``clear()`` 由监视器在启动/停止时调用（旧代次的账本不得
-      滞留，否则重启后合法的同 ID/同游标事件会被误当成重复而丢掉）。
-    - **线程安全**：写入来自监视器 worker，清理来自主线程（``apply_config`` /
-      ``shutdown`` → ``begin_stop``），两侧用一把短锁互斥。
-    """
-
-    __slots__ = ("_items", "_lock", "max_entries", "ttl_s")
-
-    def __init__(self, max_entries: int = 512, ttl_s: float = 900.0) -> None:
-        self._items: dict[tuple, float] = {}
-        # 账本由监视器 worker 线程写、主线程清（apply_config/shutdown → begin_stop），
-        # 两侧必须互斥：`next(iter(...))` 与 `clear()` 竞态会抛 StopIteration，
-        # 把一条合法记录当成"处理失败"丢掉。
-        self._lock = threading.Lock()
-        self.max_entries = max(1, int(max_entries))
-        self.ttl_s = float(ttl_s)
-
-    def note(self, key: tuple) -> bool:
-        """记录该身份；返回 True 表示**之前已经见过**（重复投递，应整条跳过）。"""
-        now = time.monotonic()
-        with self._lock:
-            seen = self._items.get(key)
-            if seen is not None and (now - seen) < self.ttl_s:
-                return True
-            self._purge(now)
-            self._items[key] = now
-            while len(self._items) > self.max_entries:
-                self._items.pop(next(iter(self._items)), None)
-            return False
-
-    def clear(self) -> None:
-        with self._lock:
-            self._items.clear()
-
-    def __len__(self) -> int:
-        with self._lock:
-            return len(self._items)
-
-    def _purge(self, now: float) -> None:
-        """按插入次序清理过期条目（dict 保序 ≈ 时间序，从最老端起删）。"""
-        while self._items:
-            key = next(iter(self._items))
-            if (now - self._items[key]) < self.ttl_s:
-                return
-            self._items.pop(key, None)
+    ok: bool
+    detail: str = ""
+    changed: bool = False
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -1639,6 +652,8 @@ class BaseAgentMonitor(QObject):
     #: 512 条记录之外）可能重放——这是有界账本的诚实边界，不承诺更强保证。
     _EVENT_LEDGER_MAX = 512
     _EVENT_LEDGER_TTL_S = 900.0
+    #: 读侧异常告警：首次即 WARNING（INFO 级日志里可见），之后每这么多次汇总一条。
+    _READ_ERROR_QUIET_EVERY = 200
 
     state_changed = Signal(str, str)  # (agent_key, state)
     activity = Signal(str, str)       # (agent_key, 工具名) —— 过程汇报用，仅事件带工具名时发
@@ -1703,9 +718,39 @@ class BaseAgentMonitor(QObject):
         self._destroy_guard_lock = threading.Lock()
         # 发射失效（C++ 属主已析构）只留一次 debug，避免销毁期间刷屏
         self._signal_loss_logged = False
+        # 读侧/解析侧异常计数（见 _note_read_error）：**按 what 分别计数**，首次
+        # 一条带栈 WARNING，之后按次汇总，每代次重置。
+        self._read_error_counts: dict[str, int] = {}
 
     def is_running(self) -> bool:
         return self._running and not self._paused
+
+    def _note_read_error(self, what: str, exc: BaseException | None = None) -> None:
+        """读侧/解析侧异常进日志：同类首次 WARNING（带栈），之后按次汇总，每代次重置。
+
+        为什么不能是 ``log.debug``：``pet/app.py::_setup_logging`` 配的是
+        ``logging.INFO``，debug 全被丢掉——读侧怎么坏都不可观测，用户看到的只是
+        "桌宠不动、界面上零提示"。也不能每拍一条 WARNING：持续故障（文件被独占、
+        编码损坏）会把日志刷成噪音，真正的一次性线索反而被淹没。
+
+        **按 ``what`` 分开计数**（不是全类共用一个计数器）：共用时另一类持续故障
+        会把新一类的"首次"吃掉（计数落在既不是 1、也不是 ``_READ_ERROR_QUIET_EVERY``
+        倍数的位置），于是新出现的故障形态永远不进日志——这与本条最终要修的是
+        同一种静默失效，也与下面两句告警自己的措辞（"同类异常"）一致。
+        """
+        count = self._read_error_counts.get(what, 0) + 1
+        self._read_error_counts[what] = count
+        if count == 1:
+            log.warning("Agent 监视器 [%s] %s（本条为首次，同类异常此后按次汇总）",
+                        self.agent_key, what, exc_info=exc is not None)
+            return
+        if count % self._READ_ERROR_QUIET_EVERY == 0:
+            log.warning("Agent 监视器 [%s] %s 已累计 %d 次（同类异常持续发生）",
+                        self.agent_key, what, count)
+
+    def _reset_read_error_throttle(self) -> None:
+        """每代次重新武装读侧告警（新代次的首次故障仍要报一次）。"""
+        self._read_error_counts.clear()
 
     def start(self) -> bool:
         if self._worker is not None and self._worker.is_alive():
@@ -1718,6 +763,7 @@ class BaseAgentMonitor(QObject):
         with self._destroy_guard_lock:
             self._destroy_guard_ran = False
         self._signal_loss_logged = False
+        self._reset_read_error_throttle()
         self._worker_stop.set()
         self._worker_stop = threading.Event()
         self._gen += 1
@@ -1929,8 +975,8 @@ class BaseAgentMonitor(QObject):
                 continue
             try:
                 self._poll(gen=gen)
-            except Exception:
-                log.debug("Agent 监视器 [%s] 轮询异常", self.agent_key, exc_info=True)
+            except Exception as exc:
+                self._note_read_error("轮询异常", exc)
 
     def _worker_started(self) -> None:
         """供具体监视器在 worker 线程初始化其独占状态。"""
@@ -1956,31 +1002,7 @@ class BaseAgentMonitor(QObject):
             log.debug("统一 AgentEvent 解析失败", exc_info=True)
 
     def _record_identity(self, data: dict, cursor: tuple | None) -> tuple | None:
-        """该记录的**逻辑事件身份**（摄入去重账本的键）。返回 None = 无法给出身份。
-
-        规范 §三「去重优先级 = 源 ID 优先」：
-
-        - **有源 ID**（requestId / rpcId / approvalId / callId，都是桥接真实写出的
-          字段）→ ``(来源, 会话, 事件名, ID 类型, ID 值)``。事件名进键是必须的：
-          ``tool/call`` 与 ``tool/result`` 共用同一个 callId，它们是**两条**逻辑
-          事件；会话进键是因为同一 rpcId 可能被畸形/并发传输跨会话复用。
-        - **无源 ID**（``AgentStatus``/``turn/*`` 这类只有 sessionId 的记录）→
-          ``(来源, 代次, 读取游标)``：游标 = 文件身份 + 行首字节偏移。这是我们
-          自己的摄入口径（**不是**上游给的 ID，也不拿文本 hash 造 ID）：同一份
-          字节被读了第二次才算重复；文件轮转（file_id 变化）与新代次都不会与
-          旧游标碰撞，因此**不会**阻掉合法的下一轮同文本/同状态事件。
-        """
-        session = str(data.get("sessionId") or data.get("session_id") or "")
-        event = str(data.get("event") or data.get("type") or "")
-        for kind, names in _SOURCE_ID_FIELDS:
-            for name in names:
-                value = data.get(name)
-                if value not in (None, ""):
-                    return (self.agent_key, session, event, kind, str(value))
-        if cursor is None:
-            return None
-        file_key = str(cursor[0])
-        return (self.agent_key, self._gen, "cursor", file_key, cursor[1], int(cursor[2]))
+        return _delivery_record_identity(self.agent_key, self._gen, data, cursor)
 
     def _is_duplicate_delivery(self, data: dict, cursor: tuple | None) -> bool:
         """同一逻辑事件是否**已经摄入过**（重复投递 → 整条跳过）。
@@ -2026,7 +1048,14 @@ class BaseAgentMonitor(QObject):
 
     def _poll(self, gen: int | None = None) -> None:
         emit_gen = self._emit_gen if gen is None else gen
-        for line, cursor in self._tailer.read_new_lines_with_cursors():
+        try:
+            lines = self._tailer.read_new_lines_with_cursors()
+        except Exception as exc:
+            # 读侧故障（句柄/权限/并发重命名）：留一条可见的 warning，本拍其余
+            # 节拍照常（DshMonitor 的探活与写者存活探活都要继续跑）。
+            self._note_read_error("桥目录读取失败", exc)
+            return
+        for line, cursor in lines:
             try:
                 data = json.loads(line)
                 if not isinstance(data, dict):
@@ -2064,9 +1093,9 @@ class BaseAgentMonitor(QObject):
                     normalized = normalize_event(parse_agent_event(semantic_record, source_hint=self.agent_key, agent_name_hint=self.agent_key))
                     if normalized is not None:
                         self._emit_signal(self.normalized_event, (normalized,))
-                except Exception:
+                except Exception as exc:
                     normalized = None  # 解析失败视为语义层未识别，防止上一行残留值污染
-                    log.debug("统一 AgentEvent 解析失败", exc_info=True)
+                    self._note_read_error("统一 AgentEvent 解析失败", exc)
                 # 原始记录转发（兼容旧消费者）
                 self._emit(self.raw_record, (self.agent_key, data))
                 # 单读方第二消费者：同一份解析记录喂状态收敛器（仅 DshMonitor 实装）
@@ -2141,9 +1170,12 @@ class DshMonitor(BaseAgentMonitor):
     """DeepSeek Harness (DSH) 监视器。
 
     事件来源：随桌宠内置的桥接插件（integrations/dsh-pet-bridge），开启联动时
-    经用户同意后通过 `dsh plugin --profile web install <dir>` 一键安装（关闭时自动卸载）。
-    插件把 agent 状态写入固定桥目录 `<数据基目录>/dsh-pet-bridge/dsh.jsonl`
-    （与桌宠变体无关，源码/打包版路径一致），本监视器 byte-offset tail 读取。
+    经用户同意后由 `pet/agent_link/bridge_install.py` **离线本地复制**进每个真实
+    profile（复制 + 结构/摘要校验 + 原子替换 + 按 profile 的跨进程事务锁；不调
+    node/pnpm/npm，也不联网），关闭时自动卸载。`dsh plugin ... install` 那条老路
+    已经删了：它要求用户自备 Node 与 registry，离线机器上直接失败。
+    插件把 agent 状态写入固定桥目录 `<数据基目录>/dsh-pet-bridge/dsh-<pid>.jsonl`
+    （多实例分区；与桌宠变体无关，源码/打包版路径一致），本监视器 byte-offset tail 读取。
 
     **单读方**（2026-10 减法）：DSH 桥目录只有这一个读者——一个
     DirGlobTailer + 一个轮询线程，每条记录解析一次后分发给两个消费者：
@@ -2192,6 +1224,23 @@ class DshMonitor(BaseAgentMonitor):
     #: 去重契约不变（正文/音效仍只响一次），这里只把"另一个写者也在等这条交互"
     #: 的事实并进同一 pending 条目，防止先回待机的那个写者撤掉它。
     bridge_owner_attested = Signal(str, object)
+    #: 桥接侧**静默判据**要变成用户可见状态 → (agent_key, kind, gen)。
+    #: kind: ``absent``（桥没装/装了没重启/别的 profile 目录）/
+    #: ``no_events``（有插件证据但这一代次零记录）/ ``offline_dropped``
+    #: （判离线却仍有记录，见 ``_note_offline_record``）。每条判据同一代次只发一次
+    #: （各自的闩），文案由 Manager 走 ``_dialogue`` 预设面落地——监视器不碰 UI 文案。
+    bridge_trouble = Signal(str, str, int)
+    #: 阻塞交互锁存**到期**（``DshStateConverger.tick`` 的超时兜底）→
+    #: (kind, session_id, identities, gen)。identities 是 ``interaction_identity``
+    #: 归一后的身份字段表。消费侧据此用既有 identity matcher 精确收口**到期那一条**
+    #: 常驻卡：超时只把聚合态放回 working 是不够的——那与"屏上这条卡该消失"之间
+    #: 没有接线，卡会留到下一次 idle / 整体离线。kind 与 pending 台账同词
+    #: （approval / question / cordis），所以同一个匹配实现就够，不需要第二读者。
+    dsh_latch_expired = Signal(str, str, object, int)
+    #: profile 存在但清单里**没有登记**桥接插件 → (agent_key, "name1, name2", gen)。
+    #: 自检**绝不替用户安装**（安装需要用户同意），只把"这个 profile 没被覆盖"变成
+    #: 一句用户能看懂的话：换了 profile 之后「联动开着、桌宠不动」是最高频的误配。
+    bridge_profile_unregistered = Signal(str, str, int)
 
     _ONLINE_PROBE_EVERY_N_POLLS = 2  # 1.5s × 2 = 3s，对齐旧 DshStateTracker 探活节拍
     #: 写者 → 最近一次写盘文件的映射表容量（存活探活时反查 pid；容量按**非活跃**条目
@@ -2215,9 +1264,14 @@ class DshMonitor(BaseAgentMonitor):
         # 消费端 glob 全部 dsh*.jsonl（兼容旧版单文件 dsh.jsonl）。
         # events_file 保留为旧字段名（兼容既有调用/测试），实际读取走 DirGlobTailer。
         self.events_file = self.events_dir / "dsh.jsonl"
-        self._tailer = DirGlobTailer(self.events_dir, pattern="dsh*.jsonl")
-        # 启动自检只做一次（每实例）：pnpm 解析可能数十秒，绝不能重复触发
-        self._link_check_started = False
+        # 目录扫描异常走同一可见诊断（``_note_read_error``：每代次一条带栈
+        # WARNING，持续失败按次汇总）——它原先只有 ``log.debug``，INFO 级日志里
+        # 完全不可见，与"读 tail 失败"是同一种静默失效。
+        self._tailer = DirGlobTailer(self.events_dir, pattern="dsh*.jsonl",
+                                     on_scan_error=self._note_read_error,
+                                     exclude_patterns=_BRIDGE_NON_EVENT_FILE_PATTERNS)
+        # 启动自检只做一次（每实例）：盘上比对 + 复制，绝不能重复触发
+        self._bridge_check_started = False
         # 状态收敛器（纯逻辑）：8 态收敛 + 审批/问题锁存（**按写者分片**，见
         # dsh_state.DshStateConverger：多 DSH 实例各自独立锁存，折叠成单出口）
         self._converger = DshStateConverger()
@@ -2235,6 +1289,18 @@ class DshMonitor(BaseAgentMonitor):
         # 探活窗口的轮转游标：单轮有界（≤8）但**不许固定前缀**——否则排在窗口外的
         # 写者永远探不到（见 _maybe_probe_dead_writers）。
         self._dead_probe_cursor = 0
+        # 两个一次性的诊断闩（见 _note_offline_record / _note_bridge_files）：
+        # 静默失败要留痕，但同一代次内只报一次（持续写盘不该变成持续告警）。
+        self._offline_drop_logged = False
+        self._bridge_missing_logged = False
+        # 「桥没装」的当前判定（None=未判 / True=没证据 / False=有证据）与昂贵内容
+        # 扫描的复查时刻：廉价的新鲜度检查每拍都做，只有读文件那一步按节流复查。
+        self._bridge_missing: bool | None = None
+        self._bridge_recheck_at = 0.0
+        # 「有证据但零事件」的观察窗起点与本代次已消费记录数（见 _note_no_events）
+        self._generation_started_at = time.monotonic()
+        self._live_records_seen = 0
+        self._no_events_notified = False
 
     # ------------------------------------------------------------ 单读方：探活 + 收敛
     def start(self) -> bool:
@@ -2246,6 +1312,7 @@ class DshMonitor(BaseAgentMonitor):
         self._probe_tick = 0
         self._dead_probe_tick = 0
         self._dead_probe_cursor = 0
+        self._reset_diagnostic_flags()
         return super().start()
 
     def begin_stop(self) -> None:
@@ -2291,11 +1358,27 @@ class DshMonitor(BaseAgentMonitor):
         # 首轮立即探活，让 offline/idle 基线尽早落下（旧跟踪器 start() 同款语义）
         self._probe_online()
 
+    def _reset_diagnostic_flags(self) -> None:
+        """每代次重置一次性的诊断闩（关开联动后仍能再报一次）。"""
+        self._offline_drop_logged = False
+        self._bridge_missing_logged = False
+        self._bridge_missing = None
+        self._bridge_recheck_at = 0.0
+        self._no_events_notified = False
+        self._live_records_seen = 0
+        self._generation_started_at = time.monotonic()
+        self._reset_read_error_throttle()
+
     def _poll(self, gen: int | None = None) -> None:
         self._probe_tick += 1
         if self._probe_tick >= self._ONLINE_PROBE_EVERY_N_POLLS:
             self._probe_tick = 0
-            self._probe_online()
+            self._probe_online()          # 其中已做过一次活写入判定，不再重复数目录
+        elif self._online is False and self._bridge_write_recent():
+            # 两拍端口探活之间到达的记录同样是"写者还活着"的证据：先翻回在线再读，
+            # 否则这一拍的记录会被 _on_parsed_record 按离线整条丢掉（成因 1 的窗口期，
+            # 时长最多一个探活节拍，但对 headless 用户就是"永远不动"）。
+            self._set_online(True)
         super()._poll(gen)
         # 死写者退役（24h 陈旧文件清理路径）：只撤它自己的状态与常驻交互，绝不报完成。
         self._retire_dead_writer_scopes(self._tailer.take_confirmed_dead())
@@ -2378,18 +1461,26 @@ class DshMonitor(BaseAgentMonitor):
                   for i in range(self._DEAD_WRITER_PROBE_LIMIT)]
         return window, (start + self._DEAD_WRITER_PROBE_LIMIT) % total
 
-    def _probe_online(self) -> None:
-        """worker 线程内同步端口探活（关着的端口 Windows 回环可能等 ~250ms，
-        在本线程阻塞无碍——这正是双读方合并省掉旧探测线程的原因）。"""
-        try:
-            online = any(harness_launcher.is_running(p) for p in _dsh_state_candidate_ports())
-            if not online:
-                # 桌面端旁路：desktop host 端口随版本硬编码（本机实测 19387，已在
-                # 候选里），不赌死——端口全 miss 时以「桌面端进程在跑」兜底 online
-                online = harness_launcher.desktop_process_running()
-        except Exception:
-            log.exception("DSH 在线探测异常")
-            online = False
+    def _bridge_write_recent(self, *, now: float | None = None) -> bool:
+        """桥目录里近 ``_BRIDGE_WRITE_FRESH_S`` 秒有没有人写过（在线的第三条判据）。
+
+        为什么必须有这一条：``dsh --profile headless`` 的 patch 明写 "mounts no
+        Host, HTTP server, Web runtime"，桌面端端口与进程名也都可能随版本变——
+        只认端口/进程名等于把「DSH 到底在不在」押在两个会漂的枚举值上，判错一次
+        就整批丢弃记录（成因 1：CLI/headless 用户从第一天起 100% 判离线）。
+        写入是**写者自己留下的证据**，与它用什么端口、叫什么 exe 无关。
+
+        代价：每次一次 ``os.scandir``（Windows 上目录项自带 mtime，零额外系统
+        ``stat``；每拍最多一次，见 ``_poll``）。
+        """
+        now = time.time() if now is None else now
+        newest = _newest_bridge_write_ns(self.events_dir)
+        if newest <= 0:
+            return False
+        return (now - newest / 1e9) <= _BRIDGE_WRITE_FRESH_S
+
+    def _set_online(self, online: bool) -> None:
+        """落一次在线判定（端口 / 桌面端进程 / 桥目录活写入，**任一**成立即在线）。"""
         self._online = online
         if not online:
             # DSH 整体离线：写者文件镜像随实例一起作废。留着它，新 DSH 重启后的
@@ -2397,21 +1488,168 @@ class DshMonitor(BaseAgentMonitor):
             self._owner_files.clear()
             # 镜像表没了，上一代次的轮转位置也就没有意义（游标只对当前候选集有效）
             self._dead_probe_cursor = 0
+        self._note_bridge_files(online)
+        self._note_no_events(online)
         self._emit_converged(self._converger.set_online(online))
+
+    def _probe_online(self) -> None:
+        """worker 线程内同步探活（关着的端口 Windows 回环可能等 ~250ms，在本线程
+        阻塞无碍——这正是双读方合并省掉旧探测线程的原因）。
+
+        判据是"端口可达 **或** 桌面端进程在跑 **或** 桥目录近 N 秒有活写入"。
+        端口探测因此**降级为参考信号**，不再是单点否决：判离线等于
+        ``_on_parsed_record`` 整条丢弃记录，误判一次的症状就是"桌宠不动、界面上
+        零提示"。丢弃条件与这里的判据是同一条（既无端口/进程、也无近期写入）。
+        """
+        port_ok = proc_ok = False
+        try:
+            port_ok = any(harness_launcher.is_running(p) for p in _dsh_state_candidate_ports())
+            if not port_ok:
+                # 桌面端旁路：desktop host 端口随版本硬编码（本机实测 19387，已在
+                # 候选里），不赌死——端口全 miss 时以「桌面端进程在跑」兜底 online
+                proc_ok = harness_launcher.desktop_process_running()
+        except Exception:
+            # 端口/进程两条判据本身坏了不等于 DSH 离线：活写入判据照旧生效
+            log.exception("DSH 在线探测异常（端口/进程判据不可用，按不可达处理）")
+        self._set_online(port_ok or proc_ok or self._bridge_write_recent())
+
+    def _notify_trouble(self, kind: str) -> None:
+        """把一条静默判据升级成用户可见状态（每代次一次由调用方的闩保证）。"""
+        self._emit(self.bridge_trouble, (self.agent_key, kind, self._emit_gen))
+
+    def _note_offline_record(self, data: dict) -> None:
+        """DSH 离线却仍有桥记录：留一条可操作警告（每代次一次）。
+
+        旧实现整条静默 return。真实场景：``dsh web --port 12345`` 不在候选端口里
+        （见 ``dsh_state.candidate_ports``）⇒ 判离线 ⇒ 记录全被丢弃，用户看到的是
+        「DSH 明明在跑，桌宠就是不动」，日志里一个字都没有。
+
+        现在这条只剩"既无端口/进程、也无近期写入"的残差情形（新鲜写入由
+        ``_bridge_write_recent`` 翻回在线），但它仍要留痕，并且**同时**变成一条
+        用户可见状态（``bridge_trouble("offline_dropped")``）。
+        """
+        if self._offline_drop_logged:
+            return
+        self._offline_drop_logged = True
+        ports = ", ".join(str(p) for p in _dsh_state_candidate_ports())
+        log.warning(
+            "DSH 桥目录 %s 里有新记录（%s），但端口探测判定离线，记录被丢弃："
+            "dsh 若跑在自定义端口，请把端口写进环境变量 DSH_PORT（当前候选端口 %s）后重启桌宠",
+            self.events_dir, data.get("event") or data.get("type") or "record", ports)
+        self._notify_trouble("offline_dropped")
+
+    def _bridge_evidence(self) -> bool:
+        """桥目录里有没有「插件真的被加载过」的硬证据（``bridge/diagnostic``）。
+
+        插件在 ``apply()`` 时会写一条 ``bridge/diagnostic``，所以它存在本身就证明
+        插件被加载过——哪怕文件已经很久没更新（DSH 开了一夜没干活）。
+
+        只读最新的 ``_BRIDGE_EVIDENCE_SCAN_FILES`` 个文件的**前** ``_BRIDGE_EVIDENCE_
+        SCAN_BYTES`` 字节：诊断记录是插件写的第一条（在文件最前），不整读历史文件。
+        """
+        try:
+            files = sorted(
+                (p for p in self.events_dir.glob("dsh*.jsonl") if p.is_file()),
+                key=lambda p: p.stat().st_mtime_ns, reverse=True,
+            )[:_BRIDGE_EVIDENCE_SCAN_FILES]
+        except OSError:
+            return False
+        for path in files:
+            try:
+                with open(path, "rb") as fh:
+                    head = fh.read(_BRIDGE_EVIDENCE_SCAN_BYTES)
+            except OSError:
+                continue
+            if b"bridge/diagnostic" in head:
+                return True
+        return False
+
+    def _note_bridge_files(self, online: bool) -> None:
+        """在线却拿不到「插件真的被加载过」的证据：说清三种可能（每代次一次）。
+
+        插件在 ``apply()`` 时会写一条 ``bridge/diagnostic``，所以"连一条诊断都没有"
+        本身就证明插件没被加载：没装、装了没重启 DSH，或者 DSH 用的是另一个 profile
+        目录（``DSH_HOME``）。这是「安装后仍然零事件」唯一能落盘的线索。
+
+        **判据是证据，不是"目录里有没有 dsh*.jsonl"**（成因 4）：旧版单文件
+        ``dsh.jsonl`` 与旧 mux 控制队列 ``dsh-pet-control-<pid>.jsonl`` 都匹配
+        ``dsh*.jsonl``，旧判据于是让这条警告永远不触发、还把陈旧文件当成活写者轮询。
+        现在两档证据：① 近 N 秒有写入（廉价，每拍都看，新写入立刻翻回"有证据"）；
+        ② 某个文件里真有 ``bridge/diagnostic``（贵，只在 ① 不成立时按
+        ``_BRIDGE_ABSENT_RECHECK_S`` 节流复查）。
+
+        与 ``bridge_trouble("absent")`` 同一判据（每代次一次）：用户可见的那句话由
+        Manager 走 ``_dialogue`` 预设面落地。
+        """
+        if not online:
+            return
+        if self._bridge_missing is False:
+            return                      # 已有证据：本代次不再复查（稳态零额外读盘）
+        now = time.time()
+        if self._bridge_write_recent(now=now):
+            self._bridge_missing = False
+            if self._bridge_missing_logged:
+                log.info("DSH 桥目录 %s 恢复写入，不再判定为「桥没装」", self.events_dir)
+            return
+        if self._bridge_missing is True and now < self._bridge_recheck_at:
+            return                      # 已判"没装"：昂贵的内容扫描按节流复查
+        self._bridge_missing = not self._bridge_evidence()
+        if self._bridge_missing is False:
+            return
+        self._bridge_recheck_at = now + _BRIDGE_ABSENT_RECHECK_S
+        if self._bridge_missing_logged:
+            return
+        self._bridge_missing_logged = True
+        log.warning(
+            "DSH 在线，但桥目录 %s 里没有任何桥接记录：插件可能没装、装了但没重启 DSH"
+            "（插件只在 DSH 启动时加载），或 DSH 用了另一个 profile 目录（当前 DSH_HOME=%s）",
+            self.events_dir, os.environ.get("DSH_HOME") or "未设置")
+        self._notify_trouble("absent")
+
+    def _note_no_events(self, online: bool) -> None:
+        """在线、桥有证据，却一条记录都没读到（每代次一次，观察窗过后）。
+
+        插件加载时写的那条 ``bridge/diagnostic`` 属于"本代次开始前就存在"的历史
+        字节——桌宠首读会回填跳到末尾，这一代次一条也读不到。所以"有证据 + 零记录"
+        正是「插件已就绪、DSH 还没重启（或这一轮对话还没开始）」的形态；说一句比
+        让用户对着不动的桌宠猜强。观察窗（``_NO_EVENTS_GRACE_S``）就是为了不把
+        "刚开联动的正常静默"报成异常。
+        """
+        if not online or self._no_events_notified:
+            return
+        if self._bridge_missing is not False:
+            return                      # 没有证据时由 "absent" 那条负责，不重复报
+        if self._live_records_seen:
+            return
+        if (time.monotonic() - self._generation_started_at) < _NO_EVENTS_GRACE_S:
+            return
+        self._no_events_notified = True
+        log.warning(
+            "DSH 联动已连着（桥目录 %s 有插件证据），但 %d 秒内一条桥接记录都没读到："
+            "插件可能已就绪但 DSH 还没重启，或这一轮对话还没开始",
+            self.events_dir, int(_NO_EVENTS_GRACE_S))
+        self._notify_trouble("no_events")
 
     def _on_parsed_record(self, data: dict, cursor: tuple | None = None) -> None:
         if self._online is False:
-            return  # DSH 离线时不消费事件（离线态优先）
+            self._note_offline_record(data)
+            return  # 既无端口/进程、也无近期写入 → 不消费事件（离线态优先）
+        # 本代次确实读到过 live 记录（"桥有证据却零事件"那条提示的判据）
+        self._live_records_seen += 1
         owner = str(data.get(_BRIDGE_OWNER_KEY) or "")
         if self._turn_tracker.is_duplicate_start(data, owner):
             # 镜像重投递的回合起点（另一个写者写了同一条 (会话, step) 起点）：既不
             # 重新发号，也不推进收敛状态机——让这份副本把折叠态重新推回"忙"，收尾
             # 时就会再报一次完成（同一回合提醒两次）。
             return
-        if map_event_to_state(data) is DshState.THINKING:
-            # 本写者回到思考态 = 它开了新回合（turn/start / user/message / 聚合基线
-            # thinking）。带写者归属发一条：消费侧据此作废**这个写者**上一轮的待定
-            # 完成确认（别的写者的确认原样到期），并把这份"忙"记到它的分片上。
+        # 回合账本一次性判两件事（``ingest`` 是唯一入口，呈现侧不再自己数起点）：
+        # ① 这条记录**开了**一个新回合吗——真实桥里一个回合是 1 条 turn/start 加
+        # 4 条 user/message（3 条是 agent.inject() 注入），只有前者算新起点；
+        # ② 它是不是一个成功收尾的完成身份。
+        opened, identity = self._turn_tracker.ingest(data, cursor, owner)
+        if opened:
+            # 本写者开新回合：带写者归属发一条，消费侧据此作废**这个写者**上一轮的
+            # 待定完成确认（别的写者的确认原样到期），并把这份"忙"记到它的分片上。
             self._emit(self.dsh_turn_started, (
                 self.agent_key,
                 {
@@ -2427,7 +1665,6 @@ class DshMonitor(BaseAgentMonitor):
         # 不动它；收敛器看不到的四种来向（中途挂载 / 聚合 idle 基线先到 / 已停在
         # SUCCESS 的同状态收尾 / 关开联动残留终态）由本通道收口——它认得这条 live
         # 记录本身，不需要任何状态前置。
-        identity = self._turn_tracker.observe(data, cursor, owner)
         if identity is not None:
             self._emit(self.dsh_turn_completed, (
                 self.agent_key,
@@ -2461,293 +1698,366 @@ class DshMonitor(BaseAgentMonitor):
                            (item[1], item[2], item[3], self._emit_gen))
             elif item[0] == "user_message":
                 self._emit(self.dsh_user_message, (item[1], item[2], self._emit_gen))
+            elif item[0] == "latch_expired":
+                # 锁存到期事实（kind, 会话, 身份）→ 消费侧精确收口那一张常驻卡。
+                # 身份 dict 复制一份：收敛器里的那份可能被下一次武装改写。
+                self._emit(self.dsh_latch_expired,
+                           (item[1], item[2], dict(item[3]), self._emit_gen))
 
 
     @staticmethod
     def bundled_plugin_dir() -> Path | None:
         """内置桥接插件目录：打包版在 sys._MEIPASS，源码运行在仓库 integrations/ 下。"""
-        candidates = []
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
-            candidates.append(Path(meipass) / "integrations" / "dsh-pet-bridge")
-        candidates.append(Path(__file__).resolve().parent.parent.parent / "integrations" / "dsh-pet-bridge")
-        for c in candidates:
-            if (c / "package.json").is_file():
-                return c
-        return None
+        return bridge_install.locate_bundle()
 
     @classmethod
-    def bridge_link_stale(cls) -> list[tuple[str, str]]:
-        """已装插件、但 `link:` 目标不是当前内置插件目录（或目标已失效）的 profile。
+    def bridge_install_stale(cls) -> list[tuple[str, str]]:
+        """已登记过桥接、但副本或清单与随包不一致的 profile（名字, 原因）。
 
-        为什么需要：profile 里记的是**安装那一刻的绝对路径**（源码运行是仓库
-        integrations/，打包版是 dist-onedir/<构建名>/_internal/integrations/...），
-        重新打包或换构建目录后这条 link 就成了孤儿——dsh 仍会加载旧代码，或直接
-        解析失败。安装/刷新只在用户重新切换联动开关时才发生（见 install_bridge），
-        联动一直开着的人不会自愈，所以在启动路径补一次自检。
+        为什么需要：插件是在 DSH **启动时**加载的，而安装/刷新只在用户重新切换
+        联动开关时才发生（见 install_bridge）——联动一直开着的人不会自愈。于是
+        换构建目录、程序升级、装到一半被打断，都会让 dsh 继续加载旧副本或干脆
+        解析失败，而用户看到的是「联动开着，桌宠不动」。启动路径因此补一次自检。
 
-        只认路径型 spec：从 registry 装的版本型 spec 视为用户有意为之，不动。
+        判据是**内容**而不只是路径：pnpm ``link:`` 时代链接跟着程序目录走，天然
+        自愈；现在装的是副本，必须比摘要才知道要不要刷新。旧 pnpm 留下的
+        junction/符号链接本身也算陈旧（``linked``）：它指向 profile 之外，且可能是
+        Windows 判定的「不受信任的装入点」，自检会把它们迁移成本地副本。
+
+        **只看清单登记**：没登记 = 用户没要它（从未安装，或刚关掉联动），自检一律
+        不碰——安装需要用户同意，副本残留归安装/卸载路径处理。清单读不出来或形状
+        不认时也不在这里报：那要连文件一起拒绝修改，见 :func:`_refresh_bridge_profile`
+        的可见警告。
         """
         plugin = cls.bundled_plugin_dir()
         if plugin is None:
             return []
-        try:
-            current = plugin.resolve()
-        except OSError:
-            current = plugin
         stale: list[tuple[str, str]] = []
         for profile in _real_profiles():
-            pkg = _read_manifest(profile)
-            if pkg is None or not _manifest_has_plugin(pkg):
+            pkg, _reason, _status = _manifest_for_update(profile)
+            if pkg is None or _reason:
                 continue
-            spec = str((pkg.get("dependencies") or {}).get(DSH_PLUGIN_NAME) or "")
-            target = _path_spec_target(spec, profile)
-            if target is None:  # 版本型 spec：不属于 link 陈旧
+            if not (_manifest_has_plugin(pkg) or DSH_PLUGIN_NAME in _manifest_bundles(pkg)):
                 continue
-            if not target.exists() or target != current:
-                stale.append((profile.name, spec))
+            installed = bridge_install.inspect_install(profile, plugin)
+            reasons = _staleness_reasons(plugin, pkg, installed)
+            if reasons:
+                stale.append((profile.name, "；".join(reasons)))
         return stale
 
     @classmethod
-    def refresh_stale_bridge_links(cls) -> list[str]:
-        """把陈旧 link 刷新为当前内置插件目录，返回刷新成功的 profile 名。
+    def _refresh_bridge_profile(cls, profile: Path, plugin: Path,
+                                unregistered: list[str] | None = None) -> bool:
+        """自检的单 profile 事务：**锁内**重读清单并重算 registered/installed/陈旧。
 
-        只处理**已装插件**的 profile——启动自检绝不替用户安装（安装需用户同意）。
+        为什么必须在锁内重算：``bridge_install_stale`` 的快照是锁外拍的，拍完之后
+        用户完全可能刚好关掉联动——卸载会先删清单登记、再删副本。迟到的自检若照
+        快照行事，就会把用户刚关掉的插件装回去并重新登记（"关了联动它又自己开了"）。
+        锁内重读登记是这条不变量的**唯一**依据：没有登记就一律不动。
+
+        清单形状不认时连副本都不碰：既不改用户的清单，也不留下没人登记的副本。
+        失败只记日志（自检是静默修复，不打扰用户），但必须**可见**地记下来。
+
+        ``unregistered``（可选出参）收集"profile 真实存在、清单里却没登记"的名字：
+        这**不是**安装请求（自检绝不替用户安装），只是把那句 ``log.info`` 提成一句
+        用户能看懂的话（成因 2 的可见面：先开桌宠、后装/首次打开 DSH 桌面端时，
+        插件装在 ``web``、用户却用 ``desktop``，一个事件都不会有）。
+        """
+        manifest = profile / "package.json"
+        try:
+            with bridge_install.locked_profile(profile):
+                pkg, reason, _status = _manifest_for_update(profile)
+                if pkg is None or reason:
+                    log.warning(
+                        "桥接插件自检跳过 %s：清单不可安全修改（%s）：%s；已按原样保留",
+                        profile.name, manifest, reason,
+                    )
+                    return False
+                if not (_manifest_has_plugin(pkg)
+                        or DSH_PLUGIN_NAME in _manifest_bundles(pkg)):
+                    log.info(
+                        "桥接插件自检跳过 %s：清单里没有登记（联动已关闭或从未安装）",
+                        profile.name,
+                    )
+                    if unregistered is not None:
+                        unregistered.append(profile.name)
+                    return False
+                installed = bridge_install.inspect_install(profile, plugin)
+                if not _staleness_reasons(plugin, pkg, installed):
+                    return False
+                result = bridge_install.install(profile, plugin)
+                if not result.ok:
+                    log.warning("桥接插件自检刷新失败 %s: %s", profile.name, result.reason)
+                    return False
+                try:
+                    _set_plugin_record(profile, True, plugin)
+                except (OSError, ValueError) as exc:
+                    log.warning("桥接插件自检写清单失败 %s: %s", profile.name, exc)
+                    return False
+                return True
+        except cwl.ConfigWriteError as exc:
+            log.warning("桥接插件自检跳过 %s：%s", profile.name,
+                        bridge_install.lock_error_reason(exc, profile))
+            return False
+        except Exception:  # 单个 profile 的意外不许打断其余（后台必须收口）
+            log.exception("桥接插件自检失败 %s", profile.name)
+            return False
+
+    @classmethod
+    def refresh_stale_bridge_installs(cls, unregistered: list[str] | None = None) -> list[str]:
+        """把陈旧的副本/登记刷成当前构建，返回刷新成功的 profile 名。
+
+        只处理**锁内重读时仍然登记着**的 profile——启动自检绝不替用户安装（安装需
+        用户同意），也绝不把用户刚关掉的插件装回去。逐个 profile 独立事务：一个
+        失败不影响其余，也不把异常抛到后台线程外面。
+
+        ``unregistered``（可选出参）收集"profile 存在但清单里没有登记"的名字，供
+        ``_bridge_selfcheck_worker`` 变成一条用户可见提示；它**不改变**任何安装
+        决定（不加这个参数时行为逐字不变）。
         """
         plugin = cls.bundled_plugin_dir()
         if plugin is None:
-            return []
-        stale_names = {name for name, _spec in cls.bridge_link_stale()}
-        if not stale_names:
             return []
         refreshed: list[str] = []
         for profile in _real_profiles():
-            if profile.name not in stale_names:
-                continue
-            # 与安装路径同源：manifest 里可能存在指向不存在路径的依赖（旧构建目录 /
-            # 版本号变更的 tgz），裸 pnpm 会一直失败。先按探测结果修正再重试一次，
-            # 否则启动自检每次都在同一处静默失败，link 永远刷不新。
-            rc, out, repaired = _run_pnpm_repairing_specs(profile, "add", str(plugin))
-            if rc != 0:
-                log.warning(
-                    "桥接 link 刷新失败 %s: %s", profile.name, (out or "")[-200:],
-                )
-                continue
-            if repaired:
-                log.info(
-                    "桥接 link 刷新前修正依赖路径 %s: %s", profile.name, "；".join(repaired),
-                )
-            pkg = _read_manifest(profile)
-            if pkg is not None:
-                try:
-                    _manifest_set_bundle(pkg, profile, True)
-                except Exception:
-                    log.exception("桥接 bundles 写入失败: %s", profile.name)
-            refreshed.append(profile.name)
+            if cls._refresh_bridge_profile(profile, plugin, unregistered):
+                refreshed.append(profile.name)
         return refreshed
 
-    def schedule_link_refresh_check(self, spawn=None) -> None:
-        """启动后自检一次桥接 link（每实例一次；后台线程，不阻塞 GUI）。
+    def schedule_bridge_selfcheck(self, spawn=None) -> None:
+        """启动后自检一次桥接副本（每实例一次；后台线程，不阻塞 GUI）。
 
         spawn 仅为测试注入：默认真起守护线程。
         """
-        if self._link_check_started:
+        if self._bridge_check_started:
             return
-        self._link_check_started = True
-        runner = spawn or self._spawn_link_check
+        self._bridge_check_started = True
+        runner = spawn or self._spawn_bridge_selfcheck
         try:
-            runner(self._refresh_links_worker)
+            runner(self._bridge_selfcheck_worker)
         except Exception:
-            log.exception("桥接 link 自检启动失败")
+            log.exception("桥接副本自检启动失败")
 
     @staticmethod
-    def _spawn_link_check(target) -> None:
+    def _spawn_bridge_selfcheck(target) -> None:
         threading.Thread(
-            target=target, daemon=True, name="dsh-bridge-link-check",
+            target=target, daemon=True, name="dsh-bridge-selfcheck",
         ).start()
 
-    def _refresh_links_worker(self) -> None:
-        """后台刷新陈旧 link：失败只记日志（自检是静默修复，不打扰用户）。"""
+    def _bridge_selfcheck_worker(self) -> None:
+        """后台刷新陈旧副本：失败只记日志（自检是静默修复，不打扰用户）。
+
+        除刷新之外，这里还把"profile 存在但没登记"报成一条用户可见提示：换过
+        profile（``dsh --profile desktop``）之后插件可能只装在 ``web`` 里，症状是
+        「联动开着、桌宠不动、零提示」。提示**不是**安装动作——自检绝不替用户安装。
+        """
+        unregistered: list[str] = []
         try:
-            refreshed = self.refresh_stale_bridge_links()
+            refreshed = self.refresh_stale_bridge_installs(unregistered)
         except Exception:
-            log.exception("桥接 link 自检失败")
+            log.exception("桥接副本自检失败")
             return
         if refreshed:
-            log.info("桥接 link 已刷新为当前构建: %s", ", ".join(refreshed))
+            log.info("桥接副本已刷新为当前构建: %s", ", ".join(refreshed))
+        if unregistered:
+            log.warning("桥接插件未覆盖的 profile: %s（自检不替用户安装）",
+                        ", ".join(sorted(unregistered)))
+            self._emit(self.bridge_profile_unregistered,
+                       (self.agent_key, ", ".join(sorted(unregistered)), self._emit_gen))
 
     @staticmethod
-    def _summarize_install_error(output: str) -> str:
-        """从安装输出中提取第一行有用的错误摘要。"""
-        if not output or not output.strip():
-            return "未知错误"
+    def _install_effect_note(names: list[str], runtime_hint: str = "") -> str:
+        """安装成功文案：说清「这次做了什么」与「什么时候才真的生效」。
 
-        lines = [line.strip() for line in output.splitlines() if line.strip()]
-        # 过滤掉以 'at ' 开头的堆栈行和 node_modules 路径行
-        candidate_lines = [
-            line for line in lines
-            if not line.startswith("at ") and "node_modules" not in line
-        ]
-        if not candidate_lines:
-            return "未知错误"
-
-        # 优先匹配含 'ERR_' / 'error' / 'Error' 的行
-        chosen_line = ""
-        for line in candidate_lines:
-            if "ERR_" in line or "error" in line or "Error" in line:
-                chosen_line = line
-                break
-        if not chosen_line:
-            chosen_line = candidate_lines[0]
-
-        # 清理绝对路径（Windows 如 C:\path\file.ext 或 POSIX 如 /path/to/file.ext 或 file:///C:/...）
-        # 只保留最后一段文件名
-        def _replace_path(match: re.Match) -> str:
-            raw_path = match.group(0)
-            clean_path = raw_path.replace("\\", "/").rstrip("/")
-            segment = clean_path.split("/")[-1]
-            return segment or raw_path
-
-        # 匹配 file:/// 路径、Windows 盘符路径、POSIX 绝对路径
-        path_pattern = re.compile(r'(?:file:///[A-Za-z]:[^\s\'"]+|[A-Za-z]:\\[^\s\'"]+|/(?:[^\s\'"]+/)+[^\s\'"]*)')
-        cleaned_line = path_pattern.sub(_replace_path, chosen_line)
-
-        # 最长截到 60 字符
-        if len(cleaned_line) > 60:
-            cleaned_line = cleaned_line[:60]
-
-        return cleaned_line or "未知错误"
+        旧文案止于「已安装」——插件是在 DSH **启动时**加载的，装着已开着的实例时
+        它根本不会被读，用户看到的却是一切正常（"开了联动桌宠一直不动"的第一现场）。
+        所以重启条件必须可见；``runtime_hint`` 是探针确认「DSH 正在跑」时的那一句。
+        自定义 ``DSH_HOME`` 时再加一句：插件装在哪个 profile 目录，DSH 就得用同一个
+        目录启动，否则装得再成功也读不到。
+        """
+        text = (
+            f"桥接插件已就绪（{len(names)} 个 dsh 实例：{', '.join(names)}）；"
+            "它随桌宠一起打包，安装只做本地复制与校验，不需要 Node、pnpm 或联网"
+        )
+        if runtime_hint:
+            text += "；" + runtime_hint
+        text += (
+            "；重启 DSH 后插件才会加载（已开着的实例不会热载），"
+            "之后在 DSH 里跑一轮对话或工具调用，桌宠才会收到事件"
+        )
+        home = Path(DSH_PROFILE_HOME)
+        if home != Path.home() / ".dsh":
+            text += (
+                f"；本次安装的 profile 目录是 {home}，"
+                "DSH 进程必须用同一个 DSH_HOME 启动才能加载它"
+            )
+        return text
 
     @classmethod
     def install_bridge(cls) -> tuple[bool, str]:
-        """一键安装桥接插件到所有真实存在的 dsh profile。
+        """一键把随包桥接插件装进所有真实存在的 dsh profile。
 
-        直接调 pnpm（node 直调，见模块头部注释）并维护 profile 的 bundles 层，
-        不经过 dsh CLI（规避其在 Windows 上拆碎含空格路径的缺陷）；
-        已安装的 profile 幂等跳过（只补 bundles 层）；失败不回滚已成功项。
-        返回 (成功与否, 说明)。
+        全程本地复制 + 校验（``pet/agent_link/bridge_install.py``）：不需要 Node、
+        pnpm 或 registry，离线也能装。每个 profile 都「先落副本、后写清单」——
+        反过来的顺序会让 ``dsh.profile.bundles`` 指向一个解析不到的包，dsh 启动
+        时整个插件树起不来（2026-09 事故同型）。失败不做整批回滚：已成功的保持
+        不动（旧版回滚会把刚装好的反而卸掉）。返回 (成功与否, 说明)。
+
+        **安装意图**：调用方可以用 :func:`install_intent` 登记「这次安装还算不算数」。
+        它在每个 profile 的**锁内、任何 sweep/复制/登记之前**被问一次——用户关掉
+        联动后（卸载已经把副本与登记删干净），那个早就排队的安装线程即使随后拿到
+        锁，也不会再把插件装回来。意图在整批中途失效时立刻收手（剩下的 profile
+        一个都不碰），返回失败并说明已取消。
         """
         plugin = cls.bundled_plugin_dir()
         if plugin is None:
-            return False, "找不到内置桥接插件（integrations/dsh-pet-bridge）"
-        if _which("node") is None and _pnpm_command() is None:
-            return False, "找不到 node，请先安装 Node.js（需包含 npm）"
-        if _pnpm_command() is None:
-            return False, _PNPM_MISSING_HINT
-
+            return False, (
+                "找不到内置桥接插件（integrations/dsh-pet-bridge）——"
+                "安装包可能不完整，重新安装桌宠可修复"
+            )
+        verdict = bridge_install.verify_bundle(plugin)
+        if not verdict.ok:
+            return False, (
+                "内置桥接插件不完整：" + "；".join(verdict.problems)
+                + "（多半被安全软件隔离或安装包不完整，重新安装桌宠可修复）"
+            )
         profiles = _real_profiles()
         if not profiles:
             # 全新 dsh（从未运行过）没有 profile：先按 dsh initProfile 三件套
             # 补出默认 web profile 再安装；补不出才报错，不把新用户挡住。
-            if not _ensure_profile(DSH_PROFILE_HOME / "profiles" / "web"):
+            # 「意图已失效」与「补不出来」必须分开说：前者什么都没建，后者才是失败。
+            bootstrap = _ensure_profile(DSH_PROFILE_HOME / "profiles" / "web")
+            if bootstrap.cancelled:
+                return False, (
+                    "安装已取消：联动已经关闭，本次没有创建 dsh profile，"
+                    "也没有留下副本或登记"
+                )
+            if not bootstrap.ok:
+                detail = f"：{bootstrap.detail}" if bootstrap.detail else ""
                 return False, ("没有可用的 dsh profile（~/.dsh/profiles 下无 package.json），"
-                               "且自动补齐默认 web profile 失败")
+                               f"且自动补齐默认 web profile 失败{detail}")
             profiles = _real_profiles()
             if not profiles:
                 return False, "补齐默认 web profile 后仍未识别到 dsh profile"
 
-        failed = []
-        succeeded = []
-        repaired_notes: list[str] = []
+        failed: list[str] = []
+        succeeded: list[str] = []
+        changed = False
         for profile in profiles:
-            pkg = _read_manifest(profile)
-            if pkg is None:
-                failed.append(f"{profile.name}: package.json 读取失败")
-                continue
-            if _manifest_has_plugin(pkg):
-                # 已安装也要刷新本地 link。否则源码/打包版升级后，profile
-                # 仍可能指向旧的 dist-onedir bridge，重启 dsh 只会继续加载旧代码。
-                # pnpm add 会更新已有的 link spec；失败时保留原安装并报告。
-                rc, out, repaired = _run_pnpm_repairing_specs(profile, "add", str(plugin))
-                if rc != 0:
-                    failed.append(
-                        f"{profile.name}: pnpm refresh 失败 {(out or '')[-150:]}"
-                        f"{_dependency_spec_hint(profile, _read_manifest(profile) or pkg)}"
-                    )
-                    continue
-                if repaired:
-                    repaired_notes.append(f"{profile.name}: " + "；".join(repaired))
-                pkg = _read_manifest(profile)
-                if pkg is None:
-                    failed.append(f"{profile.name}: 刷新后 package.json 读取失败")
-                    continue
-                # 刷新后继续补 bundles（可能此前通过别的途径装过）
-                try:
-                    _manifest_set_bundle(pkg, profile, True)
-                except Exception as exc:
-                    failed.append(f"{profile.name}: bundles 写入失败 {exc}")
-                    continue
-                succeeded.append(profile.name)
-                continue
-            rc, out, repaired = _run_pnpm_repairing_specs(profile, "add", str(plugin))
-            if rc != 0:
-                failed.append(
-                    f"{profile.name}: pnpm add 失败 {(out or '')[-150:]}"
-                    f"{_dependency_spec_hint(profile, _read_manifest(profile) or pkg)}"
+            outcome = cls._install_bridge_profile(profile, plugin)
+            changed = changed or outcome.changed
+            if outcome.cancelled:
+                return False, (
+                    "安装已取消：联动已经关闭，本次没有在 profile 里留下副本或登记"
                 )
-                continue
-            if repaired:
-                repaired_notes.append(f"{profile.name}: " + "；".join(repaired))
-            pkg = _read_manifest(profile)
-            if pkg is None:
-                failed.append(f"{profile.name}: 安装后 package.json 读取失败")
-                continue
-            try:
-                _manifest_set_bundle(pkg, profile, True)
-            except Exception as exc:
-                failed.append(f"{profile.name}: bundles 写入失败 {exc}")
-                continue
-            succeeded.append(profile.name)
+            if outcome.ok:
+                succeeded.append(profile.name)
+            else:
+                failed.append(f"{profile.name}: {outcome.detail}")
         if failed:
-            # 不做整批回滚：已装成功的保持不动（旧版回滚会把刚装好的反而卸掉）
             return False, "部分实例安装失败（已装成功的保持不动）——" + "；".join(failed)
-        note = ""
-        if repaired_notes:
-            note = (
-                "；已自动修正失效的依赖路径（原文件备份为 package.json.bak-*）："
-                + "；".join(repaired_notes)
-            )
-        return True, f"桥接插件已安装到 {len(succeeded)} 个 dsh 实例（{', '.join(succeeded)}）{note}"
+        # 探针只在用户手动安装（低频动作）时跑，后台自检不跑：一次局部端口探测。
+        hint = _dsh_runtime_hint() if changed else ""
+        return True, cls._install_effect_note(succeeded, hint)
+
+    @classmethod
+    def _install_bridge_profile(cls, profile: Path, plugin: Path) -> "_BridgeInstallOutcome":
+        """单个 profile 的安装事务：**整段在 profile 锁内**，先副本、后清单。
+
+        清单形状不认时在复制之前就停：既不改用户的清单，也不留下一个没人登记的
+        副本（那正是"装了一半"最难诊断的长相）。抢不到锁按失败如实上报，绝不静默
+        跳过。**安装意图在锁内第一件事就判**（见 :func:`install_cancelled`）：用户
+        已经关掉联动时，这次事务连 sweep 都不跑——否则那个晚到的安装线程会把卸载
+        刚删干净的副本和登记又写回去。
+
+        锁由本函数持有、内层 ``bridge_install.install`` / ``_set_plugin_record``
+        再取一次同一把（同线程重入）——这样单独调用它们的路径也各自安全，而两步
+        之间不会插进别的写者。
+        """
+        manifest = profile / "package.json"
+        try:
+            with bridge_install.locked_profile(profile):
+                if install_cancelled():
+                    log.info("DSH 桥接安装已取消（联动已关闭/代次已作废）：%s",
+                             profile.name)
+                    return _BridgeInstallOutcome(
+                        False, "安装已取消：联动已关闭，未改动任何文件",
+                        cancelled=True)
+                _pkg, reason, _status = _manifest_for_update(profile)
+                if reason:
+                    return _BridgeInstallOutcome(False, (
+                        f"profile 清单不可安全修改（{manifest}）：{reason}；"
+                        "已按原样保留，没有改动任何文件"
+                    ))
+                result = bridge_install.install(profile, plugin)
+                if not result.ok:
+                    return _BridgeInstallOutcome(False, result.reason)
+                try:
+                    recorded = _set_plugin_record(profile, True, plugin)
+                except (OSError, ValueError) as exc:
+                    detail = getattr(exc, "strerror", "") or exc
+                    return _BridgeInstallOutcome(
+                        False, f"写 profile 清单失败（{manifest}）：{detail}")
+                return _BridgeInstallOutcome(
+                    True, result.status, result.status != "unchanged" or recorded)
+        except cwl.ConfigWriteError as exc:
+            return _BridgeInstallOutcome(
+                False, bridge_install.lock_error_reason(exc, profile))
 
     @classmethod
     def uninstall_bridge(cls) -> bool:
         """关闭联动时卸载桥接插件。返回是否全部成功（失败记日志）。
 
-        幂等：未安装的 profile 直接视为成功；不再依赖 dsh CLI（同 install_bridge）。
-        没有 pnpm 时不能直接报成功：manifest 里的 `link:` 条目还指着即将被删除的
-        程序目录（2026-09 dsh 事故同型），改为纯 JSON 手改卸载——备份 package.json、
-        删依赖条目与 dsh.profile.bundles 登记、尽力删 profile 内的插件链接。
+        幂等：未安装的 profile 直接视为成功。顺序与安装相反——**先删清单登记、
+        再删副本**：中途失败时最坏只留下一个没人引用的目录（无害），而不是
+        ``dsh.profile.bundles`` 指向一个空目录（dsh 起不来的那种半装状态）。
         """
-        has_pnpm = _pnpm_command() is not None
         ok = True
         for profile in _real_profiles():
-            pkg = _read_manifest(profile)
-            if pkg is None or not _manifest_has_plugin(pkg):
-                continue  # 未安装视为成功（幂等）
-            if has_pnpm:
-                rc, out = _run_pnpm(profile, "remove", DSH_PLUGIN_NAME)
-                if rc != 0:
-                    ok = False
-                    log.warning("卸载 DSH 桥接插件失败(%s): %s", profile.name, (out or "")[-150:])
-                    continue
-                pkg = _read_manifest(profile)
-                if pkg is None:
-                    ok = False
-                    log.warning("卸载 DSH 桥接插件失败(%s): 卸载后 package.json 读取失败", profile.name)
-                    continue
-            else:
-                pkg = _uninstall_manifest_without_pnpm(profile, pkg)
-                if pkg is None:
-                    ok = False
-                    log.warning("卸载 DSH 桥接插件失败(%s): package.json 手改失败", profile.name)
-                    continue
-                _remove_linked_plugin_dir(profile)
-            try:
-                _manifest_set_bundle(pkg, profile, False)
-            except Exception as exc:
+            success, detail = cls._uninstall_bridge_profile(profile)
+            if not success:
                 ok = False
-                log.warning("卸载 DSH 桥接插件失败(%s): bundles 清理失败 %s", profile.name, exc)
+                log.warning("卸载 DSH 桥接插件失败(%s): %s", profile.name, detail)
         return ok
+
+    @classmethod
+    def _uninstall_bridge_profile(cls, profile: Path) -> tuple[bool, str]:
+        """单个 profile 的卸载事务：**整段在 profile 锁内**，先清单、后副本。
+
+        清单存在但不可信（读不懂/形状不对）时**一律明确失败**，不管副本在不在：
+        - 有副本：删了它而登记还在，dsh 启动会去解析一个不存在的包（2026-09 事故
+          同型），所以副本也保留；
+        - 没有副本：也不许当成功——我们读不出清单里到底有没有登记，报「已卸载」
+          就是对用户撒谎。
+        只有「清单可信且没有登记、也没有副本」与「清单确实缺失」这两种才是幂等成功。
+        """
+        manifest = profile / "package.json"
+        try:
+            with bridge_install.locked_profile(profile):
+                pkg, reason, status = _manifest_for_update(profile)
+                has_copy = bridge_install.has_install(profile)
+                if reason and status != "missing":
+                    kept = ("副本已保留，没有改动任何文件" if has_copy
+                            else "没有改动任何文件")
+                    return False, (
+                        f"清单不可安全修改（{manifest}）：{reason}；{kept}")
+                registered = pkg is not None and (
+                    _manifest_has_plugin(pkg) or DSH_PLUGIN_NAME in _manifest_bundles(pkg)
+                )
+                if not registered and not has_copy:
+                    return True, ""   # 未安装视为成功（幂等）
+                if registered:
+                    try:
+                        _set_plugin_record(profile, False)
+                    except (OSError, ValueError) as exc:
+                        detail = getattr(exc, "strerror", "") or exc
+                        return False, f"清单登记清理失败（{manifest}）：{detail}"
+                removed, why = bridge_install.remove(profile)
+                if not removed:
+                    return False, why
+                return True, ""
+        except cwl.ConfigWriteError as exc:
+            return False, bridge_install.lock_error_reason(exc, profile)
 
 
 class ClaudeCodeMonitor(BaseAgentMonitor):
@@ -2791,7 +2101,7 @@ class ClaudeCodeMonitor(BaseAgentMonitor):
     def _ensure_hook_script(cls, events_file: Path) -> tuple[Path, str]:
         """把事件写入脚本落地到 events_file 同目录，返回 (脚本路径, 命令模板)。
         命令模板中 {script} 为脚本路径占位符、{event} 为事件名占位符。"""
-        if sys.platform == "win32":
+        if platform_facts.is_windows():
             script = events_file.parent / "claude_event_hook.ps1"
             # PowerShell 脚本：不依赖任何 Python 环境，打包版同样可用。
             # 注意：以下为普通字符串（非 f-string），{0}/{1}/{2} 是 PowerShell -f 的占位符。
@@ -3205,7 +2515,8 @@ class AgentLinkManager(QObject):
     dsh_user_message = Signal(str, str)
 
     # 联动气泡展示名
-    AGENT_NAMES = {"dsh": "DSH", "claude": "Claude Code", "cursor": "Cursor", "opencode": "OpenCode"}
+    AGENT_NAMES = {"dsh": "DSH", "claude": "Claude Code", "cursor": "Cursor",
+                   "opencode": "OpenCode"}
     # 过程汇报：工具名 → 用户可读文案（不展示原始命令/路径）
     TOOL_LABELS = {
         "read": "正在读文件", "write": "正在写文件", "edit": "正在改代码",
@@ -3351,7 +2662,7 @@ class AgentLinkManager(QObject):
             "claude": ClaudeCodeMonitor("claude", self.config_dir, self),
             "cursor": CursorMonitor(self.config_dir, self),
             "opencode": OpenCodeMonitor(self.config_dir, self),
-            }
+        }
         # 自定义联动 Agent：配置驱动的只读监视器（key/path 已在 config 清洗时
         # 保证合法唯一）；显示名合并进实例级 agent_names，类级 AGENT_NAMES
         # 保持仅内置（modern_settings_dialog 等按内置枚举处不受影响）。
@@ -3403,8 +2714,17 @@ class AgentLinkManager(QObject):
         self.monitors["dsh"].dsh_turn_started.connect(self._on_dsh_turn_started)
         # 写者退役（桥文件写者已确认死亡）：只撤归属它的常驻交互与簿记，不报完成。
         self.monitors["dsh"].dsh_scope_retired.connect(self._on_dsh_scope_retired)
+        # 锁存到期（tick 超时兜底）：只收口**到期那一条**常驻卡（按 kind + 会话 +
+        # 身份走既有匹配），不 dismiss_all——别的写者还在等的那张卡原样留着。
+        self.monitors["dsh"].dsh_latch_expired.connect(self._on_dsh_latch_expired)
         # 重复投递的写者归属补登（去重不改：正文/音效仍只响一次，只补归属）。
         self.monitors["dsh"].bridge_owner_attested.connect(self._on_bridge_owner_attested)
+        # 桥接侧静默判据（桥没装 / 有证据却零事件 / 判离线丢记录）→ 一句用户可见的话。
+        # 旧实现这些判据只写日志（甚至只写 debug），用户看到的是"桌宠不动、零提示"。
+        self.monitors["dsh"].bridge_trouble.connect(self._on_dsh_bridge_trouble)
+        # 启动自检发现"profile 存在但没登记" → 提示（**不**替用户安装）。
+        self.monitors["dsh"].bridge_profile_unregistered.connect(
+            self._on_dsh_bridge_profile_unregistered)
         # 每 Agent 有界记忆：同一回合的收尾身份只排定一次完成确认
         self._dsh_turn_ids: dict[str, deque] = {}
         # 模型访问失败提醒缓存：session_key → { "count": int, "_ts": float, "_first_ts": float, "_dismissed": bool }
@@ -3419,8 +2739,31 @@ class AgentLinkManager(QObject):
         # 联动动作链：一次性动作播完后若仍有 Agent 在忙，由 window 回调取下一个动作
         if hasattr(self.win, "set_link_next_provider"):
             self.win.set_link_next_provider(self._next_busy_anim)
+        # 助手侧 → 桌宠侧的状态镜像（本批只做通路与映射内核，见
+        # ``assistant_mirror.py``）。呈现落点是**同一对既有接缝**
+        # （``request_link_anim`` / ``request_link_idle``），插在管理器上而不是
+        # 另起一条并行通路：桌宠不在（``win is None``）、接缝未装配、窗口隐藏、
+        # 素材缺动作，发布一律静默返回 False，不进外部 agent 的去抖/节流账本。
+        self.assistant_mirror = AssistantMirrorLink(window, parent=self)
 
         self.apply_config()
+
+    def publish_assistant_state(self, state: str) -> bool:
+        """把助手回合的关键节点镜像到桌宠身上（有界 / 去重 / 限速 / 非阻塞）。
+
+        认的状态见 ``assistant_mirror.MIRROR_STATES``（干活 / 等你回答 / 等你批准
+        计划 / 完成 / 失败 / 停止），表外一律拒收。返回是否**决定要发**：真正的
+        呈现排在桌宠线程上，投递结果进 ``assistant_mirror_stats()``。
+
+        调用点（下一批接到助手侧，本批不改那些文件）：回合开始、``ask_user`` 挂起、
+        计划进入 ``awaiting_approval``、``_on_finished`` / ``_on_error`` /
+        ``_on_stopped``。
+        """
+        return self.assistant_mirror.publish(state)
+
+    def assistant_mirror_stats(self) -> dict:
+        """镜像计数快照（键集合固定：attempts / accepted / delivered / reasons / …）。"""
+        return self.assistant_mirror.stats()
 
     def _on_normalized_event(self, event) -> None:
         """Consume semantic events for streak tracking and interaction cleanup."""
@@ -3457,10 +2800,6 @@ class AgentLinkManager(QObject):
         agent_cfg = self.cfg.get("agent_link", {})
         if not isinstance(agent_cfg, dict):
             agent_cfg = {}  # 脏配置（agent_link 不是 dict）：按全关处理，不抛
-        # 手动指定的 pnpm 入口（config.pnpm_bin）：空 = 回到内置自动发现。
-        # 在这里同步而非在探测时读配置，是为了让 agent_link 的探测保持
-        # "纯函数 + 模块状态"的可测形态（不必到处传 cfg）。
-        set_configured_pnpm_bin(self.cfg.get("pnpm_bin", ""))
         if not agent_cfg.get("dsh", False):
             self._clear_model_access_alerts()
         for key, monitor in self.monitors.items():
@@ -3473,8 +2812,8 @@ class AgentLinkManager(QObject):
                 monitor.start()
                 if isinstance(monitor, DshMonitor):
                     # 启动自检（后台、每实例一次）：重新打包/换构建目录后，profile 里
-                    # 记的 link 可能已指向旧构建；只在陈旧时刷新，绝不新建安装。
-                    monitor.schedule_link_refresh_check()
+                    # 装好的副本可能还是旧的；只在陈旧时刷新，绝不新建安装。
+                    monitor.schedule_bridge_selfcheck()
             elif not should_run and monitor._running:
                 monitor.stop()
                 # 停即退役本 Agent 的呈现簿记：用户关掉联动之后，这一代排定的完成
@@ -3489,8 +2828,27 @@ class AgentLinkManager(QObject):
                     self._on_dsh_converged_state("", "offline", "link-disabled")
 
     def _install_dsh_worker(self, token: int) -> None:
-        """后台线程：安装 DSH 桥接插件，完成后信号回主线程。"""
-        ok, msg = DshMonitor.install_bridge()
+        """后台线程：安装 DSH 桥接插件，完成后信号回主线程。
+
+        token 代次通过 :func:`install_intent` 交给安装链，在**每个 profile 的锁内**
+        判一次：用户中途关掉联动时，卸载作废代次并删掉副本/登记之后，这个线程即使
+        随后才拿到锁也不会再装回去（只靠下面那步事后核 token 是不够的——那时文件
+        已经写回磁盘了）。
+
+        **任何结局都要发终态**：那条直线旧实现（``ok, msg = install_bridge()`` 之后
+        直接 emit）在本线程抛异常时会把 ``_install_pending["dsh"]`` 一起带走——
+        待处理标记没有消费者，用户看到的是「正在安装…」永久不动，既没有失败提示也
+        没有重试语义。失败也要走成一条**可见**的失败终态。
+        """
+        try:
+            with install_intent(lambda: token != self._install_token):
+                ok, msg = DshMonitor.install_bridge()
+        except Exception:
+            log.exception("DSH 桥接安装线程异常（按安装失败收尾）")
+            ok, msg = False, (
+                "安装过程出现意外错误，本次没有改好 profile 里的桥接插件；"
+                "可稍后重试，详情见日志"
+            )
         if token != self._install_token:
             log.info("DSH 桥接安装结果已过期，丢弃")
             return
@@ -3544,7 +2902,14 @@ class AgentLinkManager(QObject):
             self.apply_config()
             if hasattr(self.win, "show_bubble"):
                 name = self.AGENT_NAMES.get(agent_key, agent_key)
-                self.win.show_bubble(self._dialogue("bridge.install.success", "DSH 桥接插件已装好，联动开启～", name=name), duration_ms=4000)
+                text = self._dialogue(
+                    "bridge.install.success", "DSH 桥接插件已装好，联动开启～", name=name)
+                if msg:
+                    # 生效条件不能只活在预设台词里：内置预设没有 {detail} 占位，用户看到
+                    # 的就是一句「已装好」——而插件其实要等 DSH 重启才加载、要跑一轮才有
+                    # 事件。这句话是安装后唯一的「为什么还没反应」解释，必须可见。
+                    text = f"{text}\n{msg}"
+                self.win.show_bubble(text, duration_ms=10000)
         else:
             log.warning("DSH 桥接插件安装失败: %s", msg)
             if hasattr(self.win, "show_bubble"):
@@ -3854,6 +3219,72 @@ class AgentLinkManager(QObject):
                                agent_key="dsh", name=self.AGENT_NAMES["dsh"]),
                 important=True,
             )
+
+    def _on_dsh_bridge_trouble(self, agent_key: str, kind: str, gen: int | None = None) -> None:
+        """桥接侧静默判据 → 一句用户可见的话（每个判据同一代次只来一次）。
+
+        "任一门关掉，症状都一样"是本批的核心事实：桌宠不动、界面上零提示。这三条
+        判据（``absent`` / ``no_events`` / ``offline_dropped``）就是那几道门各自
+        失败时的**唯一**可观测信号，所以它们必须落到用户看得见的地方，而不是只
+        留在用户不会打开的文件里。
+
+        文案走既有 ``_dialogue`` 预设面（自定义/内置台词可覆盖），不在这里硬编码
+        到 UI 层；``_show_link_bubble`` 自带"桌宠隐藏时改道灵动岛"的既有能力。
+        代次闸与收敛信号同一道（``_dsh_convergence_current``）：关掉联动之后，
+        队列里迟到的提示不得再弹。
+        """
+        if not self._dsh_convergence_current(gen):
+            return
+        name = self.AGENT_NAMES["dsh"]
+        bridge_dir = str(self.monitors["dsh"].events_dir)
+        if kind == "absent":
+            text = self._dialogue(
+                "bridge.absent",
+                f"没收到 {name} 的任何桥接记录：插件可能没装、装了但没重启 {name}，"
+                f"或者 {name} 用的是另一个 profile 目录（当前桥目录 {bridge_dir}）",
+                agent_key="dsh", name=name, path=bridge_dir,
+            )
+            important = True
+        elif kind == "no_events":
+            text = self._dialogue(
+                "bridge.no_events",
+                f"{name} 联动已经连着，但还没收到任何事件：重启 {name} 后跑一轮对话，"
+                "桌宠才会知道它在干什么",
+                agent_key="dsh", name=name,
+            )
+            important = False
+        elif kind == "offline_dropped":
+            text = self._dialogue(
+                "bridge.offline_dropped",
+                f"收到 {name} 的桥接记录，但探不到 {name}（端口、桌面端进程、近期写入都没有），"
+                f"这条已忽略：确认 {name} 还在跑；跑在自定义端口时把它写进环境变量 DSH_PORT 后重启桌宠",
+                agent_key="dsh", name=name,
+            )
+            important = True
+        else:
+            return                       # 未知判据：不猜文案，也不打扰用户
+        self._show_link_bubble(text, important=important, duration_ms=9000)
+
+    def _on_dsh_bridge_profile_unregistered(self, agent_key: str, profiles: str,
+                                            gen: int | None = None) -> None:
+        """启动自检发现"profile 存在但没登记桥接插件"：说一句，**不**替用户安装。
+
+        ``dsh`` 没有默认 profile（``--profile`` 是必需参数），``profiles/<name>``
+        是首次运行 ``dsh --profile X`` 才生成的。于是"先开桌宠、后装/首次打开
+        DSH 桌面端"这个常见顺序 = 插件装进了当时存在的 ``web``、用户却用
+        ``desktop`` —— 一个事件都不会有，而且自检永不触发。自检的既有不变量是
+        "绝不替用户安装"（安装需要用户同意），这里只把这件事变成一句话。
+        """
+        if not self._dsh_convergence_current(gen):
+            return
+        name = self.AGENT_NAMES["dsh"]
+        text = self._dialogue(
+            "bridge.profile.uncovered",
+            f"{name} 的 profile「{profiles}」里没有装桥接插件：用这个 profile 启动 "
+            f"{name} 时桌宠收不到事件（自检不会替你安装，可以在联动开关里重装一次）",
+            agent_key="dsh", name=name, profile=profiles,
+        )
+        self._show_link_bubble(text, important=True, duration_ms=9000)
 
     def _island_state_for(self, to_state: str) -> str:
         """收敛态 → 灵动岛状态：把「硬失败回合的假 success」翻译成 error。
@@ -4604,7 +4035,7 @@ class AgentLinkManager(QObject):
             return
         name = self.AGENT_NAMES.get(agent_key, agent_key)
         tool = str(payload.get("toolName") or payload.get("tool") or "").strip()
-        session_id = str(payload.get("sessionId") or "")
+        session_id = interaction_session(payload, "approval")
         session_display = self.get_session_display_name(session_id) if session_id else ""
         prefix = f"{session_display} · " if session_display and session_display != f"DSH · {session_id[:8]}" else ""
         # 条件会话字段 + 原始工具名（缺失不注入，渲染端自动隐藏占位符）
@@ -4659,7 +4090,7 @@ class AgentLinkManager(QObject):
         self._register_interaction(agent_key, kind="cordis", text=f"{name} 请求运行：{purpose}",
                                    owner=self._record_writer_owner(record),
                                    request_id=request_id,
-                                   session_id=fields.get("agentId") or fields.get("sessionId"))
+                                   session_id=interaction_session(fields, "cordis"))
 
     def _on_cordis_resolved(self, agent_key: str, payload: dict) -> None:
         """cordis 请求结束：与审批/问题同一份收尾摄入（来源 + 会话 + 同字段身份）。
@@ -4669,10 +4100,13 @@ class AgentLinkManager(QObject):
         把 agent_key 顶替成"会话键"传下去，来源当场丢失，于是 dsh 的收尾会把别的
         来源的同 requestId 交互当成唯一候选一起关掉。"""
         payload = payload if isinstance(payload, dict) else {}
+        identity = interaction_identity(payload)
+        # cordis 的收尾身份**只**认 requestId（与登记端同名同值）：rpcId/approvalId
+        # /callId 属于别的命名空间，混进来会关掉无关交互。
         self._resolve_matching_interaction(
             kind="cordis", agent_key=agent_key,
-            session_id=str(payload.get("agentId") or payload.get("sessionId") or ""),
-            identities={"request_id": str(payload.get("requestId") or "")},
+            session_id=interaction_session(payload, "cordis"),
+            identities={"request_id": identity["request_id"]},
         )
 
     def _on_question_request(self, agent_key: str, payload: dict) -> None:
@@ -4690,7 +4124,7 @@ class AgentLinkManager(QObject):
         questions = payload.get("questions") or []
         if not isinstance(questions, list):
             questions = []
-        session_id = str(payload.get("sessionId") or "")
+        session_id = interaction_session(payload, "question")
         session_display = self.get_session_display_name(session_id) if session_id else ""
         prefix = f"{session_display} · " if session_display and session_display != f"DSH · {session_id[:8]}" else ""
         conditional = self._session_conditional(payload)
@@ -4801,7 +4235,8 @@ class AgentLinkManager(QObject):
 
     #: 交互身份的字段（与源 ID 同序）：同一条交互的重投递必须是**就地更新**，
     #: 收尾帧的匹配也只看这几个字段（同名不同字段不算同一条，见 _resolve_matching_interaction）。
-    _INTERACTION_ID_FIELDS = ("request_id", "rpc_id", "approval_id", "call_id")
+    #: 唯一真源在 ``interaction_identity``（收敛器的超时事实用的是同一张表）。
+    _INTERACTION_ID_FIELDS = INTERACTION_ID_FIELDS
 
     @staticmethod
     def _session_matches(item: dict, session_id: str) -> bool:
@@ -5085,13 +4520,8 @@ class AgentLinkManager(QObject):
 
     @staticmethod
     def _resolved_identities(payload: dict) -> dict[str, str]:
-        """收尾帧载荷 → pending 条目的身份字段（字段名归一，值原样保留）。"""
-        return {
-            "request_id": str(payload.get("requestId") or payload.get("request_id") or ""),
-            "rpc_id": str(payload.get("rpcId") or payload.get("rpc_id") or ""),
-            "approval_id": str(payload.get("approvalId") or payload.get("approval_id") or ""),
-            "call_id": str(payload.get("callId") or payload.get("call_id") or ""),
-        }
+        """收尾帧载荷 → pending 条目的身份字段（归一实现在 ``interaction_identity``）。"""
+        return interaction_identity(payload)
 
     def _on_approval_resolved(self, agent_key: str, payload: dict | None = None) -> None:
         """审批结束（approval/resolved 帧带 rpcId/approvalId，或旧路径
@@ -5110,7 +4540,7 @@ class AgentLinkManager(QObject):
         无 rpcId 的纯提示）。"""
         payload = payload if isinstance(payload, dict) else {}
         identities = self._resolved_identities(payload)
-        session_id = str(payload.get("sessionId") or payload.get("session_id") or "")
+        session_id = interaction_session(payload, "approval")
         matched = self._resolve_matching_interaction(kind="approval", agent_key=agent_key,
                                                      session_id=session_id,
                                                      identities=identities)
@@ -5132,7 +4562,7 @@ class AgentLinkManager(QObject):
         兜底（无 id 的旧路径）仅对无 rpc_id 的纯提示问题生效。"""
         payload = payload if isinstance(payload, dict) else {}
         identities = self._resolved_identities(payload)
-        session_id = str(payload.get("sessionId") or payload.get("session_id") or "")
+        session_id = interaction_session(payload, "question")
         if self._resolve_matching_interaction(kind="question", agent_key=agent_key,
                                               session_id=session_id,
                                               identities=identities) is not None:
@@ -5726,6 +5156,34 @@ class AgentLinkManager(QObject):
                                        session=session,
                                        trusted=event in self._INTERACTION_END_EVENTS)
 
+    def _on_dsh_latch_expired(self, kind: str, session_id: str, identities: dict,
+                              gen: int = 0) -> None:
+        """锁存到期（DSH 漏发 decided/resolved 的兜底）：只收口**到期那一条**卡。
+
+        收敛器 ``tick()`` 到期时产出的事实（kind + 会话 + 身份）在这里落到 pending
+        台账上，用与 resolved 帧**同一个**匹配实现（来源 + 会话 + 身份同字段同值，
+        唯一候选才动）。三条纪律：
+
+        - **不 dismiss_all**：整片清理会顺手撤掉另一个写者还在等的审批/问题——
+          那正是多实例串扰本身；
+        - **不猜**：身份缺失或候选不唯一时一条都不动（``_resolve_matching_interaction``
+          自己留 warning），剩下的由 resolved / lifecycle / 离线收口；
+        - **不是完成**：本方法只删 pending 记录与对应的常驻提醒，不注入状态、不排定
+          或触发完成确认，所以超时不会弹「已完成本轮任务」+ done 音效。
+        """
+        if not self._dsh_convergence_current(gen):
+            return  # 迟到/孤儿/上一代次的排队信号（同 dsh_state_changed 的隔离口径）
+        matched = self._resolve_matching_interaction(
+            kind=str(kind or ""), agent_key="dsh",
+            session_id=str(session_id or ""),
+            identities={str(name): str(value or "")
+                        for name, value in dict(identities or {}).items()},
+        )
+        if matched is None:
+            log.debug("锁存到期未匹配到唯一 pending 交互：kind=%s session=%s identity=%s",
+                      kind, session_id or "<unknown>",
+                      {k: v for k, v in (identities or {}).items() if v})
+
     def _on_dsh_scope_retired(self, owner: str, gen: int = 0) -> None:
         """桥写者被确认死亡：只撤归属它自己的常驻交互与状态簿记，**不报完成**。
 
@@ -5742,24 +5200,12 @@ class AgentLinkManager(QObject):
     @staticmethod
     def _interaction_kind_for(record: dict) -> str:
         """请求类记录 → 交互 kind（不是请求记录返回 ""，调用方直接跳过）。"""
-        event = str((record or {}).get("event") or "")
-        if event in ("approval/request", "approval/requested"):
-            return "approval"
-        if event == "question/requested":
-            return "question"
-        if event == "cordis/request-run":
-            return "cordis"
-        return ""
+        return interaction_kind(record)
 
     @staticmethod
     def _interaction_identity_fields(record: dict) -> dict:
         """记录 → pending 条目的身份字段（与登记端同名，供就地匹配）。"""
-        return {
-            "request_id": record.get("requestId") or record.get("request_id"),
-            "rpc_id": record.get("rpcId") or record.get("rpc_id"),
-            "approval_id": record.get("approvalId") or record.get("approval_id"),
-            "call_id": record.get("callId") or record.get("call_id"),
-        }
+        return interaction_identity(record)
 
     def _on_bridge_owner_attested(self, agent_key: str, record: dict) -> None:
         """重复投递的写者归属补登（去重不去归属）。

@@ -12,10 +12,9 @@
   ``MsBetweenPresents``（Present 间隔）/ ``MsBetweenDisplayChange``（上一帧的上屏
   时长）与 ``TimeInMs``（该帧在录制时间轴上的毫秒时刻）——**按事件时钟**算，
   不按 Python 收到多少行算（见 ``game_fps`` 的列契约说明）。
-- **会话名每次唯一**（``dsh-pet-fps-<pid>-<seq>-<rand>``），停止只停自己那一场
-  （``--terminate_existing_session``）。禁用 ``--stop_existing_session`` 与固定
-  会话名：那是抢别人的采集会话。禁用 ``--restart_as_admin``：静默提权不在本功能
-  的权限边界内（权限不足时如实报错，见下）。
+- **会话名按目标分配**（``dsh-pet-fps-<pid>-<seq>-<rand>``），同目标重开复用本进程
+  分配的名字，停止只按这个名字收口。禁用 ``--stop_existing_session`` 与固定会话名，
+  避免抢占其他采集会话。禁用 ``--restart_as_admin``，权限不足时如实报错。
 - **权限边界**：Windows 上 ETW 会话需要管理员或 "Performance Log Users" 组。
   权限被拒时**不重试**（终态错误 + 官方原文），也不改用户组、不装服务、不提权。
 
@@ -25,9 +24,8 @@
   会话另有**两条**读线程（stdout 行、stderr 尾巴），会话收口时一起结束。
 - 停止默认**不 join**（``stop(wait=False)``）：收口要等下命令 + 有界等它退出，
   在 GUI 线程 join 会把"隐藏灵动岛"卡住。``close()`` 才做有界 join。
-- **代次（generation）隔离**：``stop()`` 之后立刻 ``start()`` 时上一轮线程可能
-  还在收尾——所以每轮线程自带 token，发布前核验"自己还是不是当前代"；每一场
-  采集会话再带一个自增 ``generation`` 进快照，宿主据此丢弃迟到读数。
+- **代次（generation）隔离**：停采会撤销发布 token。停采途中恢复时，下一轮等待
+  旧会话收口后才启动，以免旧线程停到同名的新会话。每场采集仍带独立的快照代次。
 - **有界**：失败重试最多 :data:`MAX_CONSECUTIVE_FAILURES` 次且指数退避，权限类失败
   一次都不重试；行数、stderr 尾巴、原因串全有上限。**不做周期性会话回收**：
   到点换一场会话会在换的那一两秒里断数据（用户看到读数闪空），而它换来的只是
@@ -66,6 +64,7 @@ from typing import Any, Callable
 
 from pet.island import game_fps
 from pet import win_job
+from .. import platform_facts
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +81,8 @@ HOLD_TARGET_SECONDS = 5.0
 STALE_SECONDS = 3.0
 #: 主循环节拍。10Hz 足够让目标切换与停止请求及时被看到，又不会白烧 CPU。
 POLL_SECONDS = 0.1
+#: 短暂隐藏保留当前会话，持续不可见超过此窗口就停采。
+VISIBILITY_GRACE_SECONDS = 2.0
 #: 快照发布节拍（约 4Hz）：读数变化比这快没有意义，回调也不该按帧率刷 GUI。
 PUBLISH_INTERVAL_SECONDS = 0.25
 #: 连续失败几次后放弃自动重开（转为终态错误，等用户显式重试）。
@@ -96,12 +97,8 @@ RESCAN_SECONDS = 2.0
 TERMINATE_TIMEOUT_SECONDS = 3.0
 #: 一场会话收口的等待上限（秒）：等它自己退 → terminate → 必要时 kill。
 STOP_TIMEOUT_SECONDS = 3.0
-#: **退出收口**的外层 join 上限（秒）：必须盖住一场会话自己的最坏收口，否则"有界
-#: 收口"会在 worker 还在硬杀子进程时就返回（子进程过几毫秒才死，解释器可能抢在
-#: 前面退出 = 残留）。上限 = 等官方终止命令 + 等它自己退 + terminate 后再等一拍才 kill。
-#: 正常情况 join 在 worker 一结束就返回（实机约 0.02–0.2s），这个上限只在
-#: "PresentMon 既不理终止命令又不肯退"的病态路径上才用满。
-EXIT_JOIN_TIMEOUT_SECONDS = TERMINATE_TIMEOUT_SECONDS + STOP_TIMEOUT_SECONDS + 1.0
+#: 退出 join 覆盖官方终止、进程退出与升级、同名清理补救及读线程收尾的预算。
+EXIT_JOIN_TIMEOUT_SECONDS = 2 * TERMINATE_TIMEOUT_SECONDS + STOP_TIMEOUT_SECONDS + 4.0
 #: 会话缓冲的行数与 stderr 尾巴上限（超出丢最老的：读数只关心最近几帧）。
 MAX_BUFFERED_LINES = 4096
 MAX_STDERR_LINES = 20
@@ -159,7 +156,7 @@ class FpsSample:
 # ---------------------------------------------------------------- 会话（子进程）
 def _creation_flags() -> int:
     """Windows：隐藏控制台窗口。缺了它每次开会话都闪一个终端（默认终端承载）。"""
-    if os.name != "nt":
+    if not platform_facts.is_windows():
         return 0
     return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
@@ -198,6 +195,7 @@ class FpsSession:
         self._clock = clock
         self._sleep = sleep
         self._proc = None
+        self._trace_stop_attempted = False
         self._lines: deque[str] = deque(maxlen=MAX_BUFFERED_LINES)
         self._stderr: deque[str] = deque(maxlen=MAX_STDERR_LINES)
         self._lock = threading.Lock()
@@ -231,6 +229,7 @@ class FpsSession:
         except OSError as exc:
             raise FpsSessionError(f"采集进程启动失败：{exc}") from exc
         self._proc = proc
+        self._trace_stop_attempted = False
         # 父进程被强杀（TerminateProcess）时 Python 一行清理代码都不会跑，
         # 只有内核还认这个 job —— 采集进程必须挂进去，否则杀桌宠会留下孤儿采集。
         win_job.adopt(proc)
@@ -239,12 +238,13 @@ class FpsSession:
     def _spawn_reader(self, proc) -> None:
         """挂上 stdout 行读取与 stderr 尾巴两条线程（会话收口时结束）。"""
         self._closing.clear()
-        self._threads = [
-            self._new_thread(f"{THREAD_NAME}-stdout", self._read_stdout, proc.stdout),
-            self._new_thread(f"{THREAD_NAME}-stderr", self._read_stderr, proc.stderr),
-        ]
-        for thread in self._threads:
+        for stream, reader, suffix in (
+            (proc.stdout, self._read_stdout, "stdout"),
+            (proc.stderr, self._read_stderr, "stderr"),
+        ):
+            thread = self._new_thread(f"{THREAD_NAME}-{suffix}", reader, stream)
             thread.start()
+            self._threads.append(thread)
 
     def _new_thread(self, name, target, stream):
         return threading.Thread(
@@ -338,15 +338,21 @@ class FpsSession:
         未实机验证**（见 ``docs/PR-REPORT-GAME-FPS-2026-10-11.md``）。
         """
         proc = self._proc
-        if proc is None or proc.poll() is not None:
+        if proc is None:
+            logger.debug("帧率采集：%s 未启动采集进程，无会话可关", self.session_name)
             return
         budget = self._stop_timeout if timeout is None else float(timeout)
-        if terminate_session:
-            self._run_terminate_command()
+        stop_trace = terminate_session and not self._trace_stop_attempted
+        trace_stopped = False
+        if stop_trace:
+            self._trace_stop_attempted = True
+            trace_stopped = self._run_terminate_command()
             deadline = self._clock() + max(0.0, budget)
             while self._clock() < deadline and proc.poll() is None:
                 self._sleep(0.02)
         if proc.poll() is None:
+            # 终止命令可能先于采集进程创建 ETW 会话。硬停后需按名再查收口。
+            trace_stopped = False
             try:
                 proc.terminate()
             except OSError:  # pragma: no cover - 进程恰好已退出
@@ -357,11 +363,31 @@ class FpsSession:
         if proc.poll() is None:
             try:
                 proc.kill()
-            except OSError:  # pragma: no cover
-                pass
+                proc.wait(timeout=0.5)
+            except (OSError, subprocess.TimeoutExpired):  # pragma: no cover
+                logger.warning("帧率采集：%s 的采集进程未确认退出", self.session_name)
+        if stop_trace and not trace_stopped:
+            self._stop_trace_fallback()
 
-    def _run_terminate_command(self) -> None:
-        """跑官方终止命令（有界，超时升 terminate/kill），失败只记日志。"""
+    def _stop_trace_fallback(self) -> None:
+        """官方命令失败后，按同一会话名补一次有界清理。"""
+        if not platform_facts.is_windows():
+            return
+        try:
+            result = subprocess.run(  # noqa: S603 - 固定 argv
+                game_fps.stop_session_args(self.session_name), capture_output=True,
+                timeout=TERMINATE_TIMEOUT_SECONDS, creationflags=_creation_flags(),
+            )
+            if result.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("帧率采集：%s 的 ETW 清理命令失败", self.session_name, exc_info=True)
+            return
+        logger.warning("帧率采集：无法确认 ETW 会话 %s 已关闭（logman rc=%s）",
+                       self.session_name, result.returncode)
+
+    def _run_terminate_command(self) -> bool:
+        """跑官方终止命令，返回是否成功退出。"""
         argv = [str(self.backend)] + game_fps.build_terminate_args(self.session_name)
         try:
             proc = subprocess.Popen(  # noqa: S603 - 同上，绝不过 shell
@@ -373,18 +399,22 @@ class FpsSession:
             )
         except OSError:
             logger.debug("帧率采集：终止命令启动失败（继续按有界等待收口）", exc_info=True)
-            return
+            return False
         win_job.adopt(proc)
         try:
             proc.communicate(timeout=self._terminate_timeout)
         except subprocess.TimeoutExpired:
-            proc.kill()
             try:
+                proc.kill()
                 proc.communicate(timeout=1.0)
-            except Exception:  # pragma: no cover
-                pass
+            except (OSError, subprocess.SubprocessError):  # pragma: no cover
+                logger.warning("帧率采集：%s 的终止进程未确认退出", self.session_name)
         except Exception:  # pragma: no cover
             logger.debug("帧率采集：终止命令等待异常", exc_info=True)
+            return False
+        else:
+            return proc.returncode == 0
+        return False
 
     def close(self) -> None:
         """收口读线程与进程（幂等；有界 join，卡死也不吊住调用方）。"""
@@ -419,14 +449,11 @@ def sweep_stale_sessions(session_name: str, *, once: bool = True) -> list[str]:
     （系统资源不足）——实机现场：整段 FPS 不出数，日志只有一行 1450，而用户
     以前单屏玩游戏能出数（权限没变，是我们自己的会话攒满了）。
 
-    只停 ``dsh-pet-fps-`` 前缀、且**不是本进程建过的任何一场会话**的名字：绝不用
-    通配去抢别人的采集会话（同 ``new_session_name`` 的纪律）。只排除"本次要开的
-    那个名字"是不够的——``stop(wait=False)`` 之后立刻 ``start()`` 时，旧 worker 可能
-    还卡在这次查询里，新的采集会话已经起来了，只认本次名字就会把它当残留停掉。
-    清理是尽力而为，任何失败都只放弃清理，绝不影响随后真正要开的采集会话。
+    只停带 ``dsh-pet-fps-`` 前缀、且不在本进程已登记名称中的会话。当前进程的会话
+    由各自的 ``stop()`` 按名收口。清扫尽力而为，失败不阻断新采集。
 
-    ``once=True``（产品路径）：**一个进程只成功扫一次**。残留只可能来自上一个
-    被强杀的进程，而 ``logman query -ets`` 实测 970ms 中位、``logman stop`` 56ms
+    ``once=True``（产品路径）：**一个进程只成功扫一次**。``logman query -ets``
+    实测 970ms 中位、``logman stop`` 56ms
     ——每换一次游戏目标重付一次查询没有收益。查询失败时闸门不关，下一次还会再试。
     ``once=False`` 供测试与显式排查复扫。
     """
@@ -681,9 +708,11 @@ class FpsMonitor:
         self._fatal_reason = ""
         self._token: object | None = None
         self._thread: threading.Thread | None = None
-        #: 上一轮被停掉的线程（换代清空 ``_thread`` 后，只有这里还能 join 到它）。
-        self._last_stopped_thread: threading.Thread | None = None
         self._stop_event: threading.Event | None = None
+        self._pause_deadline: float | None = None
+        self._named_target: FpsTarget | None = None
+        self._named_epoch = -1
+        self._session_name = ""
         #: 收口时要不要发官方终止命令（见 ``stop``）：默认要；会话结束路径置假。
         self._terminate_session = True
         self._fallback = self._build_fallback()
@@ -695,8 +724,8 @@ class FpsMonitor:
     # ------------------------------------------------------------ 状态
     @property
     def running(self) -> bool:
-        thread = self._thread
-        return bool(thread is not None and thread.is_alive())
+        with self._lock:
+            return self._token is not None
 
     @property
     def mode(self) -> str:
@@ -725,7 +754,8 @@ class FpsMonitor:
         """能力层面的阻塞原因 ``(状态, 原因)``；可用返回 ``("", "")``。
 
         平台判据**只问注入的那一次**（:attr:`_platform_supported`）：``backend_state``
-        会再查一次真实 ``sys.platform``，把"注入的能力可用"在非 Windows 宿主上静默压掉。
+        会再查一次真实平台（``pet.platform_facts.is_windows()``），把"注入的能力可用"
+        在非 Windows 宿主上静默压掉。
         后端只查文件（``backend_problem`` 不碰平台），缺程序照样 ``unsupported`` 带路径。
         """
         if not self._platform_supported():
@@ -779,9 +809,9 @@ class FpsMonitor:
         """注销订阅者；**最后一个订阅者消失即停采**（线程与子进程一起收）。"""
         with self._lock:
             self._subscribers.discard(str(key))
-            empty = not self._subscribers
-        if empty:
-            self._stop_worker(wait=False)
+            if not self._subscribers:
+                self._enabled = False
+                self._halt_worker_locked()
         self._refresh_fallback()
 
     def configure(self, mode: str = "foreground", process: str = "") -> None:
@@ -802,18 +832,31 @@ class FpsMonitor:
     def start(self) -> bool:
         """开始（岛可见 / 开关打开）。**恢复时先清旧值**：上一版读数不是此刻的读数。"""
         with self._lock:
+            if self._pause_deadline is not None and self._clock() >= self._pause_deadline:
+                self._halt_worker_locked()
             self._enabled = True
-            self._fatal_reason = ""
+            if self._pause_deadline is None:
+                self._fatal_reason = ""
+            self._pause_deadline = None
             self._snapshot = None
+            self._terminate_session = True
         self._refresh_fallback()
         return self._maybe_start_worker()
 
+    def pause(self) -> None:
+        """隐藏时清读数，给当前会话一个可取消的停采宽限期。"""
+        with self._lock:
+            if self._thread is not None and self._enabled and self._pause_deadline is None:
+                self._pause_deadline = self._clock() + VISIBILITY_GRACE_SECONDS
+                self._snapshot = None
+        self._refresh_fallback()
+
     def stop(self, wait: bool = False, timeout: float = 2.0, *,
              terminate_session: bool = True) -> None:
-        """停止采集（隐藏岛 / 关开关 / 退出）。
+        """请求立即停采，不等待可见性宽限期。
 
-        默认**不 join**：收口要发终止命令 + 有界等它退出，在 GUI 线程 join 会把
-        "隐藏灵动岛"卡住；换代的 token 保证在途结果不再被发布。``wait=True`` 仅
+        默认**不 join**：收口要发终止命令并有界等待进程退出，发布 token 立即撤销。
+        ``wait=True`` 仅
         测试与退出路径用（至多阻塞 ``timeout`` 秒）。
 
         ``terminate_session=False``（会话结束/关机路径）：收口**不再派生**那条官方
@@ -821,16 +864,19 @@ class FpsMonitor:
         """
         with self._lock:
             self._enabled = False
-            self._snapshot = None
             self._terminate_session = bool(terminate_session)
-        self._stop_worker(wait=wait, timeout=timeout)
+            self._halt_worker_locked()
+            thread = self._thread
+        if wait and thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+            if thread.is_alive():
+                logger.warning("帧率采集：等待采集线程收口超时")
         self._refresh_fallback()
 
     def close(self, *, terminate_session: bool = True) -> None:
         """最终收口（退出路径）：停线程并**有界** join，幂等。
 
-        join 上限用 :data:`EXIT_JOIN_TIMEOUT_SECONDS`（盖住会话自己的最坏收口）——
-        比 ``STOP_TIMEOUT_SECONDS`` 大，正是为了让"返回即已收完"这句话成立。
+        join 预算见 :data:`EXIT_JOIN_TIMEOUT_SECONDS`。超时会记录警告。
         """
         self.stop(wait=True, timeout=EXIT_JOIN_TIMEOUT_SECONDS,
                   terminate_session=terminate_session)
@@ -844,40 +890,28 @@ class FpsMonitor:
         with self._lock:
             if not self._enabled or not self._subscribers:
                 return False
-            if self._thread is not None and self._thread.is_alive():
-                return True
-            event = threading.Event()
-            token = object()
-            self._stop_event = event
-            self._token = token
-            thread = threading.Thread(
-                target=self._run, args=(event, token), daemon=True, name=THREAD_NAME,
-            )
-            self._thread = thread
-        thread.start()
-        return True
+            if self._thread is not None or self._pause_deadline is not None:
+                return False
+            self._launch_worker_locked()
+            return True
 
-    def _stop_worker(self, *, wait: bool, timeout: float = 2.0) -> None:
-        event, self._stop_event = self._stop_event, None
-        if event is not None:
-            event.set()
-        thread, self._thread = self._thread, None
-        with self._lock:
-            # 换代：在途（已退订/已停止）的那一轮不许再发布读数。
-            self._token = None
-        # **留着上一轮的线程引用**：换代纪律把 ``self._thread`` 清空（本方法 + ``_run``
-        # 的 finally 都清），所以非阻塞 ``stop()`` 之后再也没有人能 join 到它——
-        # 于是"退出收口"看起来做了、其实把会话收口丢给守护线程就返回了，解释器随后
-        # 退出就留下采集进程与它那场独占 ETW 会话。有界收口（``close``）必须能等到
-        # **上一轮**真的跑完（worker 的 finally 里就是 ``session.stop/close``）。
-        if thread is not None:
-            self._last_stopped_thread = thread
-        target = thread if thread is not None else self._last_stopped_thread
-        if not wait or target is None or target is threading.current_thread():
-            return
-        target.join(timeout)
-        if not target.is_alive():
-            self._last_stopped_thread = None
+    def _launch_worker_locked(self) -> None:
+        event = threading.Event()
+        token = object()
+        thread = threading.Thread(
+            target=self._run, args=(event, token), daemon=True, name=THREAD_NAME,
+        )
+        thread.start()
+        self._stop_event = event
+        self._token = token
+        self._thread = thread
+
+    def _halt_worker_locked(self) -> None:
+        self._pause_deadline = None
+        self._snapshot = None
+        self._token = None
+        if self._stop_event is not None:
+            self._stop_event.set()
 
     # ------------------------------------------------------------ 主循环
     def _run(self, stop: threading.Event, token: object) -> None:
@@ -886,17 +920,23 @@ class FpsMonitor:
             while not stop.is_set():
                 now = self._clock()
                 with self._lock:
-                    active = bool(self._subscribers) and self._enabled
+                    if stop.is_set():
+                        break
+                    paused = self._pause_deadline is not None
+                    if paused and now >= self._pause_deadline:
+                        self._enabled = False
+                        self._halt_worker_locked()
+                        break
                     epoch = self._epoch
-                if not active:
-                    break
                 if epoch != runtime.epoch:
                     runtime.epoch = epoch
                     self._close_session(runtime, drop_target=True)
-                self._supervise(runtime, now)
+                if not paused:
+                    self._supervise(runtime, now)
                 self._pump(runtime)
                 self._check_backend(runtime, now)
-                self._publish(runtime, now, token)
+                if not paused:
+                    self._publish(runtime, now, token)
                 if stop.wait(self._poll_seconds):
                     break
         except Exception:  # pragma: no cover - 守护线程里不许把异常抛给解释器
@@ -904,9 +944,17 @@ class FpsMonitor:
         finally:
             self._close_session(runtime, drop_target=True)
             with self._lock:
-                if self._token is token:
-                    self._token = None
-                    self._thread = None
+                self._token = None
+                self._thread = None
+                self._stop_event = None
+                # 停采途中收到恢复请求：等旧会话收完，才允许同名会话重开。
+                if stop.is_set() and self._enabled and self._subscribers:
+                    if self._pause_deadline is None:
+                        self._launch_worker_locked()
+                    else:
+                        # 已经收完，随后到的隐藏请求无需再挂宽限期。
+                        self._enabled = False
+                        self._pause_deadline = None
 
     # ------------------------------------------------------------ 目标监督
     def _supervise(self, runtime: _Runtime, now: float) -> None:
@@ -1021,20 +1069,34 @@ class FpsMonitor:
     # ------------------------------------------------------------ 会话开合
     def _open_session(self, runtime: _Runtime, target: FpsTarget, now: float) -> None:
         """换到新目标：**先停旧的再起新的**（一次只有一个采集会话）。"""
+        with self._lock:
+            if (self._token is None or self._pause_deadline is not None
+                    or self._epoch != runtime.epoch):
+                return
         self._close_session(runtime, drop_target=True)
-        # 换代即清窗：上一段的帧区间绝不许跨目标残留（那是"把别的东西的帧
-        # 算到新目标头上"的另一条路径）。
+        # 上一段的帧区间不能跨目标残留。
         runtime.window.reset()
-        session_name = game_fps.new_session_name()
+        if (runtime.epoch != self._named_epoch or not target.same(self._named_target)
+                or (self._named_target is not None and target.name != self._named_target.name)):
+            self._session_name = game_fps.new_session_name()
+            self._named_target = target
+            self._named_epoch = runtime.epoch
+        session_name = self._session_name
         try:
-            session = self._session_factory(target.pid, target.name, session_name)
-            session.start()
+            runtime.session = self._session_factory(target.pid, target.name, session_name)
+            with self._lock:
+                cancelled = (self._token is None or self._pause_deadline is not None
+                             or self._epoch != runtime.epoch)
+            if cancelled:
+                self._close_session(runtime, drop_target=True)
+                return
+            runtime.session.start()
         except Exception as exc:
+            self._close_session(runtime, drop_target=True)
             reason = str(exc) or type(exc).__name__
             self._note_failure(runtime, 1, reason)
             logger.info("帧率采集：会话启动失败：%s", reason)
             return
-        runtime.session = session
         runtime.columns = None
         runtime.clock_column = ""
         runtime.clock_offset = None
@@ -1282,9 +1344,9 @@ class FpsMonitor:
         return detail
 
     def _publish_sample(self, sample: FpsSample, token: object) -> bool:
-        """发布一份读数；**只认当前代**（已停止/已换代的那一轮直接丢弃）。"""
+        """发布一份读数；停采或隐藏时拒绝在途发布。"""
         with self._lock:
-            if self._token is not token:
+            if self._token is not token or self._pause_deadline is not None:
                 return False
             self._snapshot = sample
         if callable(self._on_sample):

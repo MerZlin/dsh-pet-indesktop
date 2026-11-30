@@ -10,7 +10,7 @@
 本模块只做两件事：
 1. **探测**会话结束：Windows 上经应用级原生事件过滤器捕获
    ``WM_QUERYENDSESSION`` / ``WM_ENDSESSION``；并连接 Qt 会话框架信号
-   ``commitDataRequest`` / ``aboutToQuit`` 作次生兜底。
+   ``commitDataRequest`` 作次生兜底（正常退出由 AppShell 收口）。
 2. **置位**进程级闸门 ``pet.webm_clip.set_session_ending()``，并调用注入的
    安全网回调（``AppShell._on_session_end``）终止现有 reader。
 
@@ -33,13 +33,13 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import os
 from ctypes import wintypes
 from typing import Callable, Optional
 
 import shiboken6
 from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject
 
+from . import platform_facts
 from . import webm_clip
 
 logger = logging.getLogger(__name__)
@@ -271,7 +271,7 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
         if self._app is None or not shiboken6.isValid(self._app):
             return False
         self.connect_app_signals()
-        if self._install_native_filter and os.name == 'nt':
+        if self._install_native_filter and platform_facts.is_windows():
             try:
                 self._app.installNativeEventFilter(self)
             except AttributeError:
@@ -309,20 +309,19 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
         """连接 Qt 会话框架信号（次生兜底路径；幂等）。"""
         if self._signals_connected or self._app is None:
             return False
-        connected = False
-        for name, reason in (('commitDataRequest', 'qt_commit_data_request'),
-                             ('aboutToQuit', 'about_to_quit')):
-            signal = getattr(self._app, name, None)
-            if signal is None:
-                continue
-            try:
-                signal.connect(lambda _reason=reason: self.arm(_reason))
-            except Exception:
-                logger.debug('连接 %s 会话信号失败', name, exc_info=True)
-            else:
-                connected = True
-        self._signals_connected = connected
-        return connected
+        signal = getattr(self._app, "commitDataRequest", None)
+        if signal is None:
+            return False
+        try:
+            signal.connect(self._on_commit_data)
+        except Exception:
+            logger.debug('连接 commitDataRequest 会话信号失败', exc_info=True)
+            return False
+        self._signals_connected = True
+        return True
+
+    def _on_commit_data(self, *_args) -> None:
+        self.arm("qt_commit_data_request")
 
     # ------------------------------------------------------------ 原生过滤器
     def nativeEventFilter(self, event_type, message):  # noqa: N802 - Qt API
@@ -368,7 +367,7 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
         记日志：**降级为不支持锁屏探测**，挂起/恢复（WM_POWERBROADCAST 无需
         注册）与关机探测照常工作。幂等：同一 hwnd 不重复注册。
         """
-        if os.name != 'nt':
+        if not platform_facts.is_windows():
             return False
         hwnd = int(hwnd or 0)
         if hwnd == 0:
@@ -394,7 +393,7 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
     def unregister_session_notifications(self) -> None:
         """关闭时反注册（幂等；未注册成功时绝不去摘别人的注册）。"""
         hwnd, self._wts_hwnd = self._wts_hwnd, 0
-        if not hwnd or os.name != 'nt':
+        if not hwnd or not platform_facts.is_windows():
             return
         try:
             _wts_unregister_session_notification(hwnd)
@@ -407,7 +406,7 @@ class SessionWatcher(QObject, QAbstractNativeEventFilter):
 
         顺序不可颠倒：闸门先落，后续任何代码路径、任何回调异常都不可能再让
         ffmpeg 起来。回调只跑一次（重复的 WM_QUERYENDSESSION/WM_ENDSESSION 与
-        aboutToQuit 都会到这里）。
+        commitDataRequest 都会到这里）。
 
         ``reason`` 是日志标签：Qt 的 ``commitDataRequest`` 会把 ``QSessionManager``
         作为信号参数传进来（实测打包产物日志里出现过对象 repr），非字符串一律
@@ -440,7 +439,7 @@ def install_session_watcher(app=None, on_session_end=None,
     """便捷入口：创建并安装探测器（AppShell / OverlayShell 使用）。
 
     平台判定在 ``SessionWatcher.install()`` 内完成：只有 Windows
-    （``os.name == 'nt'``）才注册原生事件过滤器，POSIX 上仅保留闸门与 Qt
+    （``pet.platform_facts.is_windows()``）才注册原生事件过滤器，POSIX 上仅保留闸门与 Qt
     会话信号接线。锁屏通知的注册（``register_session_notifications``）由调用方
     在拿到窗口句柄后单独触发（非 Windows 上是 no-op）。
     """

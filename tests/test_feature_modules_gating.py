@@ -758,21 +758,30 @@ def test_voice_domain_present_when_only_festival_off(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- 期 3b：music 模块
-_MUSIC_ACTIONS = (
+#: 音乐模块的菜单动作：**控制项**是固定几条（这一段逐字钉住，删了就是产品缺项），
+#: **启动项**按播放器注册表派生（``music_open_<key>``）——注册表加播放器时这里
+#: 不再需要手抄一条，而 features.py / 模板 / 注册表三者漂移照样红。
+_MUSIC_CONTROL_ACTIONS = (
     "music_pause",
     "music_next",
     "music_prev",
     "music_quit",
     "music_lyric_align",
-    "music_open_netease",
-    "music_open_qqmusic",
-    "music_open_kugou",
-    "music_open_soda",
 )
 
 
+def _music_actions() -> tuple[str, ...]:
+    from pet.music import players as music_players
+
+    return _MUSIC_CONTROL_ACTIONS + tuple(
+        f"music_open_{key}" for key in music_players.player_keys())
+
+
+_MUSIC_ACTIONS = _music_actions()
+
+
 class _MusicPet:
-    """菜单投影用的最小宿主：歌词开关开着，九条音乐动作因此都进入可用集。"""
+    """菜单投影用的最小宿主：歌词开关开着，全部音乐动作因此都进入可用集。"""
 
     class _Cfg:
         def get(self, key, default=None):
@@ -2258,7 +2267,7 @@ def test_stream_capture_row_present_by_default(tmp_path, monkeypatch):
     import sys
 
     if sys.platform != "win32":
-        # 控件只在 Windows 创建（settings_pet_controls.py:499 的既有平台分支）
+        # 控件只在 Windows 创建（`pet/settings_pet_controls.py::build_pet_controls` 的既有平台分支）
         return
     from pet.modern_settings_dialog import SettingRow
 

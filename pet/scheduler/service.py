@@ -33,7 +33,7 @@ from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
 
 from .. import window_alerts
 from . import actions as actions_module
-from . import audit, engine, model, policy, store, timeline
+from . import audit, engine, harness_action, model, policy, store, timeline
 
 __all__ = ["SchedulerService", "ServiceDelivery", "PendingOccurrence"]
 
@@ -157,6 +157,7 @@ class SchedulerService(QObject):
         presence_provider=None,
         enabled_provider=None,
         coordinator_provider=None,
+        goal_submit=None,
         tool_runner=None,
         clock=None,
         tz=None,
@@ -171,6 +172,9 @@ class SchedulerService(QObject):
         self._presence_provider = presence_provider
         self._enabled_provider = enabled_provider
         self._coordinator_provider = coordinator_provider
+        #: 后台目标的投递口（`submit_goal_window`）。装配层注入；`None` = 这条能力在这个
+        #: 装配里不存在，A3-goal 的到点会记 `failed/goal_unavailable`，而不是假装投过。
+        self._goal_submit = goal_submit
         self._tool_runner = tool_runner
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._tz = tz
@@ -206,6 +210,7 @@ class SchedulerService(QObject):
             self._run_tool, spawn=spawn or actions_module._spawn  # noqa: SLF001
         )
         self._exec = None
+        self._goal = None
         self.action_finished.connect(self._finish_occurrence, Qt.ConnectionType.QueuedConnection)
 
     # ==================================================================
@@ -228,6 +233,17 @@ class SchedulerService(QObject):
             coordinator, spawn=self._spawn or actions_module._spawn  # noqa: SLF001
         )
         return self._exec
+
+    def _ensure_goal(self):
+        """第四种动作类的派发器；没有投递口就是"这条能力不存在"，不是一个假的成功。"""
+        if self._goal is not None:
+            return self._goal
+        if self._goal_submit is None:
+            return None
+        self._goal = harness_action.HarnessGoalAction(
+            self._goal_submit, spawn=self._spawn or actions_module._spawn
+        )
+        return self._goal
 
     def start(self) -> None:
         """启动入口：加载 → 恢复 → replan（补错过）→ rearm（§2.3.4 第一行）。"""
@@ -643,6 +659,16 @@ class SchedulerService(QObject):
                 self._notify.dispatch(task, decision, on_done=on_done)
             elif decision.dispatch == engine.DECISION_DISPATCH_TOOL:
                 self._tool.dispatch(task, decision, on_done=on_done)
+            elif decision.dispatch == engine.DECISION_DISPATCH_GOAL:
+                action = self._ensure_goal()
+                if action is None:
+                    on_done(
+                        actions_module.ActionReport(
+                            engine.END_FAILED, "goal_unavailable", detail="no_submit_provider"
+                        )
+                    )
+                else:
+                    action.dispatch(task, decision, on_done=on_done)
             else:
                 action = self._ensure_exec()
                 if action is None:
@@ -1382,6 +1408,10 @@ class SchedulerService(QObject):
             return bool(self._enabled_provider())
         except Exception:  # noqa: BLE001 - 开关读不到按"关"处理（保守方向）
             return False
+
+    def is_enabled(self) -> bool:
+        """总开关的只读快照（页面要说"现在开了也不触发"时用它，别去读私有字段）。"""
+        return self._is_enabled()
 
     def _run_tool(self, name: str, args: dict, *, character: str = ""):
         """工具面的唯一入口；`character` 决定记忆写进**哪个角色**（工具面按它装配）。"""

@@ -82,6 +82,10 @@ class FakeClip(QObject):
     def set_playback_speed(self, speed):
         pass
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
 
 class FakeLibrary:
     def __init__(self, clip, character_id="fake_char"):
@@ -541,15 +545,24 @@ def _premultiplied_frame(w, h):
     return img
 
 
-def test_identity_frame_skips_convert_and_scale():
+def test_identity_frame_skips_convert_and_scale(monkeypatch):
     """O1：格式已是 ARGB32_Premultiplied 不 convert；目标尺寸==源尺寸不 scaled。
 
     scale=0.5 × dpr=1.0 的目标物理尺寸恰为 320×180（=源尺寸），格式也已预乘：
     整条链都是恒等变换。两条短路的成本收益在真素材上量不出（Qt 自己对同格式
     convert / 同尺寸 smooth scaled 已各短路到 ~1-2µs，见证据目录微基准），
     保留它们是为了不再白调那两次 API；这里钉的是**语义不变**：结果尺寸/格式/
-    命中图仍与逐级变换一致，且命中图绝不与帧缓冲别名。
+    命中图仍与逐级变换一致。
+
+    命中图的别名口径按 C3D 分成两态（默认已翻成零拷贝）：
+    - 默认（``HIT_IMAGE_TAKE_OWNERSHIP=True``）：整链短路后 ``img`` 就是帧本身，
+      命中图**直接持有**它（同一 pixel buffer，`cacheKey()` 相同）；
+    - 切回复制模式：命中图必须是**独立缓冲**（V-15 的深拷贝）。
+    两态的命中结果与绘制内容逐位相同（``tests/test_hit_image_default.py``
+    的 alpha 网格用例守着全链路）。
     """
+    from pet import pet_sprite as sprite_mod
+
     frame = _premultiplied_frame(LOGICAL_W, LOGICAL_H)      # 320×180 预乘
     sprite = _make_sprite(scale=SCALE, dpr=1.0, clip=FakeClip(frame))
     frame.calls.clear()
@@ -559,39 +572,74 @@ def test_identity_frame_skips_convert_and_scale():
 
     assert frame.calls == [], f"恒等帧不得走任何变换：{frame.calls}"
     assert (sprite._pixmap.width(), sprite._pixmap.height()) == (LOGICAL_W, LOGICAL_H)
-    # V-15 别名面：整链短路后 img 就是帧本身，命中图必须是独立缓冲（深拷贝）
+    # C3D 默认：整链短路后 img 就是帧本身 → 命中图直接持有它（零拷贝）
+    assert sprite_mod.HIT_IMAGE_TAKE_OWNERSHIP is True
+    assert sprite._hit_image.cacheKey() == frame.cacheKey()
+
+    # 复制模式下仍是独立缓冲（V-15 的原始口径，保留为可切换的对照）
+    monkeypatch.setattr(sprite_mod, "HIT_IMAGE_TAKE_OWNERSHIP", False)
+    sprite._frame_sig = None
+    assert sprite._rebuild_pixmap() is True
     assert sprite._hit_image.cacheKey() != frame.cacheKey()
+
     assert sprite._hit_image.format() == QImage.Format.Format_ARGB32_Premultiplied
     assert sprite._hit_image is not None
     assert sprite.alpha_at(QPoint(5, LOGICAL_H // 2)) == 255
 
 
-def test_needed_transforms_still_run_in_order():
-    """O1 反向守门：源格式/尺寸不匹配时链条逐级照旧（顺序 = 先预乘再缩放）。"""
+def _spy_resample(monkeypatch):
+    """重采样探针：记录**调用当时**已发生的变换序列与目标尺寸（CPU 第二刀）。
+
+    ``_TransformProbe`` 只能看见 ``QImage`` 自己的方法（convert/flipped/…），
+    而重采样已改成模块级函数 ``pet_sprite.resample_frame``（一次 QPainter 平滑
+    变换采样）。所以"该跳的跳、该做的按序做"这条不变量改由本探针钉住：包装
+    模块属性后，重采样一旦发生就记下它**之前**跑过哪些变换——顺序仍然机器可验。
+    """
+    seen: list = []
+    from pet import pet_sprite as sprite_mod
+    real = sprite_mod.resample_frame
+
+    def spy(img, width, height):
+        seen.append((list(getattr(img, "calls", [])), (width, height)))
+        return real(img, width, height)
+
+    monkeypatch.setattr(sprite_mod, "resample_frame", spy)
+    return seen
+
+
+def test_needed_transforms_still_run_in_order(monkeypatch):
+    """O1 反向守门：源格式/尺寸不匹配时链条逐级照旧（顺序 = 先预乘再重采样）。"""
     raw = _TransformProbe(catalog.CANVAS_W, catalog.CANVAS_H,
                           QImage.Format.Format_ARGB32)      # 640×360 直通 alpha
     raw.fill(Qt.GlobalColor.transparent)
     sprite = _make_sprite(scale=SCALE, dpr=1.0, clip=FakeClip(raw))
 
+    seen = _spy_resample(monkeypatch)
     raw.calls.clear()
     sprite._frame_sig = None                                # 320×180 目标：两级都不恒等
     assert sprite._rebuild_pixmap() is True
-    assert raw.calls == ["convert", "scaled"]               # 顺序不可交换（防暗边）
+    # 顺序不可交换（防暗边）：预乘必须在重采样之前；重采样恰好一次
+    assert seen == [(["convert"], (LOGICAL_W, LOGICAL_H))], seen
+    assert raw.calls == ["convert"]
     assert (sprite._pixmap.width(), sprite._pixmap.height()) == (LOGICAL_W, LOGICAL_H)
 
+    seen.clear()
     raw.calls.clear()
     sprite.set_dpr(2.0)                                     # 640×360 目标：缩放恒等
     assert raw.calls == ["convert"]
+    assert seen == [], "目标尺寸等于帧尺寸时不得重采样"
     assert (sprite._pixmap.width(), sprite._pixmap.height()) == (LOGICAL_W * 2, LOGICAL_H * 2)
 
     sprite.facing = "right"                                 # 镜像分支：flipped 在最前
+    seen.clear()
     raw.calls.clear()
     sprite._frame_sig = None
     sprite._rebuild_pixmap()
     assert raw.calls == ["flipped", "convert"]
+    assert seen == [], "镜像帧尺寸仍等于目标尺寸，也不得重采样"
 
 
-def test_mirror_uses_flipped_horizontal():
+def test_mirror_uses_flipped_horizontal(monkeypatch):
     """O1：mirrored(True, False) → flipped(Qt.Horizontal)，轴向不变（左右镜像）。
 
     左上角小块镜像后必须落在右上角；上下镜像/不镜像都过不了这组断言。
@@ -605,12 +653,15 @@ def test_mirror_uses_flipped_horizontal():
 
     sprite = _make_sprite(scale=SCALE, dpr=1.0, clip=FakeClip(img))
     sprite.facing = "right"
+    seen = _spy_resample(monkeypatch)
     img.calls.clear()
     sprite._frame_sig = None
     assert sprite._rebuild_pixmap() is True
 
-    assert img.calls == ["flipped", "convert", "scaled"], \
+    assert img.calls == ["flipped", "convert"], \
         f"镜像必须走 flipped（mirrored 已废弃）：{img.calls}"
+    assert seen == [(["flipped", "convert"], (LOGICAL_W, LOGICAL_H))], \
+        f"镜像帧必须再重采样一次（且在 flipped/convert 之后）：{seen}"
     out = sprite._pixmap.toImage()
     # 64×32 源块 ×0.5 → 物理 32×16，镜像后贴右边缘
     assert out.pixelColor(LOGICAL_W - 8, 8) == QColor(0, 255, 0, 255)
@@ -619,8 +670,10 @@ def test_mirror_uses_flipped_horizontal():
     assert out.pixelColor(LOGICAL_W - 8, LOGICAL_H - 8).alpha() == 0
 
     sprite.facing = "left"                                   # 回正：不镜像
+    seen.clear()
     img.calls.clear()
     sprite._frame_sig = None
     sprite._rebuild_pixmap()
-    assert img.calls == ["convert", "scaled"]                # 无 flipped
+    assert img.calls == ["convert"]                          # 无 flipped
+    assert seen == [(["convert"], (LOGICAL_W, LOGICAL_H))], seen
     assert sprite._pixmap.toImage().pixelColor(8, 8) == QColor(0, 255, 0, 255)

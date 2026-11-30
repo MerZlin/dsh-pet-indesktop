@@ -22,7 +22,8 @@ PET = ROOT / "pet"
 
 #: 对话里**不该**再出现的工具（现实工具 + 模型自发记忆 + 定时任务）。
 FORBIDDEN_TOOLS = frozenset({
-    "fs_read", "fs_list", "fs_write", "fs_edit", "fs_undo", "fs_move",
+    "fs_read", "fs_list", "fs_find", "fs_grep", "fs_read_many",
+    "fs_write", "fs_edit", "fs_undo", "fs_move",
     "memory_remember", "memory_forget",
     "screen_ocr", "screen_look",
     "exec_shell",
@@ -77,7 +78,7 @@ def _sources(*relative):
 
 
 def test_chat_windows_never_build_an_agent_runtime():
-    sources = _sources("chat/widgets.py", "chat/legacy_widgets.py", "quick_chat.py")
+    sources = _sources("chat/widgets.py", "chat/legacy_widgets.py", "chat/session_controller.py", "quick_chat.py")
     for rel, text in sources.items():
         assert "build_agent_runtime(" not in text, f"{rel} 仍在构造 AgentRuntime（4.5 口径不允许）"
         # 允许**显式置空**（`config.agent = None`）：这正是 4.5 的口径；
@@ -90,7 +91,7 @@ def test_chat_windows_never_build_an_agent_runtime():
 
 
 def test_chat_windows_do_not_import_the_agent_runtime_builder():
-    sources = _sources("chat/widgets.py", "chat/legacy_widgets.py")
+    sources = _sources("chat/widgets.py", "chat/legacy_widgets.py", "chat/session_controller.py")
     for rel, text in sources.items():
         assert "from .agent_tools import build_agent_runtime" not in text, rel
         assert "import build_agent_runtime" not in text, rel

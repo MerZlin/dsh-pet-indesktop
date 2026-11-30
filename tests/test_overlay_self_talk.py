@@ -92,7 +92,7 @@ def test_periodic_timer_timeout_shows_bubble_and_reschedules(tmp_path):
     shell, _config = _make_shell(tmp_path, _talk_values())
     try:
         shell.overlay.show()
-        # _init_self_talk 末尾即排程（window.py:740）；5s 间隔钉死可精确断言
+        # _init_self_talk 末尾即排程（`overlay_shell.py::OverlayShell._init_self_talk`）；5s 间隔钉死可精确断言
         assert shell._self_talk_timer.isActive() is True
         assert shell._self_talk_timer.interval() == 5000
 
@@ -211,7 +211,7 @@ def _click_sprite(shell):
 
 
 def test_click_shows_self_talk_and_reschedules(tmp_path):
-    """点击 sprite → 出气泡 + after_display 重排定时器（window.py:3370-3377 语义）。"""
+    """点击 sprite → 出气泡 + after_display 重排定时器（legacy ``window.py`` 语义）。"""
     shell, _config = _make_shell(
         tmp_path, _talk_values(click_show_self_talk=True))
     try:
@@ -273,7 +273,7 @@ def test_click_with_self_talk_off_keeps_bubble_quiet(tmp_path):
 
 
 def test_click_show_balance_routes_to_shell_show_balance(tmp_path):
-    """click_show_balance 优先：转 ``AppShell.show_balance``（window.py:3370-3371）。"""
+    """click_show_balance 优先：转 ``services/balance.py::BalanceAssembly.show_balance``。"""
     shell, _config = _make_shell(
         tmp_path, _talk_values(click_show_balance=True, click_show_self_talk=True))
     calls: list = []

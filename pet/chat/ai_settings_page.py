@@ -10,6 +10,7 @@ import threading
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -40,7 +41,9 @@ from ..settings_widgets import (
     SettingRow,
     SettingsCard,
 )
+from . import agent_progress
 from .memory import LAYERS, ChatMemory, layer_of, memory_path
+from . import memory_binding
 from .memory_dream import DISPLAY_CONFLICT_TOP
 from .memory_recall import LAYER_LABELS, PAIRWISE_SCAN_PER_LAYER, is_archived
 from .themes import CHAT_UI_STYLE_LABELS, CHAT_UI_VIEW_ASPECT, theme_names
@@ -55,9 +58,14 @@ class _AiSettingsPage(QWidget):
         self.setObjectName("aiSettingsContent")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         # No-chat bundles exclude pet.chat and never construct this optional page.
-        from .models import ProviderConfig, SecretStore, WEB_SEARCH_KEYED_ENGINES
+        from .models import (
+            HARNESS_PROTOCOL_LABELS,
+            HARNESS_PROTOCOLS,
+            ProviderConfig,
+            SecretStore,
+            WEB_SEARCH_KEYED_ENGINES,
+        )
         from .providers import test_connection
-        from .web_search import ENGINE_LABELS
 
         self.config = config
         self._provider_config_type = ProviderConfig
@@ -81,6 +89,14 @@ class _AiSettingsPage(QWidget):
         self.name = _line_edit(provider.name)
         self.url = _line_edit(provider.base_url)
         self.model = _line_edit(provider.model)
+        # 协议（N05）：决定 Harness 拿到哪个 `--provider`。取值与显示名同源于 models，
+        # 本页不另写协议字面量；顺序即下拉顺序。
+        self.protocol = ModernSelect(self, width=230)
+        for protocol_id in HARNESS_PROTOCOLS:
+            self.protocol.addItem(HARNESS_PROTOCOL_LABELS[protocol_id], protocol_id)
+        # 自绘文本区不带省略号：按最长项算宽（``suggestedWidth``），手算固定值会把末字裁掉。
+        self.protocol.setFixedWidth(max(230, self.protocol.suggestedWidth()))
+        self.protocol.setCurrentData(provider.protocol)
         self.key = _line_edit(password=True)
         self.prompt = QPlainTextEdit(self.settings.default_system_prompt)
         self.prompt.setMinimumSize(240, 80)
@@ -92,9 +108,28 @@ class _AiSettingsPage(QWidget):
         self.temperature.setRange(0.0, 2.0)
         self.temperature.setSingleStep(0.1)
         self.temperature.setValue(provider.temperature)
-        self.tokens = BrowserSpinBox()
-        self.tokens.setRange(1, 131072)
-        self.tokens.setValue(provider.max_tokens)
+        # Compatibility-only preference: keep existing per-provider values intact without
+        # exposing a model-output limit control to ordinary users.
+        self._max_tokens_preference = int(provider.max_tokens)
+        # 模型能力（事实，不是偏好）：0 = 没声明 → 交给服务商接口自动发现。
+        # 用 0 + specialValueText 表达"留空"：QSpinBox 装不下空串，而 0 个 token 的
+        # 窗口本身不存在，所以这个取值不可能有第二种含义。
+        # 宽度 116 而不是同类控件的 92：这两个数的量级到 7 位（如 1000000），92px 的
+        # 自绘区放不下 7 位数字（实测字宽 84px + 箭头位），用户会看不见自己填的值。
+        self.context_window = ModernSelect(self, width=180)
+        self.context_window.addItem("自动识别", "auto")
+        for value, label in ((1_000_000, "1M tokens"), (700_000, "700k tokens"),
+                             (500_000, "500k tokens"), (256_000, "256k tokens")):
+            self.context_window.addItem(label, value)
+        self.context_window.addItem("自定义…", "custom")
+        self.context_window_custom = _line_edit()
+        self.context_window_custom.setValidator(QIntValidator(1, 2_000_000, self))
+        self.context_window_custom.setPlaceholderText("输入上下文窗口 tokens")
+        self.context_window_custom.setFixedWidth(180)
+        self.context_window_custom.setVisible(False)
+        self.context_window.currentIndexChanged.connect(self._update_context_window_custom)
+        self.context_window_custom.textChanged.connect(self._update_context_window_custom)
+        self._set_context_window_value(provider.context_window)
         self.skip_ssl = ToggleSwitch()
         self.skip_ssl.setChecked(not provider.verify_ssl)
         # 深度思考（按 provider 保存）
@@ -114,9 +149,13 @@ class _AiSettingsPage(QWidget):
         self.web_search_enabled = ToggleSwitch()
         self.web_search_enabled.setChecked(bool(web.enabled))
         self.web_search_engine = ModernSelect(self, width=230)
-        for engine_id, engine_label in ENGINE_LABELS.items():
-            self.web_search_engine.addItem(engine_label, engine_id)
-        self.web_search_engine.setCurrentData(web.engine)
+        # 引擎名单**只有一份**（`pet/assistant/settings_sections.search_source_items`）：
+        # 常规面 4 项（自动 / 百度 / DuckDuckGo / Bing），配置里残留被移除的引擎时补一项
+        # 合成项并选中它（`已配置：<引擎名>`，data 就是原值，不动用户存着的东西）。
+        # 这一页与助手设置页那一行因此不会再各说一份名单——两份一定会漂。
+        from pet.assistant.settings_sections import fill_search_sources
+
+        fill_search_sources(self.web_search_engine, web.engine)
         self.web_search_key = _line_edit(password=True)
         self.web_search_key.setPlaceholderText("已保存则留空；输入新值将覆盖")
         self.web_search_results = BrowserSpinBox()
@@ -128,7 +167,12 @@ class _AiSettingsPage(QWidget):
         # 助手回复朗读（全局，默认关）：复用语音报时那条音频通道，只念对话不念歌词。
         self.chat_reply_voice = ToggleSwitch()
         self.chat_reply_voice.setChecked(bool(config.get("chat_reply_voice_enabled", False)))
-        # 对话全局记忆（档 A 手动钉，全局，默认开）：注入总开关 + 记忆管理入口。
+        # 对话全局记忆（档 A 手动钉）：批 10C W4 起**设置页不再有任何记忆入口**
+        # （总开关 / 自动提炼 / 提炼频率 / 记忆管理 / dream 四键 / 立即整理全部撤掉，
+        # 纯静默：读、写、提炼、整理照常按配置运行，用户不需要也不被要求调它们）。
+        # 控件对象**必须保留**：`save()` 靠它们把旧配置原样写回（见 save 里的
+        # `chat_memory_*` 几行）——删控件就等于把"以前关过记忆"的用户静默改回默认值。
+        # 它们不进任何布局、不可见、也没有 row，因此不会成为可点入口。
         self.chat_memory_enabled = ToggleSwitch()
         self.chat_memory_enabled.setChecked(bool(config.get("chat_memory_enabled", True)))
         # 档 B 自动提炼（默认开：被动形成；文案如实写明会多用模型调用）。
@@ -137,14 +181,12 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_extract_interval = QSpinBox()
         self.chat_memory_extract_interval.setRange(1, 20)
         self.chat_memory_extract_interval.setValue(int(config.get("chat_memory_extract_interval", 5) or 5))
-        self.chat_memory_manage_btn = QPushButton("查看与管理…", self)
-        self.chat_memory_manage_btn.setProperty("variant", "ghost")
-        self.chat_memory_manage_btn.clicked.connect(self._open_memory_manager)
         # 对话自动压缩（全局，默认开）：只改「发给模型的那一份」，会话原文不动。
         self.chat_auto_compact = ToggleSwitch()
         self.chat_auto_compact.setChecked(bool(config.get("chat_auto_compact", True)))
         # dream 整理（SPEC-v2c-dream §13.1；Q1：首发默认**关**——不让后台自动改写
-        # 用户数据默认发生；手动入口不受这个开关限制，见 §6.5 的门控矩阵）。
+        # 用户数据默认发生）。四个键的运行时闸门在 memory_dream/service_dream，
+        # 设置页只负责把用户先前选过的值原样写回；入口本批已撤。
         self.chat_memory_dream_enabled = ToggleSwitch()
         self.chat_memory_dream_enabled.setChecked(
             bool(config.get("chat_memory_dream_enabled", False)))
@@ -160,23 +202,9 @@ class _AiSettingsPage(QWidget):
         self.chat_memory_dream_fact_archive_days.setRange(30, 730)
         self.chat_memory_dream_fact_archive_days.setValue(
             int(config.get("chat_memory_dream_fact_archive_days", 120) or 120))
-        self.chat_memory_dream_manage_btn = QPushButton("立即整理…", self)
-        self.chat_memory_dream_manage_btn.setProperty("variant", "ghost")
-        self.chat_memory_dream_manage_btn.clicked.connect(
-            lambda: self._open_memory_manager(dream_tab=True))
-        # 依赖显隐（§13.1）：记忆注入总开关关掉时 dream 整组灰掉——记忆都不注入了，
-        # 整理没有意义（门控矩阵里手动入口也受 chat_memory_enabled 约束）。
-        self._dream_controls = (
-            self.chat_memory_dream_enabled,
-            self.chat_memory_dream_idle_hours,
-            self.chat_memory_dream_min_interval_hours,
-            self.chat_memory_dream_fact_archive_days,
-            self.chat_memory_dream_manage_btn,
-        )
-        self.chat_memory_enabled.toggled.connect(self._update_dream_enabled_state)
         self.system_notify_check = ToggleSwitch()
         # 系统通知键：构造期快照无条件回写会把打开期间外部（老聊天设置即存入口
-        # settings_dialog.py:437）对该键的改动静默回滚，所以只在用户实际拨动过
+        # ``settings_dialog.py::ChatSettingsDialog.save``）对该键的改动静默回滚，所以只在用户实际拨动过
         # （脏标记）时才写；toggled 连接晚于这里的 setChecked，构造期不会误标。
         self._system_notify_dirty = False
         self.system_notify_check.setChecked(bool(config.get("system_notifications_enabled", True)))
@@ -278,6 +306,13 @@ class _AiSettingsPage(QWidget):
         root.addWidget(SettingsSection("模型与连接", [
             SettingRow("provider_name", "Provider 名称", "用于区分当前使用的模型服务。", self.name),
             SettingRow("api_url", "API 地址", "OpenAI Chat Completions 兼容服务地址。", self.url),
+            SettingRow(
+                "provider_protocol", "协议",
+                "协议决定助手（Harness）用哪套线格式发请求；它只作用于助手那一路，对话窗自己"
+                "仍按 API 地址里的路径（如 /v1/chat/completions）走。两边不一致不会被拦下，"
+                "照常保存。",
+                self.protocol,
+            ),
             SettingRow("model", "模型", "发送请求时使用的模型标识。", self.model),
             SettingRow("api_key", "API Key", "凭据优先保存到系统钥匙串。", self.key),
             SettingRow("system_prompt", "System Prompt", "定义桌宠对话时的身份、语气和行为。", self.prompt, stacked=True),
@@ -300,8 +335,8 @@ class _AiSettingsPage(QWidget):
         thinking_web_rows = [
             SettingRow(
                 "thinking_mode", "深度思考",
-                "DeepSeek V4 等思考模型会先推理再回答，思考过程显示在回复上方（可折叠）。"
-                "「跟随模型默认」不额外发送参数；开启后建议把「最大输出 Token」调到 8192 以上。",
+                "DeepSeek V4 等思考模型会先推理再回答，开启后思考过程显示在回复上方（可折叠）。"
+                "「跟随模型默认」不额外发送参数。",
                 self.thinking_mode,
             ),
             SettingRow("reasoning_effort", "思考强度", "仅在「开启深度思考」时发送；强度越高越慢、越耗 Token。", self.reasoning_effort),
@@ -351,63 +386,9 @@ class _AiSettingsPage(QWidget):
                 self.chat_auto_compact,
             ),
         ], self))
-        root.addWidget(SettingsSection("记忆", [
-            SettingRow(
-                "chat_memory_enabled", "记住用户的事",
-                "开启后，每次对话都会带上你的记忆：偏好恒注，事实/教训/话题按需命中。"
-                "对话里可说「记住：……」（事实）、「记住偏好：……」「记住教训：……」"
-                "「记住话题：……」，或点消息气泡上的图钉添加；关闭只是不再带入，"
-                "已存的记忆保留。默认开启。",
-                self.chat_memory_enabled,
-            ),
-            SettingRow(
-                "chat_memory_auto_extract", "自动整理记忆",
-                "回复后自动整理记忆（会多用一点模型调用）：每轮对话后在后台静默提炼"
-                "值得长期记住的事，不打断对话、失败不打扰；关闭后只保留手动钉的记忆。默认开启。",
-                self.chat_memory_auto_extract,
-            ),
-            SettingRow(
-                "chat_memory_extract_interval", "提炼频率",
-                "每几轮回复整理一次记忆：1 = 每轮都整理，5 = 每 5 轮整理一次（默认，"
-                "模型调用更少）；几轮里的内容会合在一起提炼，不影响记忆效果。",
-                self.chat_memory_extract_interval,
-            ),
-            SettingRow(
-                "chat_memory_manage", "记忆管理",
-                "按角色保存在本地（最多 100 条 / 4000 字），按四层分组；可单条改层、"
-                "删除、恢复已归档的话题，或一键清空全部四层。",
-                self.chat_memory_manage_btn,
-            ),
-            SettingRow(
-                "chat_memory_dream_enabled", "空闲时自动整理记忆",
-                "合并重复、封存过时、提示矛盾。默认关闭；关闭时仍可在记忆管理里"
-                "手动整理。不会改写你手动钉的记忆；空间不够时才会最后淘汰它们。"
-                "依赖「记住用户的事」。",
-                self.chat_memory_dream_enabled,
-            ),
-            SettingRow(
-                "chat_memory_dream_idle_hours", "离开多久之后算空闲",
-                "还要求没有正在进行的回复或提炼，才会自动整理；默认 3 小时。",
-                self.chat_memory_dream_idle_hours,
-            ),
-            SettingRow(
-                "chat_memory_dream_min_interval_hours", "两次自动整理的最小间隔",
-                "默认 24 小时；整理不改动任何内容时不会占用这个冷却。",
-                self.chat_memory_dream_min_interval_hours,
-            ),
-            SettingRow(
-                "chat_memory_dream_fact_archive_days", "多久没被用到的事实算过时",
-                "封存，不删除；再提到会恢复。按最近一次被召回或更新的时间算"
-                "（不是创建时间）。默认 120 天。",
-                self.chat_memory_dream_fact_archive_days,
-            ),
-            SettingRow(
-                "chat_memory_dream_manage", "整理记忆",
-                "打开记忆管理的「整理」页签：先看本轮的合并建议与疑似冲突，"
-                "确认后才写入；也可以撤销上一次整理。",
-                self.chat_memory_dream_manage_btn,
-            ),
-        ], self))
+        # 批 10C W4：整组「记忆」入口从普通设置里撤掉（纯静默）。控件对象还在
+        # （见 __init__），`save()` 照旧写回 `chat_memory_*` —— 之前关过记忆的
+        # 用户继续被尊重，配置键与默认值一个都没删、没改。
         # 4.5.0 助手分离：「工具（Agent）」整组搬到**肥鱼助手**的设置抽屉
         # （`pet/assistant/settings.py`）。AI 对话不再是 Agent 工具消费者，
         # 留着这六行只会变成"改了不生效"的假开关；键名与读取点不变
@@ -427,18 +408,23 @@ class _AiSettingsPage(QWidget):
         self._vision_override_rows = vision_rows[1:]
         self.vision_same.toggled.connect(self._update_vision_visibility)
         self._update_vision_visibility(self.vision_same.isChecked())
-        self._update_dream_enabled_state(self.chat_memory_enabled.isChecked())
         # 用户拨动系统通知开关才置脏；连接晚于构造期 setChecked，程序化赋值不置脏。
         self.system_notify_check.toggled.connect(self._on_system_notify_edited)
         self._test_row = self.findChild(SettingRow, "settingRow_connection_test")
         if self._test_row is not None:
             self.test_result = self._test_row.hint_label
+        context_window_row = SettingRow(
+            "context_window", "上下文窗口覆盖",
+            "通常自动识别即可。只有识别不准时才选择覆盖值；支持 1M、700k、500k、256k 或自定义。",
+            self._context_window_controls(), parent=self,
+        )
         root.addWidget(SettingsSection("生成参数（高级）", [
             SettingRow("timeout", "请求超时", "等待模型服务响应的最长时间。", self.timeout),
             SettingRow("temperature", "Temperature", "数值越高，回答越随机。", self.temperature),
-            SettingRow("max_tokens", "最大输出 Token", "限制模型单次回复的最大长度；开启深度思考时思考过程也计入，建议 8192 以上。", self.tokens),
+            context_window_row,
             SettingRow("skip_ssl", "跳过 SSL 证书验证", "仅用于本地网关或自签名证书。", self.skip_ssl),
         ], self, advanced=True))
+        self._context_window_row = context_window_row
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         self.add_provider_btn.clicked.connect(self._add_provider)
         self.delete_provider_btn.clicked.connect(self._delete_provider)
@@ -546,11 +532,6 @@ class _AiSettingsPage(QWidget):
         if isinstance(card, SettingsCard):
             card.refresh_separators()
 
-    def _update_dream_enabled_state(self, memory_enabled: bool) -> None:
-        """记忆注入关掉时灰掉 dream 整组（依赖显隐，§13.1/E3）。"""
-        for control in getattr(self, "_dream_controls", ()):
-            control.setEnabled(bool(memory_enabled))
-
     def _update_vision_visibility(self, reuse_chat_model: bool) -> None:
         for row in self._vision_override_rows:
             row.setVisible(not reuse_chat_model)
@@ -621,6 +602,47 @@ class _AiSettingsPage(QWidget):
             self._bg_crop_edits[value] = None if reset else [round(float(v), 4) for v in box]
 
     # ------------------------------------------------------------ API 列表管理
+    def _context_window_controls(self) -> QWidget:
+        row = QWidget(self)
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
+        layout.addWidget(self.context_window)
+        layout.addWidget(self.context_window_custom)
+        layout.addStretch(1)
+        return row
+
+    def _set_context_window_value(self, value) -> None:
+        value = int(value or 0)
+        preset = self.context_window.findData(value)
+        if value and preset >= 0:
+            self.context_window.setCurrentIndex(preset)
+            self.context_window_custom.clear()
+        elif value:
+            self.context_window.setCurrentData("custom")
+            self.context_window_custom.setText(str(value))
+        else:
+            self.context_window.setCurrentData("auto")
+            self.context_window_custom.clear()
+        self._update_context_window_custom()
+
+    def _context_window_value(self) -> int | None:
+        selected = self.context_window.currentData()
+        if selected == "auto":
+            return None
+        if selected == "custom":
+            from ..assistant.model_caps import declared_limit
+
+            return declared_limit(self.context_window_custom.text())
+        return int(selected) if isinstance(selected, int) else None
+
+    def set_context_window_override(self, value: int | None) -> None:
+        self._set_context_window_value(value)
+
+    def _update_context_window_custom(self, *_args) -> None:
+        custom = self.context_window.currentData() == "custom"
+        self.context_window_custom.setVisible(custom)
+
     @staticmethod
     def _provider_label(p) -> str:
         name = str(p.name or p.provider_id)
@@ -634,16 +656,23 @@ class _AiSettingsPage(QWidget):
         existing = self._provider_drafts.get(pid, {})
         key_text = self.key.text()
         vkey_text = self.vision_key.text()
+        window_value = self._context_window_value()
+        if self.context_window.currentData() == "custom" and window_value is None:
+            window_value = existing.get("context_window")
         self._provider_drafts[pid] = {
             "name": self.name.text().strip(),
             "base_url": self.url.text().strip(),
             "model": self.model.text().strip(),
+            "protocol": str(self.protocol.currentData() or "openai"),
             # 输入框为空表示“不修改/不覆盖”，保留草稿里已录入但尚未保存的 Key；
             # 否则 _load_provider_ui() 清空输入框后会把草稿 Key 覆盖成空。
             "key": key_text if key_text else existing.get("key", ""),
             "timeout": float(self.timeout.value()),
             "temperature": float(self.temperature.value()),
-            "max_tokens": int(self.tokens.value()),
+            "max_tokens": existing.get("max_tokens", self.settings.providers[pid].max_tokens),
+            # 0/空 = 未声明：草稿里存 None（不是 0），与配置语义一致。
+            "context_window": window_value,
+            "max_output_tokens": existing.get("max_output_tokens"),
             "vision_model": self.vision_model.text().strip(),
             "vision_same_as_chat": self.vision_same.isChecked(),
             "vision_base_url": self.vision_url.text().strip(),
@@ -662,10 +691,12 @@ class _AiSettingsPage(QWidget):
         self.name.setText(draft.get("name") if draft.get("name") is not None else p.name)
         self.url.setText(draft.get("base_url") if draft.get("base_url") is not None else p.base_url)
         self.model.setText(draft.get("model") if draft.get("model") is not None else p.model)
+        self.protocol.setCurrentData(draft.get("protocol", p.protocol))
         self.key.clear()
         self.timeout.setValue(int(draft.get("timeout", p.timeout)))
         self.temperature.setValue(float(draft.get("temperature", p.temperature)))
-        self.tokens.setValue(int(draft.get("max_tokens", p.max_tokens)))
+        self._max_tokens_preference = int(draft.get("max_tokens", p.max_tokens))
+        self._set_context_window_value(draft.get("context_window", p.context_window))
         self.vision_model.setText(draft.get("vision_model", p.vision_model))
         self.vision_same.setChecked(bool(draft.get("vision_same_as_chat", p.vision_same_as_chat)))
         self.vision_url.setText(draft.get("vision_base_url", p.vision_base_url))
@@ -702,10 +733,13 @@ class _AiSettingsPage(QWidget):
             base_url=base.base_url,
             chat_path=base.chat_path,
             model=base.model,
+            protocol=base.protocol,
             api_key_ref=f"provider/{new_id}",
             timeout=base.timeout,
             temperature=base.temperature,
             max_tokens=base.max_tokens,
+            context_window=base.context_window,
+            max_output_tokens=base.max_output_tokens,
             vision_model=base.vision_model,
             vision_same_as_chat=base.vision_same_as_chat,
             vision_base_url=base.vision_base_url,
@@ -715,14 +749,20 @@ class _AiSettingsPage(QWidget):
             reasoning_effort=base.reasoning_effort,
         )
         self.settings.providers[new_id] = new
+        # 「添加」= 复制当前表单：模型事实取**刚捕获的草稿**（`base` 对象里还只是上次
+        # 保存的值），否则用户刚填的两个数字会在点「添加」之后从眼前消失。
+        base_draft = self._provider_drafts.get(base.provider_id, {})
         self._provider_drafts[new_id] = {
             "name": new.name,
             "base_url": new.base_url,
             "model": new.model,
+            "protocol": base_draft.get("protocol", new.protocol),
             "key": "",
             "timeout": new.timeout,
             "temperature": new.temperature,
-            "max_tokens": new.max_tokens,
+            "max_tokens": base_draft.get("max_tokens", new.max_tokens),
+            "context_window": base_draft.get("context_window", new.context_window),
+            "max_output_tokens": base_draft.get("max_output_tokens", new.max_output_tokens),
             "vision_model": new.vision_model,
             "vision_same_as_chat": new.vision_same_as_chat,
             "vision_base_url": new.vision_base_url,
@@ -774,9 +814,13 @@ class _AiSettingsPage(QWidget):
             p.name = draft["name"]
         p.base_url = draft.get("base_url") or p.base_url
         p.model = draft.get("model") or p.model
+        p.protocol = str(draft.get("protocol", p.protocol) or "openai")
         p.timeout = float(draft.get("timeout", p.timeout))
         p.temperature = float(draft.get("temperature", p.temperature))
         p.max_tokens = int(draft.get("max_tokens", p.max_tokens))
+        # 模型能力：草稿里存 None 就是"用户清空了"——写回 None，不保留旧值。
+        p.context_window = draft.get("context_window", p.context_window) or None
+        p.max_output_tokens = draft.get("max_output_tokens", p.max_output_tokens) or None
         p.vision_model = draft.get("vision_model", p.vision_model)
         p.vision_same_as_chat = bool(draft.get("vision_same_as_chat", p.vision_same_as_chat))
         p.vision_base_url = draft.get("vision_base_url", p.vision_base_url)
@@ -826,7 +870,12 @@ class _AiSettingsPage(QWidget):
             self.key.text() or provider.api_key or self._secret_store_type().get(provider.api_key_ref),
             float(self.timeout.value()),
             float(self.temperature.value()),
-            int(self.tokens.value()),
+            self._max_tokens_preference,
+            context_window=self._context_window_value(),
+            max_output_tokens=provider.max_output_tokens,
+            # 临时配置是这张表单的完整投影：协议与"将来存下去的那份"不一致的话，
+            # 测通的端点和保存后助手真正用的那一套就是两回事。
+            protocol=str(self.protocol.currentData() or "openai"),
             verify_ssl=not self.skip_ssl.isChecked(),
             thinking=str(self.thinking_mode.currentData() or "auto"),
             reasoning_effort=str(self.reasoning_effort.currentData() or "high"),
@@ -847,7 +896,14 @@ class _AiSettingsPage(QWidget):
         self._test_thread.start()
 
     def _run_test_worker(self, provider) -> None:
-        result = self._test_connection(provider, timeout=10.0)
+        # 任何意外异常都必须变成**可见的失败结果**：这里是后台线程，异常一旦逃出去
+        # 线程直接死掉，按钮永远停在"测试中…"（issue #375 的现场）。错误文本过凭据
+        # 闸（与 providers 的 HTTP 错误正文同一道闸），绝不把 key 明文带上屏。
+        try:
+            result = self._test_connection(provider, timeout=10.0)
+        except Exception as exc:  # noqa: BLE001 - worker 必须有失败出口
+            message = agent_progress.safe_error_text(exc) or "连接测试失败"
+            result = (False, f"测试连接失败：{message}")
         # 对话框可能在测试在飞时被关闭销毁（WA_DeleteOnClose）：直接
         # self.test_done.emit 会对已删 C++ 对象 RuntimeError。
         _safe_emit(self, "test_done", *result)
@@ -926,6 +982,9 @@ class _AiSettingsPage(QWidget):
             self.config.set("system_notifications_enabled", self.system_notify_check.isChecked())
         self.config.set("chat_reply_voice_enabled", self.chat_reply_voice.isChecked())
         self.config.set("chat_auto_compact", self.chat_auto_compact.isChecked())
+        # 批 10C W4：记忆七键**照旧写回**（页面上没有入口，但控件在构造期读的是
+        # 盘上值，所以这里写回的是"用户以前选的"而不是默认值）。删掉这几行就等于
+        # 把曾经关掉记忆的用户静默改回默认——那正是本批的禁止项。
         self.config.set("chat_memory_enabled", self.chat_memory_enabled.isChecked())
         self.config.set("chat_memory_auto_extract", self.chat_memory_auto_extract.isChecked())
         self.config.set("chat_memory_extract_interval", int(self.chat_memory_extract_interval.value()))
@@ -943,9 +1002,20 @@ class _AiSettingsPage(QWidget):
         """当前角色的对话全局记忆（与聊天窗同一份文件；设置页常是独立进程，
         跨进程互斥在 ChatMemory 的 QLockFile 层）。"""
         character = str(self.config.get("character") or "")
-        return ChatMemory(memory_path(self.config.dir, getattr(self.config, "instance_id", ""), character))
+        return ChatMemory(
+            memory_path(self.config.dir, getattr(self.config, "instance_id", ""), character),
+            service=memory_binding.current(),
+            persona_id=memory_binding.persona_scope(character),
+        )
 
     def _open_memory_manager(self, *, dream_tab: bool = False):
+        """记忆管理窗工厂（单条改层/删除/恢复已归档/清空/整理页签）。
+
+        批 10C W4 撤掉了设置页里的两个入口按钮，所以本版普通设置里**没有**打开
+        这个窗的可见入口；工厂保留是因为它是 ``ChatMemoryDialog`` 唯一的装配点
+        （``_config`` 注入 + ``dream_tab`` 选项卡定位），冷存/归档条目的"可恢复"
+        承诺要靠它，测试也从这里进。**不要**在没有新入口设计的情况下把它删掉。
+        """
         dialog = ChatMemoryDialog(self._chat_memory(), self)
         dialog._config = self.config
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -1287,6 +1357,7 @@ class ChatMemoryDialog(QDialog):
                 lambda _checked=False, eid=entry_id: self._restore_entry(eid))
             layout.addWidget(restore_btn, 0, Qt.AlignmentFlag.AlignTop)
         delete_btn = QPushButton("删除", row)
+        delete_btn.setObjectName(f"chat-memory-delete-{entry_id}")
         delete_btn.setProperty("variant", "ghost")
         delete_btn.clicked.connect(lambda _checked=False, eid=entry_id: self._delete_entry(eid))
         layout.addWidget(delete_btn)
@@ -1308,7 +1379,32 @@ class ChatMemoryDialog(QDialog):
             QMessageBox.warning(self, "恢复失败", "记忆文件正被占用，请稍后再试。")
         self._reload()
 
+    def _entry_text(self, entry_id: str) -> str:
+        """按 id 取那一条记忆的正文（确认框要把**要删的东西**原样给用户看）。"""
+        for entry in self.memory.load() or ():
+            if str(entry.get("id", "")) == str(entry_id):
+                return str(entry.get("text", ""))
+        return ""
+
     def _delete_entry(self, entry_id: str) -> None:
+        """删掉一条记忆（先过二次确认：`memory.remove` 是**真删**，没有撤销）。
+
+        `remove` 直接改写 ``memory.json``，那一行就没了；`undo_dream` 撤不回来——它只
+        撤一次整理，而且整理之后有任何新增/修改/删除就拒绝（``status="diverged"``）。
+        所以确认之前什么都不动：取消 / Esc / 关框之后一条都不许少。文案与同一页的
+        「全部清空…」各说各的——这里删的是**这一条**，并把正文原样写进框里（列表里的
+        那一行旁边就写着它，用户核对的是同一句话）。
+        """
+        text = self._entry_text(entry_id)
+        answer = QMessageBox.question(
+            self,
+            "删除这条记忆",
+            f"确定删除这条记忆吗？此操作不可撤销。\n\n「{text}」",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         if not self.memory.remove(entry_id):
             QMessageBox.warning(self, "删除失败", "记忆文件正被占用，请稍后再试。")
         self._reload()
@@ -1735,7 +1831,23 @@ class ChatMemoryDialog(QDialog):
         self._reload_dream()
 
     def _keep_side(self, drop_id: str) -> None:
-        """「保留左/右」= 删掉另一条（走 remove，不写裁决，§7.5.3 末条）。"""
+        """「保留左/右」= 删掉另一条（走 remove，不写裁决，§7.5.3 末条）。
+
+        删掉的那条同样**不可撤销**（同 `_delete_entry`：`remove` 真删、`undo_dream`
+        撤不回来），而且候选行只显示 40 字截断——所以先确认，并把要删的那一条**完整**
+        写进框里：凭半句话决定删哪条不算知情。文案说的是「保留另一条、删掉这一条」，
+        与列表行的「删除这条记忆」不是同一句话。
+        """
+        text = self._entry_text(drop_id)
+        answer = QMessageBox.question(
+            self,
+            "删除另一条记忆",
+            f"保留的那一条会留着，这一条会被删掉，删了找不回来。\n\n「{text}」",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
         if not self.memory.remove(drop_id):
             QMessageBox.warning(self, "删除失败", "记忆文件正被占用，请稍后再试。")
         self._reload()

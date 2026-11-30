@@ -307,7 +307,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
     route = _slot_routed_config(tmp_path)
     sent: list[list[dict]] = []
 
-    def fake_send(messages, config, request_id=None):
+    def fake_send(messages, config, request_id=None, **kwargs):
         sent.append(messages)
         return request_id or "test-request"
 
@@ -316,6 +316,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
         window.service.send = fake_send
         try:
             window._begin_generation("你好")
+            window._controller.stop_active(discard=True)
             route.set("roleplay_enabled", False)
             window._begin_generation("再来")
         finally:
@@ -327,6 +328,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
         try:
             bubble.input.setText("你好")
             bubble._send()
+            bubble._invalidate_in_flight_request()
             route.set("roleplay_enabled", False)
             bubble.input.setText("再来")
             bubble._send()

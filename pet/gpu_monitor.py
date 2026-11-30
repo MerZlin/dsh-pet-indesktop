@@ -53,7 +53,6 @@ import ctypes
 import logging
 import math
 import re
-import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -67,6 +66,7 @@ from pet.island.segments import (
     STATE_UNSUPPORTED,
     UNKNOWN_TEXT,
 )
+from pet import platform_facts
 
 logger = logging.getLogger(__name__)
 
@@ -155,7 +155,7 @@ def _status_name(status: int) -> str:
 
 def _platform_supported() -> bool:
     """本模块的数据源只在 Windows 上存在（PDH / DXGI）。测试按此分支打桩。"""
-    return sys.platform == "win32"
+    return platform_facts.is_windows()
 
 
 def _safe_name(address: Any, base: int, end: int) -> str | None:

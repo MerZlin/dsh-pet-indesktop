@@ -82,11 +82,61 @@ class _GuardedButton(QPushButton):
     def __init__(self, text: str, parent=None) -> None:
         super().__init__(text, parent)
         self._real_press = False
+        #: 空格是**松开**时才由 `QAbstractButton` 发 `clicked` 的（Qt 的既有语义），所以
+        #: 按下时置的授权标记必须活到 `keyReleaseEvent`——改前在 `keyPressEvent` 的
+        #: `finally` 里就清了，于是键盘空格**永远**授权不了（2026-11-23 复审 #6 的实测）。
+        self._space_grant = False
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt 接口
         if event.button() == Qt.MouseButton.LeftButton:
             self._real_press = True
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt 接口
+        """键盘上的一次**真实**激活（2026-11-23）：Tab 到这里再按 Enter/空格。
+
+        为什么这不算削弱判据：`click()` 不经过按键事件，仍然骗不过 `had_real_press`；
+        而只用键盘的人此前**永远无法**允许执行/写入——那和"防伪造"不是一回事，
+        是把手不方便用鼠标的人挡在授权外面。安全侧（拒绝）依旧是默认焦点与默认回车。
+        """
+        key = event.key()
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            # 回车：`QPushButton` 在没有默认键的窗口里不管它，这里显式激活一次
+            # （同一条"真实按键才算"的判据，不是 `click()` 冒充用户）。
+            self._real_press = True
+            try:
+                self.click()
+            finally:
+                self._real_press = False
+            event.accept()
+            return
+        if key == Qt.Key.Key_Space:
+            # 标记留到松开（基类在 release 里发 clicked）；`keyReleaseEvent` / `focusOutEvent`
+            # 都会收尾，焦点一走就不再有"待生效的授权"。
+            self._real_press = True
+            self._space_grant = True
+            super().keyPressEvent(event)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 接口
+        """空格松开：基类在这里发 `clicked`，授权标记要到它之后才清。"""
+        if event.key() == Qt.Key.Key_Space and self._space_grant:
+            try:
+                super().keyReleaseEvent(event)
+            finally:
+                self._space_grant = False
+                self._real_press = False
+            event.accept()
+            return
+        super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt 接口
+        """焦点离开：把"按了一半的空格"作废，不给后续程序化 `click()` 留门。"""
+        self._space_grant = False
+        self._real_press = False
+        super().focusOutEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt 接口
         try:

@@ -77,6 +77,8 @@ def test_default_chime_config_has_all_flat_keys():
         "voice_chime_sapi_voice",
         "voice_chime_doubao_pitch",
         "voice_chime_doubao_speaker",
+        # W10：DeepSeek 语音的音色键（provider 的 fields 自动进这份镜像）
+        "voice_chime_deepseek_voice",
     }
     assert cfg["voice_chime_schedule"] in SCHEDULE_KEYS
     assert cfg["voice_chime_enabled"] is False  # 默认关闭：主动打扰型功能，用户显式开启

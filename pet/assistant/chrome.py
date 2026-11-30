@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """助手面板的自绘零件（蓝白工作台，第三版）。
 
-这里只放 **QSS 说不清** 的东西：软件图标、意图卡箭头、状态点、侧栏条目委托、
+这里只放 **QSS 说不清** 的东西：软件图标、建议行箭头、状态点、侧栏条目委托、
 右下角的 resize 提示。两条纪律：
 
 1. **品牌直接复用桌宠软件图标**：左上角、消息里的助手头像、空态大图，三处都是
@@ -48,6 +48,10 @@ BUSY_ROLE = Qt.ItemDataRole.UserRole + 2
 #: 分组标题行（「今天 / 更早」）：值是组名的字符串；会话行的这个角色是空。
 #: 组头是**列表里的一行**，不是会话——它不接点击、不挂行内按钮。
 GROUP_ROLE = Qt.ItemDataRole.UserRole + 3
+#: 组头那一行背后**真的**工作区路径。为什么要单独一格：组名为了同名消歧会被改写成
+#: 「父目录/名」，空工作区还会并成「其他对话」——拿组名反查路径必然错，所以路径只从
+#: 成员身上取、存在成员数据里（2026-11-25：点组头切工作区）。
+GROUP_PATH_ROLE = Qt.ItemDataRole.UserRole + 4
 
 #: 组头行高（比会话行 34 矮一档，读起来是标题而不是会话）。
 GROUP_HEADER_HEIGHT = 28
@@ -69,6 +73,103 @@ RAIL_TITLE_GAP = 6.0
 #: 否则会出现"画了按钮却点不动"或反过来的错位。
 HOVER_ROW_PROPERTY = "railHoverRow"
 
+#: 没连上模型时的那两句（标题 + 输入区占位）。成对放在一起，两句话不许漂。
+#: 第二轮复审 P2：没连模型时标题仍在问「要我做点什么？」，而输入框既能打字也能发送——
+#: 三处说法互相矛盾，用户按下去只会得到一句失败。真能做的只有"去填一次模型"，
+#: 所以标题如实说状态（`MODEL_MISSING_TITLE`）、输入区禁用并说明这一步缺什么。
+#: 2026-11-25：**缺密钥**与缺模型名是同一档（都发不出去），三句话一个字都不用分叉
+#: ——它们指向的是同一页上的两格（模型名与密钥），"去填一次"对两格都成立。
+#: 常态的两句（占位与 "Enter 发送"）不在这里复制一份：`apply_model_gate` 第一次见面时
+#: 从控件本身记下来，连上模型后原样还回去。
+MODEL_MISSING_TITLE = "还没连上模型"
+MODEL_MISSING_PLACEHOLDER = "先连上一个模型，才能交给肥鱼做事"
+MODEL_MISSING_TIP = "还没连上模型：点「先连上一个模型」去填一次，回来就能用了。"
+
+
+def fit_header_title(panel) -> None:
+    """细头标题：有名字就**按可用宽度省略一行**，没名字就把文字写空。
+
+    空会话没有名字可写（旧写法摆过「未开始」，复审说它读起来像项目管理状态）。
+    2026-11-01 结构回接之后品牌搬进侧栏顶，细头里只剩这一格标题加右边的工作区/事实/
+    态标，所以空态不需要再收"品牌竖线"之类的装饰——**只有文字变空，控件本身不动**。
+
+    **标题位必须留着并且可见**（2026-10-31 第三轮复审必修 #1）：`panel.py` 用
+    `row.addWidget(self.title_label, 1)` 让标题吃掉细头的多余宽度。隐藏标题位等于把那份
+    stretch 交还给布局，它会被平摊到右边那几格之间，于是同一条细头在空会话与有标题时
+    是两套间距（940 档实测 400/539/677 → 609/680/738，最远差 209px）——"开个新对话"
+    这一下，右边就跳了。守卫
+    `tests/test_assistant_panel.py::test_the_header_widgets_do_not_move_when_the_title_appears`。
+
+    传进来的标题是**完整原文**（`panel.header_title()` 不再做 28 字硬截）：首选宽度不参与
+    排版，宽度不够就 `ElideRight`，完整标题进 tooltip——省略是这里唯一的一处实现。
+    """
+    label = getattr(panel, "title_label", None)
+    if label is None:
+        return
+    full = str(getattr(panel, "_header_title_text", "") or "")
+    if label.isHidden():
+        label.setVisible(True)
+    if not full:
+        if label.text() != "":
+            label.setText("")
+        label.setToolTip("")
+        return
+    width = max(0, label.width() - 2)
+    metrics = QFontMetrics(label.font())
+    shown = full if metrics.horizontalAdvance(full) <= width else metrics.elidedText(
+        full, Qt.TextElideMode.ElideRight, width)
+    if shown != label.text():
+        label.setText(shown)
+    label.setToolTip("" if shown == full else full)
+
+
+def apply_model_gate(panel) -> bool:
+    """发不出去时整格**如实**：发不出去就说发不出去，标题也不许再邀请。
+
+    只动启用/显隐与两句文案，**不碰**内容：禁用前打的字留在框里，配好模型回来还在
+    （用户没做错事，不该清掉他打的字）。判据只有一条、且是 `cards.chat_ready`
+    ——**第二级**判据（能选模型 ∧ 这条凭据没被拒过）。第一级 `model_configured` 只回
+    答"能不能选模型"，而缺密钥时第一句必定失败；这里守的是"发得出去"。两级共用同一段
+    字段检查（`cards._provider_configured`），所以不存在"设置页说能选、输入区说没配"。
+
+    为什么收在一个函数里：面板那一侧只有"发送键还能不能按"这一个问题，
+    三处文案（空态标题 / 占位 / 悬停）一起变才不至于出现"标题说没连模型、输入框还在邀请"。
+    返回 `configured`，调用方直接把它与"有没有内容"一起算。
+    """
+    from . import cards  # 局部导入：`cards` 顶层 import 本模块，反向依赖会成环
+
+    config = getattr(panel, "config", None)
+    configured = cards.chat_ready(config)
+    state = getattr(panel, "empty_state", None)
+    title = getattr(state, "title", None)
+    if title is not None:
+        wanted = cards.EMPTY_TITLE if configured else MODEL_MISSING_TITLE
+        if title.text() != wanted:
+            title.setText(wanted)
+    editor = getattr(panel, "input", None)
+    if editor is None:
+        return configured
+    # 只在**状态切换那一次**换文案，正常态一个字都不动：常态的占位与 tooltip 归面板自己管
+    # （忙时那句"补充一句…"就是它换的），这一层要是每次按键都按记下来的旧值覆盖回去，
+    # 键盘上的每一次输入都会把忙时提示擦掉。
+    if not configured:
+        if not editor.property("modelMissing"):
+            editor.setProperty("modelMissing", True)
+            editor.setProperty("composerPlaceholder", editor.placeholderText())
+            editor.setProperty("composerTip", editor.toolTip())
+        editor.setPlaceholderText(MODEL_MISSING_PLACEHOLDER)
+        editor.setToolTip(MODEL_MISSING_TIP)
+        editor.setAccessibleDescription(MODEL_MISSING_TIP)
+    elif editor.property("modelMissing"):
+        editor.setProperty("modelMissing", False)
+        editor.setPlaceholderText(editor.property("composerPlaceholder") or "")
+        editor.setToolTip(editor.property("composerTip") or "")
+        editor.setAccessibleDescription(editor.property("composerTip") or "")
+    for widget in (editor, getattr(panel, "attach_button", None)):
+        if widget is not None and widget.isEnabled() != configured:
+            widget.setEnabled(configured)
+    return configured
+
 
 def rail_row_actions(row_rect, *, busy: bool = False) -> list[tuple[str, QRectF]]:
     """行内操作按钮的命中框（自右向左：`菜单` + `删除`）。
@@ -85,6 +186,35 @@ def rail_row_actions(row_rect, *, busy: bool = False) -> list[tuple[str, QRectF]
     right -= size + RAIL_ACTION_GAP
     actions.append((ACTION_RUNNING if busy else ACTION_DELETE, QRectF(right, top, size, size)))
     return actions
+
+
+def rail_actions_shown(*, selected: bool = False, hovered: bool = False) -> bool:
+    """行内两枚按钮**该不该出现 / 该不该可点**（W66-B2，2026-11-18 台账 §B ②）。
+
+    改前是 `selected or hovered`：不悬停就看不见 `×`/`···`，于是"会话能删"这件事在屏上
+    根本不存在（d33 评审当时按"会变噪音"否掉了，用户随后改了口径：**常显**）。判据因此
+    回到 `True`。
+
+    两个入参**保留**：委托的 `paint` 与面板的 `_press_rail_action` 必须读**同一个**判定，
+    上一版那类缺陷（画了却点不动 / 要点才画）就是两处各判一次；这一处签名把"曾经参与
+    判断的两个事实"写在调用点上，将来要再收窄也只改这一行。
+    """
+    return True
+
+
+def rail_row_tip(item) -> str:
+    """会话行的悬停提示：**完整标题 + 相对时间**（W66-B2 之后那一格不再画时间）。
+
+    为什么要有它：`×`/`···` 常显之后，右侧那一格被两枚按钮占满，相对时间没有地方画。
+    时间仍是用户关心的事实（"这条是刚才那条吗"），所以它搬进悬停提示，连同**未省略**
+    的完整标题——行宽 200px 时标题本来就会被省略号收口。读的是同一个 `TIME_ROLE`，
+    没有第二份"这条会话什么时候更新过"的真值。
+    """
+    if item is None:
+        return ""
+    title = str(item.data(Qt.ItemDataRole.DisplayRole) or "")
+    stamp = str(item.data(TIME_ROLE) or "")
+    return f"{title} · {stamp}" if stamp else title
 
 
 def rail_hover_row(view) -> int:
@@ -297,6 +427,15 @@ class PetAvatar(QWidget):
     def pixmap(self) -> QPixmap:
         return QPixmap(self._pixmap)
 
+    def halo_enabled(self) -> bool:
+        """这一枚头像要不要画外圈（自审/测试读；屏幕上的事实只有这一处）。
+
+        外圈画在控件矩形**之外**（`rect.adjusted(-5, -5, 5, 5)`），而本控件是
+        `setFixedSize(size)` 的正方形——外圈被自己的边界裁掉之后只剩四条边上的
+        弧形残片，屏上读起来就是一块圆角浅灰蓝方块（ops5.5 评审 P0）。
+        """
+        return self._halo
+
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         return QSize(self._size, self._size)
 
@@ -325,7 +464,17 @@ class PetAvatar(QWidget):
 
 
 class Chevron(QWidget):
-    """细线右箭头（意图卡右上角的"进这一条"暗示，不是 emoji）。"""
+    """细线箭头 / 折角（建议行末端的"进这一条"暗示，不是 emoji）。
+
+    ``angle`` 是这支箭头的朝向（角度，顺时针）：0 = 朝右（默认，侧栏/建议行用它），
+    90 = 朝下、270 = 朝上（设置页行尾那枚"展开/收起"的 `#settingMore` 用它）。
+    改前设置页那一枚是 `⌄` 这个**文字字符**——形状和基线由字体决定，和这里画出来的
+    不是同一支笔（ops5.5 UI 评审 P2）。旋转在 `paintEvent` 里做，尺寸不变。
+
+    ``stem=False`` 画的是**没有杆**的折角（"v" 形）：带杆的那一支读作"往那边走"的箭头，
+    折角才读作"可以展开"。设置页行尾用的是折角——一行末尾一个朝下的小箭头会被当成
+    "往下/下载"，而 `⌄` 原本就是折角。
+    """
 
     def __init__(
         self,
@@ -334,6 +483,8 @@ class Chevron(QWidget):
         *,
         color: str = theme.INK_MUTED,
         weight: float = 1.4,
+        angle: int = 0,
+        stem: bool = True,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("assistant-chevron")
@@ -341,20 +492,51 @@ class Chevron(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._color = QColor(color)
         self._weight = float(weight)
+        self._angle = int(angle) % 360
+        self._stem = bool(stem)
 
     def set_color(self, color: str) -> None:
         self._color = QColor(color)
         self.update()
 
+    def angle(self) -> int:
+        """箭头朝向（0 = 朝右，90 = 朝下，270 = 朝上）。"""
+        return self._angle
+
+    def is_stem(self) -> bool:
+        """这一枚是**带杆箭头**（True）还是**折角**（False）——形状即语义，用例读它。"""
+        return self._stem
+
+    def set_angle(self, angle: int) -> None:
+        angle = int(angle) % 360
+        if angle == self._angle:
+            return
+        self._angle = angle
+        self.update()
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self._angle:
+            # 绕控件中心旋转：几何与尺寸都不变，只是这支笔换个方向落笔
+            painter.translate(self.width() / 2.0, self.height() / 2.0)
+            painter.rotate(self._angle)
+            painter.translate(-self.width() / 2.0, -self.height() / 2.0)
         pen = QPen(self._color, self._weight)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
         width, height = float(self.width()), float(self.height())
         mid = height / 2.0
+        if not self._stem:
+            # 折角：两条斜线在右端交汇，没有横杆
+            inset_x = width * 0.18
+            inset_y = height * 0.26
+            apex_x = width - inset_x
+            painter.drawLine(QPointF(inset_x, mid - inset_y), QPointF(apex_x, mid))
+            painter.drawLine(QPointF(inset_x, mid + inset_y), QPointF(apex_x, mid))
+            painter.end()
+            return
         left = width * 0.22
         right = width * 0.76
         painter.drawLine(QPointF(left, mid), QPointF(right, mid))
@@ -366,13 +548,22 @@ class Chevron(QWidget):
 
 
 class StatusDot(QWidget):
-    """状态小圆点（7px）：就绪 / 处理中 / 失败 / 停下。
+    """状态行那一枚形状标记：**四态四种形状**（2026-11-11 D3.3 评审第三节 5）。
 
-    颜色只借"两种蓝 + 一种红"：进行中 = 主蓝、失败 = 红、就绪/停下 = 灰；停下的区别
-    由文字（`已停下`）说清，不单靠颜色。
+    旧版四态共用一个圆点，只靠颜色与文字区分——余光扫过去「完成 / 进行中 / 失败 / 已停下」
+    长得一样（评审：「三态共用同一个 `●`，只靠颜色与文字区分」）。现在形状本身就是语义：
+
+    - 完成（常态）：**实心点**——事情有结论了；
+    - 进行中：**空心环**——还没合上；
+    - 失败：**叉**；
+    - 已停下：**方杠**——一道闸门，与"停"的形状同族。
+
+    颜色仍是第二重线索（进行中 = 主蓝、失败 = 红、完成/停下 = 灰），不再当唯一线索。
+    为什么**不**做脉动：这一行随每次活动播报重刷，为了一枚 8px 的点养一只常驻定时器不
+    划算（本包既有纪律：能不加 timer 就不加）；环本身已经和实心点区分开了。
     """
 
-    SIZE = 7
+    SIZE = 8
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -394,6 +585,9 @@ class StatusDot(QWidget):
             "busy": QColor(accent),
             "failed": QColor(theme.FAIL),
             "stopped": QColor(theme.INK_MUTED),
+            # 「没人判过」（W9-UX §3.10）：**中性灰**的空心环——事情有交付，但没有判据
+            # 把它合上。既不是失败（叉）、也不是完成（实心点）。
+            "inconclusive": QColor(theme.INK_MUTED),
         }.get(value, QColor(theme.INK_MUTED))
         self.setProperty("kind", value)
         self.update()
@@ -401,24 +595,50 @@ class StatusDot(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._color)
-        painter.drawEllipse(QRectF(0.0, 0.0, float(self.SIZE), float(self.SIZE)))
+        size = float(self.SIZE)
+        full = QRectF(0.0, 0.0, size, size)
+        if self._kind in ("busy", "inconclusive"):
+            # 空心环：还没合上（描边圆，不填充）
+            pen = QPen(self._color, 1.6)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(full.adjusted(0.9, 0.9, -0.9, -0.9))
+        elif self._kind == "failed":
+            # 叉：两条圆头斜线
+            pen = QPen(self._color, 1.6)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            low, high = size * 0.16, size * 0.84
+            painter.drawLine(QPointF(low, low), QPointF(high, high))
+            painter.drawLine(QPointF(high, low), QPointF(low, high))
+        elif self._kind == "stopped":
+            # 方杠：一道闸门（横着的圆角短杠），与实心点、环、叉都不撞形
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._color)
+            painter.drawRoundedRect(
+                QRectF(size * 0.04, size * 0.30, size * 0.92, size * 0.40), 0.9, 0.9)
+        else:
+            # 完成 / 常态：实心点
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(self._color)
+            painter.drawEllipse(full)
         painter.end()
 
 
 class RailItemDelegate(QStyledItemDelegate):
-    """侧栏会话条目：选中/悬停 = 浅主蓝底，右侧一枚相对时间或两个行内操作按钮。
+    """侧栏会话条目：选中/悬停 = 浅主蓝底，右侧**常驻**两枚行内操作按钮。
 
-    浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 右侧小字时间 + 行内按钮"，所以这一格
-    交给委托自绘；列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged`
-    照旧）。
+    浅色侧栏里 QSS 的 `::item` 仍画不出"圆角 + 行内按钮"，所以这一格交给委托自绘；
+    列表本身还是普通 `QListWidget`（选中语义、键盘导航、`currentRowChanged` 照旧）。
 
     三条纪律：
 
-    1. **按钮只在悬停或选中时出现**，出现时占用相对时间的位置（时间不挤标题：行宽
-       200px 里再塞两个按钮和一串时间，标题就只剩三四个字）；
-    2. 画与点共用 `rail_row_actions()`：按钮矩形只有一份来源，不会错位；
+    1. **按钮常显**（W66-B2，2026-11-18 台账 §B ②：改前是"只在悬停或选中时出现"，
+       于是 ×/··· 在屏上根本不存在，用户不知道会话能删）；代价是那一格不再画相对
+       时间——时间与完整标题改由行的悬停提示交代（见 `panel._add_session_item`）；
+    2. 画与点共用 `rail_row_actions()` 与 `rail_actions_shown()`：按钮矩形与"该不该
+       出现"各只有一份来源，不会出现"画了却点不动"或反过来；
     3. 在跑的那一行用活动标记代替删除键（`BUSY_ROLE`），转角由面板的定时器推进
        （`set_spin_angle`），本类不自带计时器。
     """
@@ -427,7 +647,6 @@ class RailItemDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self._text = QColor(theme.INK_MUTED)
         self._text_on = QColor(theme.PRIMARY_DEEP)
-        self._time = QColor(theme.INK_MUTED)
         self._group = QColor(theme.INK_MUTED)
         self._selected_bg = QColor(theme.PRIMARY_SOFT)
         self._hover_bg = _rgba(theme.PRIMARY, 18)
@@ -455,9 +674,9 @@ class RailItemDelegate(QStyledItemDelegate):
 
     # ---- 几何：画与点共用 -------------------------------------------------
     def title_font(self, base: QFont) -> QFont:
-        """行标题的字体（§3 侧轨：标题 **13/500**，与 12px 的时间分出主次）。"""
+        """行标题的字体（侧轨：标题 **13/500**，与 12px 的时间分出主次）。"""
         font = QFont(base)
-        font.setPixelSize(theme.BODY_PX)
+        font.setPixelSize(theme.RAIL_TITLE_PX)
         font.setWeight(QFont.Weight.Medium)
         return font
 
@@ -521,39 +740,18 @@ class RailItemDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(rect, radius, radius)
 
         busy = bool(index.data(BUSY_ROLE))
-        actions_visible = selected or hovered
+        actions_visible = rail_actions_shown(selected=selected, hovered=hovered)
         ink = theme.PRIMARY_DEEP if selected else theme.INK_MUTED
-        time_width = 0.0
         if actions_visible:
             self._paint_actions(painter, rect, busy=busy, color=ink)
-        elif busy:
-            # 在跑的行：相对时间让给**脉冲点**（同一时刻只有一行在跑，重画代价可忽略）。
-            # 它在时间那一格里，所以标题的让位量与有时间时相同。
-            time_font = self.time_font(option.font)
-            time_width = float(QFontMetrics(time_font).horizontalAdvance("00 分钟前"))
-            box = QRectF(rect.right() - RAIL_ACTION_SIZE - 4.0, rect.top(),
-                         float(RAIL_ACTION_SIZE), rect.height())
-            self._paint_pulse(painter, box, QColor(theme.PRIMARY_DEEP))
-        else:
-            stamp = str(index.data(TIME_ROLE) or "")
-            if stamp:
-                time_font = self.time_font(option.font)
-                metrics = QFontMetrics(time_font)
-                time_width = float(metrics.horizontalAdvance(stamp)) + 2.0
-                painter.setPen(self._time)
-                painter.setFont(time_font)
-                painter.drawText(
-                    QRectF(rect.right() - time_width - 10.0, rect.top(),
-                           time_width, rect.height()),
-                    int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), stamp)
 
         painter.setPen(self._text_on if selected else self._text)
         font = self.title_font(option.font)
         painter.setFont(font)
-        area = self.title_rect(rect, actions_visible=actions_visible, time_width=time_width)
+        area = self.title_rect(rect, actions_visible=actions_visible)
         text = self.elided_title(
             index.data(Qt.ItemDataRole.DisplayRole), rect, option.font,
-            actions_visible=actions_visible, time_width=time_width)
+            actions_visible=actions_visible)
         painter.drawText(
             area, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
         painter.restore()
@@ -595,23 +793,6 @@ class RailItemDelegate(QStyledItemDelegate):
             QRectF(rect.left() + RAIL_TITLE_INSET, rect.top(),
                    max(0.0, rect.width() - RAIL_TITLE_INSET * 2), rect.height()),
             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom), str(name))
-        painter.restore()
-
-    def _paint_pulse(self, painter: QPainter, box: QRectF, color: QColor) -> None:
-        """在跑的那一行：时间那一格换成一枚随呼吸放大/缩小的实心点。
-
-        用点不用旋转弧：旋转弧是"菜单键那个位置"的活动标记（悬停/选中时才出现），
-        这里要的是一个**始终可见**的状态，所以它安静地占据时间的位置。
-        """
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        phase = abs(1.0 - (self._spin % 360) / 180.0)      # 0..1 的三角波
-        radius = 3.0 + 1.6 * phase
-        dot = QColor(color)
-        dot.setAlpha(int(150 + 105 * phase))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(dot)
-        painter.drawEllipse(box.center(), radius, radius)
         painter.restore()
 
     def _paint_running(self, painter: QPainter, box: QRectF, color: QColor) -> None:

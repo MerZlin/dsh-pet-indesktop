@@ -365,6 +365,8 @@ def scheduler_tools(
             },
             handler=create,
             audit_mode="none",
+            # 创建本身不毁任何东西；它可逆（schedule_cancel / schedule_pause）。
+            read_only=False,
         ),
         ToolSpec(
             name=LIST_TOOL,
@@ -372,6 +374,7 @@ def scheduler_tools(
             parameters={"type": "object", "properties": {}, "required": []},
             handler=list_tasks,
             audit_mode="none",
+            read_only=True, concurrent_safe=True,
         ),
         ToolSpec(
             name=CANCEL_TOOL,
@@ -383,6 +386,9 @@ def scheduler_tools(
             },
             handler=cancel,
             audit_mode="none",
+            # 取消=把任务从这里删掉（工具描述原文「不可恢复」）；它自己的确认卡在
+            # `_ask`（`confirm_provider` 缺失时回 `no_surface`），注册表不重复问。
+            read_only=False, destructive=True,
         ),
         ToolSpec(
             name=PAUSE_TOOL,
@@ -394,6 +400,8 @@ def scheduler_tools(
             },
             handler=pause,
             audit_mode="none",
+            # 暂停可逆（schedule_resume 恢复），不删数据。
+            read_only=False,
         ),
         ToolSpec(
             name=RESUME_TOOL,
@@ -405,6 +413,7 @@ def scheduler_tools(
             },
             handler=resume,
             audit_mode="none",
+            read_only=False,
         ),
     ]
 

@@ -20,9 +20,12 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 from PySide6.QtWidgets import QApplication
+
+from tests.helpers.chat_transport import record_requests, send_and_wait
 
 from pet.chat.compaction import SUMMARY_PROMPT, build_summary_request
 from pet.chat.models import ChatMessage, ChatSession, ChatSettings
@@ -50,6 +53,22 @@ NAME = "格雷"
 
 def _qapp():
     return QApplication.instance() or QApplication([])
+
+
+def _auto_confirm_clear(monkeypatch, chat_widgets):
+    """替用户点「清空该对话」：`clear_session` 现在先弹确认框。
+
+    本文件测的是**清空之后的状态机**（锚点重绑、压缩恢复），不是确认面本身——确认面
+    由 `tests/test_chat_clear_confirm.py` 用真按钮真模态框钉住。与 #447 给
+    `test_legacy_delete_current_session_calls_reset` 打的同一个桩：只替用户作答，
+    断言一行没改。
+    """
+    from PySide6.QtWidgets import QDialog
+
+    monkeypatch.setattr(
+        chat_widgets.DeleteConversationDialog, "exec",
+        lambda _dialog: QDialog.DialogCode.Accepted,
+    )
 
 
 def _state(scene=SCENE_A, cast=CAST_A, anchor="m1") -> dict:
@@ -342,11 +361,19 @@ def test_deleting_a_session_leaves_no_roleplay_residue(tmp_path):
 
 
 # ---------------------------------------------------------------- 3. prompt 注入
+#: 本文件所有 `_system()` 构建共用的**一个**时刻。
+#: `pet/chat/prompt.py::build_messages` 里是 `now=(now or datetime.now().astimezone())`，时间块分辨率
+#: `%H:%M`（`:86`）⇒ "没有状态时输出逐字节不变"这类断言会被跨分钟边界搅成假红
+#: （实测：污染下 1 条 baseline + 6 条对照，任意一次跨分钟即红）。
+NOW = datetime(2026, 10, 31, 12, 0, tzinfo=datetime.now().astimezone().tzinfo)
+
+
 def _system(**kwargs) -> str:
     kwargs.setdefault("role_prompt", "你是测试角色。")
     kwargs.setdefault("roleplay_enabled", True)
     kwargs.setdefault("roleplay_scene", SCENE_A)
     kwargs.setdefault("roleplay_cast", CAST_A)
+    kwargs.setdefault("now", NOW)
     history = kwargs.pop("history", [])
     return PromptBuilder().build_messages(
         ChatSettings(), "test-character", history, "你好", **kwargs
@@ -668,10 +695,10 @@ def test_modern_window_syncs_the_state_and_persists_it_with_the_message(tmp_path
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert len(sent) == 1
         system = sent[0][0][0]["content"]
         assert STATE_HEADER in system and SCENE_A in system
@@ -683,14 +710,14 @@ def test_modern_window_syncs_the_state_and_persists_it_with_the_message(tmp_path
 
         # 同一张卡第二轮：状态不重写（起点/锚点不漂）
         window.input.setPlainText("继续")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         again = window.store.load(window.session.session_id, "shenshen")
         assert again.roleplay["started_at"] == reloaded.roleplay["started_at"]
 
         # 改卡：旧场景不进 prompt、状态就地重建
         config.set("roleplay_scene", "天台，风很大。")
         window.input.setPlainText("换个地方")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         third = sent[2][0][0]["content"]
         assert "天台，风很大。" in third
         assert SCENE_A not in third
@@ -715,14 +742,13 @@ def test_modern_window_puts_state_names_into_the_strict_guard(tmp_path, monkeypa
     window = ChatWindow(config, "shenshen")
     seen: list = []
 
-    def fake_send(messages, provider_config, request_id=None):
+    def fake_send(messages, provider_config):
         seen.append(provider_config)
-        return request_id or "r"
 
-    monkeypatch.setattr(window.service, "send", fake_send)
+    record_requests(monkeypatch, window, fake_send)
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert seen
         assert window.store.flush(timeout=10)
         # 压缩产出 v2（与真实状态同一场：锚点就是本场第一条消息）。第三轮缺陷 B 之后
@@ -734,7 +760,7 @@ def test_modern_window_puts_state_names_into_the_strict_guard(tmp_path, monkeypa
         assert window.store.save(live) and window.store.flush(timeout=10)
 
         window.input.setPlainText("第二句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert len(seen) == 2
         # 4.5.0 助手分离：AI 对话不再构造 AgentRuntime（现实工具搬到肥鱼助手），
         # 于是**没有播报面**，场景卡/人物卡的"禁播片段"也无处可传。
@@ -757,10 +783,10 @@ def test_turning_roleplay_off_freezes_the_state_and_stops_injecting(tmp_path, mo
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER in sent[0][0][0]["content"]
         assert window.store.flush(timeout=10)
         stored = window.store.load(window.session.session_id, "shenshen").roleplay
@@ -768,7 +794,7 @@ def test_turning_roleplay_off_freezes_the_state_and_stops_injecting(tmp_path, mo
 
         config.set("roleplay_enabled", False)
         window.input.setPlainText("先不演了")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER not in sent[1][0][0]["content"]
         assert window.store.flush(timeout=10)
         assert window.store.load(
@@ -776,7 +802,7 @@ def test_turning_roleplay_off_freezes_the_state_and_stops_injecting(tmp_path, mo
 
         config.set("roleplay_enabled", True)
         window.input.setPlainText("接着来")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER in sent[2][0][0]["content"]
         assert window.store.flush(timeout=10)
         resumed = window.store.load(window.session.session_id, "shenshen").roleplay
@@ -799,14 +825,13 @@ def test_classic_window_syncs_the_state_and_persists_it(tmp_path, monkeypatch):
     sent: list = []
     seen: list = []
 
-    def fake_send(messages, provider_config, request_id=None):
+    def fake_send(messages, provider_config):
         sent.append(messages)
         seen.append(provider_config)
-        return request_id or "r"
 
-    monkeypatch.setattr(window.service, "send", fake_send)
+    record_requests(monkeypatch, window, fake_send)
     try:
-        window._begin_generation("你好")
+        send_and_wait(window, lambda: window._begin_generation("你好"))
         assert STATE_HEADER in sent[0][0]["content"]
         assert window.store.flush(timeout=10)
         reloaded = window.store.load(window.session.session_id, "shenshen")
@@ -815,7 +840,7 @@ def test_classic_window_syncs_the_state_and_persists_it(tmp_path, monkeypatch):
         # 严格 guard 与状态同名人物（状态来自压缩 ⇒ 盘上与内存都是 v2）
         window.session.roleplay = _v2_state()
         assert window.store.save(window.session) and window.store.flush(timeout=10)
-        window._begin_generation("再来")
+        send_and_wait(window, lambda: window._begin_generation("再来"))
         # 4.5.0：对话面不再有 agent 运行环境 ⇒ 没有播报档可传（见现代窗同款说明）
         assert seen[-1].agent is None
         assert getattr(seen[-1], "agent_status_guard_strict", ()) == ()
@@ -835,13 +860,11 @@ def test_quick_chat_syncs_the_state_and_persists_it(tmp_path, monkeypatch):
     _enable_roleplay(config)
     bubble = QuickChatBubble(config)
     sent: list = []
-    monkeypatch.setattr(
-        bubble.service, "send",
-        lambda messages, provider_config, **k: sent.append((messages, provider_config)),
+    record_requests(monkeypatch, bubble, lambda messages, provider_config: sent.append((messages, provider_config)),
     )
     try:
         bubble.input.setText("你好")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert STATE_HEADER in sent[0][0][0]["content"]
         assert bubble.store.flush(timeout=10)
         reloaded = bubble.store.load(bubble.session.session_id, "shenshen")
@@ -946,14 +969,13 @@ def test_retry_after_compaction_injects_the_fresh_state_and_keeps_it_on_disk(tmp
     window = ChatWindow(config, "shenshen")
     sent: list = []
 
-    def fake_send(messages, provider_config=None, request_id=None):
+    def fake_send(messages, provider_config=None):
         sent.append((messages, provider_config))
-        return request_id or "r"
 
-    monkeypatch.setattr(window.service, "send", fake_send)
+    record_requests(monkeypatch, window, fake_send)
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert len(sent) == 1
         assert NAME not in sent[0][0][0]["content"], "压缩前不会有 v2 人物"
         assert window.store.flush(timeout=20)
@@ -971,7 +993,7 @@ def test_retry_after_compaction_injects_the_fresh_state_and_keeps_it_on_disk(tmp
             window.session.session_id, compacted.summary, compacted.updated_at)
 
         # 回答失败 → 重试（重试不经过 append_message，手里就是压缩前的旧快照）
-        window.retry_last()
+        send_and_wait(window, window.retry_last)
         assert len(sent) == 2
         system = sent[1][0][0]["content"]
         assert NAME in system and THREAD in system, "重试这一轮就该用上压缩产出的状态"
@@ -1164,15 +1186,13 @@ def test_modern_window_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch)
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(
-        window.service, "send",
-        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    record_requests(monkeypatch, window, lambda messages, provider_config=None: sent.append(messages))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert "本场第 1 轮" in sent[0][0]["content"]
         window.input.setPlainText("继续")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert "本场第 2 轮" in sent[1][0]["content"]
         assert "本场第 1 轮" not in sent[1][0]["content"]
     finally:
@@ -1191,15 +1211,13 @@ def test_classic_window_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch
     _enable_roleplay(config)
     window = LegacyChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(
-        window.service, "send",
-        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    record_requests(monkeypatch, window, lambda messages, provider_config=None: sent.append(messages))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert "本场第 1 轮" in sent[0][0]["content"]
         window.input.setPlainText("继续")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert "本场第 2 轮" in sent[1][0]["content"]
     finally:
         window.close()
@@ -1217,15 +1235,13 @@ def test_quick_chat_numbers_turns_in_the_real_assembly(tmp_path, monkeypatch):
     _enable_roleplay(config)
     bubble = QuickChatBubble(config)
     sent: list = []
-    monkeypatch.setattr(
-        bubble.service, "send",
-        lambda messages, provider_config=None, **k: sent.append(messages) or "r")
+    record_requests(monkeypatch, bubble, lambda messages, provider_config=None: sent.append(messages))
     try:
         bubble.input.setText("你好")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert "本场第 1 轮" in sent[0][0]["content"]
         bubble.input.setText("继续")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert "本场第 2 轮" in sent[1][0]["content"]
     finally:
         bubble.close()
@@ -1285,13 +1301,11 @@ def test_the_window_never_hands_the_card_to_an_agent_runtime(tmp_path, monkeypat
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     seen: list = []
-    monkeypatch.setattr(
-        window.service, "send",
-        lambda messages, provider_config=None, request_id=None: seen.append(
+    record_requests(monkeypatch, window, lambda messages, provider_config=None: seen.append(
             (messages, provider_config)) or "r")
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         messages, provider_config = seen[0]
         assert provider_config.agent is None, "AI 对话不再构造 AgentRuntime"
         assert getattr(provider_config, "agent_status_guard_strict", ()) == ()
@@ -1381,10 +1395,10 @@ def test_clearing_both_cards_deletes_the_state_on_disk_and_stops_injecting(tmp_p
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER in sent[0][0][0]["content"]
         assert window.store.flush(timeout=20)
 
@@ -1398,7 +1412,7 @@ def test_clearing_both_cards_deletes_the_state_on_disk_and_stops_injecting(tmp_p
         config.set("roleplay_scene", "")
         config.set("roleplay_cast", "")
         window.input.setPlainText("清空之后第一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
 
         system = sent[1][0][0]["content"]
         assert STATE_HEADER not in system, "清空之后不许再注入旧状态"
@@ -1411,7 +1425,7 @@ def test_clearing_both_cards_deletes_the_state_on_disk_and_stops_injecting(tmp_p
 
         # 下一轮仍然干净：清空不是一次性特效
         window.input.setPlainText("再下一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER not in sent[2][0][0]["content"]
         assert window.store.flush(timeout=20)
         assert window.store.load(window.session.session_id, "shenshen").roleplay == {}
@@ -1431,11 +1445,9 @@ def test_classic_window_clears_the_state_when_both_cards_are_cleared(tmp_path, m
     _enable_roleplay(config)
     window = LegacyChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(
-        window.service, "send",
-        lambda messages, provider_config=None, request_id=None: sent.append(messages) or "r")
+    record_requests(monkeypatch, window, lambda messages, provider_config=None: sent.append(messages))
     try:
-        window._begin_generation("你好")
+        send_and_wait(window, lambda: window._begin_generation("你好"))
         assert STATE_HEADER in sent[0][0]["content"]
         assert window.store.flush(timeout=20)
         seeded = window.store.load(window.session.session_id, "shenshen")
@@ -1445,7 +1457,7 @@ def test_classic_window_clears_the_state_when_both_cards_are_cleared(tmp_path, m
 
         config.set("roleplay_scene", "")
         config.set("roleplay_cast", "")
-        window._begin_generation("清空之后第一句")
+        send_and_wait(window, lambda: window._begin_generation("清空之后第一句"))
 
         system = sent[1][0]["content"]
         assert STATE_HEADER not in system
@@ -1469,12 +1481,10 @@ def test_quick_chat_clears_the_state_when_both_cards_are_cleared(tmp_path, monke
     _enable_roleplay(config)
     bubble = QuickChatBubble(config)
     sent: list = []
-    monkeypatch.setattr(
-        bubble.service, "send",
-        lambda messages, provider_config, **k: sent.append((messages, provider_config)))
+    record_requests(monkeypatch, bubble, lambda messages, provider_config: sent.append((messages, provider_config)))
     try:
         bubble.input.setText("你好")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert STATE_HEADER in sent[0][0][0]["content"]
         assert bubble.store.flush(timeout=20)
         seeded = bubble.store.load(bubble.session.session_id, "shenshen")
@@ -1485,7 +1495,7 @@ def test_quick_chat_clears_the_state_when_both_cards_are_cleared(tmp_path, monke
         config.set("roleplay_scene", "")
         config.set("roleplay_cast", "")
         bubble.input.setText("清空之后第一句")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
 
         system = sent[1][0][0]["content"]
         assert STATE_HEADER not in system
@@ -1508,10 +1518,10 @@ def test_clearing_the_cards_while_roleplay_is_off_keeps_the_state(tmp_path, monk
     _enable_roleplay(config)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         seeded = window.store.load(window.session.session_id, "shenshen")
         seeded.roleplay = merge_extraction(seeded.roleplay, {
@@ -1522,7 +1532,7 @@ def test_clearing_the_cards_while_roleplay_is_off_keeps_the_state(tmp_path, monk
         config.set("roleplay_scene", "")
         config.set("roleplay_cast", "")
         window.input.setPlainText("先不演了")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER not in sent[1][0][0]["content"]
         assert window.store.flush(timeout=20)
         kept = window.store.load(window.session.session_id, "shenshen").roleplay
@@ -1532,7 +1542,7 @@ def test_clearing_the_cards_while_roleplay_is_off_keeps_the_state(tmp_path, monk
         # 重新打开同一张卡：还是原来那一场
         _enable_roleplay(config)
         window.input.setPlainText("接着来")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert STATE_HEADER in sent[2][0][0]["content"]
         assert window.store.flush(timeout=20)
         resumed = window.store.load(window.session.session_id, "shenshen").roleplay
@@ -1706,10 +1716,10 @@ def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatc
     window = ChatWindow(config, "shenshen")
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction", lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls, "自动压缩开着就该尝试排一次"
         assert calls[0]["scene_anchor"] == window.session.roleplay["anchor"]
         assert calls[0]["scene_anchor"] == window.session.messages[-1].message_id
@@ -1718,7 +1728,7 @@ def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatc
         # 关掉扮演：状态按设计保留 ⇒ 边界还在（只是不再抽取），这是第五轮缺陷 A 的契约
         config.set("roleplay_enabled", False)
         window.input.setPlainText("不演了")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls[1]["scene_anchor"] == window.session.roleplay["anchor"] != ""
         assert calls[1]["roleplay_active"] is False
 
@@ -1726,7 +1736,7 @@ def test_modern_window_binds_compaction_to_the_scene_anchor(tmp_path, monkeypatc
         window.session.roleplay = {}
         assert window.store.save(window.session) and window.store.flush(timeout=10)
         window.input.setPlainText("本来就没演")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls[2]["scene_anchor"] == ""
         assert calls[2]["roleplay_active"] is False
     finally:
@@ -1957,6 +1967,7 @@ def test_compaction_resumes_after_the_chat_record_was_cleared(tmp_path, monkeypa
     from pet.config import Config
 
     _qapp()
+    _auto_confirm_clear(monkeypatch, chat_widgets)
     config = Config(tmp_path)
     _enable_roleplay(config)
     config.set("chat_compact_trigger_messages", 20)
@@ -1965,10 +1976,10 @@ def test_compaction_resumes_after_the_chat_record_was_cleared(tmp_path, monkeypa
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("清空前唯一一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         dead_anchor = window.session.roleplay["anchor"]
         assert dead_anchor
@@ -1985,7 +1996,7 @@ def test_compaction_resumes_after_the_chat_record_was_cleared(tmp_path, monkeypa
 
         for index in range(22):  # 继续聊，攒够压缩阈值
             window.input.setPlainText(f"清空之后第{index}句")
-            window.send_message()
+            send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
 
         anchor = window.session.roleplay.get("anchor")
@@ -2271,10 +2282,10 @@ def test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict(tm
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls[0]["prev_summary"] == "" and calls[0]["prev_summary_dropped"] is False, \
             "还没摘要时既没有正文也不该说退役"
 
@@ -2283,7 +2294,7 @@ def test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict(tm
         window.session.summary = _summary_block(A_SUMMARY, foreign, covered=["m1"])
         assert window.store.save(window.session) and window.store.flush(timeout=10)
         window.input.setPlainText("再来一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls[-1]["prev_summary"] == "", "上一场的正文不许交给压缩"
         assert calls[-1]["prev_summary_dropped"] is True, "退役声明必须传下来（covered 靠它退役）"
 
@@ -2292,7 +2303,7 @@ def test_the_window_hands_the_compaction_the_filtered_summary_and_its_verdict(tm
         window.session.summary = _summary_block("本场摘要", own, covered=["m1"])
         assert window.store.save(window.session) and window.store.flush(timeout=10)
         window.input.setPlainText("第三句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert calls[-1]["prev_summary"] == "本场摘要"
         assert calls[-1]["prev_summary_dropped"] is False
     finally:
@@ -2396,13 +2407,10 @@ def test_turning_roleplay_off_isolates_the_summary_and_keeps_the_state_untouched
     sent: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(
-        window.service, "send",
-        lambda messages, provider_config=None, request_id=None:
-        sent.append(messages) or (request_id or "r"))
+    record_requests(monkeypatch, window, lambda messages, _config: sent.append(messages))
     try:
         window.input.setPlainText("A 场第一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         state_a = dict(window.session.roleplay)
         first_id = window.session.messages[0].message_id
@@ -2415,7 +2423,7 @@ def test_turning_roleplay_off_isolates_the_summary_and_keeps_the_state_untouched
         config.set("roleplay_scene", SCENE_B)
         config.set("roleplay_cast", "")
         window.input.setPlainText("B 场第一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         state_b = dict(window.session.roleplay)
         assert state_b["scene_rev"] != state_a["scene_rev"]
@@ -2424,7 +2432,7 @@ def test_turning_roleplay_off_isolates_the_summary_and_keeps_the_state_untouched
         config.set("roleplay_enabled", False)
         for index in range(22):
             window.input.setPlainText(f"关掉扮演之后第{index}句")
-            window.send_message()
+            send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         assert STATE_HEADER not in sent[-1][0]["content"], "关掉扮演就不该注入状态"
 
@@ -2457,7 +2465,7 @@ def test_turning_roleplay_off_isolates_the_summary_and_keeps_the_state_untouched
         # 重新打开扮演：B 的状态里没有 A 的人物/线索
         _enable_roleplay(config, scene=SCENE_B, cast="")
         window.input.setPlainText("重新打开扮演")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         system = sent[-1][0]["content"]
         assert STATE_HEADER in system, "重新打开后状态要接着注入"
@@ -2528,6 +2536,7 @@ def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, mon
     from pet.config import Config
 
     _qapp()
+    _auto_confirm_clear(monkeypatch, chat_widgets)
     config = Config(tmp_path)
     _enable_roleplay(config)
     config.set("chat_compact_trigger_messages", 20)
@@ -2536,10 +2545,10 @@ def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, mon
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("清空前唯一一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         dead_anchor = window.session.roleplay["anchor"]
         assert dead_anchor
@@ -2551,7 +2560,7 @@ def test_clearing_the_chat_record_with_roleplay_off_still_compacts(tmp_path, mon
 
         for index in range(22):
             window.input.setPlainText(f"清空之后第{index}句")
-            window.send_message()
+            send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
 
         last = calls[-1]
@@ -2595,6 +2604,7 @@ def test_clearing_the_chat_record_with_roleplay_on_still_rebinds_the_anchor(tmp_
     from pet.config import Config
 
     _qapp()
+    _auto_confirm_clear(monkeypatch, chat_widgets)
     config = Config(tmp_path)
     _enable_roleplay(config)
     config.set("chat_compact_trigger_messages", 20)
@@ -2603,16 +2613,16 @@ def test_clearing_the_chat_record_with_roleplay_on_still_rebinds_the_anchor(tmp_
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("清空前唯一一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         dead_anchor = window.session.roleplay["anchor"]
 
         window.clear_session()
         window.input.setPlainText("清空之后第一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
 
         rebound = window.session.roleplay["anchor"]
@@ -2804,6 +2814,7 @@ def test_the_window_dispatches_the_dispatch_time_identity(tmp_path, monkeypatch)
     from pet.config import Config
 
     _qapp()
+    _auto_confirm_clear(monkeypatch, chat_widgets)
     config = Config(tmp_path)
     _enable_roleplay(config)
     config.set("chat_compact_trigger_messages", 20)
@@ -2812,10 +2823,10 @@ def test_the_window_dispatches_the_dispatch_time_identity(tmp_path, monkeypatch)
     calls: list = []
     monkeypatch.setattr(chat_widgets, "schedule_compaction",
                         lambda **kw: calls.append(kw) or False)
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: "r")
+    record_requests(monkeypatch, window, lambda *_args: None)
     try:
         window.input.setPlainText("清空前唯一一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
         dead_anchor = window.session.roleplay["anchor"]
         dead_rev = window.session.roleplay["scene_rev"]
@@ -2823,7 +2834,7 @@ def test_the_window_dispatches_the_dispatch_time_identity(tmp_path, monkeypatch)
         config.set("roleplay_enabled", False)
         window.clear_session()
         window.input.setPlainText("清空之后第一句")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert window.store.flush(timeout=20)
 
         last = calls[-1]

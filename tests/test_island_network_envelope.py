@@ -16,7 +16,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import tempfile
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QRect, QTime
 from PySide6.QtWidgets import QApplication
 
 import pet.island.dynamic_island as island_mod
@@ -89,6 +89,11 @@ def _island(monkeypatch, screen_width):
 
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_net_monitor", net_factory)
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_sys_monitor", net_factory)
+    # 冻结时钟：`info_mode=time` 下 primary 段把 `HH:mm` 写进行计划键，那是**合法**输入
+    # （时间变了本来就该重算）。不冻结的话，50 拍只要跨过分钟边界就会红——2026-11-24
+    # 四分片 shard 3 就是这么红的（键里的 11:41 → 11:42），与"采样值穿透宽度白名单"
+    # 毫无关系；把它当产品缺陷去改宽度逻辑，就是把测试的时间依赖错记成产品行为。
+    monkeypatch.setattr(QTime, "currentTime", staticmethod(lambda: QTime(11, 41)))
     screen = _FakeScreen(screen_width)
     monkeypatch.setattr(island_mod.DynamicIsland, "_current_screen", lambda self: screen)
     cfg = Config(base=tempfile.mkdtemp())

@@ -57,6 +57,7 @@ class _StubMonitor:
         self.configured: list[tuple[str, str]] = []
         self.starts = 0
         self.stops = 0
+        self.pauses = 0
         self.closed = False
         #: 每次 stop 拿到的 ``terminate_session``（退出编排的透传）
         self.stop_flags: list[bool] = []
@@ -78,6 +79,9 @@ class _StubMonitor:
     def start(self) -> bool:
         self.starts += 1
         return True
+
+    def pause(self) -> None:
+        self.pauses += 1
 
     def stop(self, wait: bool = False, timeout: float = 2.0, *,
              terminate_session: bool = True) -> None:
@@ -497,15 +501,15 @@ def test_hide_and_show_wait_for_a_fresh_reading(tmp_path, monkeypatch):
         island.close()
 
 
-def test_hiding_keeps_the_subscription_and_only_stops_the_thread(tmp_path, monkeypatch):
-    """隐藏只是休眠：退订留给"段没了/窗口关了"，显示回来不重开一场采集会话。"""
+def test_hiding_keeps_the_subscription_and_requests_a_debounced_pause(tmp_path, monkeypatch):
+    """隐藏只请求延迟停采，显示回来可取消这次停采。"""
     island, monitor, hub = _island(_config(tmp_path, metrics=[FPS]), monkeypatch)
     try:
         island.show()
         app.processEvents()
         island.hide()
         assert island._fps_timer.isActive() is False
-        assert monitor.stops == 1 and monitor.unsubscriptions == []
+        assert monitor.pauses == 1 and monitor.stops == 0 and monitor.unsubscriptions == []
         assert hub.keys == {island._fps.key}
     finally:
         island.close()
@@ -545,8 +549,8 @@ def test_unfold_waits_for_a_fresh_reading_and_resubscribes(tmp_path, monkeypatch
         island.close()
 
 
-def test_strip_dock_stops_the_frame_rate_too(tmp_path, monkeypatch):
-    """停靠细条：内容一个像素都不画 = 帧率也不采（独占一场 ETW 会话的段更该守这条）。"""
+def test_strip_dock_requests_the_same_pause_as_hiding(tmp_path, monkeypatch):
+    """收进细条请求延迟停采，短暂滑出可以沿用同一场会话。"""
     island, monitor, hub = _island(_config(tmp_path, metrics=[FPS]), monkeypatch)
     try:
         island.show()
@@ -555,7 +559,8 @@ def test_strip_dock_stops_the_frame_rate_too(tmp_path, monkeypatch):
         island._hover_peek = False
         island._sync_content_sampling()
         assert island._strip_hidden() is True, "用例要先真的进细条态"
-        assert hub.keys == set(), "细条里帧率也不许占着采集会话"
+        assert hub.keys == {island._fps.key}, "细条休眠保留订阅"
+        assert monitor.pauses == 1 and monitor.stops == 0
         assert island._fps_timer.isActive() is False
 
         island._mode = "normal"
@@ -862,8 +867,8 @@ def test_the_real_collector_reaches_the_island_through_the_qt_loop(tmp_path, mon
         island.close()
     assert monitor is not None
     assert monitor.subscribers == frozenset(), "关窗口后订阅必须归零"
-    # 收口是**异步**的：退订当场清 ``_thread``（``FpsMonitor._stop_worker(wait=False)``），
-    # 所以 ``running`` 立刻为假，而 worker 那一刻可能还没跑进 finally 里的会话收口——
+    # 收口是异步的：退订当场撤销发布 token，``running`` 立刻为假，
+    # 此时 worker 可能还没跑进 finally 里的会话收口——
     # 快机器上看不出来，慢 runner（mac CI 2026-10-16 00:32 原始红）上就是假红。
     # 因此等的是替身在自己 ``stop`` 末尾置位的**完成事件**（宽预算 + 泵 Qt），
     # 不是睡眠猜时序，也不是拿 ``running`` 当收口完成的证据。
@@ -948,13 +953,13 @@ def test_a_slow_session_stop_proves_running_false_is_not_stop_completed(
 
     这是上面那条真采集器用例收口断言的**探针**，把它的理由做成可复现的一步：
 
-    - ``FpsHub.detach`` → ``FpsMonitor.unsubscribe`` → ``_stop_worker(wait=False)``
-      **当场**把 ``_thread`` 清空，于是 ``monitor.running`` 立刻为假；而 worker 那一
+    - ``FpsHub.detach`` → ``FpsMonitor.unsubscribe`` 会当场撤销发布 token，
+      于是 ``monitor.running`` 立刻为假；而 worker 那一
       刻可能还没跑进 ``finally`` 里的 ``_close_session``（真会话 stop 在慢机器上要
       发官方终止命令 + 有界等它退出，本机替身则是被闸门停住）。
     - 所以旧写法"等 ``running`` 变假，再断言 ``stopped is True``"是一个**时序赌**：
       慢 runner 上必红——mac CI 2026-10-16 00:32 的原始红（``.scratch/ci278-macos-failed.txt``
-      ``tests/test_island_fps_integration.py:839``，``assert False is True``）就是这个形态。
+      ``tests/test_island_fps_integration.py::test_the_real_collector_reaches_the_island_through_the_qt_loop``，``assert False is True``）就是这个形态。
     - 闸门由本用例显式开关，所以窗口是**确定**出现的（不是睡出来的），换到快机器上
       也一样复现；放行后按完成事件等收口，两个原断言（``running`` 已停、``stopped``
       为真）都保留。

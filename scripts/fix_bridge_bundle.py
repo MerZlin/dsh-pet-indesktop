@@ -10,12 +10,14 @@ Cordis loader import bridge/index.js 时依赖解析失败，整个 DSH 插件�
 
 现状：桥接插件已改为零外部依赖（package.json 不声明 dependencies，
 envelope 手写在 index.js 内，与 dsh createUserMessage 形状对齐）。本脚本
-随之退化为两道防线：
+随之退化为三道防线：
   1. 剥离 dist 副本里可能存在的 node_modules（本机源码树残留 junk 被
      PyInstaller 原样复制时会带进产物）；
   2. 在 dist 副本上执行 hermetic 零依赖冒烟（verify_import.mjs 会把插件
      拷进无 node_modules 的临时目录再 import），任何外部 bare import
-     都会让构建失败，而不是在用户机器上炸掉 dsh。
+     都会让构建失败，而不是在用户机器上炸掉 dsh；
+  3. 写 ``bundle-digests.json`` 并用运行时安装器的校验器复验——安装端
+     只信任「结构齐全 + 摘要一致」，产物先过一遍同一道门。
 
 用法（在构建脚本的 PyInstaller 之后调用）：
     python scripts/fix_bridge_bundle.py --app-dir dist-onedir/dsh-pet-standalone-webm-chat
@@ -23,11 +25,48 @@ envelope 手写在 index.js 内，与 dsh createUserMessage 形状对齐）。�
 import argparse
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 
 REQUIRED_SMOKE = "verify_import.mjs"
+#: 构建期写进 dist 副本的摘要清单；安装端（pet/agent_link/bridge_install.py）
+#: 见到它就逐文件校验，源码树里刻意不带（手工维护必然过期）。
+DIGEST_FILE = "bundle-digests.json"
+
+
+def _runtime_bridge_install():
+    """导入运行时的离线安装模块，让构建门禁与安装端共用同一套判据。"""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from pet.agent_link import bridge_install
+
+    return bridge_install
+
+
+def write_digest_manifest(bridge_dir: str) -> list[str]:
+    """给 dist 副本写 sha256 清单，并用运行时校验器复验。
+
+    口径直接取运行时的 ``manifest_files``：package.json + 清单 ``files`` + patch
+    目标——安装端复制/比对的就是这些文件。两边各写一份口径才是真正的风险
+    （构建写 A、安装查 B），所以这里 import 产品模块而不是自己再数一遍。
+    """
+    bridge_install = _runtime_bridge_install()
+    bundle = Path(bridge_dir)
+    files = bridge_install.manifest_files(bundle)
+    digests = bridge_install.file_digests(bundle, files)
+    missing = [name for name in files if name not in digests]
+    if missing:
+        raise RuntimeError("dist bridge copy is missing declared files: " + ", ".join(missing))
+    (bundle / DIGEST_FILE).write_text(
+        json.dumps(digests, indent=2, sort_keys=True) + "\n", encoding="utf-8",
+    )
+    verdict = bridge_install.verify_bundle(bundle)
+    if not verdict.ok:
+        raise RuntimeError("; ".join(verdict.problems))
+    return sorted(digests)
 
 
 def find_dist_bridge(app_dir: str) -> "str | None":
@@ -129,6 +168,16 @@ def main() -> int:
         # 构建机没有 node 时无法执行冒烟；PR 门禁（node --test）仍会拦截，
         # 这里只提示不判失败，保持本地无 node 环境可构建。
         print("[bridge] node not found - smoke skipped (PR gate covers it)")
+
+    # 防线 3：写摘要清单并用**运行时安装器**复验。安装端不再跑 pnpm，
+    # 它只信任「结构齐全 + 摘要一致」；产物自己先过一遍这道门，
+    # 用户机器上就不会遇到「构建出来就装不上」。
+    try:
+        covered = write_digest_manifest(dst_bridge)
+    except Exception as exc:
+        print(f"[bridge] digest manifest FAILED: {exc}", file=sys.stderr)
+        return 1
+    print(f"[bridge] digest manifest written and verified: {', '.join(covered)}")
 
     print("[bridge] zero-dependency bundle OK")
     return 0

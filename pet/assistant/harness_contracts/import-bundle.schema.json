@@ -1,0 +1,317 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/import-bundle.schema.json",
+  "title": "G3-1 legacy migration bundle manifest (manifest.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "formatVersion",
+    "bundleId",
+    "mappingVersion",
+    "source",
+    "identity",
+    "files",
+    "blobs"
+  ],
+  "properties": {
+    "format": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Bundle format name. The importer accepts exactly `dsh-legacy-assistant-migration-bundle` and answers `manifest_format` for anything else."
+    },
+    "formatVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Bundle format version. This build reads exactly 1 and refuses a higher value with `manifest_version`: a bundle is never read best-effort under an older reader, because that is how a field disappears."
+    },
+    "bundleId": {
+      "$ref": "#/$defs/digest",
+      "description": "Identity of the bundle: sha256 over `source.treeDigest` followed by every record digest, sorted. The importer re-derives it and refuses a mismatch (`bundle_id_mismatch`); it is also the idempotency key of a repeated import."
+    },
+    "mappingVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Version of the legacy-to-Harness mapping that produced the records. The importer accepts exactly `dsh-4.5-legacy-v1` and refuses the bundle with `mapping_version` otherwise."
+    },
+    "label": {
+      "type": "string",
+      "description": "Operator-supplied label for this migration run; display only."
+    },
+    "generatedAt": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Newest source mtime in UTC, or null when the source tree had no files. A bundle time is evidence about the source, so the importer carries it into the ledger instead of substituting its own clock."
+    },
+    "generatedAtSource": {
+      "type": "string",
+      "minLength": 1,
+      "description": "How `generatedAt` was derived (`max_source_mtime`, `no_source_files`)."
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["treeDigest"],
+      "properties": {
+        "name": {"type": "string", "description": "Name of the legacy data directory; not a path."},
+        "files": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of source files the migrator read."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total bytes of those source files."
+        },
+        "treeDigest": {
+          "$ref": "#/$defs/digest",
+          "description": "Digest over `(relative path, size, mtime)` of every source file. It is the first input of `bundleId`, so two runs over the same tree produce the same bundle."
+        },
+        "readOnly": {
+          "const": true,
+          "description": "Always true: migration only ever reads the legacy tree. A bundle that claims otherwise is refused, because the migration's rollback story (\"delete this directory, the legacy data is untouched\") depends on it."
+        },
+        "absolutePathRecorded": {
+          "const": false,
+          "description": "Always false: the bundle never carries the user's absolute paths. It holds the directory name and digests only."
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "backendId", "branchId"],
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "description": "Profile the imported events belong to. The importer refuses a bundle written for another profile (`profile_mismatch`) instead of reattaching its history."
+        },
+        "backendId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "description": "Backend the events belong to."
+        },
+        "branchId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 256,
+          "description": "Branch every imported fact lands on. A legacy session has no branch concept, so the migrator states the one branch instead of inventing a fork."
+        },
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The importer mints `instanceId` and `instanceEpoch` from the store lease it holds, so a bundle is written with the sentinel `minted_by_importer` here. The value itself is not frozen as a constant in this schema on purpose: the check that refuses a bundle naming a real instance is the importer's, and it answers `identity_not_minted` — freezing a second copy here would mask that code with a generic schema refusal."
+        },
+        "instanceEpoch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Sentinel, see `instanceId`."
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "object"}]},
+      "description": "The migrator's own tallies: per domain (`session`, `journal`, `job`), per wire status, `records`, `rejects`, `recordsByKind`. Every value is a non-negative integer or a nested per-domain tally. Left open on purpose: a new tally is the migrator reporting more about the same run, and the importer reads none of it."
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["records.ndjson", "rejects.ndjson"],
+      "properties": {
+        "records.ndjson": {
+          "$ref": "#/$defs/bundleFile",
+          "description": "One migration record per line; the importer verifies the declared byte length and digest before reading a single record."
+        },
+        "rejects.ndjson": {
+          "$ref": "#/$defs/bundleFile",
+          "description": "The migrator's refused rows. Kept verbatim in the ledger as notes: importing them as events would invent intent."
+        }
+      },
+      "description": "The two NDJSON files of the bundle, each with the byte length and digest the importer checks before parsing. Closed: an extra file entry is a bundle from a migrator this reader was not written for."
+    },
+    "blobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {
+        "dir": {"type": "string", "description": "Blob directory relative to the bundle root."},
+        "count": {"type": "integer", "minimum": 0, "description": "Number of listed blobs."},
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total bytes of the listed blobs."
+        },
+        "items": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/blobItem"},
+          "description": "Every blob the bundle carries. The importer refuses a listed blob that is missing, has the wrong size or hashes to something else, and it refuses a file in `blobs/sha256/` that this list does not name."
+        }
+      }
+    },
+    "idMap": {
+      "type": "object",
+      "properties": {
+        "renamed": {
+          "type": "array",
+          "items": {"type": "object"},
+          "description": "Legacy ids the migrator had to namespace (`prefix`, `legacy`, `harness`). Provenance for the ledger, never read by the importer."
+        }
+      },
+      "description": "Id rewrites performed while mapping. Descriptive; left open."
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {"type": "object"},
+      "description": "Legacy facts the mapping had no home for, with the reason the migrator gave. Descriptive; left open."
+    },
+    "layout": {
+      "type": "object",
+      "properties": {
+        "knownNotMigrated": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Known legacy entries the migration skips."
+        },
+        "unknownEntries": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Entries the migrator did not recognise."
+        },
+        "journalDerived": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"file": {"type": "string"}, "reason": {"type": "string"}}
+          },
+          "description": "Journal files treated as derived indexes."
+        },
+        "sidecars": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Recovery sidecars found next to the journal."
+        }
+      },
+      "description": "What of the legacy layout was read, skipped or recognised. Descriptive; left open."
+    },
+    "mapping": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Mapping version, repeated for self-description."
+        },
+        "constants": {
+          "type": "object",
+          "description": "The identity constants every record carries."
+        },
+        "idPrefixes": {
+          "type": "object",
+          "description": "Legacy id kind to Harness namespace prefix."
+        },
+        "domains": {
+          "type": "object",
+          "description": "Per legacy domain: source file pattern, record kinds, Harness event categories it can produce."
+        },
+        "notRepresentable": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"legacy": {"type": "string"}, "reason": {"type": "string"}}
+          },
+          "description": "Legacy facts with no Harness event, and why."
+        }
+      },
+      "description": "The mapping this bundle was produced with, restated inside the bundle so an importer can explain it without the migrator's source. Descriptive; left open."
+    },
+    "importer": {
+      "type": "object",
+      "properties": {
+        "preconditions": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "What the importer must check before writing."
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "description": "Key a repeated import is deduplicated on."
+        },
+        "repeatImport": {
+          "type": "string",
+          "description": "Behaviour of a second import of this bundle."
+        },
+        "mintedFields": {
+          "type": "object",
+          "description": "Fields the importer mints, and therefore may never appear in the bundle."
+        },
+        "wireStatus": {
+          "type": "object",
+          "description": "Meaning of `mint` and `blocked` on a record's wire intents."
+        },
+        "content": {
+          "type": "object",
+          "description": "Where content bytes live and how they are named."
+        },
+        "leftToHarness": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "Decisions the migrator deliberately left open instead of inventing an answer for them."
+        }
+      },
+      "description": "The importer contract the migrator writes into every bundle. Descriptive; left open."
+    },
+    "rollback": {
+      "type": "object",
+      "properties": {
+        "action": {"type": "string", "description": "What not enabling the bundle means."},
+        "legacyData": {
+          "type": "string",
+          "description": "State of the legacy tree after a migration."
+        },
+        "bundle": {"type": "string", "description": "How to discard the bundle."},
+        "note": {"type": "string", "description": "The rollback argument in one sentence."}
+      },
+      "description": "How to undo a migration that was never enabled. Descriptive; left open."
+    }
+  },
+  "description": "A legacy migration bundle's `manifest.json`. The bundle directory also holds `records.ndjson`, `rejects.ndjson` and `blobs/sha256/<hex>`; this document is the only machine-readable statement of that layout shared by the migrator and the importer. Unknown members are refused rather than ignored.",
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "A `sha256:` digest in the one spelling the store writes and checks."
+    },
+    "blobItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hex", "bytes"],
+      "properties": {
+        "hex": {
+          "$ref": "#/$defs/blobHex",
+          "description": "Digest hex of the blob, which is also its file name."
+        },
+        "bytes": {"type": "integer", "minimum": 0, "description": "Byte length of the blob."}
+      }
+    },
+    "bundleFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bytes", "digest"],
+      "properties": {
+        "bytes": {"type": "integer", "minimum": 0, "description": "Byte length on disk."},
+        "digest": {"$ref": "#/$defs/digest", "description": "Digest of those bytes."}
+      }
+    },
+    "blobHex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex of a blob digest without the `sha256:` prefix — the file name under `blobs/sha256/`. An uppercase or prefixed spelling is refused: it would name a file the importer never finds."
+    }
+  }
+}

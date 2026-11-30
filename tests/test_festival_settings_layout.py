@@ -8,15 +8,17 @@
 这一组用例锁五件事：
 
 1. 「少用项」折叠＝**折叠头行 + 成员行 setVisible**：默认收起、点得开；常见项
-   （总开关 / 何时提醒 / 提醒哪些日子 / 怎么提醒 / 生日）全留在平铺区；
-2. 分组按心智分（何时提醒 → 提醒哪些日子 → 怎么提醒 → 生日 → 少用项），且行序
+   （总开关 / 何时提醒 / 提醒哪些日子 / 怎么提醒）全留在平铺区；
+2. 分组按心智分（何时提醒 → 提醒哪些日子 → 怎么提醒 → 少用项），且行序
    在**真实设置对话框的域卡片**里成立——本页的行会被「语音」域整块收走，那一步只
    搬 ``SettingRow``、不搬容器，所以折叠与分组标题都只能落在行/卡片上；
 3. 搜索命中折叠里的行必须自动展开（否则「搜到了却看不见」）；
 4. 整页文案黑名单：任何行的标题 + 提示都不许出现配置键名 / 接口与实现细节；
 5. 反向断言：从界面删掉的技术细节仍在模块 docstring 里（换地方存档，不是丢失）。
 
-生日是**个人信息**：用例只用合成值（如 10-24），仓库里不得出现任何真实个人日期。
+2026-10-31 起「节日动画」与「我的生日」两行撤除（死开关收口，见
+``tests/test_festival_dead_settings.py``）：本文件的行清单/分组清单同步去掉它们，
+断言强度不变——留下的行仍逐条钉顺序与文案。
 """
 
 from __future__ import annotations
@@ -75,14 +77,11 @@ FLAT_KEYS = (
     "festival_reminder_west",
     # 怎么提醒
     "festival_reminder_speak",
-    "festival_reminder_animation",
     "festival_reminder_show_quote",
-    # 生日
-    "festival_birthday",
 )
 
 #: 分组标题（域卡片里的 ``sectionTitle``，按呈现顺序）
-SECTION_TITLES = ("何时提醒", "提醒哪些日子", "怎么提醒", "你的生日", "少用项")
+SECTION_TITLES = ("何时提醒", "提醒哪些日子", "怎么提醒", "少用项")
 
 #: 行标题里不许出现的配置键名痕迹
 KEY_LIKE = ("festival_", "_reminder", "settingRow")
@@ -334,7 +333,12 @@ def test_settings_module_keeps_the_technical_details():
 
 
 def test_controls_and_round_trip_are_unchanged(tmp_path):
-    """折叠只改呈现：控件仍在、写回与刷新仍按原语义（生日用合成值）。"""
+    """折叠只改呈现：控件仍在、写回与刷新仍按原语义。
+
+    2026-10-31 改写：原用例拿「我的生日」输入框当"可改脏再回滚"的样本，而那一行随
+    死开关收口撤除了。改用**同一条路径上的另一个控件**（提醒方式 + 自定义时间 +
+    语音播报）：仍是"先 apply 写回、再改脏、refresh 回滚"三步，强度不变。
+    """
     from pet.config import Config
 
     _qapp()
@@ -342,19 +346,21 @@ def test_controls_and_round_trip_are_unchanged(tmp_path):
     page.enabled_check.setChecked(True)
     page.mode_select.setCurrentData("custom")
     page.times_edit.setText("09:00, 20:00")
-    page.birthday_edit.setText("10-24")
+    page.speak_check.setChecked(True)
     page.custom_cn_edit.setPlainText("今宵剩把银釭照，犹恐相逢是梦中。")
     page.apply_to_config()
 
     assert page.config.get("festival_reminder_enabled") is True
     assert page.config.get("festival_reminder_mode") == "custom"
     assert page.config.get("festival_reminder_times") == "09:00, 20:00"
-    assert page.config.get("festival_birthday") == "10-24"
+    assert page.config.get("festival_reminder_speak") is True
 
-    page.birthday_edit.setText("99-99")
+    page.speak_check.setChecked(False)
+    page.times_edit.setText("改脏")
     page.custom_cn_edit.setPlainText("改脏")
     page.refresh_from_config()
-    assert page.birthday_edit.text() == "10-24"
+    assert page.speak_check.isChecked() is True
+    assert page.times_edit.text() == "09:00, 20:00"
     assert page.custom_cn_edit.toPlainText() == "今宵剩把银釭照，犹恐相逢是梦中。"
 
 
@@ -382,8 +388,6 @@ CONFIG_KEYS = (
     "festival_reminder_times",
     "festival_reminder_show_quote",
     "festival_reminder_speak",
-    "festival_reminder_animation",
-    "festival_birthday",
     "festival_custom_quotes_cn",
     "festival_custom_quotes_west",
 )
@@ -402,8 +406,13 @@ class _Recorder:
         self.writes.append((key, value))
 
 
-def test_apply_writes_exactly_the_same_thirteen_keys():
-    """写回白名单与整理前完全一致：不新增键，也不漏写。"""
+def test_apply_writes_exactly_the_same_eleven_keys():
+    """写回白名单与整理后完全一致：不新增键，也不漏写。
+
+    2026-10-31 由「thirteen」改为「eleven」：撤掉的两行（节日动画 / 我的生日）不再
+    有控件，因此也不再有写回——按残留控件值盖回去等于替用户乱改，见
+    ``tests/test_festival_dead_settings.py``。
+    """
     _qapp()
     recorder = _Recorder()
     page = FestivalSettingsPage(recorder)

@@ -12,6 +12,8 @@ refresh（`:3984-3985`，只推当前 clip）。
 （``_apply_window_capabilities`` → start/refresh/spawn 的 config→sprite 同步点，
 与 refresh 推送同位置）。``webm_clip.set_recycle_minutes`` 自己夹 [2,120]、
 ``<=0`` 视为关闭，故这里**不再复制一份解析器**（config 加载期已归一）。
+帧序列 clip 自 2026-10-30 起同样采纳并归一该值（与 WebMClip 同值域），但落点是
+"圈末丢弃上一圈残留的预取帧"——它没有 ffmpeg 子进程可回收。
 
 本轮只推参数：不 start/spawn/restart、不加 timer/thread/I-O、不动圈末回收机制。
 """
@@ -164,7 +166,14 @@ def test_prewarmed_but_unbound_clip_is_pushed_at_bind(tmp_path):
 
 
 def test_frameseq_clip_accepts_push_without_effect(tmp_path):
-    """热集帧序列：bind 时推参数落到 no-op（无 ffmpeg 进程可回收），不新建状态。"""
+    """热集帧序列：bind 时推参数被采纳为归一化阈值，但**不产生 ffmpeg 回收行为**。
+
+    改写记录（``docs/PR-REPORT-CPU-IDLE-FPS-2026-10-30.md``）：原断言是
+    ``"_recycle_seconds" not in clip.__dict__``（帧序列侧当年是裸 ``return`` 的
+    空实现，钉的是"一点都不落"）。2026-10-30 把三个 throttle 空实现按名字做实
+    之后，帧序列 clip 会采纳并归一这个值（与 WebMClip 同值域），落点是圈末丢弃
+    上一圈残留的预取帧——所以断言改为"值被采纳 + 仍无子进程可回收"。
+    """
     frames_dir = tmp_path / "fseq"
     fsc._make_frames(frames_dir)
 
@@ -182,9 +191,12 @@ def test_frameseq_clip_accepts_push_without_effect(tmp_path):
     try:
         assert shell.sprite.bind_clip("idle1")
         assert shell.sprite._clip is clip
-        assert "_recycle_seconds" not in clip.__dict__   # no-op：不落任何回收状态
+        # 采纳并归一（config 缺省 10 分钟 → 600s）；帧序列没有 ffmpeg 进程，
+        # 所以不存在 reader/park/re-arm 任何子进程回收状态
+        assert clip.recycle_seconds == 600.0
+        assert not hasattr(clip, "_reader_process")
         shell.refresh_settings()
-        assert "_recycle_seconds" not in clip.__dict__
+        assert clip.recycle_seconds == 600.0
     finally:
         shell._delete_runtime_marker()
         clip.close()

@@ -43,6 +43,37 @@ def _qapp():
     return app or QApplication([])
 
 
+#: 钉住 `pet.chat.prompt` 模块时钟用的固定时刻由 fixture 现取（见下）。
+@pytest.fixture
+def frozen_prompt_clock(monkeypatch):
+    """把 `pet/chat/prompt.py::build_messages` 的 `datetime.now()` 钉成**一个**固定时刻。
+
+    为什么必须钉**模块时钟**而不是给某一次调用传 `now=`：这些用例要比的两份 system
+    一份来自**用例自己**的 `build_messages(...)`，另一份来自**产品真实发送链路**
+    （`send_message()` → worker 里装配提示词）。只给一边传参钉不住
+    （实测：污染下两份差一分钟，报 `09:26 != 09:27`）。
+
+    取值是**开工那一刻**的墙上时钟，不是写死的日期：`_TIME_NOTE` 里那段"距离上一条
+    消息已经过去约 …"只在间隔 ≥ 600 秒时才追加（`pet/chat/prompt.py:105`），而历史
+    消息的 `created_at` 来自另一个（没被钉的）时钟——钉成几天前的日期会让真实发送
+    路径多出这一段、与"空历史"的基线不再逐字节相同。钉在开工时刻 ⇒ 间隔≈0 ⇒
+    该段不出现，两边可比；同时整条用例内时钟不再走动，跨分钟也不会翻。
+    """
+    from pet.chat import prompt as chat_prompt
+
+    frozen = datetime.now().astimezone()
+
+    class _FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is not None:
+                return frozen.astimezone(tz)
+            return frozen.replace(tzinfo=None)  # 与 `datetime.now()` 同形：本地朴素时刻
+
+    monkeypatch.setattr(chat_prompt, "datetime", _FrozenDatetime)
+    return frozen
+
+
 def _clock(start=datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)):
     """每次调用前进 1 分钟的可注入时钟（created_at 顺序可控）。"""
     state = {"now": start}
@@ -673,7 +704,7 @@ def test_legacy_window_remember_command_and_pin(tmp_path, monkeypatch):
         window.deleteLater()
 
 
-def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch):
+def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch, frozen_prompt_clock):
     """真实生成路径：首轮只注 user 快照；第二轮起 fact 按需命中；关开关回到基线。"""
     window, sent = _modern_window(tmp_path, monkeypatch)
     try:
@@ -686,12 +717,14 @@ def test_begin_generation_injects_memory_into_system(tmp_path, monkeypatch):
         assert "关于用户的记忆" in system
         assert "我不吃辣" in system
         assert "周三有课" not in system  # 首轮不命中 fact
+        window._controller.stop_active(discard=True)
         # 第二轮：带历史，fact 命中注入
         window.input.setPlainText("周三有课吗")
         window.send_message()
         assert len(sent) == 2
         second = sent[1][0][0]["content"]
         assert "周三有课" in second
+        window._controller.stop_active(discard=True)
         # 关开关：注入段为空，与无记忆逐字节一致
         window.config.set("chat_memory_enabled", False)
         baseline = window.prompt_builder.build_messages(
@@ -757,29 +790,35 @@ def test_settings_key_adopted_on_reload(tmp_path, monkeypatch):
     assert config.get("chat_memory_enabled") is True  # 显式 null 不被采纳（不被覆盖成 None/关）
 
 
-def test_settings_memory_rows_claimed_in_ai_domain(tmp_path, monkeypatch):
-    """「AI 与对话」域「记忆」组：两行进 claim 清单、挂在域页上，不掉「待分类」。"""
+def test_settings_has_no_memory_entry_but_keys_stay(tmp_path, monkeypatch):
+    """「AI 与对话」域：批 10C W4 后**没有**「记忆」组/记忆行，但配置键全在。
+
+    旧断言盯的是"三行被 claim 且挂在域页上"；W4 把整组入口撤掉后，这条用例的
+    事实反过来：行对象不再存在（因此不可能被挂出、也不会掉「待分类」），而
+    `chat_memory_*` 的键与默认值照旧（配置兼容见 test_config_schema 与
+    tests/test_memory_weighting.py 的保存 round trip）。
+    """
     import pet.modern_settings_dialog as settings_mod
     from pet.config import Config
     from pet.modern_settings_dialog import ModernSettingsDialog, SettingRow
 
     _qapp()
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
-    dlg = ModernSettingsDialog(Config(tmp_path), include_ai=True)
+    dialog = ModernSettingsDialog(Config(tmp_path), include_ai=True)
     try:
-        pages = [dlg.pages.widget(i) for i in range(dlg.pages.count())]
+        pages = [dialog.pages.widget(i) for i in range(dialog.pages.count())]
         for key in ("chat_memory_enabled", "chat_memory_auto_extract", "chat_memory_manage"):
-            row = dlg.findChild(SettingRow, f"settingRow_{key}")
-            assert row is not None, key
-            assert any(page.isAncestorOf(row) for page in pages), key
+            assert dialog.findChild(SettingRow, f"settingRow_{key}") is None, key
         from PySide6.QtWidgets import QLabel
 
-        labels = [lb.text() for lb in dlg.findChildren(QLabel)]
-        assert "记忆" in labels
+        labels = [lb.text() for lb in dialog.findChildren(QLabel)]
+        assert "记忆" not in labels                 # 整组标题也不在
+        assert "记住用户的事" not in labels
         assert "待分类（开发期）" not in labels
+        assert pages                               # 域页本身照常构建
     finally:
-        dlg.close()
-        dlg.deleteLater()
+        dialog.close()
+        dialog.deleteLater()
 
 
 def test_settings_memory_manager_list_delete_and_clear(tmp_path, monkeypatch):
@@ -792,7 +831,13 @@ def test_settings_memory_manager_list_delete_and_clear(tmp_path, monkeypatch):
         dialog = page._open_memory_manager()
         try:
             assert dialog._row_count() == 2
-            # 单条删除
+            # 单条删除：先过二次确认（本用例测的是"删掉之后列表少一行"，不是确认面
+            # 本身；确认面由 test_chat_memory_delete_confirm.py 用真模态框钉住），
+            # 所以这里替用户点「是」。
+            monkeypatch.setattr(
+                "pet.chat.ai_settings_page.QMessageBox.question",
+                lambda *a, **k: _yes_button(a[3] if len(a) > 3 else None),
+            )
             dialog._delete_entry(first["id"])
             assert [e["text"] for e in mem.load()] == ["周三有课"]
             assert dialog._row_count() == 1

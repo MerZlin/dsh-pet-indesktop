@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """CLICK / TURN 圈末收口：墙钟到点 ≠ 本圈播完（IDLE/ACTS/MOVE 之外的第四、五处同源缺口）。
 
-旧架构的动画切换全部由末帧/finished 驱动（``old/pet/window.py:1900-1928``
+旧架构的动画切换全部由末帧/finished 驱动（已删除的 ``old/pet/window.py``
 ``is_last`` → ``_end_move_or_anim`` → ``_on_anim_ended``），点击段也在真末帧
 收口（``:2652-2667``）。sprite 世界给 ACTS/IDLE/MOVE 各自补了圈末闸门
 （``sprite_behavior.py`` 的 ``_acts_tail_done`` / ``_idle_tail_done`` /

@@ -451,7 +451,8 @@ def test_qt_session_signals_arm_through_real_signal_connections(fake_app):
                                   install_native_filter=False)
     quit_watcher.connect_app_signals()
     fake_app.aboutToQuit.emit()
-    assert webm_clip_mod.session_ending() is True, "正常退出也必须在 spawn 门前置位"
+    assert not quit_watcher.armed, "普通 Qt 退出不是 OS 会话结束"
+    assert not webm_clip_mod.session_ending(), "正常退出的闸门由 AppShell 置位"
 
 
 def test_arm_normalises_non_string_reason_for_logs(fake_app, caplog):
@@ -765,7 +766,7 @@ def test_normal_quit_survives_a_missing_chat_module(app, tmp_path):
                 else:
                     sys.modules[name] = module
 
-        assert shell._plain_about_to_quit is True, "退出兜底标记必须已置"
+        assert shell._exit_started is True, "进程退出收口只能进入一次"
         assert shell._quitting is True, "退出标记必须已置（在途 worker 靠它收口）"
         assert calls == ["shared", "decode-hub"], (
             "缺 chat 模块不许把退出收口截断在半路")

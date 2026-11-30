@@ -20,14 +20,37 @@
       (scripts\check_bundle_encoding.py) scans the bundle's bytecode/resources/
       filenames for known Chinese literals and fails the build if any are garbled.
 
+    Bundled Rust harness (2026-11-11, R6):
+      The assistant/headless engine is the Rust `pet-harness` executable, and
+      pet\harness_client\locate.py looks for it in packaged locations first, then in
+      development worktrees, then on PATH. A development tree's target\release exists on
+      every dev machine, so a bundle WITHOUT the binary still "works" locally and only
+      fails on a clean machine - the exact gap this stage closes. scripts\
+      build_harness_bundle.py owns the whole path (same implementation on all three
+      platforms): build the release binary with +crt-static on Windows (no VC++
+      redistributable needed - _internal\bin is not a DLL search directory), gate it
+      (self-reported version must match the manifest, import table must hold system DLLs
+      only, `doctor` must run with cargo/rustc stripped from PATH), write the
+      version/hash manifest plus generated third-party notices and license texts, and
+      place all four files into _internal\bin. The PyInstaller --add-data line carries
+      the staging dir, and an independent post-build step places + verifies the same
+      files again after slimming, so a bundle cannot ship without a verified engine.
+      -SkipBuild is rejected: an existing payload cannot be stamped with a new source manifest.
+      Guard: tests\test_harness_packaging.py.
+
     Bundle slimming (2026-09):
       After PyInstaller + the Qt runtime copy, scripts\slim_bundle.py removes
       statically-unreferenced modules/resources from the bundle (Qt Quick/QML/
-      VirtualKeyboard stack, QtPdf, Mesa opengl32sw, non zh/en Qt translations,
+      VirtualKeyboard stack, Mesa opengl32sw, non zh/en Qt translations,
       Pillow AVIF plugin, OpenCV's FFMPEG video backend). The script aborts if
       any kept binary still imports a removal candidate, and re-checks a
       required-file manifest right after the removal, so an incomplete runtime
       can never be shipped. -SkipSlim keeps the bundle untouched.
+      QtPdf is NOT slimmed (2026-10-31): chat PDF attachments are read through
+      PySide6.QtPdf (pet\chat\pdf_document.py), so Qt6Pdf*.dll / QtPdf.pyd /
+      plugins\imageformats\qpdf.dll are runtime files. The old whitelist entry
+      predated that feature and made the default build fail its own dependency
+      closure check (QtPdf.pyd still imports qt6pdf.dll, exit=5).
 
     Local OCR models (2026-10, "quick screen text"):
       resources\rapidocr_models\ (3 ONNX files, 30.3 MiB / 31.7 MB - measured
@@ -58,10 +81,46 @@
       assets\sounds\duck are MIT assets whose license text only lives in the notices
       file, so shipping the assets without it ships the material without the license.
 
+    Bundled character material (core closure only, 2026-10-22):
+      The release form ships the core closure only - idle/move/turn/click/drag,
+      11 clips - because events/random belong to downloadable character packs.
+      CI deletes those four source dirs before PyInstaller; this script prunes the
+      built payload instead (_internal\assets\characters\<id>\{videos,frameseq}\
+      {events,random}), leaving the developer's derived frameseq material
+      alone (a cold re-conversion is ~28 min). The prune is idempotent and is
+      immediately followed by a core-closure check: a bundle that lost a whole
+      core action class aborts the build instead of shipping a character with
+      fewer interactions. A missing assets\characters tree is judged by VARIANT,
+      not by the payload shape: gif/gif-chat package assets\characters_gif and
+      report n/a, while webm/webm-chat abort (that bundle has no built-in
+      character at all); a characters tree holding no character directory aborts
+      the same way. -KeepDevAssets keeps the full tree for local experiments; the resulting
+      bundle fails scripts\verify_installer.ps1's strict gate by design. That
+      switch skips the core-closure check too, so the script refuses it outright
+      when the process environment carries a known CI flag (CI / GITHUB_ACTIONS /
+      GITLAB_CI / TF_BUILD / BUILD_BUILDID ... - the same 14 markers
+      scripts\build_linux.sh and build_macos.sh gate on). The gate sits before
+      any cleanup: -SkipSlim and -SkipCheck cannot lift it.
+
+    Installer (Inno Setup):
+      There is exactly ONE script, packaging\dsh-pet.iss; a variant is selected by
+      /D defines, not by a per-variant .iss file. The four identities (short name /
+      exe name / onedir / AppId / display name) live only in $variants below, so the
+      printed hint and an actual -Installer compile cannot disagree (2026-10-31: the
+      old hint pointed at a per-variant .iss path that never existed).
+      -Installer compiles dist-onedir\<name>-setup.exe when ISCC.exe is findable
+      (-ISCC <path> / $env:INNO_ISCC / PATH / Program Files 6 or 7); otherwise the
+      build still succeeds and only prints the exact command. ISCC must be >= 6.3
+      (the .iss uses ArchitecturesAllowed=x64compatible, added in 6.3).
+      -PrintInstallerCommand prints that command (one line) and exits: the machine
+      guard in tests/test_installer_variants.py runs the script this way.
+
     Examples:
       powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1
       powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -Variant webm -SkipZip
       powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -SkipSlim
+      powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -Installer
+      powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -PrintInstallerCommand
 #>
 param(
     [string]$Variant = 'webm-chat',
@@ -69,10 +128,19 @@ param(
     [switch]$SkipZip,
     [switch]$SkipCheck,
     [switch]$SkipSlim,
-    [switch]$Gif
+    # 保留 events/random 两类开发素材（默认删掉，发布形态只带 core 闭包；见 .DESCRIPTION）。
+    # 这个开关同时跳过 core 闭包验，所以 CI 环境里会被脚本开头那道门直接拒绝（契约 9）。
+    [switch]$KeepDevAssets,
+    [switch]$Gif,
+    [switch]$Installer,
+    [string]$ISCC = '',
+    [switch]$PrintInstallerCommand
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SkipBuild) {
+    throw "-SkipBuild is incompatible with product source traceability. Rebuild the payload to generate its source manifest."
+}
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 $buildStamp = (Get-Date).ToUniversalTime().ToString('o')
@@ -85,23 +153,178 @@ Write-Host "[build] pet-runtime-2026-09-01.1 build_started=$buildStamp source=$r
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 
-python scripts\verify_bundle_tts.py --environment
-if ($LASTEXITCODE -ne 0) { throw '[tts] upgrade build dependencies with pip install -r requirements.txt' }
-
+# ---------- 变体表：构建与安装包身份的唯一一份 ----------
+# 安装包身份（短名 / exe 名 / onedir / AppId / 显示名）只写在这里，提示语与真实
+# 编译共用同一张表。2026-10-31 之前的提示指向一个按变体拼出来的 .iss 路径，
+# 而仓库里从来只有一份通用 `packaging\dsh-pet.iss`（变体靠 /D 定义选），照着那句
+# 提示编译必然找不到文件。AppId 必须逐变体不同：四个包共用会互相覆盖控制面板里
+# 的卸载登记。这四组值与 docs/ONEDIR_PACKAGING.md、CI 的 build-windows.yml 一致。
 $variants = @{
-    'webm-chat' = @{ Name = 'dsh-pet-standalone-webm-chat'; Entry = 'packaging\pet_entry.py' }
-    'webm'      = @{ Name = 'dsh-pet-standalone-webm';      Entry = 'packaging\pet_entry_no_chat.py'; NoChat = $true }
-    'gif-chat'  = @{ Name = 'dsh-pet-standalone-gif-chat';  Entry = 'packaging\pet_entry.py'; Gif = $true }
-    'gif'       = @{ Name = 'dsh-pet-standalone-gif';       Entry = 'packaging\pet_entry_no_chat.py'; Gif = $true; NoChat = $true }
+    'webm-chat' = @{ Name = 'dsh-pet-standalone-webm-chat'; Entry = 'packaging\pet_entry.py'; AppId = '3424d6cc-af3c-4383-8797-ab520b923aa6'; Display = 'dsh-pet-standalone (WebM Chat)' }
+    'webm'      = @{ Name = 'dsh-pet-standalone-webm';      Entry = 'packaging\pet_entry_no_chat.py'; NoChat = $true; AppId = 'ED2590E4-A968-4E8D-B7C4-75DFE012D0E9'; Display = 'dsh-pet-standalone (WebM)' }
+    'gif-chat'  = @{ Name = 'dsh-pet-standalone-gif-chat';  Entry = 'packaging\pet_entry.py'; Gif = $true; AppId = '7FE1EEDD-91DB-4F4B-834D-894DFE782256'; Display = 'dsh-pet-standalone (GIF Chat)' }
+    'gif'       = @{ Name = 'dsh-pet-standalone-gif';       Entry = 'packaging\pet_entry_no_chat.py'; Gif = $true; NoChat = $true; AppId = '308454BF-3FD5-4A30-B0FF-1D23BF31DCF1'; Display = 'dsh-pet-standalone (GIF)' }
 }
 
 if (-not $variants.ContainsKey($Variant)) {
     throw "Unknown variant: $Variant (available: $($variants.Keys -join ', '))"
 }
+
+$issScript = Join-Path $root 'packaging\dsh-pet.iss'
+if (-not (Test-Path $issScript)) { throw "Installer script missing: $issScript" }
+
+# ---------- 发布环境不许跳过 core 闭包验（2026-11-25，与 build_linux.sh / build_macos.sh 同一条门禁） ----------
+# 下面 1.55/3 那段裁剪与 core 闭包验整段挂在 `-KeepDevAssets` 的反面上：加上这个开关，
+# events/random 原样保留、闭包验根本不跑（仅为本机实验而存在）。而发布环境继承的是进程
+# 环境——CI 里只要有人把 -KeepDevAssets 递进来（改一行 workflow，或把本机命令行搬到
+# runner 上复现），这道门就在流水线里静默跳过：带全量素材、且没人验过 core 闭包的包被
+# 当成"验过"发出去。这条链上没有第二张网：zip 阶段只打包不验内容，安装包阶段只编译不
+# 验素材，scripts\verify_installer.ps1 的严格口径在 build-windows.yml 里根本不跑。
+#
+# 所以门禁放在脚本最前面，判据一旦成立就在**任何**清理/裁剪/构建之前中止（一个文件都
+# 不动）。-SkipSlim / -SkipCheck 可以少做瘦身、少做编码自检，但不许连带关掉素材门禁：
+# 调用点因此在顶层，不在任何 if 里。
+#
+# CI 标志取各家自己文档化的变量名（与 scripts/build_linux.sh、build_macos.sh 的
+# CI_MARKERS 同一份 14 个）：只看**在不在场**，不看取值——CI=false 也算在 CI 里，否则
+# 流水线写一个 false 就绕过门禁；要本地实验就 unset 掉那个标志。读环境本身抛异常
+# （判不了这是不是 CI）按在场处理：判不了就不许开开发态。
+# 守卫：tests/test_installer_variants.py 契约 9（把下面这段逐字抽出来，在真 PowerShell
+# 里跑环境矩阵，并用 parser 判调用点在顶层且早于裁剪/打 zip）。
+# 输出消息保持纯 ASCII——PowerShell 5.1 按 ANSI 码页解析可执行字符串。
+# >>> release-asset-mode-guard
+$ciMarkers = @(
+    'CI', 'GITHUB_ACTIONS', 'GITLAB_CI', 'TF_BUILD', 'BUILD_BUILDID',
+    'CIRCLECI', 'TRAVIS', 'JENKINS_URL', 'TEAMCITY_VERSION',
+    'APPVEYOR', 'BUILDKITE', 'BITBUCKET_BUILD_NUMBER', 'DRONE', 'CIRRUS_CI'
+)
+
+function Assert-ReleaseAssetMode {
+    param(
+        [switch]$DevAssets,
+        # 只给回归测试注入一个会失败的探针（证明"判不了就拒绝"）；生产调用不传。
+        [scriptblock]$Probe
+    )
+    if (-not $DevAssets) { return }
+    $marker = ''
+    try {
+        # 标志清单读不到就等于判不了：不许把"没有清单"当成"不在 CI 里"。
+        if (-not $ciMarkers -or $ciMarkers.Count -eq 0) { throw 'CI marker list unavailable' }
+        foreach ($flagName in $ciMarkers) {
+            $value = if ($Probe) { & $Probe $flagName } else { [System.Environment]::GetEnvironmentVariable($flagName) }
+            # 空串与"设了值"同等看待：在不在场，不问取值
+            if ($null -ne $value) { $marker = $flagName; break }
+        }
+    } catch {
+        $marker = 'unknown'
+    }
+    if ($marker -eq 'unknown') {
+        throw ('[assets] refusing to package: -KeepDevAssets skips the core-closure check and' +
+               ' this environment could not be probed for CI flags - an unreadable probe' +
+               ' counts as CI (run the local experiment where the probe works)')
+    }
+    if ($marker) {
+        throw ('[assets] refusing to package: -KeepDevAssets (keep events/random and skip the' +
+               ' core-closure check) is a local-experiment switch only, but this environment' +
+               ' carries the CI flag ' + $marker + ' - a CI/release build must never skip the' +
+               ' core-closure check (drop -KeepDevAssets, or unset that flag for local work)')
+    }
+    Write-Host ('[assets] -KeepDevAssets: keeping events/random and skipping the core-closure' +
+                ' check - local experiment only, NOT a release shape') -ForegroundColor Yellow
+}
+# <<< release-asset-mode-guard
+
+# 调用点：顶层无条件执行，早于任何清理/裁剪/构建（理由见上面那段注释）。
+Assert-ReleaseAssetMode -DevAssets:$KeepDevAssets
+
+# .iss 的 MyAppVersion 默认值是硬编码的，会与 pet\__init__.py 漂移（CI 同样从
+# __version__ 注入），所以这里读同一个单一真相源，提示与编译都不写死版本。
+function Get-PetVersion {
+    $source = Join-Path $root 'pet\__init__.py'
+    $match = Select-String -Path $source -Pattern "__version__ = '([^']+)'" | Select-Object -First 1
+    if (-not $match) { throw "cannot read __version__ from $source" }
+    return $match.Matches[0].Groups[1].Value
+}
+
+# 交给 ISCC 的完整参数表（提示语与 -Installer 共用，避免两处各写一遍再漂移）。
+function Get-InstallerArgs {
+    param([hashtable]$Spec)
+    return @(
+        "/DMyAppShortName=$($Spec.Name)",
+        "/DMyAppExeName=$($Spec.Name).exe",
+        "/DMyAppDir=..\dist-onedir\$($Spec.Name)",
+        "/DMyAppId={{$($Spec.AppId)}",
+        "/DMyAppDisplay=$($Spec.Display)",
+        "/DMyAppVersion=$(Get-PetVersion)",
+        'packaging\dsh-pet.iss'
+    )
+}
+
+# 找 ISCC：显式 -ISCC > $env:INNO_ISCC > PATH > 常见安装位置（6.x / 7.x）。
+# 找不到返回空串（调用方决定是"只打印命令"还是"报错退出"）。
+function Find-ISCC {
+    param([string]$Explicit)
+    if ($Explicit) {
+        if (-not (Test-Path $Explicit)) { throw "ISCC.exe not found: $Explicit" }
+        return (Resolve-Path $Explicit).Path
+    }
+    if ($env:INNO_ISCC -and (Test-Path $env:INNO_ISCC)) { return $env:INNO_ISCC }
+    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $bases = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
+    foreach ($base in $bases) {
+        foreach ($ver in 'Inno Setup 6', 'Inno Setup 7') {
+            $candidate = Join-Path (Join-Path $base $ver) 'ISCC.exe'
+            if (Test-Path $candidate) { return $candidate }
+        }
+    }
+    return ''
+}
+
+# 机器可读的自检出口（tests/test_installer_variants.py 就靠它证明"提示指向真实
+# 文件、且四个变体各自拿到自己的身份"）：只打印命令，不跑任何构建步骤。
+if ($PrintInstallerCommand) {
+    Write-Output ("installer-iscc=" + (Find-ISCC -Explicit $ISCC))
+    Write-Output ("installer-args=" + ((Get-InstallerArgs -Spec $variants[$Variant]) -join ' '))
+    exit 0
+}
+
+python scripts\verify_bundle_tts.py --environment
+if ($LASTEXITCODE -ne 0) { throw '[tts] upgrade build dependencies with pip install -r requirements.txt' }
+
+# 动态导入目标清单自检（三端单源：scripts\dynamic_hidden_imports.py）。fail-closed：
+# 源码里新增了「运行期按字符串 import」的目标却忘了登记，构建在这里中止——否则冻结包
+# 会在用户机器上第一次访问时 ModuleNotFoundError（源码测试全绿，启动 smoke 也看不到）。
+# 守卫：tests/test_onedir_lazy_imports.py。
+python scripts\dynamic_hidden_imports.py --check
+if ($LASTEXITCODE -ne 0) { throw '[hidden] dynamic-import target list does not cover pet/ - build aborted' }
+
 $name  = $variants[$Variant].Name
 $entry = $variants[$Variant].Entry
 $isGif = $variants[$Variant].Gif
 $noChat = $variants[$Variant].NoChat
+
+# ---------- Rust Harness（pet-harness，2026-11-11 R6） ----------
+# 助手/headless 的引擎是 Rust 的 `pet-harness`，`pet\harness_client\locate.py` 会按
+# 「打包形态 → 开发树 → PATH」找它。开发机上 `target\release` 永远在，于是**没随包的包**
+# 在本机也"能用"，到干净机器才暴露成"引擎不可用"（R2 遗留的真实缺口）。
+# 这里把这件事变成构建期的硬事实，四件事一次做完（单一实现：scripts\build_harness_bundle.py，
+# 三端同一份）：
+#   1. 构建 release 二进制（Windows 上用 `+crt-static`：产物只依赖 kernel32 一类系统
+#      DLL，不需要用户机器装 VC++ 运行库——`_internal\bin\` 不在 DLL 搜索路径里，
+#      动态 CRT 在这里就是"开发机能跑、用户机器报缺 DLL"）；
+#   2. 过门禁：自述版本必须与清单一致、导入表里不许有非系统库/动态 CRT、在**剔掉
+#      cargo/rustc 的 PATH** 下跑一次 `doctor`（证明不依赖系统 Rust 工具链）；
+#   3. 写版本/哈希清单 + 第三方声明 + 许可全文（清单里的 sha256 是产物侧校验的锚点）；
+#   4. 落进 `_internal\bin\`（下面 --add-data 的源目录就是它的暂存目录）。
+$harnessStaging = Join-Path $root 'build\harness-bundle'
+Write-Host "[harness] building/gating the Rust pet-harness for this bundle..." -ForegroundColor Cyan
+python scripts\build_harness_bundle.py stage --staging $harnessStaging
+if ($LASTEXITCODE -ne 0) { throw "[harness] pet-harness packaging stage failed: $LASTEXITCODE" }
+$harnessBin = Join-Path $harnessStaging 'pet-harness.exe'
+if (-not (Test-Path $harnessBin)) { throw "[harness] staging did not produce $harnessBin" }
+Write-Host "[harness] staged: $harnessBin" -ForegroundColor Green
+
 
 # Bridge is linked into dsh profiles via pnpm's link: protocol, which does NOT
 # install the linked package's own dependencies, and the link target is usually
@@ -230,41 +453,32 @@ $keyringCollect = @('--collect-all', 'keyring')
 $keyringCollect += @('--collect-all', 'win32ctypes')
 # 随包分发的许可与声明：assets\sounds\duck 下的内置点击音是 MeteorNOX 的 MIT 素材，
 # 许可正文写在仓根 THIRD_PARTY_NOTICES.md 第 1 节——只打 assets\sounds 等于只分发素材、
-# 不分发许可。两份都落在 _internal（onedir 的数据根），安装包整目录拷贝即随分发。
-# 这两行刻意写成内联的 --add-data（同 assets\icon.ico 那行）：漏掉不报错，只在产物里
-# 静默少一份声明，所以它要待在参数段里一眼看得见（守卫：tests/test_packaging_keyring_notices.py）。
-# chat 子系统自己带的数据行（样式表 + 模块声明）**必须跟着 chat 变体走**：no-chat
-# 变体 `--exclude-module pet.chat` 之后，`--add-data` 又会把 `pet\chat\` 目录建出来，
-# 里面只剩 module.toml、没有 `__init__.py` ⇒ PEP 420 命名空间包 ⇒ 冻结模块表里没有
-# `pet.chat` ⇒ `features.load_declared` 判这份声明是坏声明（ModuleManifestError），
-# 主进程和 `--settings` 都起不来（2026-10-24 构建阻断的根因）。守卫：
-# tests/test_module_manifest.py::test_chat_manifest_only_reaches_chat_variants。
-$chatData = if ($noChat) { @() } else {
-    @(
-        '--add-data', 'pet\chat\module.toml;pet\chat',
-        '--add-data', 'pet\chat\legacy_styles.qss;pet\chat',
-        '--add-data', 'pet\chat\modern_styles.qss;pet\chat'
-    )
-}
-# 助手的声明与样式表同理：**只随 chat 变体走**。no-chat 产物里 petssistant# 目录会因为 --add-data 存在而没有 __init__.py，构成 PEP 420 命名空间包，
-# load_declared 会判这份声明是坏声明（与 chat 那个构建阻断同因）。
-$assistantData = if ($noChat) { @() } else {
-    @(
-        '--add-data', 'pet\assistant\module.toml;pet\assistant',
-        '--add-data', 'pet\assistant\assistant_styles.qss;pet\assistant'
-    )
-}
+# 不分发许可。两份都落在 _internal（onedir 的数据根），安装包整目录拷贝即随分发。这两行
+# 与 assets\icon.ico 那行刻意写成内联的 --add-data：它们属于产品核心资产、不在任何声明的
+# 范围里，漏掉不报错（守卫：tests/test_packaging_keyring_notices.py）。
+#
+# 声明型数据（每份 module.toml、包目录里的样式表与契约资产、pet\ 下那三个数据目录、
+# 以及声明里 bundled_data 认领的数据根）**不在这里手写**：那是
+# scripts\packaging_datas.py 从 `pet\*\module.toml` 派生的活清单，三端共用同一份实现。
+# 手写时代这里躺着 15 行 `--add-data ... module.toml`：同一事实的三份抄本（三端各一份），
+# 新增模块漏抄一处不报错，只在那个平台的产物里静默回退静态清单。派生之后：
+#   * 名册 = module_manifest.discover（装载期与打包期同一份实现，没有第二份目录名册）；
+#   * no-chat 的闸门 = dynamic_hidden_imports.EXCLUDED_IN_NO_CHAT（与 --exclude-module
+#     同一个判据的两个投影：被排除的包，它的声明与载荷一定不随那个变体走。否则
+#     --add-data 建出来的 pet\chat\ 目录只有 module.toml、没有 __init__.py，那是
+#     PEP 420 命名空间包，load_declared 会把声明判死，主进程与 --settings 都起不来）。
+# 守卫：tests/test_module_manifest.py（缺声明 / 漂移 / no-chat / 三端布局）。
 # GIF variants: generate GIF assets from webm first (auto when missing, -Gif forces regen)
 if ($isGif -and -not $Gif -and -not (Test-Path 'assets\characters_gif')) {
     $Gif = $true
 }
-if ($Gif -and -not $SkipBuild) {
+if ($Gif) {
     Write-Host "[1/3] Generating GIF assets..." -ForegroundColor Cyan
     python scripts\convert_to_gif.py --force --clean
     if ($LASTEXITCODE -ne 0) { throw "convert_to_gif failed: $LASTEXITCODE" }
 }
 
-# 停掉正在运行的旧 exe：无论是否重跑 PyInstaller，产物都可能被活进程占用
+# 构建前停掉正在运行的旧 exe，避免活进程占用产物
 # （进程加载的 Qt 插件会锁住 PySide6\*.dll / translations，导致瘦身删除报
 #  WinError 5 拒绝访问）。属构建期自愈，不触碰用户数据。
 $running = Get-Process -Name $name -ErrorAction SilentlyContinue
@@ -274,174 +488,199 @@ if ($running) {
     Start-Sleep -Milliseconds 800
 }
 
-if (-not $SkipBuild) {
-    Write-Host "[0/3] Generating app icon..." -ForegroundColor Cyan
-    python scripts\make_icon.py
-    if ($LASTEXITCODE -ne 0) { throw "make_icon failed: $LASTEXITCODE" }
+Write-Host "[0/3] Generating app icon..." -ForegroundColor Cyan
+python scripts\make_icon.py
+if ($LASTEXITCODE -ne 0) { throw "make_icon failed: $LASTEXITCODE" }
 
-    # 素材硬门（2026-10-08）：帧序列产物 assets\characters\<角色>\frameseq\ 是刻意
-    # 不入库的派生产物（.gitignore），只在构建机的素材源里存在。worktree / 新克隆
-    # 天然没有它，而上面 $datas 对非 GIF 变体**整树拷贝** assets\characters——素材
-    # 在就进包、缺了也不报错，于是缺帧序列的包会被静默打出来，用户长期看到未转换
-    # 素材（白边）。这里在 PyInstaller 起跑前验证每个 clip 都有当前世代的帧序列
-    # 产物，非零即中止（脚本自己的中文报错已打到 stderr，含怎么补）。
-    # GIF 变体跳过本门：它打包的是 assets\characters_gif（由 convert_to_gif.py
-    # 从 webm 直出 GIF），素材树里没有也没有 frameseq 这一层，本门不适用。
-    if (-not $isGif) {
-        Write-Host "[frameseq] verifying frame-sequence material completeness..." -ForegroundColor Cyan
-        python scripts\check_frameseq_bundle.py
-        if ($LASTEXITCODE -ne 0) { throw "check_frameseq_bundle failed: $LASTEXITCODE" }
-        Write-Host "[frameseq] frame-sequence material OK" -ForegroundColor Green
-    }
-
-    # 采集后端硬门（2026-10-11）：游戏帧率段的读数是子进程跑官方独立程序拿到的，
-    # 程序本体随 Windows 包分发（resources\presentmon\，见下面的 --add-data）。
-    # 缺件或换版时产品**不崩**——那一段按 unsupported 不占位、卡片写"缺少内置采集
-    # 程序"，于是少打了后端的包在界面上看起来完全正常，只是这个功能永远不出数。
-    # 这里在 PyInstaller 起跑前按 pet\island\game_fps.py 的单一真相源（文件名 + SHA256）
-    # 再叠一条产品自己没做的架构校验（必须 x86-64：上游 x64 与 ARM64 是两个文件，
-    # 混进 ARM 二进制的话在 ARM 机器上会得到一段永远采不到数的读数），非零即中止。
-    # 非 Windows 平台（build_linux.sh / build_macos.sh）不加载也不捆这个后端：
-    # pet\island\game_fps.py 在那两个平台上整段按 unsupported 呈现。
-    Write-Host "[presentmon] verifying bundled game-FPS capture backend..." -ForegroundColor Cyan
-    python scripts\verify_presentmon.py
-    if ($LASTEXITCODE -ne 0) { throw "verify_presentmon failed: $LASTEXITCODE" }
-    Write-Host "[presentmon] capture backend OK" -ForegroundColor Green
-
-    # 本地 OCR 模型硬门（2026-10-13）：快速识屏的「截图提取文字」走随包的三个
-    # ONNX 模型（resources\rapidocr_models\，30.3 MiB / 31.7 MB 实测，见下面的
-    # --add-data）。
-    # 缺件或换版时产品**不崩**——要么直接报"缺少本地 OCR 模型文件…请重新安装"，
-    # 要么更坏：识别静默变差（错字/漏行），用户只会觉得"这个识屏不准"。所以这里
-    # 在 PyInstaller 起跑前按"文件名 + sha256"挡住，打完之后再在产物里验一次
-    # （--add-data 只保证"源目录存在就拷"，源目录缺失时 PyInstaller 一个错都不报）。
-    Write-Host "[rapidocr] verifying bundled local OCR models..." -ForegroundColor Cyan
-    python scripts\verify_rapidocr_models.py
-    if ($LASTEXITCODE -ne 0) { throw "verify_rapidocr_models failed: $LASTEXITCODE" }
-    Write-Host "[rapidocr] local OCR models OK" -ForegroundColor Green
-
-    # rapidocr 自己的两份配置数据（config.yaml / default_models.yaml）也必须进包：
-    # 只带模型的包在冻结环境里连引擎都构造不出来（2026-10-13 实测 v1 变体，
-    # 见 .scratch/screen-capture/build_ocr-v1.log）。为什么不用 --collect-data
-    # rapidocr：那会把它 wheel 自带的同一批 30.3 MiB 模型再收一份（v2 变体实测），
-    # 而模型我们只从 resources\ 拿一份；所以只显式补这两份 yaml。
-    $rapidocrDir = (& python -c "import os, rapidocr; print(os.path.dirname(rapidocr.__file__))").Trim()
-    if (-not $rapidocrDir) { throw "[rapidocr] cannot resolve the rapidocr package directory" }
-    foreach ($cfgName in @('config.yaml', 'default_models.yaml')) {
-        if (-not (Test-Path (Join-Path $rapidocrDir $cfgName))) {
-            throw "[rapidocr] package data missing in $rapidocrDir : $cfgName"
-        }
-    }
-    $rapidocrData = @(
-        '--add-data', 'resources\rapidocr_models;resources\rapidocr_models',
-        '--add-data', "$rapidocrDir\config.yaml;rapidocr",
-        '--add-data', "$rapidocrDir\default_models.yaml;rapidocr"
-    )
-
-    # 两个模块必须显式 hidden-import（2026-10-13 交叉审查 B1；切片 5 加了第二个）：
-    #
-    # 1. 宿主侧引擎 `pet.screen_capture.ocr`——截图动作走的是**动态** seam
-    #    （`pet\screen_capture\actions.py` 用 importlib 按字符串 `OCR_MODULE = "ocr"`
-    #    解析它），全仓没有一处静态 import 指向它。PyInstaller 的静态分析从入口
-    #    `packaging\pet_entry.py` 出发摸不到这个模块，于是**原件全在、模块不在**：
-    #    模型和 rapidocr 配置都随包，冻结包里却解析不出引擎，右键「截图 → 提取文字」
-    #    永远置灰（实测见 .scratch\screen-capture\build_ocr_hidden.out 的 NO-HIDDEN
-    #    那一轮）。这里显式把它拉进模块图，它的依赖（rapidocr / cv2 / numpy /
-    #    onnxruntime）随之被静态收集。
-    #
-    # 2. 识别子进程 `pet.screen_capture.ocr_worker`（切片 5）——它的模块名只出现在
-    #    命令行字符串里（`<exe> --ocr-worker`，见 pet\screen_capture\ocr.py 的
-    #    worker_command），静态分析同样摸不到。缺它不会崩，只是每次识屏都报"起不了
-    #    工作进程"。入口里的 `from pet.__main__ import _run_ocr_worker` 现在**恰好**
-    #    能把它捎进图（静态分析会进 if 分支），但那条路由随时可能被挪走/改成惰性
-    #    import——本参数是不依赖这种巧合的那一份保证，产物侧的门会把它验回来。
-    $rapidocrHidden = @(
-        '--hidden-import', 'pet.screen_capture.ocr',
-        '--hidden-import', 'pet.screen_capture.ocr_worker'
-    )
-
-    # DLL 冲突隔离（issue: Qt6Core "procedure not found" / 找不到指定的程序）：
-    # conda 的 Library\bin 与 MiKTeX 的 bin\x64 各自携带一套 Qt6/ICU DLL（版本与
-    # PySide6 6.11 不匹配）。PyInstaller 的 bindepend 会按 PATH 解析 Qt6Core.dll 的
-    # icuuc.dll 依赖并把 conda 的 ICU 75 打进包内，运行时 QtCore 加载即报
-    # "DLL load failed ... 找不到指定的程序"。这里在构建期间把这两类目录从 PATH
-    # 剔除，让 bindepend 只看到 PySide6 自带 DLL 与系统 System32 的兼容 ICU。
-    # 注意：若 PySide6 是 conda 包（DLL 在 Library\bin），此剔除会导致 DLL 缺失，
-    # 此时应改用 pip 版 PySide6 构建（DLL 在 site-packages\PySide6）。
-    $env:PATH = ($env:PATH -split ';' | Where-Object {
-    $_ -and $_ -notmatch '(?i)(conda|miniconda)[\\/].*[\\/]Library[\\/]bin$' -and
-        $_ -notmatch '(?i)[\\/]envs[\\/].*[\\/]Library[\\/]bin$' -and
-            $_ -notmatch '(?i)MiKTeX[\\/]miktex[\\/]bin'
-    }) -join ';'
-
-    # 注：运行中的旧 exe 已在进入本块之前统一停掉（见上面的 $running 段），
-    # 否则 PyInstaller 无法覆盖 exe，后续瘦身也会因 DLL 被活进程锁定而失败。
-    Write-Host "[1/3] PyInstaller --onedir building $name ..." -ForegroundColor Cyan
-    # 注入变体标识：配置目录/会话/开机自启按变体隔离（pet/config.py 读取）。
-    # 必须写 BOM-free UTF-8：PowerShell 5.1 的 Set-Content -Encoding UTF8 会带
-    # BOM，且内容若含中文再被旧编辑器按 GBK 另存就会污染产物（issue #26）。
-    $variantPy = Join-Path $root 'packaging\build_variant.py'
-    [System.IO.File]::WriteAllText(
-        $variantPy,
-        "VARIANT = '$Variant'`n",
-        [System.Text.UTF8Encoding]::new($false)
-    )
-    # 运行期图标（窗口/标题栏）也要进包：上面的 --icon 只把图标写进 exe 的**文件图标**
-    # 资源，窗口图标由 pet/application_icon.py 从 <_MEIPASS>\assets\icon.ico 读。
-    # 漏掉这一行不会有任何报错（只有源文件不存在时 PyInstaller 才会挡下），因此由
-    # tests/test_application_icon.py 的打包契约测试守着。见 docs\ONEDIR_PACKAGING.md
-    # 「运行期应用图标」。
-    # 功能模块自带声明 module.toml 必须随包走：onedir 把 pet/ 的 .py 打进 PYZ，
-    # 磁盘上没有这些目录，漏掉 --add-data 的后果不是报错，而是产物里扫不到声明、
-    # 静默回退到 pet/features.py 的静态清单（行为一致，但声明层等于没跑）。
-    # 守卫：tests/test_module_manifest.py 逐份声明核对三端构建参数。
-    python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
-        --name $name `
-        --distpath dist-onedir `
-        --workpath build-onedir `
-        --icon assets\icon.ico `
-        --collect-all imageio_ffmpeg `
-        --collect-all certifi `
-        --collect-all PySide6.QtMultimedia `
-        --collect-all edge_tts `
-        --collect-all aiofiles `
-        --collect-all tzdata `
-        --collect-all psutil `
-        @keyringCollect `
-        --add-data $datas `
-        --add-data "assets\big_blue_fat_fish;assets\big_blue_fat_fish" `
-        --add-data "pet\persona_presets;pet\persona_presets" `
-        --add-data "pet\menu_templates;pet\menu_templates" `
-        --add-data "pet\agent_link\module.toml;pet\agent_link" `
-        --add-data "pet\cross_screen\module.toml;pet\cross_screen" `
-        --add-data "pet\divination\module.toml;pet\divination" `
-        --add-data "pet\dynamic_island\module.toml;pet\dynamic_island" `
-        --add-data "pet\festival\module.toml;pet\festival" `
-        --add-data "pet\file_interpret\module.toml;pet\file_interpret" `
-        --add-data "pet\music\module.toml;pet\music" `
-        --add-data "pet\proactive\module.toml;pet\proactive" `
-        --add-data "pet\quick_launch\module.toml;pet\quick_launch" `
-        --add-data "pet\stream_capture\module.toml;pet\stream_capture" `
-        --add-data "pet\system_tools\module.toml;pet\system_tools" `
-        --add-data "pet\todo\module.toml;pet\todo" `
-        --add-data "pet\vision\module.toml;pet\vision" `
-        --add-data "pet\voice\module.toml;pet\voice" `
-        --add-data "pet\weather\module.toml;pet\weather" `
-        @chatData `
-        @assistantData `
-        --add-data "assets\sounds;assets\sounds" `
-        --add-data "assets\chat;assets\chat" `
-        --add-data "assets\icon.ico;assets" `
-        --add-data "LICENSE;." `
-        --add-data "THIRD_PARTY_NOTICES.md;." `
-        --add-data "integrations;integrations" `
-        --add-data "resources\presentmon;resources\presentmon" `
-        @rapidocrData `
-        @rapidocrHidden `
-        @excludes `
-        $entry
-    if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
+# 素材硬门（2026-10-08）：帧序列产物 assets\characters\<角色>\frameseq\ 是刻意
+# 不入库的派生产物（.gitignore），只在构建机的素材源里存在。worktree / 新克隆
+# 天然没有它，而上面 $datas 对非 GIF 变体**整树拷贝** assets\characters——素材
+# 在就进包、缺了也不报错，于是缺帧序列的包会被静默打出来，用户长期看到未转换
+# 素材（白边）。这里在 PyInstaller 起跑前验证每个 clip 都有当前世代的帧序列
+# 产物，非零即中止（脚本自己的中文报错已打到 stderr，含怎么补）。
+# GIF 变体跳过本门：它打包的是 assets\characters_gif（由 convert_to_gif.py
+# 从 webm 直出 GIF），素材树里没有也没有 frameseq 这一层，本门不适用。
+if (-not $isGif) {
+    Write-Host "[frameseq] verifying frame-sequence material completeness..." -ForegroundColor Cyan
+    python scripts\check_frameseq_bundle.py
+    if ($LASTEXITCODE -ne 0) { throw "check_frameseq_bundle failed: $LASTEXITCODE" }
+    Write-Host "[frameseq] frame-sequence material OK" -ForegroundColor Green
 }
+
+# 采集后端硬门（2026-10-11）：游戏帧率段的读数是子进程跑官方独立程序拿到的，
+# 程序本体随 Windows 包分发（resources\presentmon\，见下面的 --add-data）。
+# 缺件或换版时产品**不崩**——那一段按 unsupported 不占位、卡片写"缺少内置采集
+# 程序"，于是少打了后端的包在界面上看起来完全正常，只是这个功能永远不出数。
+# 这里在 PyInstaller 起跑前按 pet\island\game_fps.py 的单一真相源（文件名 + SHA256）
+# 再叠一条产品自己没做的架构校验（必须 x86-64：上游 x64 与 ARM64 是两个文件，
+# 混进 ARM 二进制的话在 ARM 机器上会得到一段永远采不到数的读数），非零即中止。
+# 非 Windows 平台（build_linux.sh / build_macos.sh）不加载也不捆这个后端：
+# pet\island\game_fps.py 在那两个平台上整段按 unsupported 呈现。
+Write-Host "[presentmon] verifying bundled game-FPS capture backend..." -ForegroundColor Cyan
+python scripts\verify_presentmon.py
+if ($LASTEXITCODE -ne 0) { throw "verify_presentmon failed: $LASTEXITCODE" }
+Write-Host "[presentmon] capture backend OK" -ForegroundColor Green
+
+# 本地 OCR 模型硬门（2026-10-13）：快速识屏的「截图提取文字」走随包的三个
+# ONNX 模型（resources\rapidocr_models\，30.3 MiB / 31.7 MB 实测，见下面的
+# --add-data）。
+# 缺件或换版时产品**不崩**——要么直接报"缺少本地 OCR 模型文件…请重新安装"，
+# 要么更坏：识别静默变差（错字/漏行），用户只会觉得"这个识屏不准"。所以这里
+# 在 PyInstaller 起跑前按"文件名 + sha256"挡住，打完之后再在产物里验一次
+# （--add-data 只保证"源目录存在就拷"，源目录缺失时 PyInstaller 一个错都不报）。
+Write-Host "[rapidocr] verifying bundled local OCR models..." -ForegroundColor Cyan
+python scripts\verify_rapidocr_models.py
+if ($LASTEXITCODE -ne 0) { throw "verify_rapidocr_models failed: $LASTEXITCODE" }
+Write-Host "[rapidocr] local OCR models OK" -ForegroundColor Green
+
+# rapidocr 自己的两份配置数据（config.yaml / default_models.yaml）也必须进包：
+# 只带模型的包在冻结环境里连引擎都构造不出来（2026-10-13 实测 v1 变体，
+# 见 .scratch/screen-capture/build_ocr-v1.log）。为什么不用 --collect-data
+# rapidocr：那会把它 wheel 自带的同一批 30.3 MiB 模型再收一份（v2 变体实测），
+# 而模型我们只从 resources\ 拿一份；所以只显式补这两份 yaml。
+$rapidocrDir = (& python -c "import os, rapidocr; print(os.path.dirname(rapidocr.__file__))").Trim()
+if (-not $rapidocrDir) { throw "[rapidocr] cannot resolve the rapidocr package directory" }
+foreach ($cfgName in @('config.yaml', 'default_models.yaml')) {
+    if (-not (Test-Path (Join-Path $rapidocrDir $cfgName))) {
+        throw "[rapidocr] package data missing in $rapidocrDir : $cfgName"
+    }
+}
+$rapidocrData = @(
+    '--add-data', 'resources\rapidocr_models;resources\rapidocr_models',
+    '--add-data', "$rapidocrDir\config.yaml;rapidocr",
+    '--add-data', "$rapidocrDir\default_models.yaml;rapidocr"
+)
+
+# 两个模块必须显式 hidden-import（2026-10-13 交叉审查 B1；切片 5 加了第二个）：
+#
+# 1. 宿主侧引擎 `pet.screen_capture.ocr`——截图动作走的是**动态** seam
+#    （`pet\screen_capture\actions.py` 用 importlib 按字符串 `OCR_MODULE = "ocr"`
+#    解析它），全仓没有一处静态 import 指向它。PyInstaller 的静态分析从入口
+#    `packaging\pet_entry.py` 出发摸不到这个模块，于是**原件全在、模块不在**：
+#    模型和 rapidocr 配置都随包，冻结包里却解析不出引擎，右键「截图 → 提取文字」
+#    永远置灰（实测见 .scratch\screen-capture\build_ocr_hidden.out 的 NO-HIDDEN
+#    那一轮）。这里显式把它拉进模块图，它的依赖（rapidocr / cv2 / numpy /
+#    onnxruntime）随之被静态收集。
+#
+# 2. 识别子进程 `pet.screen_capture.ocr_worker`（切片 5）——它的模块名只出现在
+#    命令行字符串里（`<exe> --ocr-worker`，见 pet\screen_capture\ocr.py 的
+#    worker_command），静态分析同样摸不到。缺它不会崩，只是每次识屏都报"起不了
+#    工作进程"。入口里的 `from pet.__main__ import _run_ocr_worker` 现在**恰好**
+#    能把它捎进图（静态分析会进 if 分支），但那条路由随时可能被挪走/改成惰性
+#    import——本参数是不依赖这种巧合的那一份保证，产物侧的门会把它验回来。
+$rapidocrHidden = @(
+    '--hidden-import', 'pet.screen_capture.ocr',
+    '--hidden-import', 'pet.screen_capture.ocr_worker'
+)
+
+# 另一类「静态分析看不见的 import」（2026-10-31 起）：**运行期按字符串解析**。
+# 2026-10-30 的启动提速把两处 import 改成惰性解析，PyInstaller 因此收不到目标
+# 模块，冻结包里第一次访问就直接 ModuleNotFoundError：
+#   1. `pet/context_menus/__init__.py` 改成 PEP 562 `__getattr__` +
+#      `import_module(".modern", __name__)`。`pet/context_menu.py` 顶层
+#      `from .context_menus import build_modern_menu` 一执行就走到它 ⇒
+#      **主窗启动即崩**（实机弹 "Unhandled exception in script: No module named
+#      'pet.context_menus.modern'"）。
+#   2. `pet/assistant/panel.py` 用 `heavy_imports.lazy_module("pet.assistant.X")`
+#      挡住顶层 import；字符串在运行期才变成 import。其中 5 个模块除这条字符串
+#      外没有任何静态 import ⇒ 面板第一次用到搜索 / 计划卡 / 计划视图 / 提问卡
+#      时才崩（打开助手时不崩，所以肉眼更难发现）。
+# **清单只有一份**：`scripts\dynamic_hidden_imports.py`（2026-11-01 起三端共用）。
+# 以前这里是手写的 `$lazySeamHidden`，而 Linux/macOS 两个 shell 脚本一条都没带 ⇒
+# 那两端的包一启动就 `ModuleNotFoundError: pet.context_menus.modern`（Astra 发布
+# 阻塞）。现在三端都从单源取参数，chat 归属也由单源按变体名判（no-chat 变体不拿
+# `pet.assistant.*` / `pet.chat.*`：`--exclude-module` 整包排除，再 hidden-import
+# 与排除清单自相矛盾）。清单必须覆盖 `pet/assistant/panel.py` **全部**
+# `lazy_module("…")` 字面量，而不是只列当前用到的几个。
+# 机器守卫：`tests/test_onedir_lazy_imports.py`（三端参数 + 静态模拟冻结包）。
+$dynamicHidden = @(& python scripts\dynamic_hidden_imports.py --variant $Variant)
+# 空清单是致命的（等于把这次事故原样带回来）：fail-closed，绝不"没有就跳过"。
+if ($LASTEXITCODE -ne 0 -or $dynamicHidden.Count -lt 2) {
+    throw "[hidden] cannot resolve the shared dynamic-import target list for $Variant"
+}
+
+# 声明型数据的 --add-data（module.toml / 包目录里的样式表与契约资产 / pet\ 下的数据
+# 目录 / 声明认领的 bundled_data）同样只有一份实现：scripts\packaging_datas.py。
+# 名册来自 module_manifest.discover（没有第二份目录名册），no-chat 的闸门来自
+# dynamic_hidden_imports.EXCLUDED_IN_NO_CHAT（与 --exclude-module 同源）。
+# 守卫：tests/test_module_manifest.py。
+$declarationData = @(& python scripts\packaging_datas.py --variant $Variant --platform windows)
+# 空清单是致命的：等于产物里一份声明都没有（全部静默回退静态清单），fail-closed。
+if ($LASTEXITCODE -ne 0 -or $declarationData.Count -lt 2) {
+    throw "[datas] cannot derive the declaration data list for $Variant"
+}
+
+# DLL 冲突隔离（issue: Qt6Core "procedure not found" / 找不到指定的程序）：
+# conda 的 Library\bin 与 MiKTeX 的 bin\x64 各自携带一套 Qt6/ICU DLL（版本与
+# PySide6 6.11 不匹配）。PyInstaller 的 bindepend 会按 PATH 解析 Qt6Core.dll 的
+# icuuc.dll 依赖并把 conda 的 ICU 75 打进包内，运行时 QtCore 加载即报
+# "DLL load failed ... 找不到指定的程序"。这里在构建期间把这两类目录从 PATH
+# 剔除，让 bindepend 只看到 PySide6 自带 DLL 与系统 System32 的兼容 ICU。
+# 注意：若 PySide6 是 conda 包（DLL 在 Library\bin），此剔除会导致 DLL 缺失，
+# 此时应改用 pip 版 PySide6 构建（DLL 在 site-packages\PySide6）。
+$env:PATH = ($env:PATH -split ';' | Where-Object {
+$_ -and $_ -notmatch '(?i)(conda|miniconda)[\\/].*[\\/]Library[\\/]bin$' -and
+    $_ -notmatch '(?i)[\\/]envs[\\/].*[\\/]Library[\\/]bin$' -and
+        $_ -notmatch '(?i)MiKTeX[\\/]miktex[\\/]bin'
+}) -join ';'
+
+# 注：运行中的旧 exe 已在进入本块之前统一停掉（见上面的 $running 段），
+# 否则 PyInstaller 无法覆盖 exe，后续瘦身也会因 DLL 被活进程锁定而失败。
+Write-Host "[1/3] PyInstaller --onedir building $name ..." -ForegroundColor Cyan
+# 注入变体标识：配置目录/会话/开机自启按变体隔离（pet/config.py 读取）。
+# 必须写 BOM-free UTF-8：PowerShell 5.1 的 Set-Content -Encoding UTF8 会带
+# BOM，且内容若含中文再被旧编辑器按 GBK 另存就会污染产物（issue #26）。
+$variantPy = Join-Path $root 'packaging\build_variant.py'
+[System.IO.File]::WriteAllText(
+    $variantPy,
+    "VARIANT = '$Variant'`n",
+    [System.Text.UTF8Encoding]::new($false)
+)
+# 运行期图标（窗口/标题栏）也要进包：上面的 --icon 只把图标写进 exe 的**文件图标**
+# 资源，窗口图标由 pet/application_icon.py 从 <_MEIPASS>\assets\icon.ico 读。
+# 漏掉这一行不会有任何报错（只有源文件不存在时 PyInstaller 才会挡下），因此由
+# tests/test_application_icon.py 的打包契约测试守着。见 docs\ONEDIR_PACKAGING.md
+# 「运行期应用图标」。
+# 声明型数据（module.toml 等）的 --add-data 全部来自 @declarationData（见上）：
+# onedir 把 pet/ 的 .py 打进 PYZ，磁盘上没有这些目录，漏掉的后果不是报错，
+# 而是产物里扫不到声明、静默回退 pet/features.py 的静态清单（声明层等于没跑）。
+# `.spec` 的归属：PyInstaller 生成的 `dsh-pet-standalone-<变体>.spec` 落在仓根，
+# 那是**产物**（`*.spec` 在 .gitignore 里），三端都不读它——去 .spec 里补
+# `--add-data` 不会进任何构建（2026-11-24 的 model_catalog 事故就是这么来的）。
+# 别用 `--specpath` 把它挪进构建目录：PyInstaller 6.x 按 **spec 所在目录**解析
+# 相对的 `--add-data` 源（不是 cwd），实测 `--specpath out/spec` + `--add-data
+# "data:data"` 直接 `ERROR: Unable to find .../out/spec/data`。要挪就得把所有
+# 数据源改成绝对路径，那是必须真跑一次构建才敢动的改动。守卫：tests/test_module_manifest.py。
+python -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
+    --name $name `
+    --distpath dist-onedir `
+    --workpath build-onedir `
+    --icon assets\icon.ico `
+    --collect-all imageio_ffmpeg `
+    --collect-all certifi `
+    --collect-all PySide6.QtMultimedia `
+    --collect-all edge_tts `
+    --collect-all aiofiles `
+    --collect-all tzdata `
+    --collect-all psutil `
+    @keyringCollect `
+    --add-data $datas `
+    --add-data "assets\big_blue_fat_fish;assets\big_blue_fat_fish" `
+    @declarationData `
+    --add-data "assets\sounds;assets\sounds" `
+    --add-data "assets\chat;assets\chat" `
+    --add-data "assets\icon.ico;assets" `
+    --add-data "LICENSE;." `
+    --add-data "THIRD_PARTY_NOTICES.md;." `
+    --add-data "integrations;integrations" `
+    --add-data "resources\presentmon;resources\presentmon" `
+    --add-data "$harnessStaging;bin" `
+    @rapidocrData `
+    @rapidocrHidden `
+    @dynamicHidden `
+    @excludes `
+    $entry
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
 
 $appDir = Join-Path $root "dist-onedir\$name"
 if (-not (Test-Path $appDir)) { throw "Build output missing: $appDir" }
@@ -599,10 +838,15 @@ if ($badIcu -or $badQt) {
 
 # ---------- onedir 瘦身（scripts\slim_bundle.py，2026-09） ----------
 # 移除静态零引用 + 代码零使用的模块与冗余资源：Qt Quick/QML/VirtualKeyboard
-# 栈、QtPdf、Mesa 软件 OpenGL 后备（opengl32sw.dll）、非 zh/en 的 Qt 翻译、
+# 栈、Mesa 软件 OpenGL 后备（opengl32sw.dll）、非 zh/en 的 Qt 翻译、
 # Pillow AVIF 插件。slim_bundle.py 先做依赖闭包校验（任一保留二进制仍 import
 # 待删文件即中止），删除后再校验必需清单（Qt 核心/平台插件/ffmpeg 多媒体插件/
 # Python 绑定），任何一步失败都 throw，绝不静默产出残缺包。
+# QtPdf **不在**移除清单（2026-10-31）：聊天附件读 PDF 走 PySide6.QtPdf
+# （pet\chat\pdf_document.py），Qt6Pdf.dll / QtPdf.pyd / qpdf.dll 都是运行时文件。
+# 旧白名单条目早于这个功能，害得默认构建被自己的闭包校验挡下（QtPdf.pyd 仍
+# import qt6pdf.dll → exit=5）；撤回条目而不是给这两个文件开白名单，闭包校验
+# 照样会拒绝真正缺依赖的包。
 # 位置约束：必须在上面 Qt runtime 复制之后——否则复制会把刚删掉的 DLL 带回来。
 # 输出消息保持纯 ASCII——PowerShell 5.1 按 ANSI 码页解析可执行字符串。
 if (-not $SkipSlim) {
@@ -610,6 +854,130 @@ if (-not $SkipSlim) {
     python scripts\slim_bundle.py --app-dir $appDir
     if ($LASTEXITCODE -ne 0) { throw "Bundle slimming failed: $LASTEXITCODE" }
     Write-Host "[slim] bundle slimmed" -ForegroundColor Green
+
+}
+
+# ---------- Rust Harness 落点 + 产物侧校验（2026-11-11 R6） ----------
+# --add-data 从已验的暂存目录拷贝；这里独立检查瘦身后的产物（与 presentmon/rapidocr
+# 的"产物里再验一次"同一口径）：把同一份已校验的二进制 + 清单 + 许可放进
+# `_internal\bin\`，然后立刻在产物里验哈希、自述版本、动态依赖，并在**剔掉 cargo/rustc
+# 的 PATH** 下跑一次 `doctor`。任何一项不过都中止构建——绝不产出一个"本机能用、
+# 用户机器上没有引擎"的包。
+# 位置：必须在瘦身**之后**（与 presentmon/rapidocr 的产物侧校验同一处口径）——
+# 瘦身是最后一批会删文件的动作，校验排在它前面就管不住瘦身把引擎删掉的那一天。
+# 守卫：tests/test_harness_packaging.py（三端参数 + 这行调用 + 顺序 + locate 落点一致）。
+Write-Host "[harness] placing pet-harness into the built bundle..." -ForegroundColor Cyan
+python scripts\build_harness_bundle.py stage --staging $harnessStaging --no-build --app-dir $appDir
+if ($LASTEXITCODE -ne 0) { throw "[harness] bundled pet-harness verification failed: $LASTEXITCODE" }
+Write-Host "[harness] bundle carries a gated pet-harness (see _internal\bin\pet-harness.manifest.json)" -ForegroundColor Green
+
+# ---------- 源清单（2026-11-29，B2 改判：以源清单追溯，不伪称 git） ----------
+# 这棵产品树没有 git 提交（`pet/harness_client/` 从未 `git add`），所以"这个包出自哪份
+# 源码"不能用 commit id 也不能用"工作树干净"回答。清单逐文件记相对路径 + sha256，再给一棵
+# 树的摘要；它**不写** commit，也不写 clean。落点就是数据根（onedir 的 `_internal`），
+# --verify 会把刚落盘的那一份重读一遍确认无损。
+Write-Host "[source] writing the product source manifest..." -ForegroundColor Cyan
+python scripts\source_manifest.py write --root $root --name dsh-pet --verify --out (Join-Path $appDir "_internal\dsh-pet.source-manifest.json")
+if ($LASTEXITCODE -ne 0) { throw "[source] product source manifest failed: $LASTEXITCODE" }
+Write-Host "[source] bundle carries _internal\dsh-pet.source-manifest.json" -ForegroundColor Green
+
+# ---------- 内置素材只带 core 闭包（2026-10-22 定的发布形态，2026-10-31 落地到本脚本） ----------
+# CI 在 PyInstaller **之前**删源码树里的四个目录（.github\workflows\build-windows.yml 的
+# "Slim bundled assets to core closure"）。本机构建以前没有这一步，而 --add-data 对
+# assets\characters 是**整树**拷贝，于是开发机那份完整素材树（events/random）原样进了
+# payload：包体多几百 MB、与"精简内置"的发布形态不符，并且
+# scripts\verify_installer.ps1 的严格口径（"发行包不得夹带开发机素材"）必然判红——
+# 也就是说本机打出来的包只能带 -AllowDevAssets 验收，永远过不了发布口。
+#
+# 这里裁的是**产物**，不是像 CI 那样裁源码树，三条理由：
+#   1. 产物才是发布物，裁剪直接作用于最终要分发的那一份；
+#   2. 开发机的完整素材树不该被一次构建毁掉：frameseq 删掉后要重转 106 段（冷缓存约 28 min）；
+#   3. 幂等、只看产物：重复跑不报错。
+# 「产物里没有 assets\characters」这一条**按变体判，不按产物形状判**（2026-11-25 修）：
+# gif/gif-chat 打的是 assets\characters_gif，缺这一层是正常形态（打印 n/a 放行）；而
+# webm/webm-chat 的 --add-data 就是整棵 assets\characters，缺树 = 一个内置角色都没有的包，
+# 必须拒绝——否则这条分支正好把最坏的那种产物读成"这个变体本来就没有"（与 Linux/macOS
+# 2026-11-24 修的 fail-open 是同一个洞，判定函数 variant_ships_character_tree）。
+# 同理，树在但里面一个角色目录都没有也拒绝：闭包循环会一次都不跑，然后打印"已只带
+# core 闭包"（Linux/macOS 的 character_count -eq 0 同一条口径）。
+# 删完立刻对产物验 core 闭包五类（idle/move/turn/click/drag，共 11 段）：少一类，内置
+# 角色就少一整类交互，而界面上没有任何报错（只会表现为"点了没反应/动作变少"），所以
+# 这种缺陷必须在构建期中止，不许静默出包。要全量素材做本地实验就加 -KeepDevAssets
+# （它连闭包验一起跳过，所以 CI 环境里带这个开关会在脚本开头就被拒绝，见上面那段的门禁）。
+$coreActionCats = @('idle', 'move', 'turn', 'click', 'drag')
+$devActionCats = @('events', 'random')
+if (-not $KeepDevAssets) {
+    Write-Host "[1.55/3] Trimming bundled character material to the core closure..." -ForegroundColor Cyan
+    $charRoot = Join-Path $appDir '_internal\assets\characters'
+    $trimmed = @()
+    $trimmedFiles = 0
+    if (Test-Path -LiteralPath $charRoot) {
+        foreach ($character in @(Get-ChildItem -LiteralPath $charRoot -Directory)) {
+            foreach ($kind in @('videos', 'frameseq')) {
+                foreach ($cat in $devActionCats) {
+                    $target = Join-Path (Join-Path $character.FullName $kind) $cat
+                    if (Test-Path -LiteralPath $target) {
+                        $trimmedFiles += @(Get-ChildItem -LiteralPath $target -Recurse -File).Count
+                        Remove-Item -LiteralPath $target -Recurse -Force
+                        $trimmed += $cat + '/' + $kind + '@' + $character.Name
+                    }
+                }
+            }
+        }
+    }
+    if ($trimmed.Count -gt 0) {
+        Write-Host ("[assets] removed " + $trimmedFiles + " file(s) of developer-only material: " +
+                    ($trimmed -join ', ')) -ForegroundColor DarkGray
+    } else {
+        Write-Host "[assets] no developer-only material in the bundle (nothing to trim)" -ForegroundColor DarkGray
+    }
+    if (-not (Test-Path -LiteralPath $charRoot)) {
+        if (-not $isGif) {
+            # 判据属于**变体**，不属于产物形状：webm/webm-chat 的 --add-data 就是整棵
+            # assets\characters，产物里没有这棵树 = 一个内置角色都没有的包。旧代码只按
+            # "产物里有没有这棵树"判，于是这半边也被读成"这个变体本来就没有"，打印 n/a
+            # 放行（fail-open，2026-11-25 修；Linux/macOS 2026-11-24 已改成按变体判，
+            # 见各自的 variant_ships_character_tree）。
+            throw ("[assets] variant " + $Variant + " ships assets/characters but the bundle has no " +
+                   $charRoot + " tree - refusing to package a bundle with no bundled character" +
+                   " material (the core-closure check cannot run; only gif/gif-chat, which package" +
+                   " assets/characters_gif, may report n/a)")
+        }
+        # GIF 变体打的是 assets\characters_gif（见上面的 $datas），没有这一层
+        Write-Host ("[assets] variant " + $Variant +
+                    " packages assets/characters_gif - core-closure check n/a") -ForegroundColor DarkGray
+    } else {
+        $characterDirs = @(Get-ChildItem -LiteralPath $charRoot -Directory)
+        if ($characterDirs.Count -eq 0) {
+            # 树在、里面一个角色目录都没有：下面的闭包循环一次都不跑，然后打印"已只带
+            # core 闭包"——最典型的空转通过。与 Linux/macOS 的 character_count -eq 0
+            # 同一条口径（那两端 2026-11-24 已改）。
+            throw ("[assets] variant " + $Variant + ": " + $charRoot +
+                   " holds no character directory - refusing to package a bundle with no" +
+                   " bundled character material")
+        }
+        $coreMissing = @()
+        foreach ($character in $characterDirs) {
+            foreach ($kind in @('videos', 'frameseq')) {
+                foreach ($cat in $coreActionCats) {
+                    $dir = Join-Path (Join-Path $character.FullName $kind) $cat
+                    $files = 0
+                    if (Test-Path -LiteralPath $dir) {
+                        $files = @(Get-ChildItem -LiteralPath $dir -Recurse -File).Count
+                    }
+                    if ($files -eq 0) {
+                        $coreMissing += ($character.Name + '\' + $kind + '\' + $cat)
+                    }
+                }
+            }
+        }
+        if ($coreMissing.Count -gt 0) {
+            throw ("[assets] the bundle lost core-closure material: " + ($coreMissing -join ', ') +
+                   " - refusing to package a character pack that lost a whole action class" +
+                   " (idle/move/turn/click/drag must all ship; only events/random are pruned)")
+        }
+        Write-Host "[assets] bundle carries the core closure only (idle/move/turn/click/drag)" -ForegroundColor Green
+    }
 }
 
 # 中文编码自检（issue #26）：字节码字面量/文本资源/中文文件名任一项被
@@ -645,6 +1013,15 @@ function Wait-SmokeWindow {
         }
         $Process.Refresh()
         if ($Process.MainWindowHandle -ne 0) {
+            $title = [string]$Process.MainWindowTitle
+            # --windowed 产物在 import/启动失败时弹的是 PyInstaller 自己的错误对话框
+            # （Unhandled exception in script / Failed to execute script，类名 #32770），
+            # 它同样是"有 MainWindowHandle 的可见窗口"。旧写法只看句柄，于是崩溃的产物
+            # 一路过门（2026-10-31 实踩：缺 pet.context_menus.modern 的包被判 OK，
+            # 直到独立探针按标题才发现）。这里按标题否决。
+            if ($title -match '(?i)unhandled exception|fatal error|failed to execute script|traceback') {
+                throw "[smoke] $Label shows a startup error dialog, not the app window: $title"
+            }
             $elapsed = ((Get-Date) - $t0).TotalSeconds
             Write-Host ("[smoke] $Label window appeared after {0:N1}s" -f $elapsed) -ForegroundColor DarkGray
             return
@@ -737,6 +1114,26 @@ try {
 }
 Write-Host "[smoke] --settings started OK" -ForegroundColor Green
 
+# ---------- 发行包不得夹带开发机素材 ----------
+# `<appDir>\characters\` 是**运行时写根**（4.5.0 起角色包默认装在程序目录旁边，
+# 见 pet/pack_runtime.characters_root）。开发机只要启动过一次产物、在设置页下载
+# 过素材包，这个目录里就会多出几个 GB 的注册表素材；它们不是内置素材（内置的在
+# `_internal\assets\characters`，走 --add-data），zip 与安装包都会照单全收。
+# 这里只拦"有内容"：上面那条 --settings 冒烟会让产品做一次可写探测，探测会建目录，
+# 空目录是正常产物，不算夹带。
+$userChars = Join-Path $appDir 'characters'
+if (Test-Path $userChars) {
+    $strayMaterial = @(Get-ChildItem $userChars -Force)
+    if ($strayMaterial.Count -gt 0) {
+        throw ("[bundle] $userChars carries " + $strayMaterial.Count +
+               " entrie(s) of locally installed character material (" +
+               (($strayMaterial | Select-Object -First 5 | ForEach-Object { $_.Name }) -join ', ') +
+               "). It is downloaded material, not bundled material: delete the directory" +
+               " (or install it again from the app) and rebuild.")
+    }
+}
+Write-Host "[bundle] no locally installed character material inside the bundle" -ForegroundColor Green
+
 if (-not $SkipZip) {
     Write-Host "[2/3] Packing portable zip..." -ForegroundColor Cyan
     $zip = Join-Path $root "dist-onedir\$name-portable.zip"
@@ -746,4 +1143,39 @@ if (-not $SkipZip) {
 }
 
 Write-Host "[3/3] Done. onedir dir: $appDir" -ForegroundColor Green
-Write-Host "      Installer: compile packaging\dsh-pet-$Variant.iss with ISCC.exe"
+
+# ---------- 安装包（Inno Setup，身份与变体一一对应） ----------
+# 只有一份 packaging\dsh-pet.iss；变体靠 /D 定义选，参数表由 Get-InstallerArgs
+# 生成（与上面的 $variants 同一份身份）。ISCC 缺失不是构建失败：提示里给出可直接
+# 粘贴的完整命令；-Installer 时才真的要求编译器存在。
+$installerArgs = Get-InstallerArgs -Spec $variants[$Variant]
+$setupExe = Join-Path $root "dist-onedir\$name-setup.exe"
+$isccPath = Find-ISCC -Explicit $ISCC
+if ($Installer) {
+    if (-not $isccPath) {
+        throw ("[installer] ISCC.exe not found (looked at -ISCC, `$env:INNO_ISCC, PATH," +
+               " Program Files\Inno Setup 6|7). Install Inno Setup 6.3+ (the .iss uses" +
+               " ArchitecturesAllowed=x64compatible, which needs 6.3; 7.x is fine) and" +
+               " rerun, or drop -Installer and compile by hand:`n  ISCC " +
+               ($installerArgs -join ' '))
+    }
+    # x64compatible 是 Inno Setup 6.3 才有的标识；更老的编译器会自己报 unknown
+    # architecture，这里把版本记进日志并在失败时给出人话提示。
+    $isccVersion = ''
+    try { $isccVersion = (Get-Item $isccPath).VersionInfo.ProductVersion } catch { }
+    Write-Host "[installer] compiling $setupExe with $isccPath ($isccVersion)" -ForegroundColor Cyan
+    Remove-Item $setupExe -Force -ErrorAction SilentlyContinue
+    & $isccPath @installerArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw ("[installer] ISCC failed (exit $LASTEXITCODE). If it complained about" +
+               " 'x64compatible', the compiler is older than Inno Setup 6.3.")
+    }
+    if (-not (Test-Path $setupExe)) {
+        throw "[installer] ISCC reported success but $setupExe is missing"
+    }
+    Write-Host "      $setupExe ($([math]::Round((Get-Item $setupExe).Length/1MB,1)) MB)" -ForegroundColor Green
+    Write-Host "      Verify it with: powershell -ExecutionPolicy Bypass -File scripts\verify_installer.ps1 -SetupExe `"$setupExe`" -Variant $Variant" -ForegroundColor DarkGray
+} else {
+    $isccLabel = if ($isccPath) { $isccPath } else { 'ISCC.exe' }
+    Write-Host "      Installer (-Installer to build it): $isccLabel $($installerArgs -join ' ')"
+}

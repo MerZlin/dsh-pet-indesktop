@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""托盘图标首帧刷新（overlay 等价 legacy app.py:3132-3148 的占位+frame_ready）。
+"""托盘图标首帧刷新（overlay 等价 legacy ``app.py`` 的占位+frame_ready）。
 
 回归：托盘图标只在 _build_tray 建造时取一次，而建造跑在 overlay.show() 之前，
 sprite 首帧未上屏、clip 未起播，icon_pixmap 只能回退系统占位图标——不刷新
@@ -90,7 +90,7 @@ def test_tray_icon_immediate_when_frame_already_ready(tmp_path):
 def test_tray_icon_fallback_is_pet_pawprint(tmp_path):
     """首帧未就绪时的兜底图标 = legacy 的宠物爪印（不是系统「电脑」图标）。
 
-    legacy ``app.py:3127`` 的 ``_tray_placeholder_icon`` 是
+    legacy ``app.py`` 的 ``_tray_placeholder_icon``（今在 ``pet/tray.py::TrayAssembly._tray_placeholder_icon``）是
     ``vector_menu_icon(QWidget(), "pet", 64)``；overlay 此前回退
     ``SP_ComputerIcon``——首帧未就绪期间用户在托盘里看到的是电脑图标，
     观感等同「托盘栏里没有桌宠图标」。
@@ -116,7 +116,7 @@ def test_tray_icon_poll_keeps_retrying_at_low_rate_after_budget(tmp_path):
 
     旧断言把「20 拍（10s）后永久放弃」锁成期望——首帧晚于 10s（首跑帧序列
     转码、慢启动、内存压力）时托盘**整个进程生命期**停在兜底图标；legacy 用的是
-    无时限的 ``frame_ready``（app.py:3185-3192 + window.py:347）。降频是为了不
+    无时限的 ``frame_ready``（legacy ``app.py`` + ``window.py::PetWindow.frame_ready``）。降频是为了不
     常驻 500ms 高频表。
     """
     shell = _make_shell(tmp_path)

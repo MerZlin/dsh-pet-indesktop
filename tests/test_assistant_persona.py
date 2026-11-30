@@ -105,3 +105,19 @@ def test_config_normalizes_a_dirty_persona_value(tmp_path):
     cfg.data["assistant_persona"] = None
     cfg._normalize_pet_settings()
     assert cfg.data["assistant_persona"] == ""
+
+
+def test_the_builtin_persona_tells_it_to_push_ahead_and_remember():
+    """人设里要有一条"主动推进 + 记住偏好"的简洁约束（2026-11-21 自主性口径）。
+
+    只写这一层的**行为**，不加角色扮演材料：能自己查证的可逆事先做完再汇报；用户说过
+    的偏好与纠正要记住，不让他重复交代。
+    """
+    builtin = asst_persona.BUILTIN_ASSISTANT_PERSONA
+    assert "主动推进" in builtin, builtin
+    assert "偏好" in builtin and "重复交代" in builtin, builtin
+    # 仍然是"把事办完"的助手口径，不是戏
+    for forbidden in ("扮演", "场景", "人设卡"):
+        assert forbidden not in builtin
+    # 简洁：内置段不长（一条约束，不是一份手册）
+    assert len(builtin) <= 700, len(builtin)

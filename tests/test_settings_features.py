@@ -333,15 +333,18 @@ def _row(dialog, key):
 def test_every_card_offers_a_module_reset_button(dialog):
     """每张**有可重置行**的卡都露出「重置此项设置」，按钮名带模块名（读屏可辨）。
 
-    例外只有三个模块，原因都在默认值系统的既有覆盖边界内（不新造第二套）：
-    快捷启动的行是自绘的列表编辑器、视觉的两行是快捷键控件——都不在四类控件里，
-    既没有「已修改」标记也没有逐行「改回默认」；肥鱼助手的行**整套搬到了助手
-    自己的设置抽屉**（4.5.0 助手分离），不在设置页的行集合里，所以这个卡没有
-    可重置的行。没有行可重置就不给按钮，比给一个点了没反应的按钮诚实。
+    例外只剩三个模块，原因都在默认值系统的既有覆盖边界内（不新造第二套）：
+    快捷启动的行是自绘的列表编辑器——不在四类控件里，既没有「已修改」标记也没有
+    逐行「改回默认」；肥鱼助手的行**整套搬到了助手自己的设置抽屉**（4.5.0 助手分离），
+    不在设置页的行集合里；视觉的两行是快捷键控件（不在四类控件里）。没有行可重置
+    就不给按钮，比给一个点了没反应的按钮诚实。
+
+    ``vision`` 2026-11-18 回到例外集：A7 那行「截图来源（高级）」
+    （``vision_capture_command``）已随外部命令截图后端撤出，视觉又只剩两行快捷键控件。
     """
     page = _page(dialog)
     assert len(page._cards) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
-    no_resettable_rows = {"quick_launch", "vision", "assistant"}
+    no_resettable_rows = {"quick_launch", "assistant", "vision"}
     for fid, card in page._cards.items():
         assert card.reset_button.objectName() == f"featureReset_{fid}"
         assert FEATURES[fid].name in card.reset_button.toolTip(), fid

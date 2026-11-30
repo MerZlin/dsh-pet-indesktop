@@ -278,6 +278,29 @@ def test_player_empty_state_never_plays(tmp_path):
     assert player.last_reason == "no-material"
 
 
+def test_player_keeps_the_empty_state_diagnosis(tmp_path):
+    """空态不是"什么都没有"：扫描给出的原因必须活着到 ``status()``。
+
+    早先写法是 ``self._index_for(sprite) or SoundIndex()``——``SoundIndex.__bool__``
+    按"有没有条目"取真值，于是**空索引一律被换成裸 SoundIndex()**，``problems``
+    全部丢失（"角色包没有音效素材""音效摘要与安装清单不符，重装该分件"这一类
+    可执行提示）。``status()`` 是设置页/报告唯一的诊断面，空了等于让用户自己猜。
+    """
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: a.load_sound_index(pack),
+        play=lambda path, volume: True,
+        clock=_FakeClock())
+    assert player.on_clip_started(None, "涮火锅") is False
+    status = player.status()
+    assert status["count"] == 0
+    assert status["problems"], "空态原因不许被缓存层吃掉"
+    assert "没有动作音效" in status["problems"][0]
+
+
 def test_player_respects_switch_off(tmp_path):
     pack = _pack_dir(tmp_path)
     _wav(pack / "sounds" / "涮火锅.wav")
@@ -488,6 +511,205 @@ def test_player_caches_index_until_refresh(tmp_path):
     player.refresh()
     player._clock.now += 1.0
     assert player.on_clip_started(None, "涮火锅") is True
+
+
+def test_player_picks_up_new_material_without_restart(tmp_path, qapp):
+    """issue #344 要求「热加载生效、无需重启」：用户往目录里放 wav 之后不许要求重启。
+
+    素材目录的内容变化**没有通知链**（用户自己往 ``sounds/actions/`` 拖文件，
+    应用侧没有任何事件可挂），所以缓存必须自己保鲜：过了 ``INDEX_TTL_S`` 就重扫
+    一遍。``refresh()`` 只留给"要立刻生效"的主动失效（切角色/装完新素材）。
+    """
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    player, played = _player(tmp_path)
+    assert player.on_clip_started(None, "涮火锅") is False
+    assert player.last_reason == "no-material"
+    _wav(pack / "sounds" / "涮火锅.wav")
+    player._clock.now += a.INDEX_TTL_S + 0.01
+    assert player.on_clip_started(None, "涮火锅") is True, (
+        "放进去即生效：不许要求重启（缓存过期后必须自己重扫）")
+    _flush(qapp)
+    assert [path.name for path, _volume in played] == ["涮火锅.wav"]
+
+
+def test_player_does_not_rescan_within_the_ttl(tmp_path):
+    """保鲜期之内不重扫：起播路径在毫秒链上，缓存不许每一拍都去扫盘。"""
+    from pet import action_sound as a
+
+    scans: list = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: (scans.append(sprite) or a.SoundIndex()),
+        play=lambda path, volume: True,
+        clock=_FakeClock())
+    for _ in range(5):
+        player.on_clip_started(None, "涮火锅")
+    assert len(scans) == 1, "同一份缓存内五段动画只扫一次盘"
+    player._clock.now += a.INDEX_TTL_S + 0.01
+    player.on_clip_started(None, "涮火锅")
+    assert len(scans) == 2, "过了保鲜期重扫一次（热加载的唯一自动出口）"
+
+
+def test_expired_ttl_only_rescans_when_the_material_actually_changed(tmp_path):
+    """保鲜期过期 ≠ 重扫：先比变更戳（4 次 stat），目录没变就只续期。
+
+    整份重扫在 106 段规模上 ≈ 22ms（实测，见 fix-344 报告），落在起播路径上就是
+    掉帧；用户改素材是低频动作，不能为它让每 5 秒抖一次。
+    """
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    scans: list = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: (scans.append(sprite) or a.load_sound_index(pack)),
+        play=lambda path, volume: True,
+        clock=_FakeClock())
+    player.on_clip_started(None, "涮火锅")
+    assert len(scans) == 1
+    player._clock.now += a.INDEX_TTL_S + 0.01
+    player.on_clip_started(None, "待机呼吸")
+    assert len(scans) == 1, "目录一个字节都没变：不许重扫"
+    _wav(pack / "sounds" / "待机呼吸.wav")        # 目录真的变了
+    player._clock.now += a.INDEX_TTL_S + 0.01
+    assert player.on_clip_started(None, "待机呼吸") is True
+    assert len(scans) == 2, "变更戳翻了才重扫，且这一扫就把新素材看见了"
+
+
+# ------------------------------------------------ 显式映射目标的变更戳（P2-02）
+def _mapped_pack(tmp_path: Path, mappings: dict[str, str]) -> Path:
+    """带 ``sounds/manifest.json`` 显式映射的角色包目录（``sounds/`` 一定存在）。"""
+    from pet import action_sound as a
+
+    pack = _pack_dir(tmp_path)
+    sounds = pack / "sounds"
+    sounds.mkdir(parents=True, exist_ok=True)
+    (sounds / a.MANIFEST_NAME).write_text(
+        json.dumps({"schema": 1, "mappings": mappings}, ensure_ascii=False),
+        encoding="utf-8")
+    return pack
+
+
+def test_explicit_mapping_target_added_into_existing_subdir_is_picked_up(tmp_path, qapp):
+    """显式映射指向**子目录**里的文件：起初缺失、之后被补进那个**已有**子目录。
+
+    ``sounds/`` 顶层的 ``mtime`` 不会因子目录里多一个文件而变，``manifest.json`` 也
+    没变——变更戳必须把「显式映射的目标 + 它的父目录」纳入，否则那份空索引会被
+    一直续期：用户把文件放进去了，到重启前一声不响（P2-02）。
+    """
+    from pet import action_sound as a
+
+    pack = _mapped_pack(tmp_path, {"涮火锅": "huoguo/涮火锅.wav"})
+    sounds = pack / "sounds"
+    sub = sounds / "huoguo"
+    sub.mkdir(parents=True)                 # 子目录**先就存在**（包作者建的）
+
+    scans: list = []
+    played: list[tuple[Path, float]] = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: (scans.append(sprite) or a.load_sound_index(pack)),
+        play=lambda path, vol: (played.append((path, vol)) or True),
+        clock=_FakeClock())
+
+    before = player.index(None)
+    assert before.path_for("涮火锅") is None
+    assert before.problems, "缺文件必须如实记进 problems（诊断面）"
+
+    wav = _wav(sub / "涮火锅.wav")           # 只动了已有子目录，顶层 mtime 不变
+    player._clock.now += a.INDEX_TTL_S + 0.01
+    assert player.on_clip_started(None, "涮火锅") is True, (
+        "映射目标补进**已有子目录**也必须被看见：空索引不许被一直续期")
+    _flush(qapp)
+    assert [path for path, _volume in played] == [wav], "而且真的交给了播放出口"
+
+    after = player.index(None)
+    assert after.path_for("涮火锅") == wav
+    assert after.problems == (), "文件到位后那条 problems 必须消失"
+    assert len(scans) >= 2, "变化靠一次重扫落地"
+
+
+def test_mapping_targets_keep_the_ttl_cheap_when_nothing_changed(tmp_path):
+    """纳入映射目标之后，什么都没变仍然**不整扫**（0.374ms/5s 的承诺不许退化）。"""
+    from pet import action_sound as a
+
+    pack = _mapped_pack(tmp_path, {"涮火锅": "huoguo/涮火锅.wav"})
+    (pack / "sounds" / "huoguo").mkdir(parents=True)
+    _wav(pack / "sounds" / "别的动作.wav")
+
+    scans: list = []
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: (scans.append(sprite) or a.load_sound_index(pack)),
+        play=lambda path, volume: True,
+        clock=_FakeClock())
+    player.index(None)
+    assert len(scans) == 1
+    for _ in range(5):                       # 保鲜期内：连变更戳都不算
+        player.index(None)
+    assert len(scans) == 1, "保鲜期内不许重扫"
+    for _ in range(3):                       # 过期三次、盘上什么都没变：只 stat
+        player._clock.now += a.INDEX_TTL_S + 0.01
+        player.index(None)
+    assert len(scans) == 1, "什么都没变时不许整扫"
+
+
+def test_ttl_fast_path_does_no_filesystem_probe(tmp_path, monkeypatch):
+    """保鲜期内的 ``index()`` 一次 ``stat`` 都不做。
+
+    防的是"把变更戳改成每次 ``index()`` 都重算"这种退化——扫描计数探针看不见它，
+    但它会让毫秒级起播路径每拍碰盘。
+    """
+    from pet import action_sound as a
+
+    pack = _mapped_pack(tmp_path, {"涮火锅": "huoguo/涮火锅.wav"})
+    (pack / "sounds" / "huoguo").mkdir(parents=True)
+    player = a.ActionSoundPlayer(
+        config={"action_sound_enabled": True, "action_sound_volume": 0.7},
+        index_for=lambda sprite=None: a.load_sound_index(pack),
+        play=lambda path, volume: True,
+        clock=_FakeClock())
+    player.index(None)                       # 首次解析：该 stat 就 stat
+
+    hits = {"n": 0}
+    real_stat = Path.stat
+
+    def counting_stat(self, *args, **kwargs):
+        hits["n"] += 1
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", counting_stat)
+    for _ in range(5):
+        player.index(None)
+    assert hits["n"] == 0, "保鲜期内不许碰盘（变更戳只在过期后算）"
+
+
+def test_watch_paths_cover_mapping_targets_and_nearest_existing_ancestor(tmp_path):
+    """变更戳的路径集：映射目标本身 + 父目录；父目录链不存在就给最近的存在祖先。"""
+    from pet import action_sound as a
+
+    pack = _mapped_pack(tmp_path, {
+        "涮火锅": "huoguo/涮火锅.wav",       # 父目录存在
+        "待机呼吸": "late/2026/待机呼吸.wav",  # 整条链路都不存在
+    })
+    sounds = pack / "sounds"
+    (sounds / "huoguo").mkdir(parents=True)
+    data_dir = tmp_path / "data"
+    custom = data_dir / "sounds" / "actions"
+    custom.mkdir(parents=True)
+    (custom / a.MANIFEST_NAME).write_text(json.dumps({
+        "schema": 1, "mappings": {"点击回应": "mine/点击回应.wav"},
+    }, ensure_ascii=False), encoding="utf-8")
+
+    sources = list(a.load_sound_index(pack, data_dir).sources)
+    assert sounds / "huoguo" / "涮火锅.wav" in sources, "映射目标本身要盯（从无到有）"
+    assert sounds / "huoguo" in sources, "它的父目录也要盯"
+    assert sounds / "late" / "2026" / "待机呼吸.wav" in sources, "缺失的目标也列着"
+    assert sounds in sources, "父目录链不存在时退到最近的存在祖先"
+    assert custom / "mine" / "点击回应.wav" in sources, "自定义覆盖那一层也要盯"
+    assert len(sources) == len(set(sources)), "路径集去重（同一条不许 stat 两遍）"
 
 
 # ------------------------------------------------------------------ 模块边界

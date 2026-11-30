@@ -31,6 +31,8 @@ from pathlib import Path
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from tests.helpers.chat_transport import record_requests, send_and_wait
+
 from pet.chat.models import ChatMessage, ChatSettings
 from pet.chat.prompt import ROLEPLAY_GUIDE, PromptBuilder
 
@@ -179,18 +181,18 @@ def test_modern_window_payload_has_no_thought_style(tmp_path, monkeypatch):
     config = Config(tmp_path)
     window = ChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     seen = _capture(window.prompt_builder)
     try:
         window.input.setPlainText("你好")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert len(sent) == 1, "撤回不许新增或减少模型请求"
         assert "thought_style" not in seen[0]
         _assert_no_style_marker(_payload_system(sent[0]), "现代窗 system（扮演关）")
 
         _enable_roleplay(config)
         window.input.setPlainText("演一段")
-        window.send_message()
+        send_and_wait(window, window.send_message)
         assert len(sent) == 2
         assert "thought_style" not in seen[1]
         _assert_no_style_marker(_payload_system(sent[1]), "现代窗 system（扮演开）")
@@ -208,16 +210,16 @@ def test_legacy_window_payload_has_no_thought_style(tmp_path, monkeypatch):
     config = Config(tmp_path)
     window = LegacyChatWindow(config, "shenshen")
     sent: list = []
-    monkeypatch.setattr(window.service, "send", lambda *a, **k: sent.append(a))
+    record_requests(monkeypatch, window, lambda *args: sent.append(args))
     seen = _capture(window.prompt_builder)
     try:
-        window._begin_generation("你好")
+        send_and_wait(window, lambda: window._begin_generation("你好"))
         assert len(sent) == 1
         assert "thought_style" not in seen[0]
         _assert_no_style_marker(_payload_system(sent[0]), "经典窗 system（扮演关）")
 
         _enable_roleplay(config)
-        window._begin_generation("演一段")
+        send_and_wait(window, lambda: window._begin_generation("演一段"))
         assert len(sent) == 2
         assert "thought_style" not in seen[1]
         _assert_no_style_marker(_payload_system(sent[1]), "经典窗 system（扮演开）")
@@ -235,20 +237,18 @@ def test_quick_chat_payload_has_no_thought_style(tmp_path, monkeypatch):
     config = Config(tmp_path)
     bubble = QuickChatBubble(config)
     sent: list = []
-    monkeypatch.setattr(
-        bubble.service, "send",
-        lambda messages, provider_config, **k: sent.append((messages, provider_config)))
+    record_requests(monkeypatch, bubble, lambda messages, provider_config: sent.append((messages, provider_config)))
     seen = _capture(bubble.prompt_builder)
     try:
         bubble.input.setText("你好")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert len(sent) == 1
         assert "thought_style" not in seen[0]
         _assert_no_style_marker(_payload_system(sent[0]), "快捷气泡 system（扮演关）")
 
         _enable_roleplay(config)
         bubble.input.setText("演一段")
-        bubble._send()
+        send_and_wait(bubble, bubble._send)
         assert len(sent) == 2
         assert "thought_style" not in seen[1]
         _assert_no_style_marker(_payload_system(sent[1]), "快捷气泡 system（扮演开）")

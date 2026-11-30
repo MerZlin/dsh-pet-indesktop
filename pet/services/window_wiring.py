@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """每窗回调接线（S5 从 `pet/app.py` 拆出，骨架减负）。
 
-**为什么拆**：`pet/app.py` 是 4.5.0 C 线的结构行预算骨架（预算 4988，拆分前实测
-4988——零余量）。肥鱼助手要在窗口上多挂一个 `on_open_assistant`，按 `AGENTS.md`
+**为什么拆**：这次首次拆分前，`pet/app.py` 实测 4988 行，刚好用尽当时的预算。
+肥鱼助手要在窗口上多挂一个 `on_open_assistant`，按 `AGENTS.md`
 的纪律「新职责先拆进对应职责模块」，先把这段**纯赋值**接线（创建与角色切换共用，
 `PetInstance._wire_window` 的两个入口逐行一致）搬出来，`app.py` 只留一行转发。
 
@@ -10,9 +10,16 @@
 赋值顺序与注释原样保留。`RestoreFunWindows` 由调用方显式传入——它是 app 层的
 模块级函数（`pet/fun_image_popup.restore_ojingjing_windows`），不在本模块 import，
 免得 `services` 与 `app` 之间多一条反向依赖。
+
+**4.5.0 收口 D 表 #344a 起这里多了两行非赋值接线**：动作音效的播放器与本窗起播
+出口（legacy 没有 sprite，`PetWindow._switch` 就是这条拓扑的起播点）。放在本模块
+是因为「每窗创建与切角色共用」的那个接缝就在这里——放进 `app.py` 会让骨架文件长胖，
+放进 `window.py` 则要窗口反向 import 接线层。
 """
 
 from __future__ import annotations
+
+from .. import action_sound_wiring
 
 
 def wire_window(instance, win, *, restore_fun_windows) -> None:
@@ -21,7 +28,18 @@ def wire_window(instance, win, *, restore_fun_windows) -> None:
     进程级操作（余额/更新/生小肥鱼/系统通知）经 ``instance.shell`` 路由，
     其余均为本窗操作；``instance._slot_wrap`` 给每窗回调加日志槽位。
     """
+    # 动作音效（issue #344 / D 表 #344a）：legacy 单窗（含直播捕获）的播放器与
+    # 起播出口。与 overlay 壳用**同一个**接线模块、同一份判据真源
+    # （`action_sound_wiring._main_config` 在窗口上退化读 `cfg`），只是起播点换成
+    # 本窗的 `_switch`（overlay 是 sprite 的 `bind_clip`）。播放器挂在窗口上，
+    # 与 overlay 挂在壳上同一个属性名（`clip_started` 读的就是它）。
+    win._action_sound = action_sound_wiring.install(win)
+    win.on_clip_started = (
+        lambda name: action_sound_wiring.clip_started(win, None, name))
     win.on_switch_character = instance._slot_wrap(instance.switch_character)
+    # 改名（character_aliases）后刷新已打开的聊天窗标题/头像（issue #370）：
+    # 别名只改呈现、不动角色与会话，所以复用既有的聊天窗扇出，不新造信号。
+    win.on_character_renamed = instance._slot_wrap(instance._refresh_chat_windows)
     # 构建变体能力（不含 chat 模块闸）：harness 菜单可用性按它判（registry）
     win.chat_build_capable = instance.chat_build_capable
     win.on_open_chat = instance._slot_wrap(instance.open_chat) if instance.enable_chat else None
@@ -66,6 +84,12 @@ def wire_window(instance, win, *, restore_fun_windows) -> None:
     win.on_toggle_voice_chime = instance._slot_wrap(instance.shell.toggle_voice_chime)
     # 点击自言自语的朗读走同一条音频通道（AppShell 持有，进程内唯一）。
     win.on_self_talk_speak = instance._slot_wrap(instance.shell.speak_self_talk)
+    # 那条通道的**只读**读取者：周期朗读的「通道忙就让路」闸门
+    # （`voice/self_talk.periodic_yield_reason` → `action_sound_wiring.speech_channel_busy`）
+    # 读的就是这个属性。overlay 壳在 `app.py` 的启动分支注同一个方法；legacy 一直没有，
+    # 于是这一闸在单窗拓扑上恒"不忙"（语音正在念时周期气泡照样插一句）。只回答
+    # 「已有的通道是哪个」，绝不为了判忙懒创建通道——所以不包 `_slot_wrap`（它也不记日志）。
+    win.on_audio_channel = instance.shell.audio_channel
     win.on_festival_now = instance._slot_wrap(instance.shell.trigger_festival_now)
     win.on_toggle_festival = instance._slot_wrap(instance.shell.toggle_festival_reminder)
     # 每日一签：菜单「抽支签」→ 出当天的签；on_user_interaction 供

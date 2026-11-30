@@ -23,6 +23,7 @@ from ..agent_exec.recipes import RECIPES
 
 __all__ = [
     "ACTION_EXEC",
+    "ACTION_GOAL",
     "ACTION_NOTIFY",
     "ACTION_TOOL",
     "CATCHUP_NONE",
@@ -56,7 +57,13 @@ __all__ = [
 ACTION_NOTIFY = "notify"
 ACTION_TOOL = "tool"
 ACTION_EXEC = "exec"
-ACTION_CLASSES = (ACTION_NOTIFY, ACTION_TOOL, ACTION_EXEC)
+#: 第四类动作：推进一个**后台目标**（harness 侧 `submit_goal_window`）。
+#:
+#: 它不新开一行 A1..A4：目标推进会买一个完整回合（会写文件、会跑工具），所以它落在
+#: **A3**（需要人在场、到点直接做、不弹确认）——与"工具写"同一行，`catchup` 默认 `none`
+#: （错过三个窗口不能补跑三次，那正是同一份工作被买三次的形态）。
+ACTION_GOAL = "goal"
+ACTION_CLASSES = (ACTION_NOTIFY, ACTION_TOOL, ACTION_EXEC, ACTION_GOAL)
 
 #: 四类动作行（§2.1.2 的表行号）。A1/A2 可无人静默，A3/A4 必须人当场在。
 ROW_NOTIFY = "A1"
@@ -94,6 +101,21 @@ class ToolCapability:
 #: 只收**可以出现在定时任务里**的工具：写工作区（L1）、只读（L0）。
 #: `exec_shell` 不在表内——执行类动作必须走 `action.class == "exec"` 的配方路径，
 #: 把 `exec_shell` 写成 tool 动作会让分级绕过配方声明（§2.1.2 的 A4 行）。
+#:
+#: **K4 的发现类只读工具（`fs_find` / `fs_grep` / `fs_read_many`）刻意不在表内**：
+#: 它们是只读的，但一次调用会遍历整棵目录、批量读 16 个文件，成本与「一次读一个
+#: 文件」完全不是一个量级；定时任务在无人看管时反复触发这类扫描不是本批要开的口子。
+#: 于是「不开放给 scheduler」是这一行的**明确决定**，不是忘了加——创建期
+#: `model.build_task` 会以 `tool_not_mounted` 拒绝，`tests/test_agent_fs_discovery.py`
+#: 与 `tests/test_scheduler_runtime.py` 都钉住这个结论。将来要开放，必须先单独
+#: 决定扫描预算与在场要求（A2 静默执行会让它无人时也扫）。
+#:
+#: **K4B 的目录操作（`fs_mkdir` / `fs_copy` / `fs_delete` / `fs_restore` / `fs_batch`）
+#: 同样不在表内**，理由比上面更硬：它们真的会移动/删除用户的文件（虽然删除是可恢复的
+#: 移入删除区），而定时任务在无人时触发、没有确认面。装配面也不在：调度器
+#: `runtime._build_registry` 只调 `agent_write.write_tools`（既有写事务面），这批工具
+#: 只挂在助手的 `agent_registry` 上——那是有意的，不是"暂时漏了"。要开放必须先在
+#: `tests/test_scheduler_runtime.py` 的漂移守卫与在场要求上单独做一次决定。
 TOOL_CAPABILITIES: dict[str, ToolCapability] = {
     "fs_read": ToolCapability(int(L0), False, ("path",)),
     "fs_list": ToolCapability(int(L0), False, ("path",)),
@@ -184,6 +206,9 @@ def effective_tier(action) -> int | None:
         return None if capability is None else capability.tier
     if cls == ACTION_EXEC:
         return recipe_tier(action.get("recipe_id"))
+    if cls == ACTION_GOAL:
+        # 与"工具写"同级（L1）：它同样能改工作区，只是改的人是一个回合而不是一个工具。
+        return int(L1)
     return None
 
 
@@ -199,6 +224,9 @@ def action_row(action) -> str:
         if capability is None:
             return ROW_EXEC
         return ROW_TOOL_READ if capability.readonly else ROW_TOOL_WRITE
+    if cls == ACTION_GOAL:
+        # 目标推进 = 一个会写文件的回合：A3，不是 A4（A4 是配方执行、每次弹确认）。
+        return ROW_TOOL_WRITE
     return ROW_EXEC
 
 
@@ -282,4 +310,6 @@ def human_action(action) -> str:
         return f"调用工具 {action.get('tool')}（{tier}）"
     if cls == ACTION_EXEC:
         return f"执行配方 {action.get('recipe_id')}"
+    if cls == ACTION_GOAL:
+        return f"推进后台目标 {action.get('goal_id')}"
     return "（未知动作）"

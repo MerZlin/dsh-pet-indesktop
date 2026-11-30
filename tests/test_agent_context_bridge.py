@@ -20,12 +20,15 @@ import logging
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QWidget
+
+from tests.helpers.chat_transport import wait_until
 
 from pet.chat.models import ChatMessage, ChatSettings, ChatSession, ProviderConfig
 from pet.chat.session_store import SessionStore
@@ -525,6 +528,7 @@ def test_digest_sync_skipped_when_callback_missing_or_raises(tmp_path):
     missing = _FakeWin(tmp_path, on_file_digest=None)
     controller, service = _run_interpret(tmp_path, missing)
     service.finished.emit("rid-1", "解读完成摘要")
+    assert wait_until(lambda: controller._state == "idle")
     assert any("解读完成" in bubble for bubble in missing.bubbles)
     assert calls == []
     controller._heartbeat.stop()
@@ -536,6 +540,7 @@ def test_digest_sync_skipped_when_callback_missing_or_raises(tmp_path):
     raising = _FakeWin(tmp_path, on_file_digest=boom)
     controller2, service2 = _run_interpret(tmp_path, raising)
     service2.finished.emit("rid-1", "解读完成摘要")
+    assert wait_until(lambda: controller2._state == "idle")
     assert any("解读完成" in bubble for bubble in raising.bubbles)
     assert calls == [("called", "boom")]
     controller2._heartbeat.stop()
@@ -551,6 +556,7 @@ def test_digest_sync_disabled_by_config(tmp_path):
     )
     controller, service = _run_interpret(tmp_path, win)
     service.finished.emit("rid-1", "解读完成摘要")
+    assert wait_until(lambda: controller._state == "idle")
     assert calls == []
     assert any("解读完成" in bubble for bubble in win.bubbles)
     controller._heartbeat.stop()
@@ -570,6 +576,7 @@ def test_digest_sync_does_not_run_in_interpret_worker(tmp_path):
     service.delta.emit("rid-1", "部分")
     assert calls == []
     service.finished.emit("rid-1", "这是摘要")
+    assert wait_until(lambda: controller._state == "idle")
     assert len(calls) == 1
     marker, digest = calls[0]
     assert marker == "[文件识别] 文件：note.md（共 1 个）"
@@ -617,11 +624,17 @@ def test_retry_twice_keeps_first_prompt_verbatim(tmp_path, monkeypatch, module_n
 
     turns = []
     real_build_messages = module.PromptBuilder.build_messages
+    # system 末尾的时间块（PromptBuilder 的 `now`）按分钟变化：不冻结的话，首次发送
+    # 落在 16:39、重试落在 16:40 就会让下面的「逐字一致」在跨分钟那一刻假红——差的
+    # 只是时间戳，而这条用例要钉的是提示词锚点本身。把 now 冻结在首次发送之前的那
+    # 一刻，三次调用显式注入同一个值；被比较的仍是完整 messages 逐字段全等。
+    frozen_now = datetime.now().astimezone()
 
     def _build_messages(self, *args, **kwargs):
         # AI 对话在 4.5 已不再构造 AgentRuntime；本轮锚点改由 PromptBuilder 的
         # `roleplay_turn_id` 观察（同一个 turn_id，同样是重试不漂移的判据）。
         turns.append(kwargs.get("roleplay_turn_id"))
+        kwargs["now"] = frozen_now
         return real_build_messages(self, *args, **kwargs)
 
     monkeypatch.setattr(module.PromptBuilder, "build_messages", _build_messages)

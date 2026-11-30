@@ -1518,11 +1518,11 @@ class DreamScheduler:
 def _system_idle_seconds() -> float:
     """系统键鼠空闲秒数（非 Windows 恒 0 → 自动触发永不发生，只剩手动入口）。"""
     try:
-        from ..vision import get_system_idle_seconds
+        from .. import desktop_facts
     except Exception:  # noqa: BLE001 - 拿不到就当作"不空闲"
         return 0.0
     try:
-        return float(get_system_idle_seconds() or 0.0)
+        return float(desktop_facts.get_system_idle_seconds() or 0.0)
     except Exception:  # noqa: BLE001
         return 0.0
 

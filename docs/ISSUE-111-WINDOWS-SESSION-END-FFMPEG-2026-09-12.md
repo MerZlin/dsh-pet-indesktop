@@ -62,7 +62,7 @@ issue 里的日志证据正好对上：`webm 圈边界宽限期满未续圈，re
 
 - **权威信号**：应用级原生事件过滤器捕获 `WM_QUERYENDSESSION` / `WM_ENDSESSION`。
   它必须在**会话拆除之前**送达才有意义——这是唯一能赶在窗口期前生效的时机；
-- **次生兜底**：Qt 会话框架信号 `commitDataRequest` / `aboutToQuit`；
+- **次生兜底**：Qt 会话框架信号 `commitDataRequest`（正常退出由 AppShell 在 Qt Quit / `aboutToQuit` 单独收口）；
 - 恒返回 `(False, 0)`：只观测、不拦截，**绝不 veto 关机**；
 - 只读 `MSG*` 的 `message` 字段用于比对，仅对关心的两个消息号解引用（非
   `WM_*` 消息的 `lParam` 是任意值，当指针解引用会触发访问违规）；

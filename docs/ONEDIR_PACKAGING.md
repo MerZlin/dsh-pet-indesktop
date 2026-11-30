@@ -57,7 +57,12 @@ dist-onedir\dsh-pet-standalone-webm-chat-portable.zip
 
 构建在 Qt runtime 复制之后、中文编码自检之前自动执行 `python scripts\slim_bundle.py`：
 
-- **移除白名单**：Qt Quick/QML 栈（`Qt6Quick` / `Qt6Qml*`）、`Qt6VirtualKeyboard` + 平台输入法插件、`Qt6OpenGL`、`Qt6Pdf` + `qpdf.dll` 图像插件、`opengl32sw.dll`、非中英 `*.qm` 翻译（保留 12 个中英）、PIL `_avif` 扩展、OpenCV 的 FFMPEG 视频后端（`_internal/cv2/opencv_videoio_ffmpeg*.dll`，本机实测 28 MB —— 本地 OCR 只用 cv2 的图像算子，不碰视频 I/O；删掉后冻结包 OCR 实测照常认出文字，见下文「随包的本地 OCR 模型」）—— 合计 125 文件 / 81 MB；
+- **移除白名单**：Qt Quick/QML 栈（`Qt6Quick` / `Qt6Qml*`）、`Qt6VirtualKeyboard` + 平台输入法插件、`Qt6OpenGL`、`opengl32sw.dll`、非中英 `*.qm` 翻译（保留 12 个中英）、PIL `_avif` 扩展、OpenCV 的 FFMPEG 视频后端（`_internal/cv2/opencv_videoio_ffmpeg*.dll`，本机实测 28 MB —— 本地 OCR 只用 cv2 的图像算子，不碰视频 I/O；删掉后冻结包 OCR 实测照常认出文字，见下文「随包的本地 OCR 模型」）—— 合计 125 文件 / 81 MB；
+  **QtPdf 不在白名单里**（2026-10-31 修订）：聊天附件读 PDF 走 `PySide6.QtPdf`
+  （`pet/chat/pdf_document.py` 的 `QPdfDocument`），`Qt6Pdf.dll` / `QtPdf.pyd` /
+  `plugins/imageformats/qpdf.dll` 都是运行时文件。旧条目写于 PDF 功能之前，会让默认
+  构建撞上自己的依赖闭包校验（`QtPdf.pyd` 仍 import `qt6pdf.dll`，exit=5）。详见
+  [PR-REPORT-4.5-BUILD-SLIM-2026-10-31.md](PR-REPORT-4.5-BUILD-SLIM-2026-10-31.md)；
 - **安全校验**：移除前做依赖闭包校验（pefile 反向 import 检测，保留的二进制若仍引用待删文件即中止）与必需清单校验（核心运行文件齐全），任一失败即中止构建；
 - **效果**：onedir 目录 309 MB → 256 MB，portable zip 176.2 MB → 146.5 MB（−12.8%）；
   **注意口径**：上表与这组数字都是 **2026-09 的实测**（当时的包体还没有本地 OCR 的
@@ -68,6 +73,45 @@ dist-onedir\dsh-pet-standalone-webm-chat-portable.zip
   产品变体下次出包时应该顺手量一遍并回填这里，而不是继续引用 2026-09 的数字；
 - 后续需要完整 Qt 栈（例如启用 QML 界面）时加 `-SkipSlim`；
 - 冒烟建议：把配置切到 `voice_chime_schedule=every_minute` 启动 exe，确认 `%APPDATA%\dsh-pet-standalone-<variant>\voice_chime_cache` 新增 mp3（edge-tts 合成落盘），验证完恢复配置。
+
+### 内置素材只带 core 闭包（2026-10-22 定的发布形态，2026-10-31 落到构建脚本里）
+
+发布包里的内置角色素材**只有 core 闭包五类**：`idle` / `move` / `turn` / `click` /
+`drag`（共 11 段）。`events` / `random` 属**素材包**内容，用户按需下载，不随安装包走。
+
+CI 三端一直在 PyInstaller **之前**删源码树里的这四个目录（`build-*.yml` 的
+"Slim bundled assets to core closure"）；本机构建以前没有这一步，而
+`--add-data` 对 `assets/characters` 是**整树**拷贝 ⇒ 开发机那份完整素材树原样进了
+payload。2026-10-31 实测（`dist-onedir/dsh-pet-standalone-webm-chat`）：
+
+| 目录 | 文件数 | 字节 |
+|---|---:|---:|
+| `videos/events`（含 `balance`） | 6 | 2,733,107 |
+| `videos/random` | 89 | 46,191,352 |
+| `frameseq/events` | 1,452 | 82,604,458 |
+| `frameseq/random` | 21,415 | 1,257,919,574 |
+| **合计（不该随包）** | **22,962** | **1,389,448,491** |
+
+后果不只是包大：`scripts/verify_installer.ps1` 的严格口径（"发行包不得夹带开发机
+素材"）必然判红，本机打出来的包只能加 `-AllowDevAssets` 验收 —— 也就是永远过不了
+发布口。
+
+`scripts/build_onedir.ps1` 现在默认裁掉它们，并且**裁的是产物**而不是源码树
+（`_internal\assets\characters\<角色>\{videos,frameseq}\{events,random}`）：
+
+- Windows onedir 在入口拒绝 `-SkipBuild`，避免给旧 payload 写入当前源码树的源清单；
+- 开发机的完整素材树不被一次构建毁掉（`frameseq` 清空后要重转 106 段，冷缓存约 28 min）；
+- **幂等**：目录不存在就跳过（GIF 变体打的是 `assets/characters_gif`，没有这一层），
+  重复跑不报错；
+- 删完立刻对产物验 core 闭包五类：**少一类就中止构建**。少一整类动作不会让界面报错，
+  只表现为"点了没反应"，只能在这一步拦；
+- 要全量素材做本地实验时加 `-KeepDevAssets`；这样的包**过不了**上面那条严格口径
+  （`-AllowDevAssets` 只把事情降级成告警），本来就是给本机调试用的。
+
+守卫：`tests/test_installer_variants.py`（契约 8，把那段代码抽出来在假 bundle 上真跑：
+删对、幂等、core 缺一类必须非零退出、没有 `characters` 树的变体跳过、位置在
+`-SkipBuild` 之外且在打 zip/编译安装包之前）与 `tests/test_ci_workflows.py`
+（三端 CI 的裁剪类目必须与脚本的类目表逐项一致，防两处各自漂移）。
 
 ### 运行期应用图标：`assets/icon.ico`（三端都带）
 
@@ -155,6 +199,50 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
   `LICENSE.txt`。构建过程本身**不联网**：仓库带二进制，CI 与干净克隆才能离线复现，
   这也是本仓库对「构建必需二进制」的既有处置方式（同 `assets/icon.ico`）。
 
+### 随包分发的 Rust Harness：`_internal/bin/pet-harness.exe`（2026-11-11, R6）
+
+助手的引擎是 Rust 的 `pet-harness` 可执行文件。`pet/harness_client/locate.py` 的搜索顺序
+是**「打包形态 → 开发树 → PATH」**：开发机的 `target/release` 永远在，所以一个**没随包**
+的包在本机也"能用"，到用户机器才表现为「引擎不可用」——源码测试全绿、启动冒烟也看不到。
+这一节说明为什么产物里必须有一份，以及凭什么证明"这一份就是构建出来的那一份"。
+
+| 产物里的文件 | 说明 |
+|---|---|
+| `_internal/bin/pet-harness.exe` | release 二进制，Windows 上按 `+crt-static` 构建 |
+| `_internal/bin/pet-harness.manifest.json` | 版本 / target / sha256 / 大小 / 源码事实（`Cargo.lock` 摘要、rustc 版本、提交）/ 导入表 / crate 与许可清单 |
+| `_internal/bin/pet-harness.NOTICE.md` | 第三方声明：参与 release 构建的每个 crate 的版本与许可表达式（build 期辅助 crate 保守计入） |
+| `_internal/bin/pet-harness.LICENSES.txt` | 第三方许可**全文**（从各 crate 源码目录取，去重，约 390 KB） |
+| `_internal/bin/pet-harness.verify.json` | 打包脚本的校验回执（哈希、自述、导入表、隔离环境证据、doctor 结果） |
+
+- **一份实现，三端共用**：`scripts/build_harness_bundle.py`。三个构建脚本都只调它
+  （`stage` 构建+过门+写暂存；产物阶段用 `stage --no-build --app-dir` 落点+再验），
+  落点/清单/许可文件名全部来自 `pet/harness_client/locate.py` 的常量，脚本里没有第二份字面量。
+- **为什么 `+crt-static`**：`_internal\bin\` **不是** DLL 搜索目录，动态 CRT
+  （`VCRUNTIME140.dll` / `ucrtbase` / `api-ms-win-crt-*`）在这里就是要用户在装 VC++
+  运行库才跑得起来，而静默失败的形态是"引擎起不来"。静态 CRT 的实测导入表只有
+  `ADVAPI32/KERNEL32/WS2_32/bcrypt/bcryptprimitives/ntdll` 与
+  `api-ms-win-core-synch-l1-2-0`（2026-11-11 实测，记录在清单的 `dynamicImports`）。
+- **三道门**（任一不过即中止构建）：
+  1. **自述一致**：`pet-harness version` 的 `version`/`target` 必须等于清单里的值
+     ——"拿了一个旧的 `target/release` 去打包"因此变成构建期失败，而不是用户机器上的
+     协议不匹配。`doctor` 的 JSON 也带同一对字段（`harnessVersion` / `target`）。
+  2. **动态依赖**：读二进制导入表（PE `.idata` / ELF `DT_NEEDED` / Mach-O `LC_LOAD_DYLIB`），
+     只允许系统库；Windows 上额外拒绝动态 CRT。
+  3. **隔离冒烟**：把 PATH 里所有含 `cargo`/`rustc` 的目录剔掉、删掉 `CARGO_HOME`/
+     `RUSTUP_HOME` 等变量，再跑 `version` 与 `doctor --root <临时目录>`——「不依赖系统
+     Rust/Cargo」是被执行过的，不是被声明的。
+- **两道落点**：PyInstaller 之前 `stage` 写暂存目录，参数里带
+  `--add-data "$harnessStaging;bin"`；**产物里**再由 `stage --no-build --app-dir` 独立落一次
+  并校验。产物校验能发现暂存目录通过后、实际打包过程引入的缺失。macOS 的落点刻意排在 `codesign` 之前
+  （签名后改 `.app` 内容会让签名失效）。
+- **运行期校验**：`locate.verify_packaged_binary()` 用清单里的 sha256 比对产物里的那一份，
+  不一致抛 `HarnessBinaryMismatch`（被换过/清单过期要让人看见，不降级）。它不在每次
+  `locate_pet_harness()` 上跑——诊断与验收显式调用。
+- **升级 harness**：换版本只需重建 harness 工作树；清单与许可在构建期重新生成，
+  不需要手改仓库里任何字面量。`docs/PACKAGING.md`（harness 仓库）是发布二进制契约。
+- **本批证据边界**：Windows 上真实构建并验过；Linux/macOS 的接线、门禁代码路径与许可
+  生成是同一份实现，但**没有在本机跑过**，不冒充平台覆盖。
+
 ### 随包的本地 OCR 模型：`resources/rapidocr_models/`
 
 「截图提取文字」（快速识屏）走**随包**的三个 ONNX 模型，加载路径上没有任何下载分支：
@@ -186,6 +274,29 @@ macOS 的正式构建在最终签名前写入 `LSUIElement=true`：独立设置�
   整条链都不在，却还扛着 31 MB 用不上的模型），带上的 334 MB——**这条 hidden-import
   是本地 OCR 在冻结包里是否存在的那一个开关**；本地 OCR 在包里的边际体积 ≈ 134 MB
   （含 31 MB 模型；探针包口径，非产品变体）。
+- **运行期按字符串解析的模块（"动态导入目标"）也必须 hidden-import**，清单**三端只有一份**
+  （`scripts/dynamic_hidden_imports.py`，2026-11-01 起）：两个来源——
+  ① `pet/assistant/panel.py` 用 `heavy_imports.lazy_module("pet.assistant.X")` 推迟的
+  15 个模块（含 `jobs` / `jobs_ui`——只在打开「任务记录」页时才用到）；
+  ② PEP 562 `__getattr__` 表（`pet/context_menus/__init__.py` 的 `.modern`、
+  `pet/chat/__init__.py` 的 `.models` / `.service`）。PyInstaller 的静态分析看不到这些
+  字符串：**`pet.context_menus.modern` 缺了是启动即崩**（主窗构造
+  `from .context_menus import build_modern_menu` 一执行就走到它），助手那批则是
+  "源码全绿、启动 smoke 也绿，冻结包第一次打开那一页才 `ModuleNotFoundError`"。
+  归属规则只有一条：`pet.chat` / `pet.assistant` 在 no-chat 变体里被
+  `--exclude-module` 整包排除，所以落在这两个包里的目标只给 chat 变体
+  （`context_menus.modern` 四个变体都带）。
+  **2026-11-01 Astra 发布阻塞的根因就是"只有 Windows 带了这份清单"**：
+  `build_onedir.ps1` 重新手写了一份 `$lazySeamHidden`，而 `build_linux.sh` /
+  `build_macos.sh` 一条都没带，这两端打出来的包一启动就崩。现在三个脚本都只从单源取
+  参数（`--variant <名字>` 输出 `--hidden-import` 序列；未知变体直接报错），脚本里
+  **不许**再出现第二份模块名。构建前的 `--check` 是 fail-closed 的那一半：源码里新增
+  惰性目标却忘了登记，构建当场中止。机器守卫是 `tests/test_onedir_lazy_imports.py`：
+  它用**独立**的第二次扫描对账（产品侧扫描器退化也会红），并**静态模拟冻结包**
+  （入口的静态可达模块 ∪ 该变体的 hidden-import）逐个变体判"缺不缺模块"——补齐之前
+  它对 Linux/macOS 是红的，正是那起事故的形状。产物侧的模块图门目前只有 OCR 那一对
+  （`verify_rapidocr_models.py --app-dir`），动态清单没有产物侧门，所以只能靠这条静态
+  模拟 + 构建期 `--check`。
 - **还要带 rapidocr 的两份配置数据**：`config.yaml` / `default_models.yaml` 从已装的
   `rapidocr` 包里显式取（构建脚本用 `python -c "import rapidocr; …"` 解析包目录），
   落点 `_internal/rapidocr/`（macOS 的 `.app` 按 bundle 规范落在 `Contents/Resources/`
@@ -261,24 +372,144 @@ PresentMon 的 ETW 会话只对管理员或 `Performance Log Users`（SID `S-1-5
 
 ## 二、Inno Setup 安装包（正式分发）
 
-本机已装：`E:\tools\InnoSetup6\ISCC.exe`（便携模式，免管理员）。
-通用脚本 `packaging\dsh-pet.iss` 用 `/D` 定义编译任意变体：
+**只有一份通用脚本** `packaging\dsh-pet.iss`；变体靠 `/D` 定义选，**不存在**按变体
+拆分的 `.iss`（脚本里再拼 `dsh-pet-<变体>.iss` 就是指向一个永远不存在的文件——
+2026-10-31 收口前 `build_onedir.ps1` 的收尾提示正是这么写的）。构建脚本自己算这
+条命令（`$variants` 表是短名 / exe 名 / onedir / AppId / 显示名的唯一一份）：
 
 ```powershell
-# webm-chat（脚本默认值）
-E:\tools\InnoSetup6\ISCC.exe packaging\dsh-pet.iss
+# 一步到位：编译 dist-onedir\<shortname>-setup.exe（ISCC 由 -ISCC / $env:INNO_ISCC /
+# PATH / Program Files 的 6.x|7.x 里找；找不到就只打印命令、构建照常成功）
+powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -Variant webm -Installer
 
-# webm
-E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-webm /DMyAppExeName=dsh-pet-standalone-webm.exe /DMyAppDir=..\dist-onedir\dsh-pet-standalone-webm "/DMyAppId={{ED2590E4-A968-4E8D-B7C4-75DFE012D0E9}}" "/DMyAppDisplay=dsh-pet-standalone (WebM)" packaging\dsh-pet.iss
-
-# gif-chat
-E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif-chat /DMyAppExeName=dsh-pet-standalone-gif-chat.exe /DMyAppDir=..\dist-onedir\dsh-pet-standalone-gif-chat "/DMyAppId={{7FE1EEDD-91DB-4F4B-834D-894DFE782256}}" "/DMyAppDisplay=dsh-pet-standalone (GIF Chat)" packaging\dsh-pet.iss
-
-# gif
-E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeName=dsh-pet-standalone-gif.exe /DMyAppDir=..\dist-onedir\dsh-pet-standalone-gif "/DMyAppId={{308454BF-3FD5-4A30-B0FF-1D23BF31DCF1}}" "/DMyAppDisplay=dsh-pet-standalone (GIF)" packaging\dsh-pet.iss
+# 只打印那条命令（不构建，机器可读：installer-args=...）
+powershell -ExecutionPolicy Bypass -File scripts\build_onedir.ps1 -Variant gif -PrintInstallerCommand
 ```
 
-产物：`dist-onedir\<shortname>-setup.exe`
+四个变体的身份（`/D` 值；`-PrintInstallerCommand` 打印的就是这些）：
+
+| 变体 | `MyAppShortName` / `MyAppExeName` | `MyAppId`（必须逐变体不同，否则互相覆盖卸载登记） | `MyAppDisplay` |
+|---|---|---|---|
+| webm-chat | `dsh-pet-standalone-webm-chat` | `{{3424d6cc-af3c-4383-8797-ab520b923aa6}`（`.iss` 默认值） | `dsh-pet-standalone (WebM Chat)` |
+| webm | `dsh-pet-standalone-webm` | `{{ED2590E4-A968-4E8D-B7C4-75DFE012D0E9}` | `dsh-pet-standalone (WebM)` |
+| gif-chat | `dsh-pet-standalone-gif-chat` | `{{7FE1EEDD-91DB-4F4B-834D-894DFE782256}` | `dsh-pet-standalone (GIF Chat)` |
+| gif | `dsh-pet-standalone-gif` | `{{308454BF-3FD5-4A30-B0FF-1D23BF31DCF1}` | `dsh-pet-standalone (GIF)` |
+
+`MyAppVersion` 由构建脚本从 `pet/__init__.py` 的 `__version__` 注入（`.iss` 里的默认值
+只是兜底，写死就会与单一来源漂移）。**CI 不自己读版本、也不自己拼 `/D`**：
+`build-windows.yml` 只传 `-Variant … -Installer`，身份与版本都从这张表来
+（见第六节「Windows 安装包：CI 只传 `-Installer`」）。
+
+**编译器版本**：`.iss` 用 `ArchitecturesAllowed=x64compatible`（Arm64 上可跑 x64），
+该标识 **Inno Setup 6.3 起**才有，6.0–6.2 会报 unknown architecture；7.x 兼容。CI 用
+choco 的现行版本（满足要求），并在构建前把 `ISCC.exe` 的绝对路径写进
+`$env:INNO_ISCC`（`Find-ISCC` 认的第二个来源，仅次于 `-ISCC`），语言文件那一步再从
+同一个路径派生 `Languages\`——整个 workflow 只有这一处路径假设。
+
+**没有管理员权限时怎么拿到编译器**（2026-10-31 实测，本机账户不在管理员组）：
+
+- 官方安装包 `innosetup-*.exe` 的 manifest 是 `asInvoker`，但 setup 脚本要提权，且
+  没有 `/CURRENTUSER` / `/PORTABLE` 开关（二进制里搜不到这两个串）——标准用户跑它
+  只会等来一个要管理员密码的授权框，**装不上**；
+- 官方不提供 portable zip。`innoextract` 1.9（constexpr.org 的正式版）最高只认到
+  Inno Setup 6.0.5 的 loader，解 6.7.4 报 `Unexpected setup loader revision: 2`；
+  MSYS2 的 `mingw-w64-*-innoextract` 是 `1.9.r82` 开发快照（支持到 7.0.2），解出来
+  的 `ISCC.exe` 可直接用，**不写系统目录、不装服务、不改注册表**。
+- 因此"有管理员权限的机器 / 有编译器的 runner"仍是编译安装包的前提；无管理员时
+  只能走上面这条隔离解包，且它不解决 `.iss` 本身需要的权限（编译不需要管理员）。
+
+### 安装包验收（自动，可复现）
+
+`scripts/verify_installer.ps1` 在**沙箱**里跑完三个场景并逐文件核对：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\verify_installer.ps1 `
+    -SetupExe dist-onedir\dsh-pet-standalone-webm-setup.exe -Variant webm
+# 有第二个版本的安装包时，-UpgradeSetupExe 会做真正的旧 -> 新升级（默认同版本覆盖安装）
+```
+
+- **第一步是 fail-closed 预检，任何安装/删除动作之前**（2026-10-31 复审 P2-11）：
+  逐个查四个变体的 per-user 卸载登记 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{AppId}_is1`
+  （外加按 `DisplayName` 兜一层改过 AppId 的旧包）；**发现任何一条就拒绝运行**并列出
+  它查到的东西——沙箱安装会把登记覆盖成指向沙箱 `unins000.exe` 的版本、沙箱卸载再把
+  它整个删掉，那是撤不回的改写，脚本不会替你清理用户注册表。注册表读不出来同样拒绝
+  （"读不到"不等于"没有"）。`D:\dsh-pet`（用户真实部署）存在时只**提示**并且照旧永不
+  触碰：任何指向它的 `/DIR` 都被 `Assert-InsideWork` 硬拒；
+- `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里本产品的四个自启值走**快照 +
+  还原**，不是拒绝（同日主线裁决）：拒绝会让真在用的机器永远跑不了验收，而这一步是
+  构建阶段必须跑的。预检之后、任何安装动作之前，四个值（值名 + 数据 + **类型**，且
+  `REG_EXPAND_SZ` 按未展开的字面量记）落成工作目录里的 `hkcu-run-before.json`；验收
+  结束时（含异常/中途失败）在 `finally` 里逐项还原成快照里的样子，`report.md` 里给出
+  每个值的**还原前后对照**。还原不回去就 fail-loud：报告照写，然后非零退出并指名用
+  那份快照人工复原——绝不静默停在改动过的状态上。安装器在运行中新写的那条同样被这份
+  快照覆盖（运行前不存在 ⇒ 还原时删掉）；与本产品无关的值一个字节都不碰；
+- 工作目录 `<repo>\.scratch\45-release\installer-accept\<时间戳>\`，安装目录必须在
+  里面；**显式拒绝** `D:\dsh-pet`（用户真实部署）与任何沙箱外的 `/DIR`；
+- 子进程的 `APPDATA`/`LOCALAPPDATA`/`TEMP`/`TMP`/`USERPROFILE` 全指到沙箱；`/NOICONS`
+  保证不往真实开始菜单/桌面写快捷方式（Inno 的 `{autoprograms}` 不受环境变量影响）；
+- 三步：全新安装 → 造用户态（配置目录 + `<安装目录>\characters\` 里一套"下载过的"
+  角色包）→ 覆盖升级 → 卸载；每一步都比对 sha256，最后落一张 `report.md`；
+- **程序文件的判据是内容等价**（2026-10-31）：装完的程序目录必须与 payload 树
+  （默认 `dist-onedir\<变体短名>`，也就是刚打包进 `setup.exe` 的那棵树，可用
+  `-PayloadTree` 显式指定）**逐文件 sha256 一致**，且安装目录里不许有 payload 之外的
+  残留——允许项只有两类：用户数据（`<安装目录>\characters\` 下的角色包）与卸载器自身
+  （根目录 `unins*`）。报告里 `installer-wrote` / `mtime-changed` 仍列出，但只是信息栏：
+  **不数安装器日志里 `Successfully installed the file` 的行数**——那行只数安装器决定写的
+  文件，磁盘上多出来的旧版文件它一个都看不见（4.4.0 → 4.5.0 实测：日志 26775 行正好等于
+  4.5.0 payload 文件数，安装目录却多出 156 个 4.4.0 残留），而"安装器逐个重写了每个文件"
+  也不是 payload 的保证。参见「旧版升级会留下旧文件」。
+  另外，只有能证明手上的 `setup.exe` 就是该 payload 树打出来的那个包（同一路径或
+  sha256 相同）才做这个比对：`1-fresh` 在这一步如实报"没做逐字节比对"（包是别的版本时，
+  拿错的清单比就是假红），`2-upgrade` 则直接判红并指名怎么给 payload（
+  `-PayloadTree` 或传本地构建产物）——升级结果的程序文件没有内容依据就不放行；
+- 发行包不得夹带开发机素材：`<安装目录>\characters\` 里有内容即判红（内置素材在
+  `_internal\assets\characters`），`videos\events|random`、`frameseq\events|random`
+  也不许出现在包里（`-AllowDevAssets` 只降级成告警）；
+- 卸载会触发产品 `--uninstall-cleanup`，它动的是**真实用户态**：脚本先快照
+  `~/.claude/settings.json`、无论成败都还原（自启项由上面那四个值的快照统一管）；
+  发现真实 dsh profile 里装着本产品桥接插件时默认**拒绝执行**
+  （`-AllowAgentStateMutation` 才继续）。
+- **本机实测可以跑**（2026-10-31 放宽后）：这台机器的 HKCU Run 里确实有
+  `dsh-pet-standalone-webm-chat`（指向 `D:\dsh-pet`），它现在是被**快照 + 还原**的，
+  不再挡住验收；四个 AppId 的卸载登记在本机都不存在，所以预检放行。真跑一次的判据是
+  `report.md` 里那张「snapshot -> restore」表前后一致 + `reg query` 前后逐字节相同。
+  以前那段"本机会被预检挡住、要先人工删自启项"的说明已作废（那是把 Run 值也算进拒绝
+  面的后果）。
+- **只能真人做的**：安装向导的观感（语言、按钮、目录选择页、暗色模式）、控制面板
+  里的卸载入口、装完立即运行那一步的交互。
+
+#### 旧版升级残留：`[InstallDelete]` 已修（2026-10-31 实测 → 复验）
+
+`.iss` 的 `[Files]` 只有 `ignoreversion recursesubdirs createallsubdirs`，是**覆盖**语义：
+升级只覆盖 payload 里的同名文件，不删除"旧版有、新版没有"的文件。实测 4.4.0 → 4.5.0 后
+安装目录残留 **156 个** 4.4.0 文件（44,497,858 B ≈ 42.4 MiB，全在 `_internal\` 下）：
+`_internal\*.cp311-win_amd64.pyd`（旧解释器 3.11 的扩展，本版随包的是 `python313.dll`）、
+`_internal\python311.dll`、`api-ms-win-*.dll`、`msvcp140.dll`/`ucrtbase.dll`，以及 61 个
+旧包元数据文件（`numpy-2.4.6.dist-info`、`certifi-2026.10.19.dist-info`、
+`tzdata-2026.5.dist-info` 等，与新 payload 的 `numpy-2.4.4`/`certifi-2026.6.17`/
+`tzdata-2026.2` 并存）。正向比对（payload 的每个文件都在盘上且 sha256 一致）**全绿**，
+残留是靠反向比对（`payload-leftover`）才看见的。
+
+修法（已落地）：`.iss` 加一段 `[InstallDelete]`，在铺文件之前删程序文件区——
+
+```ini
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
+```
+
+Inno 在复制文件**之前**处理这一节，所以新版铺上去时 `_internal\` 是空的，旧文件不可能
+存活。只删 `_internal`：顶层 exe 由 `[Files]` 覆盖，不必另删；**绝不删 `{app}\characters`**
+——它是角色包的写根（`pack_runtime.characters_root` 的契约是"素材装到程序目录"），用户
+自己装的素材包躺在里面。两条都由 `tests/test_installer_variants.py`（契约 7）守：`[InstallDelete]`
+必须有 `_internal`，且任何删除段（`[InstallDelete]` / `[UninstallDelete]`）都不许出现
+`characters` 或整个 `{app}` 根。
+
+复验（同一套内容判据，`installer-accept/upgrade-run4`，官方 v4.4.0 → 本版，`webm-chat`）：
+`payload-checked=26775 payload-missing=0 payload-mismatched=0 payload-leftover=0`，退出码 0；
+用户数据一栏仍是 `config + packs kept (sha256 identical)`。安装目录文件数 26936 → 26780
+（差值正是那 156 个）。**已知取舍**：`_internal` 在复制阶段是先删后铺，安装中途失败
+（断电/用户取消）会留下一个不完整的程序目录——重跑安装即可修好，卸载器的运行日志在
+`{app}` 根上不受影响；换来的是"升级后不留旧依赖"。
 
 安装包特性：
 
@@ -336,6 +567,34 @@ E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeN
 `Config._migrate_plaintext_keys_to_keyring()` 对缺失的 `pet.chat` 只跳过迁移，
 不能让配置加载失败；除该明确缺失模块外的导入错误仍应抛出。
 
+### 声明型数据的 `--add-data` 由声明层派生（2026-11-29）
+
+**改的是打包输入，不是装载策略。** 每份 `module.toml`、包目录里的样式表与
+`harness_contracts`、`pet/` 下那三个数据目录（`menu_templates` / `model_catalog` /
+`persona_presets`）、以及声明里 `bundled_data` 认领的数据根（助手的 `assets/skills`），
+过去是三个构建脚本各自手写的 15–18 行 `--add-data`。三份抄本 = 三份会漂的真相源：
+新增一个模块要在三个脚本里各补一行，漏一处**不报错**，只在那个平台的产物里静默回退到
+静态清单（或少了样式表退回默认观感）。
+
+现在只有一份实现：`scripts/packaging_datas.py`。
+
+- **名册来自磁盘**：`pet/module_manifest.discover()`（装载期与打包期同一份实现），
+  脚本里没有任何模块 id 列表；
+- **载荷按规则派生**：`pet/<目录>` 里除 `.py` 之外的一切——PyInstaller 看不见的、
+  被丢在磁盘上的东西，就是必须走 `--add-data` 的东西；
+- **变体闸门同源**：no-chat 的判定直接读 `scripts/dynamic_hidden_imports.py` 的
+  `EXCLUDED_IN_NO_CHAT`，与构建脚本的 `--exclude-module` 是同一个判据的两个投影；
+- 三端只差 `--platform`（Windows `;`+反斜杠，POSIX `:`+正斜杠），参数向量由脚本按行读入。
+
+**`*.spec` 是产物，不是源。** PyInstaller 生成的
+`dsh-pet-standalone-<变体>.spec` 落在仓根（`*.spec` 被 `.gitignore` 挡着），三端都不读它：
+去 `.spec` 里补 `--add-data` **不会进任何构建**（2026-11-24 的 model_catalog 事故正是
+"测试绿、产物缺"同时成立）。也**不要**用 `--specpath` 把它挪进构建目录——PyInstaller 6.x
+按 *spec 所在目录* 解析相对的 `--add-data` 源（不是 cwd），实测
+`--specpath out/spec` + `--add-data "data:data"` 直接
+`ERROR: Unable to find '…/out/spec/data'`。挪位置必须连带把每个数据源改成绝对路径，
+那是要真跑一次构建才能验收的改动。守卫：`tests/test_module_manifest.py`。
+
 ### chat 的 `module.toml` 只随 chat 变体（2026-10-24 修正）
 
 排除模块与带上数据是两件对着干的事：`--exclude-module pet.chat` 之后若还
@@ -348,13 +607,12 @@ E:\tools\InnoSetup6\ISCC.exe /DMyAppShortName=dsh-pet-standalone-gif /DMyAppExeN
 `find_spec(...) is not None`，命名空间 spec 会骗过它），设置进程于是带
 `include_ai=True` 去构造不存在的 AI 设置页。
 
-现在：chat 的声明行在 Windows 跟着 `$chatData`（`if ($noChat) { @() }` 分支）、在
-Linux/macOS 跟着 `if [[ "$name" == *-chat ]]`（与两份 qss 同处）；可用性判据统一为
+现在：chat 与助手的声明/载荷由 `scripts/packaging_datas.py` 按变体闸门派生
+（`EXCLUDED_IN_NO_CHAT` 与 `--exclude-module` 同源，见上一节）；可用性判据统一为
 `pet/module_manifest.py::module_present`（有 spec **且** `spec.origin` 非空，与冻结
 产物的入口检查共用一份定义）。**异常策略没有放松**：声明在、模块不在照旧抛错，
-修的是构建输入。守卫：`tests/test_module_manifest.py` 的
-`test_chat_manifest_only_reaches_chat_variants`、`TestChatBuildProbe`、
-`TestNoChatProductBoot`。完整证据见
+修的是构建输入。守卫：`tests/test_module_manifest.py` 的 `TestChatGating`、
+`TestChatBuildProbe`、`TestNoChatProductBoot`。完整证据见
 [`PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md`](PR-REPORT-NONCHAT-MANIFEST-2026-10-24.md)。
 注意已经发出去的旧 no-chat 包仍是坏的（带声明的产物一启动就抛），只能靠重发修。
 
@@ -439,12 +697,39 @@ Actions → *Run workflow* 手动运行，两个输入：
 
 手动运行**不会**创建或改写 Release：`Publish Release` 只在 `push` + `refs/tags/` 时执行，
 tag 推送的既有发布行为不变。每个工作流会把「这次构建的是哪棵树 + 装了什么」写进 run
-summary（`git rev-parse HEAD`、`github.sha`、`python --version`、`node --version`、
-`pip freeze`）——三端 artifact 对不对得上，看这一步的 SHA。
+summary（`git rev-parse HEAD`、`github.sha`、`python --version`、`pip freeze`；node
+版本只在 Windows/macOS 宿主 runner 上记录，Linux 容器无 node 且构建链不用它）
+——三端 artifact 对不对得上，看这一步的 SHA。
 
 `pr-test.yml` 同样是 PR/push/手动三种触发：手动运行也有 `source_ref`，用于三端跨平台
 对齐同一棵树。**PR 事件仍检出合并提交**（`refs/pull/N/merge`，见 run summary 里同时
 记录的 head sha 与 merge sha）——"集成后才有红绿判定"的语义不为对齐需求让步。
+
+### Linux 构建基线：ubuntu:22.04 容器 + uv Python（issue #432，2026-11-10）
+
+**Linux 包的 glibc 基线 = 构建机基线**：PyInstaller 在 Linux 上会把构建机上解析到的
+动态库依赖整份拷进 `_internal/`（libX11/libgtk/libcrypto/libstdc++ 等），Python 本体
+的 `libpython` 也随构建环境进包。2026-11 定位（issue #432）：`ubuntu-latest` 别名早已
+整体漂到 24.04（glibc 2.38），叠加 `actions/setup-python` 的 CPython 工件也换到
+24.04 基线重编——**此前所有已发布 Linux 包在 Ubuntu 22.04 上启动即
+`GLIBC_2.38 not found`**，且全程零告警（没有任何仓库提交引入过它）。两条基线因此钉死：
+
+1. **`container: ubuntu:22.04`**（不是 `runs-on: ubuntu-22.04`）：托管镜像别名/标签
+   会漂移、会退役，退役即静默复发；jammy 容器全生命周期 glibc 恒为 2.35。
+2. **uv 管的 CPython 3.11**（`uv python install` + `uv venv`，不用 setup-python）：
+   python-build-standalone 系构建实测 `libpython` 底线 GLIBC_2.17，带校验和、不受
+   上游工件重编漂移影响。
+
+产物地板由 `scripts/check_elf_symbol_floor.py` 硬门（`build_linux.sh` 每变体出包后
+调用，Windows/macOS 不适用）：任何 ELF 引用的 GLIBC > 2.35 或 GLIBCXX > 3.4.30
+（jammy 系统上限）即构建失败——runner 镜像、Python 工件、pip wheel 任一环节再漂移，
+出包当场红。守卫测试：`tests/test_elf_symbol_floor.py`（门禁行为 + 接线）、
+`tests/test_ci_workflows.py::TestLinuxBuildBaseline`（容器与 uv 接线）。
+
+Fcitx 插件（`scripts/build_pyside6_fcitx_plugin.sh`）不受影响：它只用系统 Qt6 dev 包
+（jammy = 6.2）做 CMake 目标配置，私有 QPA 头文件仍按 PySide6 的 Qt 精确版本从
+qtbase.git 取并覆盖，最终链接改写回 PySide6 自带 Qt——该脚本设计未变。frameseq
+缓存 key 只含平台串/Python 次版本/包版本，不含发行版——切容器不触发 28 min 重转。
 
 ### 帧序列素材在 CI 里怎么来
 
@@ -473,9 +758,32 @@ python scripts/prepare_frameseq_bundle.py --character shenshen
   `assets/characters_gif`（`convert_to_gif.py` 直出），没有 frameseq 这一层。
   本地构建与 CI 因此是同一口径。
 
+### Windows 安装包：CI 只传 `-Installer`（2026-10-31）
+
+`build-windows.yml` 不再在 workflow 里手写 `/D` 参数表，只给构建脚本一个开关：
+
+```powershell
+& "$env:GITHUB_WORKSPACE\scripts\build_onedir.ps1" -Variant $VARIANT -Installer
+```
+
+- 身份（短名 / exe 名 / onedir / AppId / 显示名）与版本号只有 `$variants` 一份。
+  以前 CI 里那份 `$chat` / `$webm` 手抄表是第二个漂移入口：`$chat` 只传版本、其余
+  四项靠 `.iss` 默认值兜住，`.iss` 默认值一改两边就不一致，而 CI 看不出来。
+- `ISCC.exe` 的位置在 `Resolve ISCC path` 里定**一次**（choco 装在
+  `Program Files (x86)\Inno Setup 6`），写进 `$env:INNO_ISCC`；语言文件那一步从
+  同一路径派生 `Languages\`。定位早于构建：路径一变就在 30 分钟的构建之前硬失败。
+- 找不到编译器时脚本直接抛错（并在消息里列出它找过的位置与可直接粘贴的完整命令），
+  run 因此不会"绿着"产出一个没有 `setup.exe` 的包。
+- 机器守卫在 `tests/test_ci_workflows.py::TestWindowsInstaller`：构建步骤必须传
+  `-Installer`；workflow 全文不许出现 `/DMyApp…`、`& ISCC`、`__version__`；
+  步骤里传的每个开关都要在 `scripts/build_onedir.ps1` 的 `param()` 里真实存在
+  （拼错会静默变成位置参数，这是 PowerShell 的坑）。身份 ↔ 文档的对应另由
+  `tests/test_installer_variants.py` 守着：脚本**算出来的** AppId 必须就是文档里
+  记的那个。
+
 ### 本批未覆盖（如实）
 
-CI 这一层只做了 test/build 门与元数据记录：**没有**新增启动/退出冒烟
+CI 这一层只做了 test/build 门、安装包编译与元数据记录：**没有**新增启动/退出冒烟
 （`--uninstall-cleanup` 会动 hooks 与注册表，不当冒烟用），启动与退出验证仍是实机欠项。
 macOS / Linux 的真实构建必须在对应 runner 上跑过才算通过——本机（Windows）只验证了
 工作流的静态结构、shell 脚本语法与素材供给入口的真实命令行为。

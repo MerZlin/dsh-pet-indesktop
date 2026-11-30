@@ -411,17 +411,30 @@ def test_panel_extraction_off_switch(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ 设置抽屉的说明
-def test_settings_drawer_explains_the_memory_behaviour(tmp_path):
-    """不加控件、不加键：抽屉里一句静态说明，用户能看懂助手会自己记。"""
+def test_settings_drawer_has_no_memory_surface_at_all(tmp_path):
+    """助手设置页上没有记忆面：没有控件、没有卡片，也没有那句失效的引导。
+
+    原文（A5 之前）钉的是"抽屉里一句静态说明：记忆沿用对话的开关"。A5（2026-10-29）
+    选择把记忆整组从设置页撤掉（纯静默功能不在设置页露面），而那句说明指向的
+    「桌面设置 → AI 与对话 → 记忆」入口早就不存在（见 `pet/chat/ai_settings_page.py`
+    里的注释）。所以这里改成反向守卫：不许留下控件、卡片或那句指错路的文案。
+    记忆的运行面（写盘、提炼）不在本用例范围，见本文件其它用例。
+    """
+    from PySide6.QtWidgets import QAbstractButton, QLabel, QWidget
+
     from pet.assistant.settings import AssistantSettingsDrawer
 
     drawer = AssistantSettingsDrawer(Config(base=tmp_path))
     try:
-        from PySide6.QtWidgets import QLabel
-
-        texts = [label.text() for label in drawer.findChildren(QLabel)]
-        joined = "\n".join(texts)
-        assert "记忆" in joined
-        assert "对话" in joined and "开关" in joined, joined
+        # B3：高级页没有了「更多」折叠层（三组常显），所以这里不再需要先展开
+        assert "assistant_memory" not in drawer.rows
+        assert "记忆" not in drawer.section_titles()
+        assert drawer.findChild(QWidget, "ai-settings-memory-page") is None
+        texts = [control.text() for kind in (QLabel, QAbstractButton)
+                 for control in drawer.findChildren(kind)]
+        assert not [text for text in texts if "记忆" in text], (
+            "记忆有独立的页内分类，抽屉不再重复提供入口或说明")
+        assert "AI 与对话" not in "\n".join(texts), (
+            "那个菜单入口已经不存在了，不许再教用户去走")
     finally:
         drawer.deleteLater()

@@ -7,8 +7,10 @@ from math import cos, pi, sin
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QBitmap, QBrush, QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QRegion
+from PySide6.QtGui import QBrush, QColor, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QLineEdit, QMenu, QStyle
+
+from ..icon_pixmap import cropped_alpha_bounds
 
 
 CUSTOM_ICON_SUFFIXES = frozenset({
@@ -539,16 +541,20 @@ def fitted_pet_pixmap_icon(menu: QMenu, source: QPixmap) -> QIcon:
     source.setDevicePixelRatio(1.0)
     # Animation frames use the full video canvas. Scaling that canvas directly
     # reduced the visible character to only a few pixels in the 18px menu slot.
-    # Crop transparent padding first, exactly as the runtime pet icon does.
-    image = source.toImage()
-    bounds = QRegion(QBitmap.fromImage(image.createAlphaMask())).boundingRect()
-    if bounds.isValid() and not bounds.isEmpty():
-        source = QPixmap.fromImage(image.copy(bounds))
+    # Crop transparent padding first: the rule (alpha mask bounds, "invalid bounds
+    # means keep the canvas") is shared with the tray/island icon through
+    # ``pet/icon_pixmap.py``; only the slot painting below is menu-specific.
+    source = cropped_alpha_bounds(source)
     canvas = QPixmap(max(1, round(size * dpr)), max(1, round(size * dpr)))
     canvas.setDevicePixelRatio(dpr)
     canvas.fill(Qt.GlobalColor.transparent)
     painter = QPainter(canvas)
     painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    # Painted by hand instead of ``QPixmap.scaled()``: the canvas carries the
+    # menu's real DPR (so the QPainter target rect is logical and the backing
+    # store is physical), the image bleeds 4% past the slot so a cropped frame
+    # does not read as small next to the text, and the rect is nudged 0.2 px up
+    # (an optical offset tuned against the real menu, not an arithmetic slip).
     extent = size * 1.04
     ratio = min(extent / source.width(), extent / source.height())
     width = source.width() * ratio

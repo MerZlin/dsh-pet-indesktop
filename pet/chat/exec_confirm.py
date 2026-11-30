@@ -23,8 +23,13 @@
   同级消毒、不参与授权摘要（v3 §2.11-B1）。
 - **纯文本**：所有文本 `setTextFormat(Qt.PlainText)`；控制字符（C0/C1）、双向控制符
   （U+202A–202E / U+2066–2069 / U+200E/200F）与富文本标记一律消毒后显示，链接不渲染。
-- **argv 逐项一行、完整可滚动**：每个参数单独一行（`[i] value`），不做省略——差异必须
-  看得见；内容再长也只是滚动条变长，不挤压按钮（按钮在滚动区之外的固定页脚）。
+- **主阅读面是**一条**完整命令**（2026-10-31 UI 复审 P1）：`argv` 按当前平台的引号规则
+  拼成一条可读命令行（Windows 用 `subprocess.list2cmdline`，其他平台 `shlex.join`），
+  再长也只换行、**绝不省略**；参数边界折进默认收起的「逐项查看 ›」，需要核对的人才打开
+  ——每个参数单独一行（`[i] value`）、只读、可滚动，内容再长也只是滚动条变长，不挤压
+  按钮（按钮在滚动区之外的固定页脚）。
+- **卡上没有内部档位名**：风险档只由标题旁的标签说（「高风险 / 中风险」），`risk_lines`
+  由 `pet.agent_exec.confirm.risk_lines_for` 生成且不含 `L2`/`L3` 这类标识。
 - **默认焦点在「拒绝」**，`Enter`/`Space` **不绑定允许**（对话框吞掉这两个键；两个按钮
   都 `setAutoDefault(False)`、不设 default）。
 - **确认框永不记忆授权**：每个请求新建对话框、新 nonce、新 60s 窗口；没有任何
@@ -47,18 +52,19 @@ from __future__ import annotations
 
 import logging
 import secrets
+import shlex
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterable
 
 from PySide6.QtCore import QObject, QThread, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPlainTextEdit,
@@ -68,6 +74,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import platform_facts
 from ..agent_exec.confirm import (
     DECISION_ALLOW,
     DECISION_CANCELLED,
@@ -79,6 +86,7 @@ from ..agent_exec.confirm import (
     ConfirmDecision,
     ConfirmDeadline,
     ConfirmPresentation,
+    tier_word,
 )
 # 防伪造的可见面零件住在 `pet/confirm_ui.py`（不依赖 pet.chat）：定时任务确认卡与
 # 本模块共用同一份实现。这里 import 回来只为**保兼容**（旧名仍是本模块的 API）。
@@ -88,6 +96,7 @@ __all__ = [
     "BIDI_CONTROLS",
     "ExecConfirmDialog",
     "QtConfirmBroker",
+    "command_line_for",
     "sanitize_display",
     "title_for",
     "widget_parent",
@@ -98,60 +107,105 @@ __all__ = [
 #: 所以只能"抄色值 + 注明来源"，不许 import。
 #: 行为/默认值/超时/返回值一概不在这份样式能碰的范围内——它只设置控件外观。
 _EXEC_CONFIRM_QSS = """
-/* 圆角/描边与助手面板同一套：卡片 12、对话框 14、描边只用 #DDE4F0 一族 */
-QDialog#execConfirmDialog { background: #F4F8FF; }
+/* 圆角/描边与助手面板同一套：卡片 12、对话框 14、描边只用 #DFE3EA 一族。
+ * 色值与 `pet/assistant/theme.py` 同源，但 `pet.chat` 不反向 import 助手模块。 */
+QDialog#execConfirmDialog { background: #F5F6FA; }
 QFrame#execConfirmCard {
     background: #FFFFFF;
-    border: 1px solid #DDE4F0;
-    border-radius: 14px;
+    border: 1px solid #DFE3EA;
+    border-radius: 12px;
 }
-QLabel#execConfirmTitle { color: #202A44; font-size: 15px; font-weight: 600; }
-/* 签是**文字**：`WARN`（4.70）/`FAIL`（4.08）只够画图形，字要用深一档的语义文字色
- * （`WARN_TEXT` #8A5D1E、`FAIL_TEXT` #B03A33），淡底与描边不动。 */
+QLabel#execConfirmTitle { color: #2E3458; font-size: 15px; font-weight: 600; }
+/* 签是**文字**：图形色只够画图形，字用深一档的语义文字色。
+ * 半径 11 = 22px 签的半高（与助手面板的免确认徽标同一把尺），不是字段档的 8——
+ * 8 会把它读成一个小输入框，而它回答的是"这是哪一档风险"。 */
 QLabel#execConfirmRiskChip {
     color: #8A5D1E; background: #FCF2DF; border: 1px solid #F0DFBE;
-    border-radius: 8px; padding: 1px 8px; font-size: 12px;
+    border-radius: 11px; padding: 1px 9px; font-size: 12px; font-weight: 500;
 }
 QLabel#execConfirmRiskChip[severity="high"] {
-    color: #B03A33; background: #FDECEA; border: 1px solid #F2C7C3;
+    color: #A93C35; background: #FCEDEB; border: 1px solid #EFC7C3;
 }
-QLabel#execConfirmSource { color: #64708A; font-size: 12.5px; }
-QLabel#execConfirmRisk { color: #202A44; font-size: 13px; }
-QLabel#execConfirmMeta { color: #64708A; font-size: 12.5px; }
+QLabel#execConfirmSource { color: #667085; font-size: 12.5px; }
+QLabel#execConfirmRisk { color: #2E3458; font-size: 13px; }
+QLabel#execConfirmMeta { color: #667085; font-size: 12.5px; }
 QLabel#execConfirmCountdown { color: #9A6A28; font-size: 12px; }
-QPlainTextEdit#execConfirmArgv {
-    background: #EEF2F8;
-    border: 1px solid #DDE4F0;
+/* 主阅读面：**一条**完整命令（2026-10-31 P1）。浅底 + 细描边让它读成"这条要跑的东西"，
+ * 12.5px 与助手面板的代码块同档；长命令靠换行保持完整，不做省略号。 */
+QLabel#execConfirmCommand {
+    background: #F4F6F9;
+    border: 1px solid #DFE3EA;
     border-radius: 8px;
     padding: 10px 12px;
-    color: #202A44;
+    color: #2E3458;
+    font-size: 12.5px;
+}
+/* 「逐项查看 ›」：与助手面板的「技术详情 ›」同一族（自动宽度、无底色、次要色）。
+ * 焦点用**下划线**而不只是变色——只有颜色变化的焦点在浅底上几乎看不出来。 */
+QPushButton#execConfirmArgvToggle {
+    background: transparent; border: none; padding: 2px 0;
+    color: #667085; font-size: 12.5px; text-align: left;
+}
+QPushButton#execConfirmArgvToggle:hover { color: #3A4C83; }
+QPushButton#execConfirmArgvToggle:focus {
+    color: #3A4C83; border-bottom: 1px solid #495F99;
+}
+QPlainTextEdit#execConfirmArgv {
+    background: #F4F6F9;
+    border: 1px solid #DFE3EA;
+    border-radius: 8px;
+    padding: 10px 12px;
+    color: #2E3458;
     font-size: 12.5px;
 }
 QFrame#execConfirmFooter { background: transparent; border: none; }
+/* 次要动作走 BORDER_STRONG（#C9D0DC）：BORDER 是卡片/字段的外轮廓，白底白面的按钮压
+ * 在上面要深一档才看得出"这是可点的"，与助手面板的次要按钮同档。 */
 QPushButton#execConfirmDeny {
-    background: #FFFFFF; border: 1px solid #DDE4F0; border-radius: 8px;
-    padding: 7px 16px; font-size: 13px; color: #202A44;
+    background: #FFFFFF; border: 1px solid #C9D0DC; border-radius: 8px;
+    padding: 7px 16px; font-size: 13px; color: #2E3458;
 }
-QPushButton#execConfirmDeny:hover { border-color: #4F7BFF; color: #335FD6; }
-QPushButton#execConfirmDeny:focus { border: 2px solid #4F7BFF; }
+QPushButton#execConfirmDeny:hover { border-color: #495F99; color: #3A4C83; }
+QPushButton#execConfirmDeny:focus { border: 2px solid #495F99; }
 QPushButton#execConfirmAllow {
-    background: #4F7BFF; border: none; border-radius: 8px;
+    background: #495F99; border: none; border-radius: 8px;
     padding: 8px 18px; font-size: 13px; font-weight: 500; color: #FFFFFF;
 }
-QPushButton#execConfirmAllow:hover { background: #335FD6; }
+QPushButton#execConfirmAllow:hover { background: #3A4C83; }
 """
 
 #: 展示期最多等多久「窗口真的建出来」（GUI 线程忙时别把 60s 预算算进去）。
 _SHOW_TIMEOUT_S = 5.0
 #: 对话框内容区的最大高度：再长的 argv 只让滚动条变长，按钮永远在页脚（§1.7 末条）。
 _CONTENT_MAX_HEIGHT = 320
-#: 命令块最多显示几行（复审 P0-6：高度自适应，最多 6 行）
+#: 逐项明细最多显示几行（复审 P0-6：高度自适应，最多 6 行；再多就块内滚动）
 _ARGV_MAX_ROWS = 6
+#: 命令块正文在**最窄允许宽度**下的可用宽度：520（卡片下限）− 12×2（外层留白）−
+#: 18×2（卡片内边距）− 24（QSS 左右内边距）− 2（1px 边×2）− 4（DPI 取整余量）。
+_COMMAND_TEXT_WIDTH = 430
+#: 命令块的上下盒模型：QSS 的 `padding: 10px 12px`（上下各 10）+ 1px 边各 1。改 QSS 同步。
+_COMMAND_BOX_PAD_V = 22
+
+
+def command_line_for(argv: Iterable[object]) -> str:
+    """把 argv 拼成**一条**可读的命令行（只用于显示，不参与执行，也不进授权摘要）。
+
+    Windows 走 `subprocess.list2cmdline`：那是 MS C 运行库的引号规则，与真正被执行的那条
+    串同一套；其他平台走 `shlex.join`（POSIX 的引号规则）。每个参数先按纯文本消毒再拼，
+    显示面上不该出现控制字符。
+
+    P1（2026-10-31 UI 复审）：主阅读面从前是逐项 `[1] … [2] …` 的编号列表——一条 5 个参数
+    的命令被拆成 5 行、再被 6 行上限切掉一半，小白读到的是一串编号而不是"要跑什么"。
+    """
+    tokens = [sanitize_display(token) for token in argv]
+    if platform_facts.is_windows():
+        return subprocess.list2cmdline(tokens)
+    return shlex.join(tokens)
 
 
 def title_for(tier: int) -> str:
-    """标题由程序生成（L3 的红色警示体现在标题与首行风险文案上）。"""
-    return "确认执行（高风险：L3）" if int(tier) >= 3 else "确认执行（L2：效果可枚举）"
+    """标题由程序生成（**不含内部档位名**：`L2`/`L3` 是档位标识，不是给人读的）。"""
+    return "确认执行（高风险）" if int(tier) >= 3 else "确认执行"
 
 
 @dataclass
@@ -213,6 +267,18 @@ class ExecConfirmDialog(QDialog):
         self._on_decided: Callable[[str, str, str], None] | None = None
         self._allow_button: QPushButton
         self._deadline_mono: float | None = None
+        # A7：关窗/结账那一下就停表。1s 倒计时此前只在自己数到 0 时停，所以一次"立刻
+        # 拒绝"之后，那个已经隐藏的窗口还会每秒改一次倒计时文案，直到 60s 预算走完。
+        self.finished.connect(self._stop_countdown)
+        # A7：**对话框自己负责释放自己**，不靠调用方记得删。产品里 `QtConfirmBroker`
+        # 不带 `parent_provider`，每张卡都是一个无父顶层窗；而 `start_countdown` 把
+        # `timeout -> lambda: self._tick(...)` 连到了自己的子 timer 上，形成一条
+        # "对话框 → timer(子) → 连接 → 对话框"的环——这条环由 C++ 侧持有，Python 的 gc
+        # 拆不掉，所以丢掉 Python 引用也不会回收。实测（`a7-probe2.py`，windows 平台）：
+        # 对照组裸 `QDialog` 关掉后 0 残留，本模块连开 6 次留 6 个窗、6 个引用全活着。
+        # `deleteLater()` 让 Qt 连同子 timer 一起销毁，环随之断开（同一探针：残留 timer
+        # 7 → 0）。放在 `finished` 上而不是放在 broker 里，是为了让"谁建的"都收得干净。
+        self.finished.connect(self.deleteLater)
 
         self.setStyleSheet(_EXEC_CONFIRM_QSS)
 
@@ -221,12 +287,13 @@ class ExecConfirmDialog(QDialog):
         outer.setSpacing(0)
         card = QFrame(self)
         card.setObjectName("execConfirmCard")
-        # 与抽屉同一套中性扩散阴影：卡片浮在 12px 的浅蓝留白上，不是一堵白墙
-        shadow = QGraphicsDropShadowEffect(card)
-        shadow.setBlurRadius(24.0)
-        shadow.setOffset(0.0, 0.0)
-        shadow.setColor(QColor(20, 40, 90, 31))
-        card.setGraphicsEffect(shadow)
+        # A7：卡片本体上没有 `QGraphicsDropShadowEffect`。A1 已经因为同一个理由把它从抽屉
+        # 整树上删掉——挂在会重绘的子树祖先上，任何子控件重绘都要把整棵子树重渲染进离屏
+        # 缓冲再模糊。成对消融实测（`.scratch/assistant-45-completion/a7-paired-ab.py`，
+        # 同进程同机，windows 平台）：命令块 `repaint()` 一次中位 3.738 → 0.370 ms
+        # （10.1×，p90 6.224 → 1.437），整窗 grab 3.932 → 1.272 ms（3.1×）。
+        # 视觉上它让白卡浮在一层淡蓝留白上，去掉之后靠 1px 细线 + 12px 留白同样分得清
+        # "这是一张卡"，所以收掉的是效果，不是层级。
         outer.addWidget(card)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(18, 16, 18, 14)
@@ -242,7 +309,7 @@ class ExecConfirmDialog(QDialog):
         title.setObjectName("execConfirmTitle")
         title_row.addWidget(title, 0, Qt.AlignmentFlag.AlignVCenter)
         tier_value = int(presentation.effective_tier)
-        chip_text = "高风险" if tier_value >= 3 else ("中风险" if tier_value >= 2 else "低风险")
+        chip_text = tier_word(tier_value)
         chip = QLabel(chip_text, card)
         chip.setTextFormat(Qt.TextFormat.PlainText)
         chip.setObjectName("execConfirmRiskChip")
@@ -267,21 +334,36 @@ class ExecConfirmDialog(QDialog):
             source.setObjectName("execConfirmSource")
             layout.addWidget(source)
 
-        risk_text = "\n".join(sanitize_display(line) for line in presentation.risk_lines)
-        risk = QLabel(risk_text, card)
-        risk.setTextFormat(Qt.TextFormat.PlainText)
-        risk.setWordWrap(True)
-        risk.setObjectName("execConfirmRisk")
-        if int(presentation.effective_tier) >= 3:
-            risk.setProperty("severity", "high")
-        layout.addWidget(risk)
+        # ---- 主阅读面：**一条**完整命令（P1，2026-10-31 UI 复审）---------------
+        # 旧的主阅读面是逐项 `[1] … [2] …` 的编号列表：一条 6 个参数的命令被拆成 6 行、
+        # 再被行数上限切掉一半，小白读到的是一串编号而不是"要跑什么"。现在这里只有**一条**
+        # 命令（Windows 按 MS C 运行库的引号规则拼），再长也只换行、绝不省略号；参数边界
+        # 折进下面那个「逐项查看 ›」，要核对引号的人才打开。
+        self.command_view = QLabel(command_line_for(presentation.argv_display), card)
+        self.command_view.setObjectName("execConfirmCommand")
+        self.command_view.setTextFormat(Qt.TextFormat.PlainText)
+        self.command_view.setWordWrap(True)
+        self.command_view.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.command_view)
+        # 命令块的高度在这里**按最窄允许宽度自己量好并固定**：QVBoxLayout 的 totalSizeHint
+        # 不按换行结算，顶层只拿到单行高度，长命令会被压回一两行裁掉。不用
+        # `QLabel.heightForWidth`：本机上它对同一串忽多忽少（39 字符的单行命令在 460px 宽
+        # 下被报成 82px，同一标签在 1000px 宽下反而报 12px），用它定高一定错。
+        # 取最窄宽度（520 的下限 − 外层 12×2 − 卡片 18×2 − QSS 左右内边距 12×2 − 边 1×2）
+        # 是为了「任何允许的宽度下都不裁」；代价至多是宽卡里多一行留白（卡片实测 533 宽，
+        # 与下限只差 13px，够不到一次换行边界）。
+        self.command_view.ensurePolished()  # 先套上 QSS 的内边距/字号再量，否则量的是默认字体
+        command_metrics = self.command_view.fontMetrics()
+        command_box = command_metrics.boundingRect(
+            0, 0, _COMMAND_TEXT_WIDTH, 10_000,
+            Qt.TextFlag.TextWordWrap, self.command_view.text(),
+        )
+        self.command_view.setFixedHeight(
+            max(command_metrics.lineSpacing(), command_box.height()) + _COMMAND_BOX_PAD_V)
+        self.command_view.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
-        # 复审 P1-2：标题旁的「中风险」标签已经说明了档位，不再复述「风险档：中
-        # （本地命令，120 秒上限）」——同一件事说三遍只会稀释真正的风险提示。
-
-        # ---- 数据区（只读、纯文本、逐项一行、可滚动） ----------------------
-        # 复审 P2：删掉「将执行的命令（每行一个参数…）」这行引导语——下面的代码块
-        # 自解释，多一行反而是噪音。
+        # ---- 逐项明细（数据区：只读、纯文本、逐项一行、可滚动、默认收起）------
         self.argv_view = QPlainTextEdit(card)
         self.argv_view.setObjectName("execConfirmArgv")
         self.argv_view.setReadOnly(True)
@@ -293,18 +375,48 @@ class ExecConfirmDialog(QDialog):
             )
         )
         # 高度自适应：最多 6 行（再多就块内滚动），不再固定 320 留出大片空白
+        # 两处必须先算清，否则最后一行只露一半（评审截图里被切掉的就是这一条）：
+        # ① **先套上 QSS 再量行高**——未 polish 时文档用默认字体（块高 15），真机渲染用
+        #    QSS 的 12.5px（17）；② **横向滚动条那一条也算进高度**（NoWrap 下长参数要能
+        #    左右看；它按需显示，但内容宽度事前算不出来，所以统一预留）。旧注释里的
+        #    "差 1px"其实就是这两笔。
+        self.argv_view.ensurePolished()
         document = self.argv_view.document()
         document.setDocumentMargin(0)
-        # 行高按**实际排版出来的块高**量（fontMetrics.lineSpacing 与真机渲染差 1px，
-        # 差这一像素就会把第 7 行露出一条边）
         block = document.documentLayout().blockBoundingRect(document.firstBlock())
         line_height = max(12, int(round(block.height())) + 1)
         rows = max(1, min(_ARGV_MAX_ROWS, len(presentation.argv_display) or 1))
-        # 内容 = rows 行 + 上下内边距各 10（与 QSS 的 padding 一致）+ 2px 边
-        self.argv_view.setFixedHeight(min(_CONTENT_MAX_HEIGHT, rows * line_height + 22))
+        h_scroll = self.argv_view.horizontalScrollBar().sizeHint().height()
+        # 内容 = rows 行 + 上下内边距各 10（与 QSS 的 padding 一致）+ 2px 边 + 横条
+        self.argv_view.setFixedHeight(
+            min(_CONTENT_MAX_HEIGHT, rows * line_height + 22 + h_scroll))
         self.argv_view.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        # 与助手面板的「技术详情 ›」同一族：自动宽度、无底色、次要色、可键盘聚焦。
+        self.argv_toggle = QPushButton("逐项查看 ›", card)
+        self.argv_toggle.setObjectName("execConfirmArgvToggle")
+        self.argv_toggle.setFlat(True)
+        self.argv_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.argv_toggle.setAutoDefault(False)
+        self.argv_toggle.setDefault(False)
+        self.argv_toggle.setAccessibleName("展开逐项参数")
+        self.argv_toggle.clicked.connect(self._toggle_argv_detail)
+        # 一个参数时没有"项"可看：入口不出现（不做空按钮，也不摆一格无用留白）
+        self.argv_toggle.setVisible(len(presentation.argv_display) > 1)
+        layout.addWidget(self.argv_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.argv_view)
+        self.argv_view.setVisible(False)
+
+        # 风险说明：档位已由标题旁的标签说清，这里只说**这次执行会发生什么**
+        # （P1：`risk_lines` 里不再复述档位名，也不再单独列一行「风险档：…」）。
+        risk_text = "\n".join(sanitize_display(line) for line in presentation.risk_lines)
+        risk = QLabel(risk_text, card)
+        risk.setTextFormat(Qt.TextFormat.PlainText)
+        risk.setWordWrap(True)
+        risk.setObjectName("execConfirmRisk")
+        if int(presentation.effective_tier) >= 3:
+            risk.setProperty("severity", "high")
+        layout.addWidget(risk)
 
         # 底部 meta（§3）：**三段事实合成一行**——在哪跑 / 这次最多多久 / 等你多久。
         # 旧版是两行（工作目录一行、预算一行），第二行还带「最坏约 5 分钟」这种推算式。
@@ -324,6 +436,12 @@ class ExecConfirmDialog(QDialog):
         self.countdown = QLabel("", card)
         self.countdown.setTextFormat(Qt.TextFormat.PlainText)
         self.countdown.setObjectName("execConfirmCountdown")
+        # P2-b（2026-10-31 第三轮复审）：**没话要说的时候不占位**。空 QLabel 照样有一个
+        # 字高的 sizeHint，加上上下两个 10px 间距，页脚上方就多出一行纯空气（探针实测
+        # 12px 字号下 14 + 10×2 = 34px；复审判读约 60px，是按最后一个字到按钮量的）。
+        # 第一次 `_tick` 给出文案时它才出现——产品里倒计时从展示那一刻就开始，所以用户
+        # 看到的仍是同一行，只是"还没开始数"的那一瞬不再撑开布局。
+        self.countdown.setVisible(False)
         layout.addWidget(self.countdown)
 
         # ---- 页脚：按钮在滚动区之外，内容再长也挤不走它 ---------------------
@@ -343,8 +461,10 @@ class ExecConfirmDialog(QDialog):
         self.allow_button.setObjectName("execConfirmAllow")
         self.allow_button.setAutoDefault(False)
         self.allow_button.setDefault(False)
-        # 允许按钮不拿焦点：键盘（Tab/Space）因此够不到它，§1.7「Enter/Space 不绑定允许」。
-        self.allow_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # §1.7「Enter/Space 不绑定允许」说的是**默认方向**：回车在这里落到「拒绝」，
+        # 不是"键盘够不到允许"。2026-11-23 起允许键是 `StrongFocus`：Tab 能走到它，
+        # 在它上面按 Enter/空格算一次真实授权（`_GuardedButton` 仍拒绝程序化 `click()`）。
+        self.allow_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.allow_button.pressed.connect(self._on_allow_pressed)
         self.allow_button.clicked.connect(self._on_allow_clicked)
         buttons.addWidget(self.allow_button)
@@ -373,15 +493,39 @@ class ExecConfirmDialog(QDialog):
         timer.start()
         self._tick(timer, clock)
 
+    def _stop_countdown(self) -> None:
+        """`finished` 上的停表点（accept / Esc / close 都走这里）。"""
+        timer = getattr(self, "_countdown_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+
     def _tick(self, timer: QTimer, clock: Callable[[], float]) -> None:
         if self._deadline_mono is None:
             return
         remaining = int(round(self._deadline_mono - clock()))
         if remaining <= 0:
-            self.countdown.setText("已超时，本次不会执行。")
+            text = "已超时，本次不会执行。"
+        else:
+            text = f"还剩 {remaining} 秒未操作将自动拒绝"
+        self.countdown.setText(text)
+        # P2-b：有话说才出现（构造时是收起的，见 `__init__` 里那条注释）。
+        if self.countdown.isHidden():
+            self.countdown.setVisible(True)
+        if remaining <= 0:
             timer.stop()
-            return
-        self.countdown.setText(f"还剩 {remaining} 秒未操作将自动拒绝")
+
+    # ---- 逐项明细的展开/收起 ---------------------------------------------
+
+    def _toggle_argv_detail(self) -> None:
+        """「逐项查看 ›」：只改这一块的可见性，不碰任何判定/决定逻辑。
+
+        折叠是**默认**态：主阅读面只有那一条命令。展开后逐项一行，供核对引号与参数边界；
+        它连的还是同一份只读快照，展开/收起不产生任何授权含义。
+        """
+        expanded = not self.argv_view.isVisible()
+        self.argv_view.setVisible(expanded)
+        self.argv_toggle.setText("收起逐项 ‹" if expanded else "逐项查看 ›")
+        self.argv_toggle.setAccessibleName("收起逐项参数" if expanded else "展开逐项参数")
 
     # ---- 防伪造的三道闸 --------------------------------------------------
 
@@ -417,7 +561,12 @@ class ExecConfirmDialog(QDialog):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - Qt 接口
         key = event.key()
-        # Enter / Return / Space **永不**构成允许；连同默认按钮语义一起吞掉。
+        # 走到这里的回车/空格 = 焦点**不在**任何一颗按钮上（Qt 先把按键交给焦点控件）；
+        # 这一档一律吞掉，连默认按钮语义一起，绝不构成允许。
+        #
+        # 焦点在「允许」上时按键根本不到这里：它由 `_GuardedButton` 在按钮端按**同一条**
+        # 真实授权判据处理（`had_real_press` + `_real_activation`），回车与空格都算一次
+        # 真实按键（2026-11-23 复审 #6：空格是松开才发 clicked，标记要活到 release）。
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
             event.accept()
             return
@@ -608,6 +757,8 @@ class QtConfirmBroker(ConfirmBroker):
     def _on_dialog_closed(self, request_id: str, nonce: str) -> None:
         """对话框被关掉（含父窗销毁、程序 close）：没有明确决定的一律按取消处理。"""
         dialogs = getattr(self, "_dialogs", {})
+        # 释放由对话框自己负责（`ExecConfirmDialog.__init__` 把 `deleteLater` 挂在
+        # `finished` 上，A7），这里只摘掉 broker 这一侧的引用。
         dialogs.pop(request_id, None)
         with self._lock:
             pending = self._pending.get(request_id)

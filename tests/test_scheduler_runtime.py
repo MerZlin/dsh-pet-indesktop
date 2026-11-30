@@ -368,6 +368,70 @@ def test_s_mem_8_a_memory_lock_conflict_is_visible_not_silent(qt_app, tmp_path):
 
 # ---------------------------------------------------------------- S-MEM-9 参数名漂移守卫
 
+# ---------------------------------------------------------------- K4 发现类不开放给定时任务
+
+def test_k4_discovery_tools_are_refused_at_creation_time():
+    """K4 的发现类只读工具**不开放**给定时任务：创建期直接拒，不是"创建能过、到点才失败"。
+
+    它们确实只读，但一次调用会递归遍历整棵目录、批量读 16 个文件；定时任务多半在
+    无人时触发，把这种扫描挂上去等于把成本与噪声交给定时器。放开必须先单独决定
+    扫描预算与在场要求——所以这里钉住"能力表没有它们 + 创建期拒"，而不是靠
+    "工具面刚好没挂"这种偶然事实。
+    """
+    for tool in ("fs_find", "fs_grep", "fs_read_many"):
+        assert policy.tool_capability(tool) is None, f"{tool} 不该进 TOOL_CAPABILITIES"
+        assert policy.tool_mounted(tool) is False
+        draft = {
+            "title": "扫一下项目里的 py",
+            "kind": "at",
+            "schedule": {"at": "2026-10-27T09:00:00+08:00"},
+            "action": tool_action(tool, pattern="*.py", paths=["a.txt"]),
+            "character": DEFAULT_CHARACTER,
+        }
+        task, code = model.build_task(
+            draft, now=datetime(2026, 10, 26, 12, 0, 0, tzinfo=timezone.utc))
+        assert task is None, f"{tool} 的动作必须零落盘"
+        assert code == model.REJECT_SCHEMA_INVALID
+
+
+def test_k4b_directory_tools_are_refused_at_creation_time():
+    """K4B 的目录操作**不开放**给定时任务：能力表不收、创建期拒、装配面也不挂。
+
+    与发现类不同，这批工具会真的移动/删除用户的文件（删除是移进删除区，但用户看到
+    的就是"东西不在了"）。定时任务在无人时触发、没有确认面，所以三个方向都要钉住：
+    ① 能力表没有它们；② 创建期 `build_task` 直接拒（不是"创建能过、到点才失败"）；
+    ③ 调度器真实工具面里也没有它们（装配点只调 `write_tools`，不调目录工具工厂）。
+    """
+    tools = ("fs_mkdir", "fs_copy", "fs_delete", "fs_restore", "fs_batch")
+    for tool in tools:
+        assert policy.tool_capability(tool) is None, f"{tool} 不该进 TOOL_CAPABILITIES"
+        assert policy.tool_mounted(tool) is False
+        draft = {
+            "title": "到点把报告复制一份",
+            "kind": "at",
+            "schedule": {"at": "2026-10-27T09:00:00+08:00"},
+            "action": tool_action(tool, path="a.txt", source="a.txt", target="b.txt",
+                                 operations=[]),
+            "character": DEFAULT_CHARACTER,
+        }
+        task, code = model.build_task(
+            draft, now=datetime(2026, 10, 26, 12, 0, 0, tzinfo=timezone.utc))
+        assert task is None, f"{tool} 的动作必须零落盘"
+        assert code == model.REJECT_SCHEMA_INVALID
+
+
+def test_k4b_directory_tools_are_not_on_the_scheduler_tool_face(tmp_path):
+    """装配面：调度器的注册表里没有目录工具（即使写开关是开的）。"""
+    registry, _cacheable = runtime_module._build_registry(  # noqa: SLF001
+        _full_config(tmp_path), DEFAULT_CHARACTER)
+    assert registry is not None
+    mounted = set(registry.names)
+    assert {"fs_write", "fs_edit", "fs_undo", "fs_move"} <= mounted
+    assert not (mounted & {"fs_mkdir", "fs_copy", "fs_delete", "fs_restore", "fs_batch"}), (
+        sorted(mounted & {"fs_mkdir", "fs_copy", "fs_delete", "fs_restore", "fs_batch"})
+    )
+
+
 def test_s_mem_9_creation_param_names_equal_the_real_tool_specs(tmp_path):
     """创建期要求的参数名 == 真实 `ToolSpec` 的 `required`（两向都不许漂）。
 

@@ -6,6 +6,8 @@ import sys
 # Qt 插件路径消毒必须早于任何 PySide6 导入（issue #323：外部 QT_PLUGIN_PATH
 # 会把旧版本插件 DLL 排在本应用自带插件之前，跨版本 ABI 冲突）
 from .qt_plugin_sanitizer import sanitize_plugin_path as _sanitize_plugin_path
+# 启动早期异常钩子（issue #411 第 ① 项）：零依赖、只在真出异常时写盘。
+from .startup_failure_log import install as _install_startup_failure_log
 
 _sanitize_plugin_path()
 
@@ -51,7 +53,7 @@ def _exec_settings(app, config, *, include_ai: bool = True, initial_page: str = 
     """
     import logging
 
-    from PySide6.QtCore import QLockFile
+    from PySide6.QtCore import QLockFile, Qt
 
     # 单实例：设置进程自己持有 settings.lock 直到退出（QLockFile 在解锁/析构时
     # 删除锁文件；崩溃残留的锁由 QLockFile 按 pid 存活判定为陈旧后接管）。
@@ -70,6 +72,8 @@ def _exec_settings(app, config, *, include_ai: bool = True, initial_page: str = 
     if initial_page:
         dialog_kwargs["initial_page"] = initial_page
     dialog = ModernSettingsDialog(config, parent=None, **dialog_kwargs)
+    # finished owns shutdown. Avoid a second Quit queued by last-window close.
+    dialog.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
     dialog.finished.connect(lambda _result: app.quit())
     dialog.show()
     # Accessory 设置进程（macOS 无 Dock 图标、不进 Cmd-Tab）被盖住后没有任何
@@ -119,6 +123,11 @@ def _run_settings(config=None) -> int:
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication(sys.argv)
+    # 子菜单交互参数（sloppy close / 展开等待 / 滚动）在 QMenu **构造时**缓存，
+    # 建完菜单再 setStyle 无效 —— 必须在建任何菜单之前装到 QApplication 上。
+    from .context_menus.menu_styles.common import install_responsive_menu_style
+
+    install_responsive_menu_style(app)
     from .platform_mac import _mac_set_dock_icon_visible
 
     # The main pet owns the Dock item; its settings helper remains a GUI accessory.
@@ -174,6 +183,19 @@ def _run_ocr_worker() -> int:
 
 
 def _main() -> int:
+    # headless 助手与旧数据迁移共用 agent_headless.main 的分流：同一份参数解析、
+    # JSON Lines 口径与退出码，且都不导入 pet.app、不建 QApplication——在 Qt 分流
+    # 之前接住。`--agent` 只在参数里真的出现时进入，任务正文里的 "--settings" 之类
+    # 不会被误判。`--harness-migrate` 同样必须在这里接住：漏掉它的形态与
+    # `--document-worker` 一样是静默的——参数被当无名参数忽略、拉起一只完整桌宠，
+    # 而 `agent_headless._MIGRATE_USAGE` 声明可用的那条命令一次也跑不到迁移。
+    # 两者互斥（不是"先到先得"）的判定放在 agent_headless.main 一处，入口不复刻。
+    if (
+        any(arg == "--agent" or str(arg).startswith("--agent=") for arg in sys.argv[1:])
+        or "--harness-migrate" in sys.argv[1:]
+    ):
+        from .agent_headless import main as agent_headless_main
+        return agent_headless_main(sys.argv[1:])
     # 卸载清理走无 GUI 路径：不导入 pet.app（避免拉起 QApplication/事件循环），
     # 并与两个冻结入口共用 pet.uninstall_cleanup.main——逐步诊断输出、配置目录留痕、
     # 退出码语义只有那一处实现，入口侧不再自己复刻一份。
@@ -186,9 +208,28 @@ def _main() -> int:
     # OCR 识别子进程：同样不导入 pet.app，而且**连 Qt 都不导入**（见 _run_ocr_worker）。
     if "--ocr-worker" in sys.argv:
         return _run_ocr_worker()
+    # 宿主协助进程（W11-WEBBRIDGE）：Harness 的抓取式搜索经它执行。同一条理由——
+    # 这条路径要的正是"别把 Qt / 素材库 / 托盘拖进来"，而且必须在 import pet.app 之前分流。
+    if "--host-service" in sys.argv:
+        from .assistant.host_services import main as host_service_main
+        return host_service_main(sys.argv[1:])
+    # 文档 worker（W14-D3）：Harness 的 PDF 长解析经它执行（QtPdf 渲染 + 随包 OCR）。
+    # 同一条理由必须在 import pet.app 之前分流——漏掉它的形态是静默的：exe 把
+    # `--document-worker` 当无名参数忽略、拉起一只完整桌宠并永久驻留，而父进程那条
+    # 解析永远等不到答复（于是扫描件又变回"没有文字层"）。
+    if "--document-worker" in sys.argv:
+        from .document_worker import main as document_worker_main
+        return document_worker_main(sys.argv[1:])
     from .app import main as app_main
     return app_main()
 
 
 if __name__ == "__main__":
+    # 启动早期异常钩子（issue #411 第 ① 项）：``_setup_logging`` 之前的未捕获异常
+    # 在 pythonw 产物里既不上屏也不落盘，用户视角只有"双击没反应"。**只在这个分支
+    # 安装**：``_main()`` 会被测试（以及任何 in-process 调用方）直接调用，装在函数里
+    # 等于把整个宿主进程的解释器级异常上报换成"写盘 + 链回原钩子"。模块级更不行
+    # ——本模块被设置进程与大量测试 import。以入口身份运行时，这里就是最早的时机。
+    # 只做加法：正常启动不建文件、不改既有日志、退出语义不变。
+    _install_startup_failure_log()
     sys.exit(_main())

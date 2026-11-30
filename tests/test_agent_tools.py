@@ -271,7 +271,8 @@ def test_fs_read_refuses_symlink_escape(roots):
     assert '不该被读到' not in outcome.text
 
 
-def test_fs_read_refuses_binary_and_oversize(roots):
+def test_fs_read_refuses_binary_and_pages_oversize_text(roots):
+    """二进制照样拒绝；**超长文本改成流式分页**（K4C F1：不再整份读入、也不再硬拒）。"""
     inside, _outside = roots
     (inside / 'blob.bin').write_bytes(b'PK\x03\x04\x00\x00\x00binary')
     big = 'x' * (at.FS_READ_MAX_BYTES + 1024)
@@ -282,7 +283,15 @@ def test_fs_read_refuses_binary_and_oversize(roots):
     assert binary.ok is False and '不是文本文件' in binary.text
 
     oversize = registry.run('fs_read', {'path': str(inside / 'big.txt')})
-    assert oversize.ok is False and '上限' in oversize.text
+    assert oversize.ok is True, '超过 200 KB 的文本要能分页读，不是硬拒'
+    assert 'streaming=true' in oversize.text
+    assert 'next_offset=' in oversize.text
+    assert 'total=unknown' in oversize.text, '没数完整份就不许编一个 total'
+
+    second = registry.run('fs_read', {
+        'path': str(inside / 'big.txt'), 'offset': at.FS_READ_MAX_CHARS, 'limit': 100})
+    assert second.ok is True
+    assert 'offset=20000' in second.text and 'has_more=true' in second.text
 
 
 def test_fs_read_truncates_long_text(roots):
@@ -321,10 +330,241 @@ def test_fs_list_refuses_outside_whitelist(roots):
     assert 'secret.txt' not in outcome.text
 
 
+# ---------------------------------------------------------------- K2 fs_read 分页
+
+def test_fs_read_paginates_by_character_offset_and_reports_metadata(roots):
+    inside, _outside = roots
+    text = "".join(f"[{index:04d}]" + chr(65 + index % 26) * 36 for index in range(200))
+    total = len(text)
+    (inside / 'paged.txt').write_text(text, encoding='utf-8')
+    registry = _registry_for([inside])
+
+    first = registry.run('fs_read', {'path': str(inside / 'paged.txt'), 'offset': 0, 'limit': 100})
+    assert first.ok is True
+    assert text[:100] in first.text
+    assert text[100:200] not in first.text, '第一页不许把第二页也带出来'
+    assert f'total={total}' in first.text
+    assert 'offset=0' in first.text
+    assert 'next_offset=100' in first.text
+    assert 'has_more=true' in first.text
+
+    second = registry.run('fs_read', {'path': str(inside / 'paged.txt'), 'offset': 100, 'limit': 100})
+    assert second.ok is True
+    assert text[100:200] in second.text
+    assert text[:100] not in second.text, '第二页不许重复第一段'
+    assert 'offset=100' in second.text
+    assert 'next_offset=200' in second.text
+
+    tail = registry.run('fs_read', {'path': str(inside / 'paged.txt'), 'offset': total - 50, 'limit': 100})
+    assert tail.ok is True
+    assert f'offset={total - 50}' in tail.text
+    assert f'next_offset={total}' in tail.text
+    assert 'has_more=false' in tail.text
+    assert '（已到正文末尾）' in tail.text
+
+
+def test_fs_read_eof_and_invalid_paging_have_deterministic_results(roots):
+    inside, _outside = roots
+    (inside / 'short.txt').write_text('0123456789', encoding='utf-8')
+    registry = _registry_for([inside])
+
+    past = registry.run('fs_read', {'path': str(inside / 'short.txt'), 'offset': 999})
+    assert past.ok is True
+    assert 'offset=10' in past.text, '越界 offset 要报告实际落点'
+    assert 'next_offset=10' in past.text
+    assert 'has_more=false' in past.text
+    assert '没有新内容' in past.text
+    assert '0123456789' not in past.text
+
+    for bad in ({'offset': -1}, {'offset': -100, 'limit': 10}):
+        outcome = registry.run('fs_read', {'path': str(inside / 'short.txt'), **bad})
+        assert outcome.ok is False
+        assert 'offset' in outcome.text
+    for bad in ({'limit': 0}, {'limit': -5}):
+        outcome = registry.run('fs_read', {'path': str(inside / 'short.txt'), **bad})
+        assert outcome.ok is False
+        assert 'limit' in outcome.text
+    too_big = registry.run('fs_read', {
+        'path': str(inside / 'short.txt'),
+        'limit': at.FS_READ_PAGE_MAX_CHARS + 1,
+    })
+    assert too_big.ok is False
+    assert 'limit' in too_big.text
+
+
+@pytest.mark.parametrize('key', ['offset', 'limit'])
+@pytest.mark.parametrize('value', [1.5, 2.5, 0.5, -0.5, '1.5', '0.5', '-0.5', ' 2.5 '])
+def test_fs_read_rejects_fractional_paging_values(roots, key, value):
+    """带小数的分页参数一律拒绝：`int(1.5) == 1` 这种静默取整会让模型以为翻到了别处。"""
+    inside, _outside = roots
+    (inside / 'digits.txt').write_text('0123456789', encoding='utf-8')
+    registry = _registry_for([inside])
+
+    outcome = registry.run('fs_read', {'path': str(inside / 'digits.txt'), key: value})
+    assert outcome.ok is False
+    assert outcome.code == f'fs_bad_{key}'
+    assert '整数' in outcome.text
+    assert '0123456789' not in outcome.text, '参数没通过校验就不许返回正文'
+
+
+@pytest.mark.parametrize('key', ['offset', 'limit'])
+@pytest.mark.parametrize(
+    'value', [float('nan'), float('inf'), float('-inf'), 'nan', 'inf', '-inf', '1e999'])
+def test_fs_read_rejects_non_finite_paging_values(roots, key, value):
+    """NaN / Infinity（JSON 里合法、int() 会抛或折成错误值）同样不许绕过整数校验。"""
+    inside, _outside = roots
+    (inside / 'digits.txt').write_text('0123456789', encoding='utf-8')
+    registry = _registry_for([inside])
+
+    outcome = registry.run('fs_read', {'path': str(inside / 'digits.txt'), key: value})
+    assert outcome.ok is False, f'{key}={value!r} 不该被当成合法分页参数'
+    assert outcome.code == f'fs_bad_{key}'
+    assert '0123456789' not in outcome.text
+
+
+@pytest.mark.parametrize('key', ['offset', 'limit'])
+@pytest.mark.parametrize('value', [True, False])
+def test_fs_read_rejects_boolean_paging_values(roots, key, value):
+    """布尔是 int 的子类，但 `offset: true` 是参数写错，不是"从第 1 个字符开始"。"""
+    inside, _outside = roots
+    (inside / 'digits.txt').write_text('0123456789', encoding='utf-8')
+    registry = _registry_for([inside])
+
+    outcome = registry.run('fs_read', {'path': str(inside / 'digits.txt'), key: value})
+    assert outcome.ok is False
+    assert outcome.code == f'fs_bad_{key}'
+
+
+@pytest.mark.parametrize(
+    'offset, limit', [(2, 4), (2.0, 4.0), ('2', '4'), ('2.0', ' 4.0 ')])
+def test_fs_read_accepts_integral_paging_values(roots, offset, limit):
+    """契约统一：JSON 整数与**整值浮点/字符串写法**都按整数收下（不是小数就照收）。"""
+    inside, _outside = roots
+    (inside / 'digits.txt').write_text('0123456789', encoding='utf-8')
+    registry = _registry_for([inside])
+
+    outcome = registry.run(
+        'fs_read', {'path': str(inside / 'digits.txt'), 'offset': offset, 'limit': limit})
+    assert outcome.ok is True
+    assert 'offset=2' in outcome.text and 'limit=4' in outcome.text
+    assert '2345' in outcome.text, '整值浮点要真的按整数分页，不是忽略掉'
+
+
+def test_fs_read_without_paging_keeps_the_old_body(roots):
+    inside, _outside = roots
+    outcome = at.ToolRegistry([at.ToolSpec(
+        'fs_read', 'x',
+        {'type': 'object', 'properties': {'path': {'type': 'string'}}, 'required': ['path']},
+        lambda args: at._fs_read(args, (inside,)),
+    )]).run('fs_read', {'path': str(inside / 'note.txt')})
+    raw = at._fs_read({'path': str(inside / 'note.txt')}, (inside,))
+    expected = (inside / 'note.txt').read_bytes().decode('utf-8')
+    assert raw.text == f'文件 {inside / "note.txt"} 的内容：\n{expected}'
+    assert '分页' not in outcome.text
+
+
+def _minimal_docx(path: Path, paragraphs) -> None:
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    body = ''.join(
+        f'<w:p><w:r><w:t xml:space="preserve">{escape(item)}</w:t></w:r></w:p>'
+        for item in paragraphs
+    )
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f'<w:body>{body}<w:sectPr/></w:body></w:document>'
+    )
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('word/document.xml', document)
+
+
+def test_fs_read_paginates_docx_body_without_repeating_the_first_page(roots):
+    inside, _outside = roots
+    paragraphs = [f'DOCX段落-{index:03d}-' + '字' * 30 for index in range(6)]
+    _minimal_docx(inside / 'paged.docx', paragraphs)
+    registry = _registry_for([inside])
+
+    first = registry.run('fs_read', {'path': str(inside / 'paged.docx'), 'offset': 0, 'limit': 120})
+    assert first.ok is True
+    assert 'DOCX段落-000' in first.text
+    assert 'total=' in first.text and 'offset=0' in first.text
+    assert 'next_offset=120' in first.text and 'has_more=true' in first.text
+    second = registry.run('fs_read', {'path': str(inside / 'paged.docx'), 'offset': 120, 'limit': 120})
+    assert second.ok is True
+    assert 'offset=120' in second.text
+    assert 'DOCX段落-000' not in second.text
+    assert 'DOCX段落-003' in second.text or 'DOCX段落-004' in second.text
+
+
 def test_fs_tools_absent_without_roots():
     runtime = at.AgentRuntime(fs_roots=())
     registry = at.agent_registry(runtime)
     assert 'fs_read' not in registry.names and 'fs_list' not in registry.names
+    # K4 发现类与只读对同一开关：没有白名单根时一个都不挂（旧行为逐调用不变）
+    for name in ('fs_find', 'fs_grep', 'fs_read_many'):
+        assert name not in registry.names
+
+
+def _oversized_docx(path: Path, *, paragraphs: int = 220, chars: int = 1000) -> int:
+    """构造一份正文远超提取上限的 .docx，返回生成的正文字符下限。"""
+    _minimal_docx(path, [f'第{index:04d}段' + '文' * (chars - 5) for index in range(paragraphs)])
+    return paragraphs * chars
+
+
+def test_fs_read_docx_extraction_cap_is_not_reported_as_end_of_body(roots):
+    """提取上限 ≠ 正文末尾：读到 200000 字上限时不许同时宣称 EOF 和"后续没提取"。
+
+    旧实现把「已提取字符数」直接当 total，于是 `total=200000` 那一页既 `has_more=false`、
+    又写着「已到正文末尾」，紧接着同一段正文又承认「后续内容没有提取」——模型会据此
+    断定正文已读完（或按 next_offset 原地重读，永远拿到空页）。
+    """
+    inside, _outside = roots
+    produced = _oversized_docx(inside / 'huge.docx')
+    cap = at.FS_READ_PAGE_TOTAL_CHARS
+    assert produced > cap
+    registry = _registry_for([inside])
+
+    page = registry.run('fs_read', {
+        'path': str(inside / 'huge.docx'), 'offset': cap - 100, 'limit': 200})
+    assert page.ok is True
+    assert 'has_more=true' in page.text, '提取上限之后还有未提取正文，不许报 has_more=false'
+    assert '（已到正文末尾）' not in page.text
+    assert '已到正文末尾' not in page.text
+    assert '提取上限' in page.text, '必须说清这是本次提取的上限，不是正文末尾'
+    assert f'next_offset={cap}' not in page.text, 'next_offset 不许指向提取上限（原地循环）'
+    assert 'next_offset=none' in page.text
+    assert '下一页请用' not in page.text
+
+    # 越过提取上限再来一次：同样是「上限」而不是「读完了」，仍然不引导原地重读。
+    past = registry.run('fs_read', {
+        'path': str(inside / 'huge.docx'), 'offset': cap + 500, 'limit': 200})
+    assert past.ok is True
+    assert 'has_more=true' in past.text
+    assert '已到正文末尾' not in past.text
+    assert '没有新内容' not in past.text
+    assert 'next_offset=none' in past.text
+
+    # 提取上限之内仍然能正常翻页（不许因为 flag 把普通分页一起打死）。
+    early = registry.run('fs_read', {
+        'path': str(inside / 'huge.docx'), 'offset': 0, 'limit': 100})
+    assert early.ok is True
+    assert 'next_offset=100' in early.text and 'has_more=true' in early.text
+    assert '下一页请用 offset=100' in early.text
+
+
+def test_fs_read_docx_body_under_the_extraction_cap_still_reports_real_eof(roots):
+    """没被提取上限截断的 .docx 照旧报真实 EOF（不许把所有文档都说成"还有更多"）。"""
+    inside, _outside = roots
+    _minimal_docx(inside / 'small.docx', ['短正文第1段', '短正文第2段'])
+    registry = _registry_for([inside])
+
+    text = registry.run('fs_read', {'path': str(inside / 'small.docx'), 'offset': 0, 'limit': 5000})
+    assert text.ok is True
+    assert 'has_more=false' in text.text
+    assert '已到正文末尾' in text.text
+    assert '提取上限' not in text.text
 
 
 # ---------------------------------------------------------------- 记忆工具
@@ -485,16 +725,49 @@ def test_build_registry_adds_agent_tools_after_web_tools(tmp_path):
     # schedule_* 五个工具**调度器关着也挂**（Personal Agent v3 §2.7.4）：不挂的话模型
     # 只会撞「未知工具」，用户拿不到「定时任务未开启，请在任务面板开启」这条可行动的
     # 提示。开关状态由工具自己回原因码，注册表这一层不做门。
+    # K4 发现类（fs_find / fs_grep / fs_read_many）紧跟在 fs_read / fs_list 之后：
+    # 它们与只读对共用同一份白名单根，装配顺序见 `agent_tools._fs_tools`。
+    # K4C 的 fs_document 由 `fs_structured.document_tools(roots)` 单独挂（只读文档读），
+    # 装配点在 `agent_registry` 里、紧跟在记忆工具之后：**不进 `_fs_tools`**，所以定时
+    # 任务那条装配面（直接调 `_fs_tools`）的能力面逐字不变。
+    # `ask_user` 由派发装配点（本函数）单独追加在**末位**，不经过 `agent_registry`：
+    # 安全元数据的唯一真源 `tests/test_tool_metadata.py::TRUTH_TABLE` 按
+    # `agent_registry` 的输出核「挂上的工具都声明过三件套」，而那一份不在本批的改动范围
+    # 里（见 `agent_tools.build_registry` 的注释）。本回合没注入呈现器，它挂着但会拒绝。
+    # P5 的 fs_archive_member 追加在 `agent_registry` 工具表的**末位**（`..._archive_
+    # member_tools`），所以它紧挨在 `ask_user` 之前：上面每一族的相对顺序一字未动。
     assert registry.names == ('web_search', 'web_fetch', 'fs_read', 'fs_list',
-                              'memory_remember', 'memory_forget',
+                              'fs_find', 'fs_grep', 'fs_read_many',
+                              'memory_remember', 'memory_forget', 'fs_document',
                               'schedule_create', 'schedule_list', 'schedule_cancel',
-                              'schedule_pause', 'schedule_resume')
+                              'schedule_pause', 'schedule_resume',
+                              'fs_archive_member', 'ask_user')
+
+
+def test_fs_patch_is_appended_at_the_tail_of_the_write_assembly(tmp_path):
+    """D11：`fs_patch` 只在**有工作区**时挂，且追加在 `agent_registry` 的**末位**。
+
+    上面那条用例用的是"只有只读根"的运行时（写族一个都不挂），所以它看不到本工具；
+    有工作区时的顺序此前没人钉过——一旦有人把 `fs_patch` 插进中间，"上面每一族的
+    相对顺序一字未动"这条契约就被悄悄破坏了，而没有任何断言会红。
+    """
+    runtime = at.AgentRuntime(fs_roots=(tmp_path,), write_root=tmp_path)
+    names = at.agent_registry(runtime).names
+    assert names.count('fs_patch') == 1
+    assert names[-1] == 'fs_patch', names
+    # `build_registry` 在末尾额外追加 `ask_user`，所以它排在 `fs_patch` 之后
+    config = _provider_config(web_enabled=True)
+    config.agent = runtime
+    built = at.build_registry(config).names
+    assert built[-2:] == ('fs_patch', 'ask_user'), built
 
 
 def test_max_rounds_clamped_to_hard_cap():
-    assert at.max_rounds(_with_agent(at.AgentRuntime(max_rounds=99))) == at.MAX_ROUNDS_LIMIT
+    # P0：默认 10、硬上限 16 是写进 spec 的数字，不只是两个内部常量碰巧相等。
+    assert (at.DEFAULT_MAX_ROUNDS, at.MAX_ROUNDS_LIMIT) == (10, 16)
+    assert at.max_rounds(_with_agent(at.AgentRuntime(max_rounds=99))) == 16
     assert at.max_rounds(_with_agent(at.AgentRuntime(max_rounds=0))) == 1
-    assert at.max_rounds(_with_agent(at.AgentRuntime())) == at.DEFAULT_MAX_ROUNDS
+    assert at.max_rounds(_with_agent(at.AgentRuntime())) == 10
 
 
 def test_schedule_create_inherits_the_running_character(tmp_path):
@@ -543,7 +816,7 @@ def test_config_defaults_include_agent_tool_keys(tmp_path):
 
     data = Config(tmp_path).data
     assert data['chat_agent_tools'] is True
-    assert data['chat_agent_tool_rounds'] == at.DEFAULT_MAX_ROUNDS
+    assert data['chat_agent_tool_rounds'] == at.DEFAULT_MAX_ROUNDS == 10
     assert data['chat_agent_fs_roots'] == ''
 
 
@@ -694,6 +967,26 @@ def test_planner_prompt_has_no_empty_group_when_only_web_is_mounted():
     assert head.startswith("——") or "\n- " in head
     assert "\n\n" not in head, f"工具组里出现了空行（空组）：{head!r}"
     assert "schedule_" not in head
+
+
+def test_planner_prompt_formats_the_fixed_template_before_dynamic_notes():
+    """固定模板先格式化，动态补充（K3 账本）后拼接。
+
+    反例（K3 复审 Astra）：账本正文原样拼在提示词末尾，provider 再对**整段**做
+    ``.format(today=…)``——正文里一个 ``{PLACEHOLDER}`` 就让 planner 请求抛 KeyError。
+    所以格式化必须只发生在固定模板上，且由本函数按 ``today`` 完成。
+    """
+    registry = at.ToolRegistry([
+        at.ToolSpec(
+            "todo_write", "任务账本", {"type": "object", "properties": {}},
+            lambda args: at.ToolOutcome("ok"),
+            prompt_note=lambda: "【当前任务账本】\n1. 把 {PLACEHOLDER} 换成真值",
+        ),
+    ])
+    prompt = at.planner_prompt(registry, today="2026-10-26 10:00")
+    assert "当前时间：2026-10-26 10:00" in prompt
+    assert "{today}" not in prompt, "固定模板必须真的被格式化"
+    assert "{PLACEHOLDER}" in prompt, "动态正文原样进提示词，不许当占位符"
 
 
 def test_device_names_refused_even_if_exists(tmp_path):

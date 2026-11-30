@@ -15,10 +15,13 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
+import subprocess
 import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
+from unittest import mock
 
 import pytest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -26,6 +29,14 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 import pet.agent_link as agent_link
 from pet import click_sound, harness_launcher
 from pet.agent_link.dsh_state import DshState, SCOPE_REJECT_LOG_EVERY
+# 探活与 tail 器已搬出包入口（`__init__.py`）。**补丁打在名字被查找的模块上**：
+# - `_os_kill_signal_0` / `_win32_kernel32` / `_probe_writer_pid_*` 只在
+#   `writer_liveness` 的全局名里被查找 ⇒ patch `liveness_mod`；
+# - `_bridge_writer_alive` 有两个查找点：`tailers`（陈旧文件清理）与包入口
+#   `agent_link`（仍住 `__init__.py` 的 DshMonitor 活跃写者探活）。
+#   patch 哪个就只影响哪条路径——打错地方不会报错，只会静默不生效。
+from pet.agent_link import tailers as tailers_mod
+from pet.agent_link import writer_liveness as liveness_mod
 from pet.agent_link import (
     AgentLinkManager,
     AgentEvent,
@@ -144,6 +155,51 @@ class TestMainlineAgentLinkHardening:
 # ============================================================================
 # 1. ByteOffsetTailer 核心增量读取测试
 # ============================================================================
+def _count_fs_stats(monkeypatch) -> list[str]:
+    """把「一次文件系统 stat」计进列表（返回被 stat 的路径），用于「每拍几次 stat」。
+
+    桩挂在 ``os.stat``——系统调用边界，不是 ``Path.stat``：``Path.is_file()/
+    is_dir()/exists()`` 内部是否委派给 ``Path.stat`` 是 pathlib 的私有实现细节
+    （本机 3.13.7 委派、issue #406 报告的 3.14.5 直连 ``os.stat``），两版都经过
+    ``os.stat``，所以探测类调用不会因为 CPython 换实现而从计数里消失。取证见
+    ``test_stat_counter_sees_probes_that_bypass_path_stat``。
+    转发用 ``mock.MagicMock(wraps=…)``、还原交给 ``monkeypatch``——不再手工保存
+    ``real_stat`` 备份再自己还原。
+    """
+    calls: list[str] = []
+    forward = mock.MagicMock(wraps=os.stat)
+
+    def counting_stat(target, *args, **kwargs):
+        calls.append(str(target))
+        return forward(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting_stat)
+    return calls
+
+
+def test_stat_counter_sees_probes_that_bypass_path_stat(tmp_path, monkeypatch):
+    """#406：计数 seam 必须坐在 ``os.stat``，不能挂在 ``Path.stat`` 上。
+
+    issue #406（报告环境 Python 3.14.5，pytest 9.1.1）实测 ``is_dir()/is_file()/
+    exists()`` 直连 ``os.stat``、不再经过 ``Path.stat``，于是只桩 ``Path.stat``
+    的计数对探测类系统调用**完全不生效**，10 条「探测失败」用例假失败。
+
+    本机 3.13.7 **复现不出**那条失败：``pathlib._abc.PathBase.is_dir`` 源码逐字
+    仍是 ``S_ISDIR(self.stat(...).st_mode)``，探针里 ``is_file()/is_dir()/
+    exists()`` 三个都照样落在 ``Path.stat`` 上；issue 里「自 3.13 起」的版本归属
+    在 3.13.7 上不成立。但「委派」本身是 pathlib 的私有实现细节，没有契约保证，
+    所以这里把 3.14 的形状直接喂给计数器：一次**不经 ``Path.stat``** 的文件系统
+    探测，计数器必须照样记到。
+    """
+    target = tmp_path / "probe.txt"
+    target.write_text("", encoding="utf-8")
+
+    stats = _count_fs_stats(monkeypatch)
+    os.stat(target, follow_symlinks=True)      # 3.14 形状的探测：直连 os.stat
+
+    assert stats == [str(target)], f"计数 seam 漏掉了一次真实 stat：{stats}"
+
+
 class TestByteOffsetTailer:
     def test_backfill_protection_on_startup(self, tmp_path):
         fpath = tmp_path / "test.jsonl"
@@ -200,14 +256,7 @@ class TestByteOffsetTailer:
         tailer = ByteOffsetTailer(path)
         assert tailer.read_new_lines() == []       # backfill 防护
 
-        stats: list[str] = []
-        real_stat = Path.stat
-
-        def counting_stat(self, *args, **kwargs):
-            stats.append(str(self))
-            return real_stat(self, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "stat", counting_stat)
+        stats = _count_fs_stats(monkeypatch)
         path.write_text('{"event":"one"}\n{"event":"two"}\n', encoding="utf-8")
 
         assert [json.loads(x)["event"] for x in tailer.read_new_lines()] == ["two"]
@@ -293,15 +342,8 @@ class TestDirGlobTailer:
             scans.append(str(target))
             return real_scandir(target)
 
-        stats: list[str] = []
-        real_stat = Path.stat
-
-        def counting_stat(self, *args, **kwargs):
-            stats.append(str(self))
-            return real_stat(self, *args, **kwargs)
-
+        stats = _count_fs_stats(monkeypatch)
         monkeypatch.setattr(os, "scandir", counting_scandir)
-        monkeypatch.setattr(Path, "stat", counting_stat)
 
         for _ in range(3):
             assert tailer.read_new_lines() == []
@@ -387,7 +429,7 @@ class TestDirGlobTailer:
         # 2**32-8 超出任何平台的 pid 上限（Linux pid_max ≤ 2**22、Windows pid 按 4 递增），
         # 保证「写者已死」这一前提是确定的——不赌子进程 pid 复用。
         dead_pid, alive_but_idle_pid, fresh_pid = 4294967288, 4294967280, 4294967272
-        assert agent_link._bridge_writer_alive(dead_pid) is False, "前提：探活必须判定为已死"
+        assert liveness_mod._bridge_writer_alive(dead_pid) is False, "前提：探活必须判定为已死"
 
         dead = tmp_path / f"dsh-{dead_pid}.jsonl"
         dead.write_text("{}\n", encoding="utf-8")
@@ -421,11 +463,11 @@ class TestDirGlobTailer:
         本用例在 Windows 上也能钉死这条分支（注入 posix 侧边界；真平台走
         ``OpenProcess`` 的 ERROR_INVALID_PARAMETER，同判已死）。
         """
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(OverflowError("pid is out of range")))
 
-        assert agent_link._probe_writer_pid_posix(4294967288) is False
-        assert agent_link._bridge_writer_alive(4294967288) is False
+        assert liveness_mod._probe_writer_pid_posix(4294967288) is False
+        assert liveness_mod._bridge_writer_alive(4294967288) is False
 
     def test_scan_keeps_stale_file_when_liveness_cannot_be_decided(self, tmp_path, monkeypatch):
         """探活判定失败（返回 None）时按保守处理：不清理、仍参与轮询。"""
@@ -433,7 +475,7 @@ class TestDirGlobTailer:
         path = tmp_path / "dsh-424242.jsonl"
         path.write_text("{}\n", encoding="utf-8")
         os.utime(path, (old, old))
-        monkeypatch.setattr(agent_link, "_bridge_writer_alive", lambda pid: None)
+        monkeypatch.setattr(tailers_mod, "_bridge_writer_alive", lambda pid: None)
 
         tailer = DirGlobTailer(tmp_path, scan_interval=0.0)
         tailer.read_new_lines()
@@ -532,72 +574,72 @@ class TestBridgeWriterLivenessProbe:
         ]
         for winerr, expected, why in cases:
             kernel32 = _FakeKernel32(open_result=0, last_error=winerr)
-            monkeypatch.setattr(agent_link, "_win32_kernel32", lambda k=kernel32: k)
-            got = agent_link._probe_writer_pid_windows(4242)
+            monkeypatch.setattr(liveness_mod, "_win32_kernel32", lambda k=kernel32: k)
+            got = liveness_mod._probe_writer_pid_windows(4242)
             assert got is expected, f"winerr={winerr}（{why}）得到 {got!r}"
 
     def test_windows_exit_code_decides_not_handle(self, monkeypatch):
         """句柄打得开 ≠ 活着（同 ``pid_alive`` 的既有口径）：退出码说了算，句柄必关。"""
         alive = _FakeKernel32(open_result=0x1234, exit_code=259)      # STILL_ACTIVE
-        monkeypatch.setattr(agent_link, "_win32_kernel32", lambda: alive)
-        assert agent_link._probe_writer_pid_windows(4242) is True
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32", lambda: alive)
+        assert liveness_mod._probe_writer_pid_windows(4242) is True
         assert alive.closed == [0x1234], "每个打开的句柄都必须关上"
         # 只申请最小查询权限，且除这四个入口外不碰任何 kernel32 API（不为探活提权：
         # 任何调令牌/权限的 API 都不在这份替身上，一旦被调用本用例立刻红）
-        assert alive.opened_args[0] == agent_link._PROCESS_QUERY_LIMITED_INFORMATION
+        assert alive.opened_args[0] == liveness_mod._PROCESS_QUERY_LIMITED_INFORMATION
 
         exited = _FakeKernel32(open_result=0x1234, exit_code=0)
-        monkeypatch.setattr(agent_link, "_win32_kernel32", lambda: exited)
-        assert agent_link._probe_writer_pid_windows(4242) is False, "退出码不是 STILL_ACTIVE = 已退出"
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32", lambda: exited)
+        assert liveness_mod._probe_writer_pid_windows(4242) is False, "退出码不是 STILL_ACTIVE = 已退出"
         assert exited.closed == [0x1234]
 
         broken = _FakeKernel32(open_result=0x1234, exit_code_ok=False)
-        monkeypatch.setattr(agent_link, "_win32_kernel32", lambda: broken)
-        assert agent_link._probe_writer_pid_windows(4242) is None, "读不到退出码：判不了，不许判死"
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32", lambda: broken)
+        assert liveness_mod._probe_writer_pid_windows(4242) is None, "读不到退出码：判不了，不许判死"
         assert broken.closed == [0x1234], "失败路径同样必须关句柄"
 
     def test_posix_esrch_is_confirmed_dead_eperm_is_undecidable(self, monkeypatch):
         """POSIX：只有 ESRCH 是确定已死；EPERM/EACCES/未知 errno 一律判不了。"""
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(ProcessLookupError(errno.ESRCH, "No such process")))
-        assert agent_link._probe_writer_pid_posix(4242) is False
+        assert liveness_mod._probe_writer_pid_posix(4242) is False
 
         for exc, why in ((PermissionError(errno.EPERM, "Operation not permitted"),
                           "EPERM：进程存在但无权发信号"),
                          (PermissionError(errno.EACCES, "Permission denied"),
                           "EACCES：同权限拒绝"),
                          (OSError(errno.EINVAL, "Invalid argument"), "未知 errno")):
-            monkeypatch.setattr(agent_link, "_os_kill_signal_0", _raiser(exc))
-            got = agent_link._probe_writer_pid_posix(4242)
+            monkeypatch.setattr(liveness_mod, "_os_kill_signal_0", _raiser(exc))
+            got = liveness_mod._probe_writer_pid_posix(4242)
             assert got is None, f"{why}：探不动不等于死，得到 {got!r}"
 
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0", lambda pid: None)
-        assert agent_link._probe_writer_pid_posix(4242) is True, "没有异常 = 活着"
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0", lambda pid: None)
+        assert liveness_mod._probe_writer_pid_posix(4242) is True, "没有异常 = 活着"
 
     def test_dispatch_keeps_three_states_through_injected_boundaries(self, monkeypatch):
         """真分派 + 同时注入两个平台的边界：同一断言在 Windows/Linux/macOS 都成立。
 
         两个边界都注上是刻意的：真分派走哪个分支，那个分支都已按目标注入。
         """
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(PermissionError(errno.EPERM, "Operation not permitted")))
-        monkeypatch.setattr(agent_link, "_win32_kernel32",
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32",
                             lambda: _FakeKernel32(open_result=0, last_error=5))
-        assert agent_link._bridge_writer_alive(4242) is None, "权限拒绝必须判不了，绝不许判死"
+        assert liveness_mod._bridge_writer_alive(4242) is None, "权限拒绝必须判不了，绝不许判死"
 
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(ProcessLookupError(errno.ESRCH, "No such process")))
-        monkeypatch.setattr(agent_link, "_win32_kernel32",
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32",
                             lambda: _FakeKernel32(open_result=0, last_error=87))
-        assert agent_link._bridge_writer_alive(4242) is False, "没有这个 pid 才是确定已死"
+        assert liveness_mod._bridge_writer_alive(4242) is False, "没有这个 pid 才是确定已死"
 
     def test_own_pid_is_alive_through_real_boundary(self):
         """自己的 pid 必须判活（真 OS 边界：Windows OpenProcess / POSIX kill(pid, 0)）。
 
         这条是``_maybe_probe_dead_writers`` 的安全前提：把"自己"判死就会自我退役。
         """
-        assert agent_link._bridge_writer_alive(os.getpid()) is True
-        assert agent_link._bridge_writer_alive(0) is None, "无意义的 pid 判不了，不当死"
+        assert liveness_mod._bridge_writer_alive(os.getpid()) is True
+        assert liveness_mod._bridge_writer_alive(0) is None, "无意义的 pid 判不了，不当死"
 
 
 class TestOwnerFileRetention:
@@ -1783,113 +1825,156 @@ class TestAgentLinkSounds:
         assert len(calls) == 2
 
 
-class TestInstallErrorSummary:
-    def test_install_bridge_auto_installs_pnpm(self, tmp_path, monkeypatch):
-        plugin = tmp_path / "dsh-pet-bridge"
-        plugin.mkdir()
-        profile = tmp_path / "profiles" / "default"
-        profile.mkdir(parents=True)
-        manifest = profile / "package.json"
-        manifest.write_text("{}", encoding="utf-8")
+class TestDshBridgeDiagnostics:
+    """DSH 联动的「为什么没反应」诊断面。
 
-        pnpm_cli = str(tmp_path / "pnpm.mjs")
-        located = iter([None, pnpm_cli, pnpm_cli])
-        monkeypatch.setattr(agent_link, "_find_pnpm_cli", lambda: next(located))
-        monkeypatch.setattr(agent_link, "_npm_cli", lambda: "C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js")
+    静默失败是这一族缺陷的共同形状：桥记录可能被离线闸整条丢弃（自定义端口）、
+    也可能根本没有记录（插件没装/没重启加载/DSH 用了另一个 profile 目录）；
+    旧实现两条路都只在调试级留白，用户与开发者都拿不到线索。
+    """
+
+    @staticmethod
+    def _installable(tmp_path, monkeypatch):
+        """造一个可离线安装的随包插件（三个文件，零运行时依赖）+ 一个空 profile。"""
+        plugin = tmp_path / "bundled" / "dsh-pet-bridge"
+        plugin.mkdir(parents=True)
+        (plugin / "package.json").write_text(json.dumps({
+            "name": "@dsh-pet/bridge",
+            "version": "0.2.0",
+            "private": True,
+            "files": ["index.js", "cordis.patch.yml"],
+            "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+        }), encoding="utf-8")
+        (plugin / "index.js").write_text("export const apply = () => {};\n", encoding="utf-8")
+        (plugin / "cordis.patch.yml").write_text(
+            "- insert:\n    - id: dsh-pet-bridge\n      name: '@dsh-pet/bridge'\n",
+            encoding="utf-8",
+        )
+        profile = tmp_path / "profiles" / "web"
+        profile.mkdir(parents=True)
+        (profile / "package.json").write_text("{}", encoding="utf-8")
         monkeypatch.setattr(agent_link, "DSH_PROFILE_HOME", tmp_path)
         monkeypatch.setattr(DshMonitor, "bundled_plugin_dir", classmethod(lambda cls: plugin))
-        monkeypatch.setattr(
-            agent_link.shutil, "which",
-            lambda name: "C:/Program Files/nodejs/node.exe" if name == "node" else None,
-        )
+        monkeypatch.setattr(agent_link, "_dsh_runtime_hint", lambda: "")
+        return profile
 
-        calls = []
+    def test_install_success_message_states_when_it_takes_effect(self, tmp_path, monkeypatch):
+        """安装成功必须说清生效条件：重启 DSH 才加载、跑一轮才有事件。
 
-        def fake_run(cmd, **kwargs):
-            calls.append((cmd, kwargs))
-            if cmd[1] == pnpm_cli:
-                manifest.write_text(
-                    json.dumps({"dependencies": {agent_link.DSH_PLUGIN_NAME: "file:bridge"}}),
-                    encoding="utf-8",
-                )
-            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
-
-        monkeypatch.setattr(agent_link.subprocess, "run", fake_run)
+        旧文案只有「已装好，联动开启～」——用户装着已开着的 DSH 时插件根本没被
+        加载，看到的却是一切正常，于是「点了开启但桌宠一直不动」。
+        """
+        self._installable(tmp_path, monkeypatch)
 
         ok, message = DshMonitor.install_bridge()
 
-        assert ok is True
-        assert "1 个 dsh 实例" in message
-        assert calls[0][0] == [
-            "C:/Program Files/nodejs/node.exe",
-            "C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js",
-            "install", "-g", "pnpm",
-        ]
-        assert calls[1][0] == [
-            "C:/Program Files/nodejs/node.exe", pnpm_cli, "add", str(plugin),
-        ]
-        assert json.loads(manifest.read_text(encoding="utf-8"))["dsh"]["profile"]["bundles"] == [
-            agent_link.DSH_PLUGIN_NAME
-        ]
+        assert ok is True, message
+        assert "重启" in message, f"没写重启条件：{message}"
+        assert "对话" in message or "事件" in message, f"没写「什么时候才有事件」：{message}"
 
-    def test_find_pnpm_cli_accepts_homebrew_javascript_symlink(self, tmp_path, monkeypatch):
-        """回归（PR57 合并时丢失的 main 侧用例）：homebrew 的 pnpm 是
-        bin/pnpm → lib/node_modules/pnpm/bin/pnpm.cjs 的符号链接，
-        _find_pnpm_cli 必须经 resolve() 落到真实 JS CLI。
-        注：Windows 无管理员权限创建 symlink 会失败（WinError 1314），
-        该用例在 Linux/macOS CI 执行；本地 Windows 跳过。"""
-        try:
-            cli = tmp_path / "lib" / "node_modules" / "pnpm" / "bin" / "pnpm.cjs"
-            cli.parent.mkdir(parents=True)
-            cli.write_text("", encoding="utf-8")
-            shim = tmp_path / "bin" / "pnpm"
-            shim.parent.mkdir()
-            shim.symlink_to(cli)
-        except OSError:
-            pytest.skip("symlink 权限不可用（Windows 无管理员）")
-        monkeypatch.delenv("DSH_PNPM_BIN", raising=False)
-        monkeypatch.setattr(agent_link, "_which", lambda name: str(shim) if name == "pnpm" else None)
-        assert agent_link._find_pnpm_cli() == str(cli)
+    def test_install_success_message_names_a_custom_profile_home(self, tmp_path, monkeypatch):
+        """DSH_HOME 指向别处时，安装位置必须说出来（否则桥装在 DSH 不读的目录里）。"""
+        self._installable(tmp_path, monkeypatch)
 
-    def test_extract_err_pnpm_line(self):
-        output = """
-        [1/4] Resolving packages...
-        node_modules/some-pkg/index.js
-        at Object.<anonymous> (file:///C:/Users/test/AppData/Roaming/npm/node_modules/dsh/dist/index.js:2:14)
-        ERR_PNPM_FETCH_404 GET https://registry.npmjs.org/not-found: Not Found - 404
-        at async install (file:///C:/Users/test/AppData/Roaming/npm/node_modules/dsh/dist/install.js:10:5)
+        ok, message = DshMonitor.install_bridge()
+
+        assert ok is True, message
+        assert str(tmp_path) in message, \
+            f"自定义 profile 目录必须写进文案（DSH 要用同一个 DSH_HOME 启动）：{message}"
+
+    def test_offline_bridge_records_are_not_dropped_silently(self, tmp_path, monkeypatch, caplog):
+        """既无端口/进程、也无近期写入时，桥记录被丢弃必须留一条可操作警告。
+
+        实况：`dsh web --port 12345` 不在候选端口里 ⇒ 判离线 ⇒
+        ``_on_parsed_record`` 整条 return。用户看到的是「DSH 明明在跑，桌宠就是不动」。
+
+        丢弃门槛自 D2.3 A1 起是「既无端口/进程、**也无**近 N 秒活写入」：因此夹具
+        必须让记录所在的文件看起来陈旧（mtime 老化），否则那次写入本身就是"写者
+        还活着"的证据，会被判在线而不丢弃——那条路径该报的不是这句话。
+        端口/进程两条 OS 判据在这里钉死，否则本机真跑着 DSH 时这一条会是绿的运气。
         """
-        summary = DshMonitor._summarize_install_error(output)
-        assert "ERR_PNPM_FETCH_404" in summary
-        assert "at " not in summary
-        assert "node_modules" not in summary
+        QApplication.instance() or QApplication([])
+        monkeypatch.setattr(harness_launcher, "is_running", lambda port=None: False)
+        monkeypatch.setattr(harness_launcher, "desktop_process_running", lambda: False)
+        mon = self._monitor(tmp_path)
+        fkey = self._bridge_file(mon)
+        mon._online = False
+        mon._poll()  # 尾读初始化（backfill 不重放历史）
 
-    def test_pure_stack_returns_unknown_error(self):
-        output = """
-        at Object.<anonymous> (file:///C:/Users/test/index.js:1:1)
-        at Module._compile (node:internal/modules/cjs/loader:1100:14)
-        node_modules/foo/bar.js
+        with caplog.at_level("WARNING"):
+            self._append(fkey, {"event": "turn/start", "sessionId": "s1"})
+            self._age(fkey)
+            mon._poll()
+            first = [r for r in caplog.records if "DSH_PORT" in r.getMessage()]
+            self._append(fkey, {"event": "turn/start", "sessionId": "s2"})
+            self._age(fkey)
+            mon._poll()
+            again = [r for r in caplog.records if "DSH_PORT" in r.getMessage()]
+
+        assert len(first) == 1, "被丢弃的桥记录必须留一条诊断"
+        assert len(again) == 1, "同一代次内不许每条都刷一条（会刷屏）"
+
+    def test_online_without_any_bridge_file_warns_once(self, tmp_path, monkeypatch, caplog):
+        """在线但桥目录里一条记录都没有：说清三种可能（没装/没重启/别的 profile）。
+
+        这条是「安装后仍零事件」的唯一线索：插件在 ``apply()`` 时会写一条
+        ``bridge/diagnostic``，所以「一个文件都没有」本身就证明插件没加载。
         """
-        summary = DshMonitor._summarize_install_error(output)
-        assert summary == "未知错误"
+        QApplication.instance() or QApplication([])
+        monkeypatch.setattr(harness_launcher, "is_running", lambda port=None: True)
+        mon = self._monitor(tmp_path)
+        mon.events_dir.mkdir(parents=True, exist_ok=True)
 
-    def test_long_line_truncated_within_60_chars(self):
-        output = (
-            "Error: "
-            + "A" * 100
-            + " something happened at C:\\very\\long\\directory\\path\\to\\file.js"
-        )
-        summary = DshMonitor._summarize_install_error(output)
-        assert len(summary) <= 60
-        assert summary.startswith("Error:")
+        with caplog.at_level("WARNING"):
+            mon._probe_online()
+            mon._probe_online()
+            hits = [r for r in caplog.records if "桥" in r.getMessage()]
+
+        assert len(hits) == 1, f"零事件诊断只报一次（实际 {len(hits)}）：{[r.getMessage() for r in hits]}"
+        text = hits[0].getMessage()
+        assert "重启" in text and "DSH_HOME" in text, text
+        assert mon._online is True, "诊断不许改变在线判定本身"
+
+    def test_online_with_a_bridge_file_stays_quiet(self, tmp_path, monkeypatch, caplog):
+        """桥目录里有记录 = 插件已加载且 DSH 在跑：不许报「零事件」。"""
+        QApplication.instance() or QApplication([])
+        monkeypatch.setattr(harness_launcher, "is_running", lambda port=None: True)
+        mon = self._monitor(tmp_path)
+        self._bridge_file(mon)
+
+        with caplog.at_level("WARNING"):
+            mon._probe_online()
+            hits = [r for r in caplog.records if "桥" in r.getMessage()]
+
+        assert hits == [], [r.getMessage() for r in hits]
+
+    @staticmethod
+    def _monitor(tmp_path):
+        return DshMonitor("dsh", tmp_path / "dsh-pet-standalone")
+
+    @staticmethod
+    def _bridge_file(mon):
+        mon.events_dir.mkdir(parents=True, exist_ok=True)
+        fkey = mon.events_dir / "dsh-4242.jsonl"
+        fkey.write_text("", encoding="utf-8")
+        return fkey
+
+    @staticmethod
+    def _append(fkey, record):
+        with open(fkey, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+
+    @staticmethod
+    def _age(fkey, seconds: float = 600.0):
+        """把桥文件 mtime 拨到 `seconds` 秒之前（"陈旧写入"夹具）。"""
+        stamp = time.time() - seconds
+        os.utime(fkey, (stamp, stamp))
 
 
-class TestUninstallBridgeWithoutPnpm:
-    """没有 pnpm 时关闭联动不能假成功：manifest 里的 link: 残留会指向被删目录。
-
-    2026-09 dsh 事故同型——profile 的 package.json 还挂着 link:<即将删除的程序
-    目录>，dsh 启动时解析失败拖垮整个插件树。旧实现 _pnpm_command() is None
-    直接 return True，什么都不改。
+class TestUninstallBridge:
+    """关闭联动时卸载必须**真的清干净**：manifest 里残留的登记指向被删目录，
+    dsh 启动解析失败会拖垮整个插件树（2026-09 事故同型）。整条链不需要任何
+    Node 工具——卸载就是删登记 + 删副本。
     """
 
     def _profile(self, tmp_path, deps, bundles=None):
@@ -1903,8 +1988,8 @@ class TestUninstallBridgeWithoutPnpm:
         )
         return profile
 
-    def test_no_pnpm_removes_manifest_entries_with_backup(self, tmp_path, monkeypatch):
-        """无 pnpm：备份 → 删依赖条目 → 清 bundles → 删链接 → 返回 True。"""
+    def test_removes_manifest_entries_with_backup(self, tmp_path, monkeypatch):
+        """备份 → 删依赖条目 → 清 bundles → 删副本 → 返回 True。"""
         plugin = tmp_path / "old-build" / "dsh-pet-bridge"
         plugin.mkdir(parents=True)
         profile = self._profile(
@@ -1912,27 +1997,24 @@ class TestUninstallBridgeWithoutPnpm:
             deps={agent_link.DSH_PLUGIN_NAME: f"link:{plugin}", "keep-me": "^1.0.0"},
             bundles=[agent_link.DSH_PLUGIN_NAME, "other-bundle"],
         )
-        linked = profile / "node_modules" / "@dsh-pet" / "bridge"
-        linked.mkdir(parents=True)
+        installed = profile / "node_modules" / "@dsh-pet" / "bridge"
+        installed.mkdir(parents=True)
         monkeypatch.setattr(agent_link, "DSH_PROFILE_HOME", tmp_path)
-        monkeypatch.setattr(agent_link, "_pnpm_command", lambda: None)
 
         assert DshMonitor.uninstall_bridge() is True
 
         manifest = json.loads((profile / "package.json").read_text(encoding="utf-8"))
-        assert agent_link.DSH_PLUGIN_NAME not in manifest["dependencies"], \
-            "link: 残留必须删掉（否则指向即将删除的程序目录）"
+        assert agent_link.DSH_PLUGIN_NAME not in manifest["dependencies"],             "link: 残留必须删掉（否则指向即将删除的程序目录）"
         assert manifest["dependencies"]["keep-me"] == "^1.0.0", "无关依赖不许动"
         assert agent_link.DSH_PLUGIN_NAME not in manifest["dsh"]["profile"]["bundles"]
         assert "other-bundle" in manifest["dsh"]["profile"]["bundles"]
         assert list(profile.glob("package.json.bak-*")), "手改前必须备份"
-        assert not linked.exists(), "profile 内的插件链接应尽力清理"
+        assert not installed.exists(), "profile 里的插件副本必须删掉"
 
-    def test_no_pnpm_profile_without_plugin_is_noop(self, tmp_path, monkeypatch):
+    def test_profile_without_plugin_is_noop(self, tmp_path, monkeypatch):
         """未安装的 profile 幂等成功，且不该产生备份。"""
         profile = self._profile(tmp_path, deps={"keep-me": "^1.0.0"})
         monkeypatch.setattr(agent_link, "DSH_PROFILE_HOME", tmp_path)
-        monkeypatch.setattr(agent_link, "_pnpm_command", lambda: None)
 
         assert DshMonitor.uninstall_bridge() is True
         assert not list(profile.glob("package.json.bak-*"))
@@ -1948,7 +2030,6 @@ class TestUninstallBridgeWithoutPnpm:
         for fake in fakes:
             fake.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(agent_link, "DSH_PROFILE_HOME", tmp_path)
-        monkeypatch.setattr(agent_link, "_pnpm_command", lambda: None)
 
         assert DshMonitor.uninstall_bridge() is True
 
@@ -1960,35 +2041,25 @@ class TestUninstallBridgeWithoutPnpm:
         assert len(kept - fake_names) == 1, "本次卸载新建的备份必须在其中"
         assert not any(n < "package.json.bak-20260903" for n in kept), "最旧的 3 份必须被清掉"
 
-    def test_with_pnpm_still_uses_pnpm_remove(self, tmp_path, monkeypatch):
-        """有 pnpm 时保持现状：走 pnpm remove，再清 bundles，不做 JSON 手改备份。"""
+    def test_uninstall_does_not_spawn_any_node_tool(self, tmp_path, monkeypatch):
+        """卸载同样零子进程：有没有 Node/pnpm 都不影响结果。"""
         plugin = tmp_path / "current-build" / "dsh-pet-bridge"
         plugin.mkdir(parents=True)
-        profile = self._profile(
+        self._profile(
             tmp_path,
             deps={agent_link.DSH_PLUGIN_NAME: f"link:{plugin}"},
             bundles=[agent_link.DSH_PLUGIN_NAME],
         )
         monkeypatch.setattr(agent_link, "DSH_PROFILE_HOME", tmp_path)
-        monkeypatch.setattr(agent_link, "_pnpm_command", lambda: ["pnpm"])
-        calls = []
+        monkeypatch.setattr(shutil, "which", lambda *a, **k: None)
 
-        def fake_run(profile_dir, *args):
-            calls.append(args)
-            data = json.loads((profile_dir / "package.json").read_text(encoding="utf-8"))
-            data["dependencies"].pop(agent_link.DSH_PLUGIN_NAME, None)
-            (profile_dir / "package.json").write_text(
-                json.dumps(data, ensure_ascii=False), encoding="utf-8"
-            )
-            return 0, ""
+        def _no_subprocess(*a, **k):  # pragma: no cover - 触发即失败
+            raise AssertionError("卸载不得起子进程")
 
-        monkeypatch.setattr(agent_link, "_run_pnpm", fake_run)
+        monkeypatch.setattr(subprocess, "run", _no_subprocess)
+        monkeypatch.setattr(subprocess, "Popen", _no_subprocess)
 
         assert DshMonitor.uninstall_bridge() is True
-        assert calls == [("remove", agent_link.DSH_PLUGIN_NAME)]
-        manifest = json.loads((profile / "package.json").read_text(encoding="utf-8"))
-        assert agent_link.DSH_PLUGIN_NAME not in manifest["dsh"]["profile"]["bundles"]
-        assert not list(profile.glob("package.json.bak-*")), "pnpm 路径不做手改备份"
 
 
 # ============================================================================
@@ -3777,6 +3848,108 @@ class TestInstallFinishedGuard:
         assert not mgr.monitors["dsh"]._running
         assert bubbles == ["正在为 DSH 安装通信桥。"], "不得弹完成气泡"
 
+    def test_install_worker_hands_a_liveness_callback_to_the_install_chain(self, tmp_path, monkeypatch):
+        """Astra P1：安装线程必须把「这次安装还算不算数」交给安装链去判。
+
+        事后核 token 只能丢掉**信号**——那时文件已经写回磁盘了。回调必须在安装链
+        内部（每 profile 的锁内）被问，用户关掉联动后它立刻变 True。
+        """
+        app = QApplication.instance() or QApplication([])
+        bubbles = []
+        cfg = Config(base=tmp_path)
+
+        class Win:
+            def show_bubble(self, text, duration_ms=3000):
+                bubbles.append(text)
+
+            def isVisible(self):
+                return True
+
+        mgr = AgentLinkManager(Win(), cfg)
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.Yes,
+        )
+        monkeypatch.setattr(
+            DshMonitor, "uninstall_bridge", classmethod(lambda cls: True),
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        seen: dict[str, object] = {}
+
+        def fake_install(cls):
+            seen["guard_registered"] = True
+            seen["before"] = agent_link.install_cancelled()
+            entered.set()
+            assert release.wait(timeout=5.0), "测试释放信号未到达"
+            seen["after"] = agent_link.install_cancelled()
+            return (True, "ok")
+
+        monkeypatch.setattr(DshMonitor, "install_bridge", classmethod(fake_install))
+
+        mgr.set_enabled("dsh", True)
+        install_thread = self._install_thread()
+        assert entered.wait(timeout=5.0), "安装线程没有进入安装链"
+        assert seen["before"] is False, "刚点开就判失效"
+
+        mgr.set_enabled("dsh", False)          # 安装进行中用户关掉联动
+        release.set()
+        install_thread.join(timeout=5.0)
+        app.processEvents()
+        app.processEvents()
+
+        assert seen["after"] is True, "关掉联动后安装链仍认为这次安装有效"
+        assert cfg.data["agent_link"]["dsh"] is False
+        assert bubbles == ["正在为 DSH 安装通信桥。"], "不得弹完成气泡"
+
+    def test_turning_off_invalidates_the_install_intent_before_uninstalling(self, tmp_path, monkeypatch):
+        """关闭的顺序：**先**作废安装代次，**再**卸载。
+
+        反过来的话，正在跑的安装线程会在卸载之后才做锁内检查、那时它还"有效"，
+        于是把副本和登记写回去——正是 Astra P1 描述的最终状态。
+        """
+        app = QApplication.instance() or QApplication([])
+        bubbles = []
+        cfg = Config(base=tmp_path)
+
+        class Win:
+            def show_bubble(self, text, duration_ms=3000):
+                bubbles.append(text)
+
+            def isVisible(self):
+                return True
+
+        mgr = AgentLinkManager(Win(), cfg)
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.Yes,
+        )
+        release = threading.Event()
+        monkeypatch.setattr(
+            DshMonitor, "install_bridge",
+            classmethod(lambda cls: (release.wait(timeout=5.0), (True, "ok"))[1]),
+        )
+        observed: dict[str, object] = {}
+
+        def fake_uninstall(cls):
+            observed["token"] = mgr._install_token
+            observed["pending"] = dict(mgr._install_pending)
+            return True
+
+        monkeypatch.setattr(DshMonitor, "uninstall_bridge", classmethod(fake_uninstall))
+
+        mgr.set_enabled("dsh", True)
+        install_thread = self._install_thread()
+        issued = mgr._install_token
+        assert mgr._install_pending.get("dsh") == issued
+
+        mgr.set_enabled("dsh", False)         # 关闭联动
+
+        assert observed["token"] > issued, "卸载时安装代次还没作废"
+        assert observed["pending"] == {}, "卸载时还挂着「等安装完成」"
+        release.set()
+        install_thread.join(timeout=5.0)
+
     def test_stale_queued_completion_must_not_consume_reinstalled_pending(self, tmp_path, monkeypatch):
         """B9 复审 P1：disable→re-enable 两代安装交错。安装 A 完成信号已
         queued 入队但未派发时，用户关闭联动并再次开启、登记安装 B（新代次）；
@@ -3875,6 +4048,51 @@ class TestInstallFinishedGuard:
         assert any("安装完成" in b for b in bubbles), f"应有完成气泡，实际: {bubbles}"
         mgr.set_enabled("dsh", False)
         assert cfg.data["agent_link"]["dsh"] is False
+
+    def test_install_worker_always_reports_a_terminal_state(self, tmp_path, monkeypatch):
+        """安装线程抛异常也**必须**发终态：否则那一格永远停在「安装桥接中」。
+
+        旧实现是一条直线 ``ok, msg = install_bridge()`` 然后 emit：任何异常（磁盘
+        异常被漏掉、profile 清单写坏的库内部错误、Qt 对象已销毁）都会让线程带着
+        ``_install_pending["dsh"]`` 一起消失——待处理标记没人消费，用户看到的是
+        「正在安装…」永久不动，既没有失败提示也没有重试语义。
+        """
+        app = QApplication.instance() or QApplication([])
+        bubbles = []
+        cfg = Config(base=tmp_path)
+
+        class Win:
+            def show_bubble(self, text, duration_ms=3000):
+                bubbles.append(text)
+
+            def isVisible(self):
+                return True
+
+        mgr = AgentLinkManager(Win(), cfg)
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **kw: QMessageBox.StandardButton.Yes,
+        )
+
+        def boom(cls):
+            raise RuntimeError("磁盘写坏了")
+
+        monkeypatch.setattr(DshMonitor, "install_bridge", classmethod(boom))
+
+        mgr.set_enabled("dsh", True)
+        install_thread = self._install_thread()
+        install_thread.join(timeout=5.0)
+        assert not install_thread.is_alive(), "安装线程没有收尾"
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and "dsh" in mgr._install_pending:
+            app.processEvents()
+            time.sleep(0.01)
+
+        assert "dsh" not in mgr._install_pending, "待处理标记必须被终态消费掉"
+        assert cfg.data["agent_link"]["dsh"] is False, "失败不得写回开启"
+        assert not mgr.monitors["dsh"]._running
+        assert any("安装失败" in b for b in bubbles), f"必须有可见失败提示: {bubbles}"
+
 
 class TestUnknownBridgeEventReminder:
     """未知桥接事件 → 提醒用户更新/重装 bridge。
@@ -4578,7 +4796,7 @@ class TestDshTurnEndSuccessCompletion:
     def test_busy_reentry_after_failed_turn_clears_marker(self, tmp_path, monkeypatch):
         """⑨ execution/failed 之后又出现新的 busy（重试后成功）→ 既有清标语义。
 
-        依据 ``_on_agent_state`` 的 busy 入口（pet/agent_link.py:3070-3072）：
+        依据 ``_on_agent_state`` 的 busy 入口（``pet/agent_link/__init__.py::AgentLinkManager._on_agent_state``）：
         进入 working/thinking 时，只要前一个原始状态不是 error 就 discard
         ``_saw_error``——标记只跨「error→working」存活，其余 busy 入口一律算新
         一轮。所以硬失败标记被「失败后再次干活」清掉，该回合的 turn/end 恢复排定
@@ -5525,10 +5743,23 @@ class TestMultiDshInstanceIsolation:
         return mgr, mon, bubbles, alerts, resolved, sounds, clock, app
 
     @staticmethod
-    def _write(bridge: Path, name: str, *records) -> None:
-        with (bridge / name).open("a", encoding="utf-8") as f:
+    def _write(bridge: Path, name: str, *records) -> Path:
+        path = bridge / name
+        with path.open("a", encoding="utf-8") as fh:
             for rec in records:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return path
+
+    @staticmethod
+    def _age(*paths, seconds: float = 600.0) -> None:
+        """把桥文件 mtime 拨到 `seconds` 秒之前。
+
+        D2.3 A1 起「近 N 秒有活写入」本身就是在线证据（``_BRIDGE_WRITE_FRESH_S``）：
+        要被测的"DSH 整体离线"必须**没有**任何写入证据，否则夹具自相矛盾。
+        """
+        stamp = time.time() - seconds
+        for path in paths:
+            os.utime(path, (stamp, stamp))
 
     @staticmethod
     def _pump(app, seconds: float) -> None:
@@ -5662,7 +5893,7 @@ class TestMultiDshInstanceIsolation:
         """
         mgr, mon, bubbles, alerts, resolved, sounds, clock, app = self._make_rig(tmp_path, monkeypatch)
         bridge = mon.events_dir
-        monkeypatch.setattr(agent_link, "_bridge_writer_alive",
+        monkeypatch.setattr(tailers_mod, "_bridge_writer_alive",
                             lambda pid: pid != 101)   # 只有 dsh-101 的写者已死
         try:
             self._write(bridge, "dsh-101.jsonl",
@@ -5790,17 +6021,17 @@ class TestMultiDshInstanceIsolation:
     @staticmethod
     def _refuse_probe(monkeypatch):
         """把两个平台的探活边界都注入成"权限拒绝"（真分派走哪个分支都已注入）。"""
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(PermissionError(errno.EPERM, "Operation not permitted")))
-        monkeypatch.setattr(agent_link, "_win32_kernel32",
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32",
                             lambda: _FakeKernel32(open_result=0, last_error=5))
 
     @staticmethod
     def _confirm_dead_probe(monkeypatch):
         """把两个平台的探活边界都注入成"没有这个 pid"（确定已死）。"""
-        monkeypatch.setattr(agent_link, "_os_kill_signal_0",
+        monkeypatch.setattr(liveness_mod, "_os_kill_signal_0",
                             _raiser(ProcessLookupError(errno.ESRCH, "No such process")))
-        monkeypatch.setattr(agent_link, "_win32_kernel32",
+        monkeypatch.setattr(liveness_mod, "_win32_kernel32",
                             lambda: _FakeKernel32(open_result=0, last_error=87))
 
     def test_permission_denied_probe_keeps_busy_and_pending_writer(self, tmp_path, monkeypatch):
@@ -5969,6 +6200,7 @@ class TestMultiDshInstanceIsolation:
             mon._dead_probe_cursor = limit
             monkeypatch.setattr(harness_launcher, "is_running", lambda port: False)
             monkeypatch.setattr(harness_launcher, "desktop_process_running", lambda: False)
+            self._age(*bridge.glob("dsh*.jsonl"))   # 没有活写入，才是真的整体离线
             mon._probe_online()
             assert mon._online is False and not mon._owner_files
             assert mon._dead_probe_cursor == 0, "离线清空写者镜像时必须复位游标"
@@ -6021,9 +6253,10 @@ class TestMultiDshInstanceIsolation:
             mon._poll()
             assert mgr.any_busy() is True
 
-            # DSH 整体离线（真探活路径：端口与桌面端进程都探不到）
+            # DSH 整体离线（真探活路径：端口、桌面端进程、近期写入三条证据都不成立）
             monkeypatch.setattr(harness_launcher, "is_running", lambda port: False)
             monkeypatch.setattr(harness_launcher, "desktop_process_running", lambda: False)
+            self._age(*bridge.glob("dsh*.jsonl"))
             mon._probe_tick = mon._ONLINE_PROBE_EVERY_N_POLLS - 1
             mon._poll()
             assert mgr.any_busy() is False, "offline 后不得还停在上一个写者的忙态"

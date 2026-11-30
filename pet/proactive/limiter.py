@@ -16,11 +16,11 @@ import datetime
 import json
 import logging
 import os
-import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from .. import platform_facts
 from ..config import atomic_replace_with_retry
 
 
@@ -225,7 +225,7 @@ class ProactiveLimiter:
         fh = None
         try:
             fh = open(self.state_path.with_suffix(self.state_path.suffix + ".lock"), "a+b")
-            if sys.platform == "win32":
+            if platform_facts.is_windows():
                 import msvcrt
                 fh.seek(0)  # append 模式初始位置在 EOF，锁/解锁必须落在同一字节
                 # 非阻塞+短重试：allow/try_acquire 会在 GUI 线程（_on_frame_ready）调用，
@@ -252,7 +252,7 @@ class ProactiveLimiter:
         finally:
             if fh is not None:
                 try:
-                    if sys.platform == "win32":
+                    if platform_facts.is_windows():
                         import msvcrt
                         fh.seek(0)
                         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)

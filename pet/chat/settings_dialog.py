@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
+from . import agent_progress
 from .models import ChatSettings, ProviderConfig, SecretStore
 from .providers import test_connection
 from .themes import CHAT_UI_STYLE_LABELS, CHAT_UI_VIEW_ASPECT, theme_names
@@ -243,10 +244,13 @@ class ChatSettingsDialog(QDialog):
             base_url=base.base_url,
             chat_path=base.chat_path,
             model=base.model,
+            protocol=base.protocol,
             api_key_ref=f'provider/{new_id}',
             timeout=base.timeout,
             temperature=base.temperature,
             max_tokens=base.max_tokens,
+            context_window=base.context_window,
+            max_output_tokens=base.max_output_tokens,
             vision_model=base.vision_model,
             vision_same_as_chat=base.vision_same_as_chat,
             vision_base_url=base.vision_base_url,
@@ -359,6 +363,9 @@ class ChatSettingsDialog(QDialog):
             float(self.timeout.value()),
             float(self.temp.value()),
             int(self.tokens.value()),
+            # 这张表单没有协议控件（协议只在设置页改），但临时配置仍是它描述的那一份：
+            # 沿用它已保存的协议，不让测试连接与保存后的那一份说两套话。
+            protocol=p.protocol,
             verify_ssl=not self.skip_ssl.isChecked(),
         )
 
@@ -378,7 +385,13 @@ class ChatSettingsDialog(QDialog):
         self._test_thread.start()
 
     def _run_test_worker(self, provider_config: ProviderConfig):
-        ok, message = test_connection(provider_config, timeout=10.0)
+        # 与主设置页同款：后台线程里的意外异常必须落成可见失败结果，否则按钮
+        # 永远停在"测试中…"；错误文本过凭据闸，key 明文不上屏。
+        try:
+            ok, message = test_connection(provider_config, timeout=10.0)
+        except Exception as exc:  # noqa: BLE001 - worker 必须有失败出口
+            detail = agent_progress.safe_error_text(exc) or '连接测试失败'
+            ok, message = False, f'测试连接失败：{detail}'
         # 对话框可能在测试在飞时被关闭销毁（WA_DeleteOnClose）：直接
         # self._test_done.emit 会对已删 C++ 对象 RuntimeError。
         _safe_emit(self, "_test_done", ok, message)

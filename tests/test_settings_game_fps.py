@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 import json
 import os
 import re
@@ -588,7 +590,7 @@ def test_fps_row_still_exists_on_a_non_windows_platform(tmp_path, monkeypatch):
     不占位 + 卡片写原因"是岛侧既有的能力口径（同 GPU）。
     """
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
-    monkeypatch.setattr(settings_mod.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
     cfg = Config(base=tmp_path)
     dialog = settings_mod.ModernSettingsDialog(cfg, include_ai=True)
     try:

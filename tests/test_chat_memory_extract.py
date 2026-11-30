@@ -383,6 +383,7 @@ def test_service_finished_hook_exception_does_not_propagate():
     service._extract_user_text = "我不吃辣"
     service._extract_config = object()
     service._finished("r1", "回复")  # hook 炸穿也必须照常发出 finished
+    assert service.accept_finished("r1")
     assert seen == [("r1", "回复")]
 
 

@@ -1001,3 +1001,104 @@ def test_guarded_delete_yields_to_a_save_in_flight(tmp_path):
     finally:
         release.set()
         assert w.close(timeout=15.0) is True
+
+
+# ---------------------------------------------------------------- 交付票据（按提交水印）
+def _flaky_writer(tmp_path, *, fail_stem="a", fail_times=1):
+    """只在指定的第 N 次写盘失败，其余成功（真实 worker、真实队列）。"""
+    seen = {"a": 0}
+    writes = []
+
+    def write(path, payload):
+        writes.append((path.stem, payload))
+        if path.stem == fail_stem:
+            seen[fail_stem] += 1
+            if seen[fail_stem] <= fail_times:
+                raise OSError("磁盘写失败（用例注入）")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    return ss._AsyncWriter(tmp_path, write=write), writes
+
+
+def test_a_delivery_ticket_reports_its_own_failure_only(tmp_path):
+    """票据按**提交水印**算：写失败只算给包含那次提交的票据，别的票据不受影响。"""
+    writer, _writes = _flaky_writer(tmp_path)
+    try:
+        path_a = tmp_path / "a.json"
+        path_b = tmp_path / "b.json"
+
+        assert writer.submit(path_a, b"A")
+        ticket_a = writer.delivery_ticket()      # 票在提交之后取（面板就是这样用的）
+        assert writer.flush(timeout=10.0) is False, "写失败必须如实上报"
+        assert writer.ticket_state(ticket_a) == "failed", "这一轮自己的写失败没进它的票据"
+
+        # 另一个消费方（别的回合/别的 flush）把全局计数吃掉了：票据不许跟着被洗白
+        assert writer.submit(path_b, b"B")
+        ticket_b = writer.delivery_ticket()
+        assert writer.flush(timeout=10.0) is True
+        assert writer.ticket_state(ticket_b) == "ok"
+        assert writer.ticket_state(ticket_a) == "failed", "失败被后一回合的成功洗白了"
+    finally:
+        assert writer.close(timeout=5.0)
+
+
+def test_a_ticket_is_pending_until_its_watermark_settles(tmp_path):
+    """水印没追平之前，票据只能是 pending（不许提前说 ok）。"""
+    release = threading.Event()
+    entered = threading.Event()
+
+    def gated_write(path, payload):
+        entered.set()
+        assert release.wait(timeout=10.0), "测试释放信号未到达"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+
+    writer = ss._AsyncWriter(tmp_path, write=gated_write)
+    try:
+        assert writer.submit(tmp_path / "c.json", b"C")
+        # 票据按**提交之后**的水印取（面板在提交完这一轮的写之后才建屏障）
+        ticket = writer.delivery_ticket()
+        assert entered.wait(timeout=5.0)
+        assert writer.ticket_state(ticket) == "pending", "写盘还在飞，票据不许说 ok"
+        release.set()
+        assert writer.flush(timeout=10.0)
+        assert writer.ticket_state(ticket) == "ok"
+    finally:
+        release.set()
+        assert writer.close(timeout=5.0)
+
+
+def test_a_ticket_taken_after_the_failure_still_fails(tmp_path):
+    """本轮写**先失败、后取票**：票据不许因为"失败已在取票之前"就报 ok。
+
+    旧实现把 floor 取成 ticket 时刻的 `max_failed_seq`，于是自己的失败正好落在忽略
+    区间里——一次没落盘的写被当成已交付。
+    """
+    writer, _writes = _flaky_writer(tmp_path)
+    try:
+        assert writer.submit(tmp_path / "a.json", b"A")
+        assert writer.flush(timeout=10.0) is False, "写失败必须如实上报"
+        ticket = writer.delivery_ticket()          # 失败已经发生之后才取票
+        assert writer.ticket_state(ticket) == "failed", (
+            "失败先发生、后取票，票据却报 ok（自己的失败被当成忽略界限）")
+    finally:
+        assert writer.close(timeout=5.0)
+
+
+def test_an_earlier_turns_failure_is_not_counted_into_the_next_ticket(tmp_path):
+    """上一轮那次失败不该算到下一张票上（边界 = 上一张票的提交水印）。"""
+    writer, _writes = _flaky_writer(tmp_path)
+    try:
+        assert writer.submit(tmp_path / "a.json", b"A")
+        ticket_a = writer.delivery_ticket()
+        assert writer.flush(timeout=10.0) is False
+        assert writer.ticket_state(ticket_a) == "failed"
+
+        assert writer.submit(tmp_path / "b.json", b"B")
+        ticket_b = writer.delivery_ticket()
+        assert writer.flush(timeout=10.0) is True
+        assert writer.ticket_state(ticket_b) == "ok", "上一轮的失败被算到了这一票上"
+        assert writer.ticket_state(ticket_a) == "failed", "旧票的结论不许被后来的成功改写"
+    finally:
+        assert writer.close(timeout=5.0)

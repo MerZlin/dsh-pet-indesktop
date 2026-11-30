@@ -64,15 +64,33 @@ import difflib
 import errno
 import hashlib
 import json
+import logging
 import os
 import shutil
 import stat
 import tempfile
 import threading
+import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 
-from .agent_tools import _DEVICE_NAMES, ToolError, ToolOutcome, ToolSpec
+from . import docx_edit
+from . import exec_trust
+from . import os_transaction
+from .. import platform_facts
+from . import rewind_scope
+from . import tool_execution as tx
+from .agent_tools import (
+    FS_WRITE_TIMEOUT_S,
+    _DEVICE_NAMES,
+    ToolError,
+    ToolOutcome,
+    ToolSpec,
+)
+
+log = logging.getLogger(__name__)
 
 #: 单文件上限 / 单次编辑文本上限（SPEC §工具语义）。
 WRITE_MAX_BYTES = 256 * 1024
@@ -235,6 +253,38 @@ def _write_locks(*paths):
     return stack
 
 
+# ---------------------------------------------------------------- 回退快照边界
+#
+# 「这一轮到底改了什么」的账不在本模块里：sink 由装配点给（助手侧是
+# `pet.assistant.turn_rewind.TurnRewind`），经 `pet.chat.rewind_scope` 挂在**工具调用**
+# 这一层（`ToolRegistry.run_stream`）。本模块只在真正落盘的那几个原语上问一句"改前是
+# 什么""改后是什么"——不认调用者，也不认工具名。
+#
+# 为什么挂在原语上而不是工具 handler 上：一次 `fs_move` 会动两个位置（目标新建、源删掉），
+# 而 `fs_undo` 的两条成功路径分别走 `_restore_backup` 与「提交源 + 删目标」。挂在 handler
+# 上要么漏一处，要么在四个模块里各写一遍。挂在原语上还有一条好处：`fs_directory_ops` /
+# `ooxml_edit` / `pdf_document` 都复用了这些原语，于是它们的写与删**自动**被捕获，不需要
+# 它们各自配合（它们属于别的批次，改不动也不该改）。
+
+
+@contextlib.contextmanager
+def _rewind_boundary(*paths):
+    """一次落盘动作的**改前 / 改后**边界；没有快照边界时是零成本空操作。
+
+    `rewind_scope.capture` / `.settle` 自己吞掉异常：快照写不出来只让这一条改动
+    不可回退，绝不许变成"文件写不进去"。
+    """
+    targets = [str(path) for path in paths if path]
+    if not targets or not rewind_scope.active():
+        yield
+        return
+    rewind_scope.capture(targets)
+    try:
+        yield
+    finally:
+        rewind_scope.settle(targets)
+
+
 def _quiet_unlink(path) -> bool:
     """尽力删除，并**如实返回结果**（回滚路径不抛异常盖住真正的失败原因，结果不能骗人）。"""
     try:
@@ -246,6 +296,48 @@ def _quiet_unlink(path) -> bool:
 
 def _invalid_absolute_path(path: Path) -> bool:
     return any(_invalid_part(part) for part in path.parts[1:])
+
+
+# ------------------------------------------------------- 授权的"新建"前提（跟着这次调用走）
+#
+# `workspace` 档把「新建」从确认里豁免了，而那次判定发生在**动手之前**
+# （`write_kind_and_target` 按目标此刻在不在判 `create` / `overwrite`），真正的提交在
+# handler 里（`fs_write` → `_write_file`）。两步之间目标可能出现（别的程序刚建了同名
+# 文件），那时再按"写就是覆盖"的入口提交，就等于**拿一次「新建」的免确认去覆盖别人的
+# 文件**——授权判对了两步之前的事，提交面照着旧结论走。
+#
+# 所以判定的结论要跟着**这一次调用**走到提交面：`authorize_write_tools` 包过的 handler
+# 里问一句 :func:`_authorized_new_file`，就知道"这次免确认放行的凭据是不是新文件"，
+# 于是把版本条件钉成 ``os_transaction.MISSING``（排他创建，名字被抢就中止）。
+#
+# **只在放行真的靠「新建」时才置位**：`always` 档本来就授权了覆盖，把它也钉成 MISSING
+# 等于把出厂默认档的正常覆盖写打回去，是行为回归而不是加固。
+_PASS = threading.local()
+
+
+@contextlib.contextmanager
+def _authorized_pass(new_file_only: bool):
+    """在一次工具调用的范围里记下"这次免确认放行的前提"（支持嵌套，退出即恢复）。"""
+    previous = getattr(_PASS, "new_file_only", False)
+    _PASS.new_file_only = bool(new_file_only)
+    try:
+        yield
+    finally:
+        _PASS.new_file_only = previous
+
+
+def _authorized_new_file() -> bool:
+    """这次调用是不是"只被授权成新建"（覆盖并没有被授权）。"""
+    return bool(getattr(_PASS, "new_file_only", False))
+
+
+def _appeared_text(target: Path) -> str:
+    """"新建"被授权之后目标才出现：说清发生了什么、什么都没动、接下来怎么办。"""
+    return (
+        f"{target.name} 在这次「新建」被授权之后已经被创建了：本次**没有写入**，"
+        "也没有覆盖它（那个文件一个字节都没动）。先看一眼它是什么，"
+        "再决定是换个文件名新建，还是明确要我覆盖它。"
+    )
 
 
 def _check_parts(parts) -> None:
@@ -265,7 +357,7 @@ def _protected_dirs() -> tuple[Path, ...]:
         if raw:
             values.append(Path(raw))
     values.append(Path.home() / "AppData")
-    if os.name == "nt":
+    if platform_facts.is_windows():
         for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
             drive = Path(f"{letter}:\\")
             try:
@@ -503,7 +595,9 @@ def _drop_published_target(target: Path, token) -> tuple[bool, str]:
         return False, TARGET_FOREIGN
     if not _identity_unchanged(info, token):
         return False, TARGET_MODIFIED
-    removed = _quiet_unlink(target)
+    # 回退边界只包**删除**这一下：上面三条判据失败时一个字节都没动，不该去拍快照。
+    with _rewind_boundary(target):
+        removed = _quiet_unlink(target)
     return removed, (TARGET_REMOVED if removed else TARGET_UNLINK_FAILED)
 
 
@@ -568,9 +662,14 @@ def _publish_new_file(staged: Path, target: Path) -> tuple[int, int, int, int]:
 
 
 def _commit_new_file(staged: Path, target: Path) -> tuple[int, int, int, int]:
-    """不覆盖提交 + 统一清理临时文件；返回 ``(dev, ino, size, mtime_ns)`` 发布凭据。"""
+    """不覆盖提交 + 统一清理临时文件；返回 ``(dev, ino, size, mtime_ns)`` 发布凭据。
+
+    这是**所有"新建一个文件"的唯一落点**（`fs_move` 的目标、撤销时把源提交回来、
+    `fs_pdf_create`、`fs_copy`），所以回退快照挂在这里就一次覆盖四类新建。
+    """
     try:
-        return _publish_new_file(staged, target)
+        with _rewind_boundary(target):
+            return _publish_new_file(staged, target)
     finally:
         _quiet_unlink(staged)
 
@@ -619,15 +718,117 @@ def _backup_existing(target: Path, root: Path) -> Path | None:
     return backup
 
 
-def _write_file(target: Path, data: bytes, root: Path) -> Path | None:
-    """备份旧内容 + 原子替换是**一个**提交：两步之间不许同进程的写面插进来。"""
+# ---------------------------------------------------------------- 备份旁的"发布后身份"
+#
+# 为什么每份 `.bak` 旁边还要记一条：`fs_undo` **不过写授权层**（它是自己那次改动的回滚），
+# 所以"能不能盖掉盘上这一份"只能由它自己判。原来的判据只看**恢复期间**有没有人动过目标
+# （`_restore_backup` 进守卫时现取当前版本），于是这样一串动作会静默吃掉用户的内容：
+#   我们写 V2（备份里是 V1）→ 用户自己改成 V3 → `fs_undo` 把 V1 盖回去，V3 没了。
+# 补的是**另一半**判据：写成功之后把"我们发布出去的那一版"记在这份备份旁边，撤销恢复时
+# 拿它当**版本条件**（`VersionGuard` 的 `expected`）——目标不是那一版就中止，一个字节都
+# 不动。没有这条记录的历史备份（本次改动之前拍的）没有判据可核，退回改动前的行为。
+#
+# 旁证是**旁路**：写不出去只记一条警告，绝不因此让写文件失败；代价是那一份备份退化成
+# "没有判据可核"的旧语义（撤销照旧能恢复，但不会因为版本不符而拒）。
+
+#: 旁证的扩展名：拼在备份名之后 ⇒ ``名字.<时间戳>.bak.json``（`_latest_backup` 只认
+#: ``.bak`` 结尾，所以旁证不会被当成一份备份）。
+PUBLISHED_RECORD_SUFFIX = ".json"
+
+#: 备份恢复被"发布后版本不符"挡下时的原因码：盘上那一份是用户后来写的，一个字没动。
+FS_UNDO_TARGET_CHANGED = "fs_undo_target_changed"
+
+
+def _published_record_path(backup: Path) -> Path:
+    """一份备份对应的旁证路径（与它同级、同名前缀，``.bak.json`` 结尾）。"""
+    return backup.with_name(backup.name + PUBLISHED_RECORD_SUFFIX)
+
+
+def _record_published(backup: Path | None, published) -> None:
+    """记下"这次写完以后目标长什么样"：``(dev, ino, size, mtime_ns)``。
+
+    调用点必须**在那份备份所对应的写入发布成功之后**（备份是写之前拍的），两者一一对应
+    ——`_latest_backup` 挑最新那份备份时，读到的就是它自己那一次写出来的身份。
+
+    **绝不抛**：这里是旁路，记录写不出去只让那一份备份退化成旧语义（撤销照旧能恢复，
+    只是不核版本），不允许把一次已经成功的写变成"报失败但文件已经变了"。
+    """
+    if backup is None or not published:
+        return
+    record = _published_record_path(backup)
+    payload = {
+        "version": 1,
+        "backup": str(backup),
+        "published": [int(item) for item in published],
+        "recorded_at": datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT),
+    }
+    try:
+        record.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:  # noqa: BLE001 - 旁路：见上面"绝不抛"
+        log.warning("备份旁证写不出去（这一份撤销时不核版本）：%s", record, exc_info=True)
+
+
+def _published_identity(backup: Path) -> tuple[int, int, int, int] | None:
+    """读那份备份记下的"发布后身份"；没有/读不懂/形状不对 → ``None``（旧备份语义）。"""
+    record = _published_record_path(backup)
+    try:
+        raw = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    values = raw.get("published")
+    if not isinstance(values, list) or len(values) != 4:
+        return None
+    try:
+        return tuple(int(item) for item in values)     # type: ignore[return-value]
+    except (TypeError, ValueError):
+        return None
+
+
+def _write_file(target: Path, data: bytes, root: Path, *, expected=None) -> Path | None:
+    """**统一提交面**：版本条件 + 备份 + staging + 发布，整段在同一个守卫里。
+
+    ``expected``（K4D-FIX）：
+    - 四元组：必须是这一份（读改写链把它从"读之前"带下来）；
+    - ``MISSING``：目标必须还不存在（`fs_write` 在"这次只被授权成新建"时用它，见
+      :func:`_authorized_new_file`）；
+    - ``None``：现在取（"写就是覆盖"的入口，例如 `always` 档下的 `fs_write`）。
+
+    守卫从**备份之前**就打开：备份、staging、fsync 全程别人打不开写（Windows），
+    发布时再按句柄身份核对，冲突就中止且不覆盖别人（见 `os_transaction`）。发布成功
+    之后把**发布出去的那一版身份**记到这份备份旁边（:func:`_record_published`），
+    `fs_undo` 的恢复据此核"盘上是不是还是我们写的那一版"。
+
+    回退快照的边界包住**发布**这一段（`fs_write` / `fs_edit` / Word 定点改三条工具
+    路径都汇到这里）：改前副本必须在 publish 之前落到快照里，改后状态在 publish
+    之后记。写失败也在 finally 里收口成"没变"，绝不留下一条未收口的账——那会让
+    整轮变成"不可恢复"。
+    """
+    # K5：**提交之前**最后一个检查点。写链本身是原子的（staging + 版本条件 + 发布），
+    # 一旦进了这个 with 就不再理会取消——半截提交比"多做一步"危险得多。
+    tx.checkpoint('写文件之前')
     with _write_lock_for(target):
+        # K5：**取锁之后、备份/staging 之前再查一次**。锁内到发布之间是不可中断的
+        # 原子段（半截提交比"多做一步"危险得多），所以取消只能停在这条线上；
+        # 停在这里时目标文件一个字节都没动，也没有 staging 残留。
+        tx.checkpoint('取锁之后、备份与 staging 之前')
         _ensure_parent(target, root)
-        backup = _backup_existing(target, root)
-        try:
-            _atomic_write_bytes(target, data)
-        except OSError as exc:
-            raise ToolError(f"写入失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+        with _rewind_boundary(target):
+            try:
+                with os_transaction.VersionGuard(target, expected) as guard:
+                    backup = _backup_existing(target, root)
+                    try:
+                        staged = os_transaction.stage_bytes(target, data)
+                    except OSError as exc:
+                        raise ToolError(_write_error_text(exc), code="fs_write_failed") from exc
+                    # 发布凭据记在**这份备份**旁边：撤销恢复时用它当版本条件
+                    # （见 `_record_published` 上面那段注释）。
+                    _record_published(backup, guard.publish(staged))
+            except os_transaction.VersionError as exc:
+                raise ToolError(str(exc), code=exc.code) from exc
+            except OSError as exc:
+                raise ToolError(_write_error_text(exc), code="fs_write_failed") from exc
     return backup
 
 
@@ -675,13 +876,70 @@ def _latest_backup(target: Path, root: Path) -> Path | None:
 
 
 def _restore_backup(target: Path, backup: Path, root: Path) -> Path | None:
+    """撤销：把备份内容发布回目标，**同样按版本条件**（K4D-FIX）。
+
+    版本条件有**两个来源**，取哪个由那份备份旁边有没有"发布后身份"决定：
+
+    * 有（`_record_published` 记的）：``expected`` 就是**我们上次发布出去的那一版**。
+      目标不是那一版 ⇒ 用户（或别的程序）在我们写完以后又改过它，那是**更新的**内容，
+      拿旧副本盖掉它就是丢数据 ⇒ 中止（``fs_undo_target_changed``）。目标已经被删掉
+      （路径上什么都没了）不算"更新的版本"，照旧恢复——那正是撤销想做的事。
+    * 没有（本次改动之前拍的历史备份）：退回旧判据"恢复期间没人动过它"
+      （进入守卫时现取当前版本），否则升级用户的历史备份会一夜之间全撤不回来。
+
+    守卫全程持有，发布时按句柄身份再核一次，所以"核完到发布之间被别人改过"同样中止。
+
+    回退快照的边界在这里：`fs_undo` 走备份链的那条成功路径**不经过** `_write_file`
+    （它自己 staging + 发布），少了这个钩子就等于"agent 自己撤了一次单文件，回合级
+    `/undo` 却以为这一轮没动过它"。
+
+    撤销本身也备份当前状态（可逆），那份备份同样记下"这次恢复发布出去的是哪一版"，
+    于是"撤销的撤销"与普通撤销受同一个判据保护。
+    """
     _ensure_parent(target, root)
-    current_backup = _backup_existing(target, root)
-    try:
-        _atomic_copy(backup, target)
-    except OSError as exc:
-        raise ToolError(f"撤销失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+    with _write_lock_for(target):
+        published = _published_identity(backup)
+        try:
+            if published is None:
+                expected = os_transaction.version_of(target)
+            elif os.path.lexists(str(target)):
+                expected = published
+            else:
+                expected = os_transaction.MISSING   # 路径空了：没有"更新的版本"可盖
+        except os_transaction.VersionError as exc:
+            raise ToolError(str(exc), code=exc.code) from exc
+        try:
+            # 备份放在**守卫之内**：版本不符要在"拍当前状态副本"之前就中止，
+            # 否则每次被拒都在备份链尾部留一份"和当前内容一样"的副本，下一次
+            # 撤销会挑中它、报成功却什么都没变（用户再也撤不回真正的那一版）。
+            # 但它仍在**回退快照边界之外**：备份失败不等于这次撤销动过文件。
+            with os_transaction.VersionGuard(target, expected) as guard:
+                current_backup = _backup_existing(target, root)
+                with _rewind_boundary(target):
+                    staged = os_transaction.stage_from(backup, target)
+                    landed = guard.publish(staged)
+        except os_transaction.VersionError as exc:
+            raise _restore_version_error(target, exc, published) from exc
+        except OSError as exc:
+            raise ToolError(f"撤销失败（{type(exc).__name__}）", code="fs_write_failed") from exc
+        _record_published(current_backup, landed)
     return current_backup
+
+
+def _restore_version_error(target: Path, exc, published) -> ToolError:
+    """恢复被版本条件挡下时的那句话：是"用户后来改过"就说清，其它照旧透传。
+
+    只有**有发布记录**且目标仍在盘上时才改口径：那种情形下真正的理由是"它比我们写的
+    那一版更新"，说"读之后被改过，请重新读一遍再改"会让用户以为要重新读文件再撤销。
+    """
+    if (published is not None and exc.code == os_transaction.CODE_CHANGED
+            and os.path.lexists(str(target))):
+        return ToolError(
+            f"{target.name} 在我们上次写完以后又被改过了（盘上不是我们发布的那一版），"
+            "所以这次撤销没有执行，也没有动任何文件：那份更新的内容还在原处。"
+            "确实要回到旧版本，请先明确告诉我要用哪一份备份覆盖它。",
+            code=FS_UNDO_TARGET_CHANGED)
+    return ToolError(str(exc), code=exc.code)
 
 
 # ---------------------------------------------------------------- 移动（fs_move）
@@ -998,7 +1256,16 @@ def _encode_text(text: str) -> bytes:
         raise ToolError("文本不是合法的 UTF-8", code="fs_decode") from exc
 
 
-def _read_text_file(target: Path) -> str:
+def _read_text_file(target: Path) -> tuple[str, "object"]:
+    """读文本 + 它的真实形态（编码/BOM/换行）；二进制与错编码明确拒绝。
+
+    K4C（F1）：以前这里硬编码 UTF-8，于是编辑一个 GB18030 的 CSV 会在**读**这一步就
+    报「编码不支持」——用户手里那些国产软件导出的表格全都改不了。现在解码交给
+    ``fs_structured.decode_bytes``（同一套 UTF-8/BOM/UTF-16/GB18030 判定），写回时按
+    检测到的编码与 BOM 原样编码，`fs_edit` 因此不会把文件悄悄变成另一种编码。
+    """
+    from . import fs_structured as fsx
+
     if not target.exists():
         raise ToolError("文件不存在", code="fs_not_found")
     if target.is_dir():
@@ -1010,12 +1277,84 @@ def _read_text_file(target: Path) -> str:
         raise ToolError(f"读取失败（{type(exc).__name__}）") from exc
     if len(data) > WRITE_MAX_BYTES:
         raise ToolError(f"文件超过 {WRITE_MAX_BYTES // 1024} 千字节上限，没有编辑", code="fs_write_too_large")
-    if b"\x00" in data:
-        raise ToolError("这不是文本文件（含二进制内容），没有编辑", code="fs_binary")
     try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ToolError("无法按 UTF-8 解码，没有编辑", code="fs_decode") from exc
+        return fsx.decode_bytes(data)
+    except fsx.StructuredError as exc:
+        raise ToolError(str(exc), code=exc.code) from exc
+
+
+def _encode_for(target: Path, text: str, meta) -> bytes:
+    """按原文件的编码 + BOM 写回；表示不了新文字就明确拒绝（不偷换编码）。"""
+    from . import fs_structured as fsx
+
+    try:
+        return fsx.encode_text(text, meta)
+    except fsx.StructuredError as exc:
+        raise ToolError(f"{target.name}：{exc}", code=exc.code) from exc
+
+
+def _read_docx_bytes(target: Path) -> bytes:
+    """整份 .docx 读进内存（上限在读之前就查，不把超大文件拉进内存）。
+
+    上限口径与 ``docx_edit`` / ``attachments`` 一致（20MB）：Word 文档是压缩包，
+    带图的简历常常几百 KB，**不能**沿用文本编辑那条 256 KB 上限。
+    """
+    if not target.exists():
+        raise ToolError("文件不存在", code="fs_not_found")
+    if target.is_dir():
+        raise ToolError("这是一个目录，请用 fs_list 查看", code="fs_is_directory")
+    limit = docx_edit.MAX_DOCX_BYTES
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        raise ToolError(f"读取失败（{type(exc).__name__}）") from exc
+    if size > limit:
+        raise ToolError(
+            f"Word 文件超过 {limit // (1024 * 1024)}MB，没有编辑", code="docx_too_large")
+    try:
+        with open(target, "rb") as handle:
+            return handle.read(limit + 1)
+    except OSError as exc:
+        raise ToolError(f"读取失败（{type(exc).__name__}）") from exc
+
+
+def _source_token(target: Path) -> object:
+    """读之前的期望版本：四元组或 ``MISSING``；**取不到就抛**（K4D-FIX）。
+
+    返回 ``None`` 表示"不设防"是旧的漏洞：读不到版本信息时正该停手，因为版本条件
+    取不到的写入等于闭着眼睛覆盖别人的内容。
+    """
+    try:
+        return os_transaction.version_of(target)
+    except os_transaction.VersionError as exc:
+        raise ToolError(str(exc), code=exc.code) from exc
+
+
+def _check_source_unchanged(target: Path, token, *, action: str = "编辑") -> None:
+    """提交前复核（**同进程写面**的最后一道软检查；跨进程由发布面的守卫负责）。
+
+    真正的强判据在 :class:`os_transaction.VersionGuard`：它从读之前就把目标的一个
+    句柄握在手里（Windows 上其它进程**打不开写**），发布时再按句柄身份核对。这里
+    只是给调用方一个"早早说清为什么不动手"的位置（例如注册表里的编辑前置条件）。
+    """
+    if token is None or token is os_transaction.MISSING:
+        return
+    current = _source_token(target)
+    if current == token:
+        return
+    raise ToolError(
+        f"{target.name} 在读取之后被别的程序改过了：{action}没有写入（原件保持别人那一版）。"
+        "继续用旧内容写会把别人的改动盖掉，请重新读一遍确认后再改",
+        code="fs_file_changed_on_disk")
+
+
+def _write_error_text(exc) -> str:
+    """写失败的**人话**：占用与权限要分开说，别让用户去"修文件"修一个没坏的文件。"""
+    if isinstance(exc, PermissionError) and getattr(exc, "winerror", 0) in (32, 33):
+        return "写入失败：文件正被别的程序占用（先关掉占用它的程序再试）"
+    if isinstance(exc, PermissionError):
+        return "写入失败：没有修改这个文件的权限（只读属性或权限不足）"
+    return f"写入失败（{type(exc).__name__}）"
 
 
 def _nearest_line(text: str, needle: str) -> tuple[int, str] | None:
@@ -1045,7 +1384,13 @@ def _count_occurrences(text: str, needle: str) -> int:
 
 
 def fs_write(args: dict, root=None) -> ToolOutcome:
-    """创建/覆写工作区内的 UTF-8 文本文件（原子写 + 旧内容备份）。"""
+    """创建/覆写工作区内的 UTF-8 文本文件（原子写 + 旧内容备份）。
+
+    ``expected`` 跟着**授权结论**走（2026-11-01）：这次免确认放行的凭据如果是"目标还
+    不存在"（`workspace` 档的新建豁免），提交面就按 ``MISSING`` 走排他创建——目标在
+    授权之后出现时中止且不覆盖（见 :func:`_authorized_new_file`）。其余入口（`always`
+    档、`fs_edit`/补丁那种读改写链）各自带自己的版本条件，行为不变。
+    """
     workspace = _workspace_root(root)
     target = resolve_workspace_path(args.get("path"), workspace)
     content = _text_arg(args, "content")
@@ -1055,10 +1400,17 @@ def fs_write(args: dict, root=None) -> ToolOutcome:
             f"内容超过 {WRITE_MAX_BYTES // 1024} 千字节上限，没有写入",
             code="fs_write_too_large",
         )
-    if b"\x00" in data:
+    if "\x00" in content:
         raise ToolError("这不是文本内容（含二进制内容），没有写入", code="fs_binary")
     status = (f"✍️ 正在写入：{target}",)
-    backup = _write_file(target, data, workspace)
+    new_file_only = _authorized_new_file()
+    expected = os_transaction.MISSING if new_file_only else None
+    try:
+        backup = _write_file(target, data, workspace, expected=expected)
+    except ToolError as exc:
+        if new_file_only and exc.code == os_transaction.CODE_CHANGED:
+            raise ToolError(_appeared_text(target), code=exc.code) from None
+        raise
     body = f"已写入：{target}\n字节数：{len(data)}"
     if backup is not None:
         body += f"\n原内容备份：{backup}"
@@ -1079,13 +1431,17 @@ def fs_edit(args: dict, root=None) -> ToolOutcome:
                 f"{label} 超过 {EDIT_TEXT_MAX_BYTES // 1024} 千字节上限，没有编辑",
                 code="fs_write_too_large",
             )
+    if docx_edit.is_docx_path(target):
+        return _fs_edit_docx(target, old_text, new_text, workspace)
+    _refuse_uneditable_format(target)
 
     # 「读 → 唯一匹配校验 → 生成新全文 → 写」必须是**一段**：读在锁外时，另一个写者可以
     # 在读到旧文本之后写入新文本，本次编辑再用旧快照把它整份盖掉并报成功（丢的是别人的
     # 更新）；文件刚被 fs_move 移走时，编辑还能把旧路径凭空重建出来。整段放进该路径的
     # 进程内写锁里，``_write_file`` 里面再取一次同一把锁是安全的（``RLock`` 可重入）。
     with _write_lock_for(target):
-        text = _read_text_file(target)
+        token = _source_token(target)
+        text, meta = _read_text_file(target)
         occurrences = _count_occurrences(text, old_text)
         if occurrences == 0:
             hint = _nearest_line(text, old_text)
@@ -1104,15 +1460,18 @@ def fs_edit(args: dict, root=None) -> ToolOutcome:
         index = text.index(old_text)
         line_no = text.count("\n", 0, index) + 1
         new_content = text[:index] + new_text + text[index + len(old_text):]
-        data = _encode_text(new_content)
+        # 按**原文件的编码 + BOM** 写回（GB18030 的文件改完还是 GB18030）。
+        data = _encode_for(target, new_content, meta)
         if len(data) > WRITE_MAX_BYTES:
             raise ToolError(
                 f"编辑后文件超过 {WRITE_MAX_BYTES // 1024} 千字节上限，没有写入",
                 code="fs_write_too_large",
             )
-        if b"\x00" in data:
+        # NUL 判据看**文本**不看写回的字节：UTF-16 的编码天然含 0x00，拿字节判会把
+        # 一份正常的 UTF-16 文本当成二进制拒掉（读得出来却改不了）。
+        if "\x00" in new_content:
             raise ToolError("这不是文本内容（含二进制内容），没有写入", code="fs_binary")
-        backup = _write_file(target, data, workspace)
+        backup = _write_file(target, data, workspace, expected=token)
 
     lines = text.splitlines()
     before = lines[line_no - 2] if line_no >= 2 and line_no - 2 < len(lines) else ""
@@ -1122,6 +1481,67 @@ def fs_edit(args: dict, root=None) -> ToolOutcome:
         f"已在 {target} 替换第 {line_no} 行。\n"
         f"上下文：\n{_clip(before, 100)}\n{_clip(after, 100)}"
     )
+    shape = _text_shape_note(meta)
+    if shape:
+        body += f"\n{shape}"
+    if backup is not None:
+        body += f"\n原内容备份：{backup}"
+    return ToolOutcome(body, True, (f"✂️ 正在编辑：{target}",))
+
+
+def _text_shape_note(meta) -> str:
+    """编辑后的形态交代：原编码不是 UTF-8 / 带 BOM / 换行方式，如实告诉用户。"""
+    from . import fs_structured as fsx
+
+    summary = fsx.meta_summary(meta)
+    if not summary:
+        return ""
+    return f"保持原文件形态：{summary}"
+
+
+def _refuse_uneditable_format(target: Path) -> None:
+    """Office / PDF 的字节不是"一段文本"：在这里明确拒绝，别让它们走文本改写。"""
+    from . import ooxml_edit as ox
+    from . import pdf_document as pdf
+
+    if pdf.is_pdf_path(target):
+        raise ToolError(
+            "PDF 不支持原地编辑：改变内容要重建整份文件的对象结构，"
+            "而把页面栅格化重打印会把可选择的文字变成图片，那是冒充原文编辑。"
+            "要改内容请编辑源文件（.docx/.xlsx/.pptx/.md）再重新导出 PDF；"
+            "本工具对这份 PDF **没有写入任何字节**",
+            code="pdf_edit_unsupported")
+    if ox.suffix_kind(target) in ("xlsx", "pptx"):
+        raise ToolError(
+            "表格/幻灯片请用 fs_office_edit（它按单元格/幻灯片定点改，"
+            "并保留样式、图片、关系与宏）；fs_edit 只改纯文本与 Word 正文",
+            code="office_use_office_edit")
+
+
+def _fs_edit_docx(target: Path, old_text: str, new_text: str, root: Path) -> ToolOutcome:
+    """Word 文档的定点改：**同一把路径锁 + 同一个 ``_write_file`` 提交**。
+
+    写法一个字都没换：读 → 生成新内容 → :func:`_write_file`（备份 + 同目录临时文件
+    + ``os.replace``）。所以 ``.feiyu-backup`` 与 ``fs_undo`` 对 .docx 与对文本完全
+    同一条路——这里不新增任何绕过备份的写入口。
+    """
+    with _write_lock_for(target):
+        token = _source_token(target)
+        data = _read_docx_bytes(target)
+        try:
+            result = docx_edit.replace_docx_text(data, old_text, new_text)
+        except docx_edit.DocxEditError as exc:
+            raise ToolError(str(exc), code=exc.code) from exc
+        backup = _write_file(target, result.data, root, expected=token)
+
+    body = (
+        f"已在 {target} 的 Word 正文里替换（只改文字，样式/图片/表格结构没动）。\n"
+        f"改前：{_clip(result.before_text, 100)}\n"
+        f"改后：{_clip(result.after_text, 100)}\n"
+        f"上下文：\n{_clip(result.prev_text, 100)}\n{_clip(result.next_text, 100)}"
+    )
+    if result.merge_note:
+        body += f"\n{result.merge_note}"
     if backup is not None:
         body += f"\n原内容备份：{backup}"
     return ToolOutcome(body, True, (f"✂️ 正在编辑：{target}",))
@@ -1185,7 +1605,12 @@ def fs_move(args: dict, root=None, roots=()) -> ToolOutcome:
 
 def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
                      workspace: Path) -> ToolOutcome:
-    """移动的事务主体：**调用方已持有 源 + 目标 的进程内写锁**。"""
+    """移动的事务主体：**调用方已持有 源 + 目标 的进程内写锁**。
+
+    K5：锁内动手之前是**真实**的检查点（取消在这里停下时磁盘一个字节都没变）；
+    之后的"写日志 + 备份 + 改名"是不可中断的命名段——半截的移动比"多做一步"危险。
+    """
+    tx.checkpoint('移动文件之前')
     try:
         info = os.lstat(str(source))
     except OSError as exc:
@@ -1337,7 +1762,10 @@ def _move_under_lock(source: Path, target: Path, raw_target: Path | None,
             "fs_move_target_modified")
 
     try:
-        os.unlink(str(source))
+        # 删源是这一轮对**源路径**的最后一笔改动：改前副本必须在这一下之前拍好，
+        # 否则回合级 `/undo` 只能把目标撤掉、却永远搬不回源。
+        with _rewind_boundary(source):
+            os.unlink(str(source))
     except OSError as exc:
         freed, verdict = _rollback_move(target, backup, journal, "unlink_failed",
                                         target_token=target_token)
@@ -1430,6 +1858,8 @@ def _undo_move(entry: dict, journal: Path, workspace: Path, roots=()) -> ToolOut
     _check_target_unchanged(entry, target)
 
     _ensure_move_parent(source, allowed)
+    # K5：搬回原处之前是真实检查点（此时源位置还空着、目标仍在，停下不会半途而废）。
+    tx.checkpoint('把文件搬回原处之前')
     try:
         staged = _stage_copy(backup, source.parent, source.name)
     except OSError as exc:
@@ -1510,7 +1940,10 @@ def fs_undo(args: dict, root=None, roots=()) -> ToolOutcome:
     1. 有未撤销的移动日志，且目标**仍是日志记的那一份**（``(dev, ino, size,
        mtime_ns)`` 一致）→ 撤销移动（把文件搬回原处）；
     2. 该路径有写入/编辑备份（``.feiyu-backup`` 里的 ``.bak`` 链）→ 恢复最新一份。
-       移动之后又被写过、编辑过时身份必然不符，也走这里；
+       移动之后又被写过、编辑过时身份必然不符，也走这里。**恢复前核"发布后版本"**：
+       那份备份旁边记着我们上次写出去的是哪一版（`_record_published`），盘上不是那一版
+       就是用户后来改过的更新内容 → 拒（``fs_undo_target_changed``），一个字节不覆盖；
+       没有那条记录的历史备份退回旧口径（只核"恢复期间没人动过它"）；
     3. 有移动日志、身份不符、又没有可恢复的备份 → ``fs_move_target_changed``；
     4. 移动已经撤销过、目标位置又空着 → ``fs_move_already_undone``；
     5. 以上都不是 → ``fs_no_backup``。
@@ -1556,6 +1989,14 @@ def _undo_under_lock(workspace: Path, target: Path, roots=()) -> ToolOutcome:
         if _undone_move_journal(workspace, target) and not os.path.lexists(str(target)):
             raise ToolError("这次移动已经撤销过了，不能重复撤销",
                             code="fs_move_already_undone")
+        # K4C：新建（生成）的文件没有旧内容可备份，靠创建记录撤销；判据同样是身份四元组。
+        created = _live_create_journal(workspace, target)
+        if created is not None:
+            return _undo_created_file(target, created[0], created[1])
+        if _undone_create_journal(workspace, target) and not os.path.lexists(str(target)):
+            raise ToolError(
+                "这份生成的文件已经撤销过了，不能重复撤销",
+                code="fs_created_already_undone")
         raise ToolError("这个路径没有可撤销的备份", code="fs_no_backup")
     current_backup = _restore_backup(target, backup, workspace)
     body = f"已撤销：{target}\n恢复自：{backup}"
@@ -1566,30 +2007,664 @@ def _undo_under_lock(workspace: Path, target: Path, roots=()) -> ToolOutcome:
     return ToolOutcome(body, True, (f"↩️ 正在撤销：{target}",))
 
 
+# ---------------------------------------------------------------- 生成文件的创建记录（K4C）
+#
+# `fs_pdf_create` 这类"新建文件"没有旧内容可备份，所以它原来**撤不了**：fs_undo 找不到
+# 备份就报"没有可撤销的备份"。这里给"生成"补一份可验证身份的记录：
+#   `.feiyu-backup/_created/<目标哈希>/create-<时间戳>.json`
+# 记 `(dev, ino, size, mtime_ns)`。撤销时：
+#   * 身份四元组全一致 → 这份文件还是我们生成的那一份（没被任何人改过）→ 安全删除；
+#   * 任一项不一致   → 用户/别的工具改过它，撤销"生成"就等于删掉别人的内容 → 拒绝；
+#   * 文件已经不在   → 如实说"已经没有了"（不是"撤销成功"）。
+
+CREATED_JOURNAL_DIR_NAME = "_created"
+
+
+def _created_journal_root(root: Path, *, create: bool) -> Path | None:
+    backup_root = root / BACKUP_DIR_NAME
+    if not create:
+        base = backup_root / CREATED_JOURNAL_DIR_NAME
+        if not _is_dir(base) or _is_link_like(base):
+            return None
+        real_base = _real(base)
+        if not _within(real_base, backup_root) or not _within(real_base, root):
+            return None
+        return real_base
+    ensured = _ensure_backup_root(root)
+    return _ensure_under(ensured, ensured / CREATED_JOURNAL_DIR_NAME, "生成记录目录")
+
+
+def _created_journal_dir(root: Path, target, *, create: bool) -> Path | None:
+    base = _created_journal_root(root, create=create)
+    if base is None:
+        return None
+    bucket = base / _journal_key(target)
+    if not create:
+        if not _is_dir(bucket) or _is_link_like(bucket):
+            return None
+        return bucket
+    return _ensure_under(base, bucket, "生成记录目录")
+
+
+def record_created_file(target, root, identity) -> Path:
+    """记录"这份文件是助手生成的"（含发布凭据 ``(dev, ino, size, mtime_ns)``）。
+
+    写不出记录会抛 ``ToolError``：调用方要么把失败说出来，要么自己决定要不要回滚 ——
+    绝不能"文件生成了、撤销却不可用"却不吭声。
+    """
+    workspace = _workspace_root(root)
+    bucket = _created_journal_dir(workspace, Path(target), create=True)
+    stamp = datetime.now(timezone.utc).strftime(_BACKUP_STAMP_FORMAT)
+    candidate = bucket / f"create-{stamp}.json"
+    counter = 0
+    while os.path.lexists(str(candidate)):
+        counter += 1
+        candidate = bucket / f"create-{stamp}-{counter}.json"
+    entry = {
+        "kind": "created",
+        "version": 1,
+        "created_at": stamp,
+        "path": str(target),
+        "identity": [int(item) for item in identity],
+    }
+    try:
+        _atomic_write_bytes(candidate, json.dumps(entry, ensure_ascii=False,
+                                                  indent=2).encode("utf-8"))
+    except OSError as exc:
+        raise ToolError(f"写生成记录失败（{type(exc).__name__}）",
+                        code="fs_write_failed") from exc
+    return candidate
+
+
+def _iter_create_journals(root: Path, target: Path) -> list:
+    bucket = _created_journal_dir(root, target, create=False)
+    if bucket is None:
+        return []
+    out: list = []
+    try:
+        entries = sorted(bucket.glob("create-*.json"))
+    except OSError:
+        return out
+    for path in entries:
+        if _is_link_like(path) or not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("kind") == "created":
+            out.append((path, data))
+    return out
+
+
+def _live_create_journal(root: Path, target: Path) -> tuple[Path, dict] | None:
+    found: tuple[Path, dict] | None = None
+    for path, entry in _iter_create_journals(root, target):
+        if entry.get("undone_at") or entry.get("rolled_back_at"):
+            continue
+        if not _same_path(entry.get("path") or "", target):
+            continue
+        found = (path, entry)
+    return found
+
+
+def _undone_create_journal(root: Path, target: Path) -> bool:
+    for _path, entry in _iter_create_journals(root, target):
+        if entry.get("undone_at") and _same_path(entry.get("path") or "", target):
+            return True
+    return False
+
+
+def _recorded_create_identity(entry: dict):
+    recorded = entry.get("identity")
+    if not (isinstance(recorded, list) and len(recorded) == 4):
+        return None
+    try:
+        return tuple(int(item) for item in recorded)
+    except (TypeError, ValueError):
+        return None
+
+
+def _mark_created_journal(path: Path, **fields) -> None:
+    """给创建记录打标记（``_mark_journal`` 只认移动日志的 ``kind="move"``，不能复用）。"""
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(entry, dict) or entry.get("kind") != "created":
+        return
+    entry.update(fields)
+    try:
+        _atomic_write_bytes(path, json.dumps(entry, ensure_ascii=False,
+                                             indent=2).encode("utf-8"))
+    except OSError:
+        pass  # 标记写不进去不改判结果：删除本身已经做完
+
+
+def _undo_created_file(target: Path, journal: Path, entry: dict) -> ToolOutcome:
+    """按创建记录撤销一次"生成"：**身份四元组全一致**才删，其它情况一律如实拒绝。"""
+    if not os.path.lexists(str(target)):
+        _mark_created_journal(journal, undone_at=datetime.now(timezone.utc).strftime(
+            _BACKUP_STAMP_FORMAT), undone_kind="created_missing")
+        raise ToolError(
+            "这份生成的文件已经不在了（可能被手动删掉了），没有可撤销的东西",
+            code="fs_created_missing")
+    identity = _recorded_create_identity(entry)
+    try:
+        info = os.lstat(str(target))
+    except OSError as exc:
+        raise ToolError(f"读取目标文件失败（{type(exc).__name__}）",
+                        code="fs_created_missing") from exc
+    if identity is None or not _identity_unchanged(info, identity):
+        raise ToolError(
+            "这份文件在生成之后被改动过（大小或修改时间变了）：撤销生成会把改动一起"
+            "删掉，所以没有删。要回滚内容请用你自己的备份",
+            code="fs_created_file_changed")
+    removed, verdict = _drop_published_target(target, identity)
+    if not removed:
+        if verdict in TARGET_NOT_OURS:
+            raise ToolError(
+                "路径上那份不是生成时的那一个文件（被换掉了或原地改过），没有删除",
+                code="fs_created_file_changed")
+        raise ToolError("删除生成的文件失败（可能被占用），它还在原处",
+                        code="fs_create_undo_failed")
+    _mark_created_journal(journal, undone_at=datetime.now(timezone.utc).strftime(
+        _BACKUP_STAMP_FORMAT), undone_kind="created")
+    body = (f"已撤销生成：{target}\n"
+            "这份文件是助手生成后没有被改动过的，已经删掉（生成记录也标成已撤销）")
+    return ToolOutcome(body, True, (f"↩️ 正在撤销生成：{target.name}",))
+
+
 def _clip(text: str, limit: int) -> str:
     text = str(text or "")
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def write_tools(root, roots=()) -> list:
+# ---------------------------------------------------------------- 写授权（P7，2026-10-31）
+#
+# **只加授权粒度，不加任何能力**：这一层决定"写之前问不问"，工作区围栏、备份链、
+# 原子写、`fs_undo`、审计一个字节都不动（判据在 `pet/chat/exec_trust.py`）。
+
+#: 要确认而**没有确认面**时的原因码（复用既有那一套，不新造：`agent_progress.DENIED_CODES`）。
+WRITE_NO_SURFACE_CODE = "no_surface"
+#: 用户在那张确认上说了"不"。
+WRITE_DENIED_CODE = "denied_by_user"
+
+_WRITE_KIND_TEXT = {
+    exec_trust.WRITE_KIND_CREATE: "要在工作区里新建一个文件",
+    exec_trust.WRITE_KIND_OVERWRITE: "要覆盖一个已有文件",
+    exec_trust.WRITE_KIND_MOVE: "要把一个文件移走（源位置就没了）",
+}
+
+#: 「危险类要看参数才知道」的那几类（见 :data:`WRITE_TOOL_KINDS`）。
+#: ``auto`` = 目标已存在就是覆盖，不存在就是新建（`fs_write`）；``batch`` = 一次批量，
+#: 取其中**最危险**那一步（`fs_batch`）。
+WRITE_KIND_AUTO = "auto"
+WRITE_KIND_BATCH = "batch"
+
+#: 危险类的**严格程度**（数字越大越该问）：`workspace` 档只给 `create` 开门，
+#: 所以"取最危险的那一步"就是取这个数的最大值。
+_KIND_SEVERITY = {
+    exec_trust.WRITE_KIND_CREATE: 0,
+    exec_trust.WRITE_KIND_OVERWRITE: 1,
+    exec_trust.WRITE_KIND_MOVE: 2,
+}
+
+#: 一次批量里的每个 `op` 对应哪种危险类（不认识的 op → 覆盖：宁可多问一句）。
+#: `delete` 是把东西移进删除区（源位置就没了），所以与 `fs_move` 同类。
+_BATCH_OP_KINDS = {
+    "mkdir": exec_trust.WRITE_KIND_CREATE,
+    "copy": exec_trust.WRITE_KIND_CREATE,
+    "delete": exec_trust.WRITE_KIND_MOVE,
+    # 恢复是把删除区里的东西搬回工作区：工作区**新增**一份，用户可见内容一个不删
+    # （删除区那一份是应用自己的回收站，不构成用户数据），所以按新增处理。
+    "restore": exec_trust.WRITE_KIND_CREATE,
+}
+
+#: **哪些工具会写盘、属于哪一类**——这张表是"写面"的唯一真值，装配层按它把工具包上
+#: 同一份写授权（:func:`authorize_write_tools`），机器判据（
+#: `tests/test_write_trust_end_to_end.py`）按它核对"每个非只读写工具都被包过"。
+#: 值是危险类（`create` / `overwrite` / `move`）或 :data:`WRITE_KIND_AUTO` /
+#: :data:`WRITE_KIND_BATCH`；`fs_patch` 的 `dry_run` 一字节都不写，所以它自己那次
+#: 判定由 :func:`_kind_fs_patch` 返回 `None`（不判定，也就是不问）。
+WRITE_TOOL_KINDS = {
+    "fs_write": WRITE_KIND_AUTO,
+    # `fs_edit` 永远是"改一个已经存在的文件"（读 → 唯一匹配 → 写），读到空/读不到都会
+    # 报错，所以危险类固定。
+    "fs_edit": exec_trust.WRITE_KIND_OVERWRITE,
+    "fs_move": exec_trust.WRITE_KIND_MOVE,
+    # D11：一次补丁只改**已存在**的文件（新建/删除/改名是另外的工具）→ 覆盖。
+    "fs_patch": exec_trust.WRITE_KIND_OVERWRITE,
+    "fs_mkdir": exec_trust.WRITE_KIND_CREATE,
+    "fs_copy": exec_trust.WRITE_KIND_CREATE,
+    # 移进删除区：原位置的内容消失（能 fs_restore，但那是另一条路）。
+    "fs_delete": exec_trust.WRITE_KIND_MOVE,
+    "fs_restore": exec_trust.WRITE_KIND_CREATE,
+    "fs_batch": WRITE_KIND_BATCH,
+    "fs_office_edit": exec_trust.WRITE_KIND_OVERWRITE,
+    "fs_pdf_create": exec_trust.WRITE_KIND_CREATE,
+}
+
+#: **不过写授权层**的写工具 + 一句理由。`fs_undo` 是自己那次改动的回滚（备份旁记着
+#: "我们发布出去的那一版"，盘上不是那一版就拒 ⇒ 盖不掉用户后来的改动），任何档位都
+#: 不问、也不写记录——与引入本层之前逐调用一致。
+#: 列成表而不是散在注释里：机器判据要求"每个非只读工具要么在 WRITE_TOOL_KINDS 里，
+#: 要么在这张表里有一句理由"，新增写工具漏接会立刻红。
+WRITE_TOOL_EXEMPT = {
+    "fs_undo": "自己那次改动的回滚（盘上不是我们发布的那一版就拒），不是新的写意图",
+}
+
+#: 每个写工具"会碰哪个路径"的参数名（只用于授权记录里的路径摘要与拒绝时的围栏取舍）。
+#: `None` = 没有单一目标（`fs_patch` 的正文里可能有好几个文件、`fs_batch` 是一批）。
+_WRITE_TARGET_ARG = {
+    "fs_write": "path",
+    "fs_edit": "path",
+    "fs_move": "target",
+    "fs_patch": None,
+    "fs_mkdir": "path",
+    "fs_copy": "target",
+    "fs_delete": "path",
+    "fs_restore": "path",
+    "fs_batch": None,
+    "fs_office_edit": "path",
+    "fs_pdf_create": "path",
+}
+
+
+def _flag_true(value) -> bool:
+    """参数的宽松布尔（模型常把 true 写成字符串或 0/1）。只用于 `dry_run`。"""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value).strip().lower() in ("1", "true", "yes", "y", "on", "是")
+
+
+def _kind_fs_write(args, workspace, path) -> str | None:
+    """`fs_write`：目标已存在才叫覆盖，不存在只是新建（**这是要区分的那个区别**）。"""
+    if path is None:
+        return None
+    try:
+        exists = path.exists()
+    except (OSError, ValueError):
+        # 连存在性都问不出来：按最危险处理（宁可问一句，也不当成新建放行）。
+        return exec_trust.WRITE_KIND_OVERWRITE
+    return exec_trust.WRITE_KIND_OVERWRITE if exists else exec_trust.WRITE_KIND_CREATE
+
+
+def _kind_fs_patch(args, workspace, path) -> str | None:
+    """`fs_patch` 的 `dry_run` 一字节都不写：那种调用不做授权判定（也就不问）。"""
+    if _flag_true((args or {}).get("dry_run")):
+        return None
+    return exec_trust.WRITE_KIND_OVERWRITE
+
+
+def _kind_fs_batch(args, workspace, path) -> str | None:
+    """`fs_batch`：取这一批里**最危险**那一步（一条里既有 copy 又有 delete 就是 move）。
+
+    空/坏批量不给危险类：那种调用本来就一步都做不了，把真话留给 handler 自己说。
+    """
+    operations = (args or {}).get("operations")
+    if not isinstance(operations, list) or not operations:
+        return None
+    worst = -1
+    for item in operations:
+        if not isinstance(item, dict):
+            return exec_trust.WRITE_KIND_OVERWRITE
+        op = str(item.get("op") or "").strip().lower()
+        kind = _BATCH_OP_KINDS.get(op, exec_trust.WRITE_KIND_OVERWRITE)
+        worst = max(worst, _KIND_SEVERITY.get(kind, 1))
+    if worst < 0:
+        return None
+    for kind, severity in _KIND_SEVERITY.items():
+        if severity == worst:
+            return kind
+    return exec_trust.WRITE_KIND_OVERWRITE
+
+
+_KIND_RESOLVERS = {
+    WRITE_KIND_AUTO: _kind_fs_write,
+    WRITE_KIND_BATCH: _kind_fs_batch,
+}
+#: 名字 → 求解器（把"静态类"包成同一种签名，调用方不必分两种形状）。
+_KIND_OF = {name: _KIND_RESOLVERS.get(kind) or (lambda args, workspace, path, _k=kind: _k)
+            for name, kind in WRITE_TOOL_KINDS.items()}
+_KIND_OF["fs_patch"] = _kind_fs_patch
+
+
+def _target_for(tool, args, workspace) -> Path | None:
+    """这次写会碰哪个路径（只算路径，**不做围栏校验**，也不 stat）。
+
+    相对路径按工作区展开；`..`／链接由文件系统解析，判据与写自己第一步同一个对象。
+    """
+    arg = _WRITE_TARGET_ARG.get(str(tool or ""))
+    if not arg:
+        return None
+    text = str((args or {}).get(arg) or "").strip().strip('"\'')
+    if not text:
+        return None
+    try:
+        target = Path(os.path.expandvars(text)).expanduser()
+        if not target.is_absolute():
+            target = Path(workspace) / target
+    except (OSError, ValueError):
+        return None
+    return target
+
+
+def write_kind_and_target(tool, args, workspace) -> tuple[str | None, Path | None]:
+    """这次写有多危险、会碰哪个路径：`(kind, target)`。
+
+    **不做围栏校验**（那是写自己第一步的正事）：这里只拼出目标路径、必要时问一次
+    "在不在"。围栏那四道检查（实路径 / 设备名 / 保留名 / 备份区）本机实测约 0.8 ms，
+    每次写都先跑一遍等于把写放大一半，而它给出的信息对"新建还是覆盖"没有增量。
+
+    判错的方向只可能是"多问一句"（权限更紧），不会是"少数一次"：真到写的那一刻，
+    能不能写仍由 handler 自己那道围栏决定。
+
+    ``kind is None`` = 这次调用不写盘（`fs_patch` 的 `dry_run`、空批量、连路径都给不出
+    来的调用）：不做授权判定，把真话留给工具自己说。
+    """
+    name = str(tool or "")
+    resolver = _KIND_OF.get(name)
+    if resolver is None:
+        # 不是写工具：没有危险类，也就没有授权判定。
+        return None, None
+    target = _target_for(name, args, workspace)
+    return resolver(args or {}, workspace, target), target
+
+
+def write_kind_for_args(tool, args, workspace) -> str | None:
+    """只要危险类（诊断/测试读；判定本身用 :func:`write_kind_and_target`）。"""
+    return write_kind_and_target(tool, args, workspace)[0]
+
+
+def _admissibility_error(tool, args, workspace) -> ToolError | None:
+    """围栏/参数本身就不合法时，先把它那句话拿出来。
+
+    写授权只决定"问不问"，**不接管能不能**：一条工作区外的路径在任何档位下若先弹一张
+    确认卡，用户点"允许"也没有意义（写下去仍会被围栏拒），而理由还会被这张卡顶掉。
+    `WriteAuthorizer.check` 只在**要问的那一次**求值，免确认放行的正常路径不多跑；
+    `no_surface` 分支另有一次兜底（直接调用 `check` 没给 `args` 的旧路径）。
+    """
+    arg = _WRITE_TARGET_ARG.get(str(tool or ""))
+    if not arg:
+        # `fs_patch` 的目标写在 patch 正文里、可能有好几个；`fs_batch` 是一批。这里没有
+        # 可解析的单一 `path`，围栏仍然在（各模块在校验阶段对每个文件跑一遍，且早于
+        # 任何一个字节落盘），所以不接管：把"要确认"这句话原样交给授权层。
+        return None
+    raw = (args or {}).get(arg)
+    try:
+        resolve_workspace_path(raw, workspace)
+    except ToolError as exc:
+        return exc
+    except Exception:  # noqa: BLE001 - 解析器自己炸了不该顶掉授权层的结论
+        return None
+    return None
+
+
+class WriteAuthorizer:
+    """一次装配的写授权：档位 + 确认面 + 免确认记录，三样都可注入。
+
+    - ``trust``：档位（``confirm`` / ``workspace`` / ``always``），或**每次写都现读**的
+      可调用对象（用户在设置里改档位之后，下一次写立刻生效，不需要重启——与
+      `TrustConfirmBroker` 同一条口径）。``None`` = 取
+      `exec_trust.DEFAULT_WRITE_TRUST`（今天两个真实装配点都没有落盘载体，见报告）。
+    - ``confirmer(tool, kind, path) -> bool``：有确认面时的问法；``True`` 才写。``None`` =
+      **没有确认面**，需要确认的那一次一律拒（fail-closed）。``path`` 是**相对执行工作区**
+      的目标路径（没有单一目标时是空串），只为让确认卡说清"写的是哪个文件"，不参与判定。
+    - ``record_dir``：免确认记录目录；空串 = 没有记录面（不要求逐次落证据）。配了就必须
+      写得出去，写不出去回落确认。
+
+    判定失败的方向永远是"更严"：档位读崩 → 最严档；确认面抛错 → 当没答上来；记录写不出
+    去 → 回落确认。反过来（读崩就放行）一次都不许出现。
+    """
+
+    def __init__(self, *, trust=None, confirmer=None, record_dir="", workspace=None,
+                 clock: Callable[[], float] = time.time) -> None:
+        self._trust = trust
+        self._confirmer = confirmer
+        self._record_dir = str(record_dir or "")
+        self._clock = clock
+        #: 算"相对路径"用的执行工作区（只有确认面用它显示，判定不读）。
+        self._workspace = workspace
+
+    @property
+    def tier(self) -> str:
+        """当前档位（每次现读；读不出来按最严处理）。"""
+        provider = self._trust
+        if provider is None:
+            return exec_trust.DEFAULT_WRITE_TRUST
+        try:
+            raw = provider() if callable(provider) else provider
+        except Exception:  # noqa: BLE001 - 读不出授权就不算授权：按最严
+            log.warning("读取写授权档位失败（按最严档处理：逐条确认）", exc_info=True)
+            return exec_trust.STRICTEST_WRITE_TRUST
+        return exec_trust.write_trust(raw)
+
+    def check(self, tool: str, kind, *, target=None, args=None) -> None:
+        """不通过就抛 `ToolError`（原因码复用既有那一套）；通过时返回**放行的凭据**。
+
+        返回值是"这次免确认放行能不能只当新建用"（见 :func:`_create_only_pass`）：`True`
+        意味着同一个档位对"覆盖"是要问的，所以放行只买到"新建"这一种许可。调用方
+        （`_guard_write_tool`）把它交给提交面钉成 ``expected=MISSING``。被问过一句、
+        用户答"允许"的那一次返回 `False`——那次是**用户当场授权了**，不是新建豁免。
+
+        ``args`` 给得出时，**问之前**先过围栏：一条工作区外的路径在任何档位都不该弹
+        确认卡（用户点"允许"也没有意义，写下去仍会被围栏拒）。这里只求值"要问的那
+        一次"，免确认放行的正常路径不多跑校验。
+        """
+        if kind is None:
+            return False
+        tier = self.tier
+        if exec_trust.write_decision(tier, kind) == exec_trust.WRITE_ALLOW:
+            if not self._record_dir or self._record(tool, kind, tier, target):
+                return _create_only_pass(tier, kind)
+            # 记录写不出去 = 证明不了"这次是授权过的写"：回落确认（不许静默放行）。
+            log.warning("写授权记录写不出去（回落确认）：%s/%s", tool, kind)
+        if args is not None:
+            fence = _admissibility_error(tool, args, self._workspace)
+            if fence is not None:
+                raise fence
+        answer = self._ask(tool, kind, target)
+        if answer is None:
+            raise ToolError(_no_surface_text(tool, kind, tier),
+                            code=WRITE_NO_SURFACE_CODE)
+        if not answer:
+            raise ToolError(_denied_text(tool, kind), code=WRITE_DENIED_CODE)
+        return False
+
+    # ---- 内部 ------------------------------------------------------------
+
+    def _ask(self, tool: str, kind, target=None) -> bool | None:
+        """问一次确认面：`True`/`False` 是用户的回答，`None` = 没有可用的确认面。"""
+        confirmer = self._confirmer
+        if confirmer is None:
+            return None
+        try:
+            return bool(confirmer(str(tool), str(kind), self._target_text(target)))
+        except Exception:  # noqa: BLE001 - 确认面坏掉 = 没答上来：按没有确认面处理
+            log.warning("写确认面出错（按没有确认面处理）", exc_info=True)
+            return None
+
+    def _target_text(self, target) -> str:
+        """这次写碰的路径，**相对执行工作区**（绝对路径对用户是噪音、还露家目录）。
+
+        只是给确认卡看的说明：算不出来就给空串（卡片退成"要让肥鱼覆盖文件吗？"），
+        绝不影响判定——围栏与判定用的仍是 `target` 本身。
+        """
+        if target is None:
+            return ""
+        try:
+            path = Path(target)
+        except (TypeError, ValueError, OSError):
+            return ""
+        workspace = self._workspace
+        if workspace is not None:
+            try:
+                return Path(os.path.relpath(path, workspace)).as_posix()
+            except (TypeError, ValueError, OSError):
+                pass
+        return path.as_posix()
+
+    def _record(self, tool: str, kind, tier: str, target) -> bool:
+        record = {
+            "kind": "auto_write",
+            "ts": self._now(),
+            "tool": str(tool),
+            "write_kind": str(kind),
+            "tier": str(tier),
+        }
+        if target is not None:
+            # 只放摘要：这份文件是旁证，不是文件历史（路径正文与被写内容都不进这里）。
+            record["path_digest"] = hashlib.sha256(
+                str(target).encode("utf-8", "replace")).hexdigest()[:16]
+        return exec_trust.append_write_record(self._record_dir, record)
+
+    def _now(self) -> float:
+        try:
+            return float(self._clock())
+        except Exception:  # noqa: BLE001 - 时间拿不到不该变成"不记录"
+            return float(time.time())
+
+
+def _create_only_pass(tier: str, kind) -> bool:
+    """这次免确认放行的凭据是不是**只能**当"新建"用（同一个档位对覆盖要问）。
+
+    只有"新建被放行、覆盖要问"（`workspace` 档）才成立：那种放行买到的是"目标此刻还
+    不存在"这一件事，提交面因此必须按 ``MISSING`` 提交。`confirm` 档不会走到这里
+    （它连新建都要问），`always` 档对覆盖也放行，也不成立——两档的上一条都是"覆盖本来
+    就被授权了"，把它们也钉成 MISSING 是行为回归。
+    """
+    return (str(kind or "") == exec_trust.WRITE_KIND_CREATE
+            and exec_trust.write_decision(
+                tier, exec_trust.WRITE_KIND_OVERWRITE) != exec_trust.WRITE_ALLOW)
+
+
+def _no_surface_text(tool: str, kind, tier: str) -> str:
+    """要确认而没有确认面：说清"是什么、为什么、什么都没动、接下来怎么办"。"""
+    what = _WRITE_KIND_TEXT.get(str(kind or ""), "要动一个文件")
+    return (
+        f"{tool} 这一步{what}，按当前授权（{_tier_label(tier)}）执行前必须先确认，"
+        f"可现在没有可用的确认窗口。所以这一次**没有执行**，一步都没做，"
+        f"也没有动任何文件；请在能看到确认窗口的地方再让我做一次。"
+    )
+
+
+def _denied_text(tool: str, kind) -> str:
+    what = _WRITE_KIND_TEXT.get(str(kind or ""), "要动一个文件")
+    return (f"{tool} 这一步{what}，你这次拒绝了，所以没有执行，"
+            f"也没有动任何文件；想改主意就在下一次重新让我做。")
+
+
+def _tier_label(tier: str) -> str:
+    return {
+        exec_trust.WRITE_TRUST_CONFIRM: "逐条确认",
+        exec_trust.WRITE_TRUST_WORKSPACE: "工作区内免确认",
+        exec_trust.WRITE_TRUST_ALWAYS: "完全免确认",
+    }.get(exec_trust.write_trust(tier), "逐条确认")
+
+
+def authorize_write_tools(tools, *, workspace, trust=None, confirmer=None,
+                          record_dir="") -> list:
+    """把一批工具里**每一个写工具**都包上同一份写授权（唯一的收口）。
+
+    这是"每个写面都过同一层"的结构性保证：判据只有一处（:data:`WRITE_TOOL_KINDS`），
+    五个装配工厂（`write_tools` / `patch_tools` / `directory_tools` / `office_tools` /
+    `document_tools`）都调本函数把**自己那整张表**交进来，而不是各自在 handler 里手写
+    一遍 `if`。被拒的那一次连原 handler 都不会进（一个字节都不写）。
+
+    三个注入面与 `WriteAuthorizer` 同义（``trust`` = 档位或每次写现读的可调用对象，
+    ``confirmer`` = 确认面，``record_dir`` = 免确认记录目录），全部有默认值 ⇒ 既有调用点
+    （聊天、助手、调度器、测试）**逐调用不变**。
+
+    确认面拿到的第三个参数是**相对 ``workspace``** 的目标路径（`WriteAuthorizer` 现算），
+    因为"允许这一次"的用户得先看见自己在允许哪一个文件。
+
+    **未登记的写工具会被记一条警告**：装配时出现一个 `read_only=False` 却既不在
+    :data:`WRITE_TOOL_KINDS` 也不在 :data:`WRITE_TOOL_EXEMPT` 里的工具，说明有人加了
+    写面却没接线——这里不改它的行为（本层不接管"能不能"），但把这件事说出来；机器判据
+    在 `tests/test_write_trust_end_to_end.py`，它会让这种漏接变成红色。
+    """
+    authorizer = WriteAuthorizer(trust=trust, confirmer=confirmer,
+                                 record_dir=record_dir, workspace=workspace)
+    return [_guard_write_tool(tool, authorizer, workspace) for tool in tools]
+
+
+def _guard_write_tool(tool, authorizer: WriteAuthorizer, workspace):
+    """一个工具：是写工具就换成"先授权、再动手"的 handler；不是就原样返回。"""
+    name = str(getattr(tool, "name", "") or "")
+    if name not in WRITE_TOOL_KINDS:
+        if not bool(getattr(tool, "read_only", False)) and name not in WRITE_TOOL_EXEMPT:
+            log.warning("写面装配里出现未登记的写工具（不会过写授权）：%s", name)
+        return tool
+    inner = tool.handler
+
+    def guarded(args):
+        # 授权判定每次现算：档位读的是**已落盘**那一份（`WriteAuthorizer.tier`），
+        # 所以用户在设置里改完档位，下一次写立刻生效，不需要重启或重建注册表。
+        kind, target = write_kind_and_target(name, args, workspace)
+        try:
+            new_file_only = authorizer.check(name, kind, target=target, args=args)
+        except ToolError as exc:
+            if exc.code == WRITE_NO_SURFACE_CODE:
+                # 要确认而没人能答：如果这次调用**本来就不合法**（工作区外的路径），
+                # 说那句真话比说"需要确认"更有用（判据见 `_admissibility_error`）。
+                fence = _admissibility_error(name, args, workspace)
+                if fence is not None:
+                    raise fence from None
+            raise
+        # 放行的**凭据**跟着这次调用进 handler：授权是在动手之前判的（那一刻目标在不在），
+        # 提交面按它钉版本条件，才不会被"授权之后目标才出现"绕过（见 `_authorized_pass`）。
+        with _authorized_pass(new_file_only):
+            return inner(args)
+
+    return replace(tool, handler=guarded)
+
+
+def write_tools(root, roots=(), *, trust=None, confirmer=None,
+                record_dir="") -> list:
     """装配四个写工具；``root`` 是唯一工作区根，``roots`` 是只读根（只给 fs_move 的源用）。
 
     调用方已做配置校验：``roots`` 为空时 ``fs_move`` 的源只能来自工作区内部
     （调度器就是这样装配的，所以定时任务搬不动只读白名单里的文件）。
+
+    ``trust`` / ``confirmer`` / ``record_dir`` 是**写授权**（P7，2026-10-31）的三个注入
+    面，全部有默认值 ⇒ 所有既有调用点（聊天、助手、调度器、测试）**逐调用不变**：
+
+    - ``trust``：档位，或每次写现读的可调用对象；``None`` = `exec_trust.DEFAULT_WRITE_TRUST`
+      （完全免确认 = 引入本层之前的行为）。**两个真实装配点**（`agent_tools.build_registry`
+      与 `scheduler.runtime._build_registry`）都经 `agent_tools.write_authorization(config)`
+      取同一份三注入面，而那个档位读的是**已落盘的** `chat_agent_write_trust_mode`
+      （出厂默认 `always`，用户在助手设置里可以改成 `workspace` / `confirm`）。
+    - ``confirmer``：确认面（``(tool, kind, path) -> bool``，``path`` 是相对 ``root`` 的
+      目标路径）；``None`` = 没有确认面，需要确认的那一次一律拒（`no_surface`）。助手面板
+      注入真确认卡，定时任务没有。
+    - ``record_dir``：免确认记录目录；配了就必须写得出去，写不出去回落确认。
+
+    `fs_undo` **不过授权层**：它是自己那次改动的回滚（盘上不是我们上次发布的那一版就拒，
+    用户后来的改动因此盖不掉），任何档位都不问、也不写记录——行为与本批之前逐字节相同
+    （见 :data:`WRITE_TOOL_EXEMPT`）。
+
+    `workspace` 档的"新建免确认"会跟着这次调用走到提交面（:func:`_authorized_new_file`）：
+    提交按 ``expected=MISSING`` 排他创建，目标在授权之后才出现时中止且不覆盖。
     """
     workspace = _workspace_root(root)
     source_roots = tuple(roots or ())
     root_text = str(workspace)
     workspace_rule = (
-        f"只能写工作区目录：{root_text}。写之前不用问，但要在回复里告诉用户你写了什么。"
+        f"只能写工作区目录：{root_text}。"
+        "写之前要不要先问用户由授权档位决定（工具自己会弹确认），"
+        "你不需要自己征求同意；写完之后要在回复里告诉用户你写了什么。"
     )
     move_source_rule = (
         f"源只能是工作区或只读白名单里的**一个普通文件**；目标只能是工作区（{root_text}）。"
         "移动会把源文件真正移走（不是复制），原样备份留在 .feiyu-backup 里，"
         "对目标路径调 fs_undo 可以搬回原处。"
     )
-    return [
-
+    tools = [
         ToolSpec(
             "fs_write",
             "在工作区目录内创建或覆写一个 UTF-8 文本文件（同目录原子写入，"
@@ -1604,11 +2679,19 @@ def write_tools(root, roots=()) -> list:
                 "required": ["path", "content"],
             },
             lambda args: fs_write(args, workspace),
+            cancel=tx.CANCEL_COOPERATIVE, timeout_s=FS_WRITE_TIMEOUT_S,
+            # 覆写已有目标=覆盖用户内容（虽有备份与 fs_undo，仍按影响半径算破坏性）。
+            read_only=False, destructive=True,
+            # 9A4c：写成功后目标文件必须在盘上（相对路径按工作区根展开）。
+            artifact_arg="path", artifact_base=workspace,
         ),
         ToolSpec(
             "fs_edit",
             "在工作区目录内定点替换一段文本：old_text 必须恰好出现一次，"
             "替换后走与 fs_write 相同的原子写与备份通道。"
+            "Word 文档（.docx）也支持：只改正文里的文字，样式/图片/表格结构原样保留、"
+            "其它段落不受影响；命中的文字跨多个 run 时会把该段文字合并成一个 run"
+            "（保留首个 run 的格式），结果里会明确说明。"
             f"{workspace_rule}old_text / new_text 各上限 8 KB；出现 0 次或多次都会报错。",
             {
                 "type": "object",
@@ -1620,6 +2703,10 @@ def write_tools(root, roots=()) -> list:
                 "required": ["path", "old_text", "new_text"],
             },
             lambda args: fs_edit(args, workspace),
+            cancel=tx.CANCEL_COOPERATIVE, timeout_s=FS_WRITE_TIMEOUT_S,
+            read_only=False, destructive=True,
+            # 9A4c：编辑后目标文件必须在盘上（编辑不会把文件改没）。
+            artifact_arg="path", artifact_base=workspace,
         ),
         ToolSpec(
             "fs_undo",
@@ -1635,6 +2722,15 @@ def write_tools(root, roots=()) -> list:
                 "required": ["path"],
             },
             lambda args: fs_undo(args, workspace, source_roots),
+            cancel=tx.CANCEL_COOPERATIVE, timeout_s=FS_WRITE_TIMEOUT_S,
+            # 撤销是**自己那次改动的回滚**：盘上那一份只要不是我们上次发布出去的那一版
+            # （用户后来改过）就拒绝，所以它盖不掉用户更新的内容——判据是备份旁记的
+            # "发布后身份"当版本条件（`agent_write._restore_backup`），不是"一律问一遍"。
+            read_only=False,
+            # 9A4c：**不声明产物**——撤销有三条互斥的成功路径，单一 键+期望 表达不了：
+            # 撤销移动 → 目标位置变空、文件回到日志里的源（源路径不在参数里）；
+            # 撤销生成 → 目标位置变空；撤销写入/编辑 → 目标位置仍在。声明 exists 会把
+            # 前两种真实成功判成失败，声明 absent 会把第三种判成失败，两者都是误杀。
         ),
         ToolSpec(
             "fs_move",
@@ -1651,8 +2747,19 @@ def write_tools(root, roots=()) -> list:
                 "required": ["source", "target"],
             },
             lambda args: fs_move(args, workspace, source_roots),
+            cancel=tx.CANCEL_COOPERATIVE, timeout_s=FS_WRITE_TIMEOUT_S,
+            # 移动把源文件**真的**搬走（不是复制）：源位置的内容就此消失。
+            read_only=False, destructive=True,
+            # 9A4c：核**目标**（源侧的"应当消失"由 handler 自己的回滚与正文交代，这里
+            # 只声明一个键——`ToolSpec` 的产物声明是一对 键+期望，声明源就要同一个键上
+            # 挂两个互斥期望，那是表达不了的东西，见报告 §5）。
+            artifact_arg="target", artifact_base=workspace,
         ),
     ]
+    # 四个工具**一次收口**：谁在 `WRITE_TOOL_KINDS` 里，谁就被包上同一份写授权。
+    # `fs_undo` 不在里面（自己那次改动的回滚），任何时候都不问。
+    return authorize_write_tools(tools, workspace=workspace, trust=trust,
+                                 confirmer=confirmer, record_dir=record_dir)
 
 
 #: 兼容可能的调用方命名；与 :func:`write_tools` 同一实现。

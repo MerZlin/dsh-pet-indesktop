@@ -832,7 +832,7 @@ def test_apply_settings_reset_repositions_window_without_position_memory(tmp_pat
 def test_exit_position_save_after_reset_keeps_default_placement(tmp_path: Path):
     """required 回归：重置后退出进程，盘上位置不得是重置前的旧值。
 
-    退出收口就是 ``win.save_position()``（app.py:2240 / app.py:3159）→
+    退出收口就是 ``win.save_position()``（``pet/window.py::PetWindow.save_position``）→
     ``window_placement.save_position`` 写**运行态几何**。所以只要重置级对齐把运行态
     摆到默认落位，磁盘拿到的就是新位置而不是旧位置（旧行为下这里会写回 0.42）。
     """

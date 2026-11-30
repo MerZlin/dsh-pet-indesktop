@@ -2,32 +2,12 @@
 """Cursor visibility API adapter and automatic passthrough state tests."""
 from __future__ import annotations
 
-import os
-import sys
 from types import SimpleNamespace
 
 import pytest
 
-from pet import vision, window
+from pet import desktop_facts, platform_facts
 from pet.window import PetWindow
-
-
-def _ns_shim(real, **overrides):
-    """模块命名空间垫片：显式给出的成员覆盖，其余全部转发给真模块。
-
-    用法是 ``monkeypatch.setattr(<被测模块>, 'os'/'sys', _ns_shim(os, name='nt'))``
-    ——只换**被测模块里那个名字的绑定**。若写成 ``setattr('pet.window.os.name', …)``
-    或 ``setattr(vision.sys, 'platform', …)``，改的其实是**全局** os/sys 模块：
-    pathlib 的平台分派只看全局 ``os.name``，窗口期里 pytest 生成失败报告时会抛
-    ``NotImplementedError: cannot instantiate …Path`` ⇒ 整场 INTERNALERROR。
-    转发而不是只给被测的那一个成员，是因为同一窗口里被测模块的其它 os/sys
-    成员仍要能用。
-    """
-    class _Shim(SimpleNamespace):
-        def __getattr__(self, item):
-            return getattr(real, item)
-
-    return _Shim(**overrides)
 
 
 class FakeUser32:
@@ -59,29 +39,36 @@ class _FakeFunction:
 @pytest.mark.parametrize(
     ('flags', 'expected'),
     [
-        (vision.CURSOR_SHOWING, 'SHOWING'),
+        (desktop_facts.CURSOR_SHOWING, 'SHOWING'),
         (0, 'HIDDEN'),
-        (vision.CURSOR_SUPPRESSED, 'SUPPRESSED'),
-        (vision.CURSOR_SHOWING | vision.CURSOR_SUPPRESSED, 'SHOWING'),
+        (desktop_facts.CURSOR_SUPPRESSED, 'SUPPRESSED'),
+        (desktop_facts.CURSOR_SHOWING | desktop_facts.CURSOR_SUPPRESSED, 'SHOWING'),
     ],
 )
 def test_get_cursor_visibility_maps_flags(monkeypatch, flags, expected):
-    monkeypatch.setattr(vision, 'sys', _ns_shim(sys, platform='win32'))
+    monkeypatch.setattr(platform_facts, 'is_windows', lambda: True)
     user32 = FakeUser32(flags=flags)
 
-    assert vision.get_cursor_visibility(user32) == expected
-    assert user32.seen_size == vision.ctypes.sizeof(vision._CursorInfo)
+    assert desktop_facts.get_cursor_visibility(user32) == expected
+    assert user32.seen_size == desktop_facts.ctypes.sizeof(desktop_facts._CursorInfo)
 
 
 @pytest.mark.parametrize('user32', [FakeUser32(result=0), FakeUser32(error=OSError())])
 def test_get_cursor_visibility_failures_are_unknown(monkeypatch, user32):
-    monkeypatch.setattr(vision, 'sys', _ns_shim(sys, platform='win32'))
-    assert vision.get_cursor_visibility(user32) == 'UNKNOWN'
+    monkeypatch.setattr(platform_facts, 'is_windows', lambda: True)
+    assert desktop_facts.get_cursor_visibility(user32) == 'UNKNOWN'
 
 
 def test_get_cursor_visibility_non_windows_does_not_access_user32(monkeypatch):
-    monkeypatch.setattr(vision, 'sys', _ns_shim(sys, platform='linux'))
-    assert vision.get_cursor_visibility(SimpleNamespace()) == 'UNKNOWN'
+    monkeypatch.setattr(platform_facts, 'is_windows', lambda: False)
+
+    class _Untouchable:
+        """非 Windows 路径一旦碰 user32 就当场炸（只断言 UNKNOWN 分不清是"没碰"还是"碰了但失败"）。"""
+
+        def __getattr__(self, item):
+            raise AssertionError(f'非 Windows 路径不得访问 user32.{item}')
+
+    assert desktop_facts.get_cursor_visibility(_Untouchable()) == 'UNKNOWN'
 
 
 def _state_window(monkeypatch):
@@ -150,7 +137,6 @@ def test_cursor_transition_is_deferred_until_release(monkeypatch):
 def test_fs_watch_loop_survives_transient_runtime_error(monkeypatch):
     """回归测试：全屏/光标监视线程遇到瞬时异常不应退出，应继续循环。"""
     import threading
-    from pet import vision
 
     win = PetWindow.__new__(PetWindow)
     win._fs_stop = threading.Event()
@@ -175,7 +161,7 @@ def test_fs_watch_loop_survives_transient_runtime_error(monkeypatch):
         win._fs_stop.set()
 
     win.cursor_visibility_changed = SimpleNamespace(emit=fake_emit)
-    monkeypatch.setattr("pet.vision.get_cursor_visibility", flaky_get_cursor_visibility)
+    monkeypatch.setattr(desktop_facts, "get_cursor_visibility", flaky_get_cursor_visibility)
     monkeypatch.setattr("shiboken6.isValid", lambda obj: True)
 
     # 运行 watcher loop
@@ -192,7 +178,7 @@ def test_apply_mouse_through_windows_uses_native_style(monkeypatch):
     win._auto_cursor_hidden = False
     win.mouse_through = False
     native_calls = []
-    monkeypatch.setattr(window, 'os', _ns_shim(os, name='nt'))
+    monkeypatch.setattr(platform_facts, 'is_windows', lambda: True)
     monkeypatch.setattr('pet.window._set_windows_click_through',
                         lambda hwnd, enabled: native_calls.append((hwnd, enabled)) or True)
     monkeypatch.setattr(PetWindow, 'winId', lambda self: 43210)

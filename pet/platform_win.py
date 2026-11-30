@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
-import logging
 import os
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QRect, QTimer
+from PySide6.QtCore import QPoint
 from PySide6.QtGui import QCursor
 
-from . import vision as vision_mod
+from . import desktop_facts, platform_facts
+from .per_pixel_input import PerPixelInputController
 
 if TYPE_CHECKING:
     from .window import PetWindow
@@ -100,7 +100,7 @@ def _set_windows_topmost(hwnd: int, on: bool, user32=None) -> bool:
     ``SWP_NOMOVE``/``SWP_NOSIZE``：不动几何，不产生重排/重绘。
     ``user32=None`` 时取真实 user32 并声明 argtypes——64 位下 HWND 是指针，
     不声明会被 ctypes 默认 int32 截断成无效句柄（口径同 6ebfd2b 的
-    ``window.py::_win_set_topmost``）。返回 API 是否成功。
+    ``platform_win.py::_set_windows_topmost``）。返回 API 是否成功。
     """
     if user32 is None:
         user32 = ctypes.windll.user32
@@ -145,25 +145,24 @@ def _set_windows_non_rude_hwnd(hwnd: int, user32=None) -> bool:
     return bool(user32.SetPropW(hwnd, _NON_RUDE_PROP, ctypes.c_void_p(1)))
 
 
-class WindowsPerPixelInputController:
+class WindowsPerPixelInputController(PerPixelInputController):
     """根据光标所在像素动态切换 layered window 的输入穿透。
 
     HTTRANSPARENT 只能继续命中当前线程的窗口，无法穿透到其他应用。
     WS_EX_TRANSPARENT 会让 Windows 在命中时跳过 layered 桌宠窗口；独立
     定时器在窗口不再收到鼠标消息时仍能检测光标并恢复角色区域交互。
+
+    判定 / 定档 / 拖拽 / 轮询表生命周期在 ``pet/per_pixel_input.py``（两个平台
+    唯一一份）；本类只留 Win32 落点：读光标、写扩展样式位、样式缓存与低频校正。
     """
 
-    NORMAL_POLL_INTERVAL_MS = 10
-    #: 光标在窗口包围盒外：逐像素判定必然「无命中 → 穿透」，低频空转即可
-    #: （overlay 铺满整屏时，命中判定还要每 tick 走一遍全部 sprite 的 alpha
-    #: 查询；小窗 legacy 更是绝大多数时间都在盒外）。
-    IDLE_POLL_INTERVAL_MS = 50
-    DRAG_POLL_INTERVAL_MS = 100
     #: 穿透态缓存不设过期时间，但每 N 次 refresh 无条件重读一次窗口样式
     #: （低频校正）：旧实现每 10ms 读一次样式，任何外部改写都会在一个 tick
-    #: 内被纠正（window.py:4094-4096 的收敛契约就建立在这上面）；缓存后仍需
+    #: 内被纠正（``platform_win.py::WindowsPerPixelInputController._apply_through`` 的收敛契约就建立在这上面）；缓存后仍需
     #: 兜住「不知道是谁改了样式」的情况，代价是 10ms 档 1 次读/秒。
     RECHECK_EVERY_N_REFRESHES = 100
+
+    _LOG_NAME = "Windows"
 
     # 类级默认值：既有测试用 object.__new__ 绕过 __init__ 拼控制器，
     # 读这些字段必须是安全的（未初始化 = 缓存无效，必然重放一次样式）。
@@ -172,52 +171,13 @@ class WindowsPerPixelInputController:
     _applied_mouse_through: bool | None = None
     _refreshes_since_read: int = 0
 
+    # ---------------------------------------------------------------- Win32 落点
     def __init__(self, window: "PetWindow") -> None:
-        self._window = window
-        self._timer = QTimer(window)
-        self._timer.setInterval(self.NORMAL_POLL_INTERVAL_MS)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start()
+        super().__init__(window)
 
-    def should_click_through(self, global_pos: QPoint) -> bool:
-        win = self._window
-        if win.mouse_through:
-            return True
-        if getattr(win, '_press_global', None) is not None or not win.isVisible():
-            return False
-        local = win.mapFromGlobal(global_pos)
-        if not QRect(0, 0, win.width(), win.height()).contains(local):
-            return False
-        return win._is_transparent_at(local)
-
-    def _cursor_inside_window(self, global_pos: QPoint) -> bool:
-        """光标是否落在窗口包围盒内（两段式轮询的定档判据）。"""
-        win = self._window
-        local = win.mapFromGlobal(global_pos)
-        return QRect(0, 0, win.width(), win.height()).contains(local)
-
-    def _sync_poll_interval(self, inside: bool) -> None:
-        """按光标位置切档：盒内 10ms（逐像素跟手），盒外 50ms（低频）。
-
-        拖拽中（``_press_global`` 非 None）不参与定档：100ms 档由
-        ``set_drag_active`` 独占（拖拽期 should_click_through 恒 False，
-        轮询只是保活）。
-        """
-        if getattr(self._window, '_press_global', None) is not None:
-            return
-        target = (self.NORMAL_POLL_INTERVAL_MS if inside
-                  else self.IDLE_POLL_INTERVAL_MS)
-        if self._timer.interval() != target:
-            self._timer.setInterval(target)
-
-    def refresh(self) -> None:
-        try:
-            pos = QCursor.pos()
-            self._sync_poll_interval(self._cursor_inside_window(pos))
-            enabled = self.should_click_through(pos)
-            self._apply_through(enabled)
-        except (AttributeError, OSError, RuntimeError):
-            logging.debug("更新 Windows 逐像素鼠标穿透失败", exc_info=True)
+    def _cursor_pos(self) -> QPoint:
+        """当前光标位置（真 ``QCursor`` 读取点：测试 patch 的就是本模块的它）。"""
+        return QCursor.pos()
 
     def _apply_through(self, enabled: bool) -> None:
         """把目标穿透态写进窗口样式；状态未变时不再读样式（O2）。
@@ -227,7 +187,7 @@ class WindowsPerPixelInputController:
            句柄变了必须重放；
         2. 目标态未变——逐像素命中的结论与上次相同；
         3. ``window.mouse_through`` 未变——仓库内唯一的外部样式写入口
-           （``window.py:_apply_effective_mouse_through``）必定先改这个标志
+           （``window.py::PetWindow._apply_effective_mouse_through``）必定先改这个标志
            再写样式，标志变了即说明样式可能已被改写，缓存立即作废；
         4. 未到低频校正窗口——每 ``RECHECK_EVERY_N_REFRESHES`` 次 refresh
            无条件重读一次，兜住未知的外部改写（见该类常量注释）。
@@ -255,50 +215,15 @@ class WindowsPerPixelInputController:
         self._refreshes_since_read = 0
 
     def _invalidate_through_cache(self) -> None:
-        """缓存作废（停表/恢复时调用）：下次 refresh 必然重读样式。"""
+        """缓存作废（停表/恢复时调用）：下次 refresh 必然重读样式。
+
+        低频校正计数一并归零：作废之后的第一拍必定真读一次（缓存无效路径），
+        校正窗口从那一拍重新起算。
+        """
         self._applied_through = None
         self._applied_hwnd = None
         self._applied_mouse_through = None
-
-    def resume(self) -> None:
-        """隐藏后恢复（与 ``stop()`` 对称）：重开轮询表并立即收敛一次穿透态。
-
-        停表期间窗口样式可能被外部改写、原生窗口也可能被重建，故先作废缓存
-        再 refresh —— 「显示即立刻写正确穿透态」是硬要求：显示后不能有一段
-        时间按陈旧样式吞掉点击。
-        """
-        self._invalidate_through_cache()
         self._refreshes_since_read = 0
-        self.refresh()
-        self._timer.start()
-
-    def set_drag_active(self, active: bool) -> None:
-        """拖拽按下/松手时切换轮询频率。
-
-        拖拽（_press_global 非 None）期间 should_click_through 恒返回 False，
-        每 10ms 轮询纯属空转：降频到 100ms 减少 Win32/QCursor 调用。
-        松手后立即按光标位置重新定档（盒内 10ms / 盒外 50ms）并强制刷新一次
-        穿透状态；非拖拽状态重复调用是 no-op。
-        """
-        if active:
-            if self._timer.interval() != self.DRAG_POLL_INTERVAL_MS:
-                self._timer.setInterval(self.DRAG_POLL_INTERVAL_MS)
-            return
-        if self._timer.interval() == self.NORMAL_POLL_INTERVAL_MS:
-            return
-        self._timer.setInterval(self.NORMAL_POLL_INTERVAL_MS)
-        self.refresh()
-
-    def stop(self) -> None:
-        self._timer.stop()
-        # 停表期间样式可能被外部改写、原生窗口也可能被重建：缓存作废，
-        # 下次 refresh/resume 必然重新读一次样式（旧实现靠每次读兜住）。
-        self._invalidate_through_cache()
-        if not self._window.mouse_through:
-            try:
-                _set_windows_click_through(int(self._window.winId()), False)
-            except (AttributeError, OSError, RuntimeError):
-                pass
 
 
 _FS_SKIP_CLASSES = {
@@ -340,7 +265,7 @@ def _fs_user_busy_state() -> tuple[bool, int]:
     而这个 API 是 Windows 自己（Focus Assist/通知静默）判定"用户正在
     全屏"的依据，游戏和全屏视频都会触发。返回 (是否全屏忙, 原始状态值)。
     """
-    if os.name != 'nt':
+    if not platform_facts.is_windows():
         return False, -1
     try:
         state = ctypes.c_int(0)
@@ -362,14 +287,14 @@ def _fg_fullscreen_probe() -> tuple[bool, str]:
     """前台窗口全屏探测，返回 (是否全屏, 诊断描述)。
 
     可在任意线程调用——不触碰 Qt 对象。判定链：
-    1. foreground_window_info()（vision.py）：排除不可见/最小化/cloaked
+    1. desktop_facts.foreground_window_info()：排除不可见/最小化/cloaked
        窗口，取 DWM 框架边界（物理像素，与本进程 DPI awareness 一致）；
     2. 排除本进程、已知覆盖层工具进程（_FS_SKIP_PROCS）与 shell 窗口；
     3. 排除 WS_EX_TOOLWINDOW 工具窗口（截图覆盖层/输入法候选框/悬浮面板）；
     4. 几何判定：窗口覆盖所在显示器完整几何（含任务栏），且无标题栏或置顶；
     5. 兜底判定：Windows SHQueryUserNotificationState 报告全屏忙状态。
     """
-    if os.name != 'nt':
+    if not platform_facts.is_windows():
         return False, "非 Windows"
     u32 = ctypes.windll.user32
     # 句柄是 64 位指针：显式声明签名，避免 ctypes 默认 int32 截断
@@ -377,7 +302,7 @@ def _fg_fullscreen_probe() -> tuple[bool, str]:
     u32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
     u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     u32.GetClassNameW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
-    info = vision_mod.foreground_window_info()
+    info = desktop_facts.foreground_window_info()
     if not info:
         return False, "无可判定前台窗口(不可见/最小化/cloaked)"
     hwnd = info['hwnd']

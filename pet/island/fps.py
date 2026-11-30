@@ -10,8 +10,7 @@
    调 ``sync`` + 按 1Hz 调 ``poll``"两行接线（见 ``dynamic_island._sync_fps_slot``）。
 2. **进程级唯一的采集器宿主**（:class:`FpsHub`）：多宠（多岛）共用**一个**
    ``FpsMonitor`` 与**一场**采集会话——每多开一只宠就多开一场 ETW 会话是错的。
-   宿主按岛计数：第一个要看读数的岛起线程、最后一个不要的岛停线程；订阅只在第一个
-   岛加入时建立、最后一个岛离开时撤销。
+   宿主按岛计数：第一个要看读数的岛起线程，最后一个隐藏时延迟停采，最后一个退订时收口。
 3. **呈现口径**（:func:`hint_parts` 等）：卡片上"在采谁 / Present 来源 / 可选上屏
    帧率"的文案只在这里拼一次；胶囊上仍然只有一个定宽数字（见 :data:`VALUE_SAMPLE`）。
 
@@ -206,9 +205,8 @@ def _new_monitor():
 class FpsHub:
     """进程级唯一的采集器宿主（多宠 = 一个实例、一场采集会话）。
 
-    宿主只做计数与实例管理，不解释读数：订阅按岛计（第一个岛加入才 ``subscribe``，
-    最后一个岛离开才 ``unsubscribe``），线程闸门也按岛计（第一个要读数的岛 ``start``、
-    最后一个不要的岛 ``stop``）。这样"两只宠都开着帧率段"只会有**一场** ETW 会话，
+    宿主只做计数与实例管理，不解释读数。每个岛独立订阅，第一个要读数的岛触发
+    ``start``，还有订阅但已无可见读者时触发 ``pause``。这样"两只宠都开着帧率段"只会有**一场** ETW 会话，
     而"一只隐藏了"也不会把另一只正在看的读数掐掉。
 
     实例跨"没人订阅"的窗口保留（不 close）：重新订阅时复用同一个对象，少一次
@@ -250,8 +248,8 @@ class FpsHub:
 
         **重复登记不重复下发**：岛侧每次配置/可见性同步都会调本方法，而"已登记 + 目标
         没变"是常态——那时不再往采集器上打一次 ``configure``/``subscribe``（两者各自
-        会做一次"内置采集程序在不在"的文件检查）。真正变化的两件事各走一条：新岛才
-        ``subscribe``，目标变了才 ``configure``（采集器据此换代重解析目标）。
+        会做一次"内置采集程序在不在"的文件检查）。新岛先 ``configure`` 再
+        ``subscribe``；已登记的岛只在目标变更时重新 ``configure``。
 
         已收口（退出路径）时返回 ``None`` 且**什么都不建**：迟到的同步不许诈尸。
         """
@@ -283,11 +281,15 @@ class FpsHub:
         key = str(key)
         with self._lock:
             self._keys.discard(key)
+            was_wanted = key in self._wanting
             self._wanting.discard(key)
+            pause = was_wanted and not self._wanting and bool(self._keys)
             monitor = self._monitor
         if monitor is None:
             return
         monitor.unsubscribe(key)
+        if pause:
+            monitor.pause()
 
     def want(self, key: str, wanted: bool) -> bool:
         """某个岛要不要"现在就有读数"；返回采集线程是否**刚启动**（= 新序列）。"""
@@ -305,7 +307,7 @@ class FpsHub:
         if after and not before:
             return bool(monitor.start())
         if before and not after:
-            monitor.stop()
+            monitor.pause()
         return False
 
     def close(self, *, terminate_session: bool = True) -> None:
@@ -448,10 +450,9 @@ class FpsSlot:
              process: str = "") -> None:
         """按"段在不在 + 岛可不可见"驱动共享采集器（**幂等**，岛侧唯一入口）。
 
-        - ``enabled``（段在列表里、没被折、不是细条、信息槽开着）为假：**退订收口**
-          （看不见的段不该继续烧 ETW），并在收口前把最后一份非 ok 的原因留在卡片上。
-        - ``visible``（岛窗口真的显示着）为假：停线程、**保留订阅**（显示回来按同一
-          路径恢复，不用重开一场采集会话）。
+        - ``enabled``（段在列表里、没被折、信息槽开着）为假：**退订收口**，并在收口前
+          把最后一份非 ok 的原因留在卡片上。
+        - ``visible``（窗口显示且不是细条）为假：保留订阅，请求延迟停采。
         - 目标配置（跟随方式 / 指定程序名）跟着登记一起下发（见 :meth:`FpsHub.attach`：
           同一个目标不会重复下发），设置页改了就即时换代，正在采的目标会被换掉
           （旧代读数由采集器的代次闸门丢弃）。
@@ -476,13 +477,11 @@ class FpsSlot:
             self.pause()
 
     def pause(self) -> None:
-        """岛隐藏：停采集线程、丢旧值，**保留订阅**（幂等）。
+        """岛隐藏：丢旧值、保留订阅，请求延迟停采（幂等）。
 
-        与 :meth:`release` 分开是刻意的：隐藏只是"暂时看不见"，段还在列表里——订阅
-        跟着断的话，显示回来就是一次全新的采集会话（PresentMon 起停的代价白付两遍）。
-        收口**不 join**（``FpsMonitor.stop`` 默认不阻塞）：在 GUI 线程上等采集进程
-        有界退出，会把"隐藏灵动岛"这件事卡住，而换代的 token 已经保证在途结果不会
-        再被发布（见 ``fps_monitor`` 的线程纪律）。
+        最后一个岛隐藏时，采集线程给当前会话留出宽限期。期内恢复沿用活会话；
+        到期则停采。再显示时，只有与最近一次命名的目标相同且仍处于同一配置代次，才复用原会话名。
+        宽限和收口都在采集线程处理。
         """
         self._keep_hold()
         self._sample = None
@@ -510,7 +509,7 @@ class FpsSlot:
         return self._monitor
 
     def _resume(self, monitor) -> None:
-        """恢复：清旧值 → 让宿主起线程 → 布恢复屏障。
+        """恢复：清旧值 → 让宿主恢复采集 → 布恢复屏障。
 
         屏障只对**带读数**的快照生效（:func:`_has_reading`）：隐藏/折叠期间静默过期
         的那一份读数不许在恢复后冒充实时值——这是用户最容易看到的假象。而没有读数的

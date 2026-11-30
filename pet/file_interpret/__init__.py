@@ -327,17 +327,14 @@ class FileInterpretController(QObject):
             f"{FILE_INTERPRET_TITLE_PREFIX}{paths[0].name}"
             if len(paths) == 1 else f"{FILE_INTERPRET_TITLE_PREFIX}{len(paths)} 个文件"
         )
-        self._store.save(session)
-
         content, skipped = extract_text(paths)
         user_text = build_interpret_user_text(content, [p.name for p in paths], skipped)
-        synced, _absorbed = self._store.append_message(session, ChatMessage("user", user_text))
-        if synced is None:
-            session.messages.append(ChatMessage("user", user_text))
-            self._store.save(session)
-            self._session = session
-        else:
-            self._session = synced
+        session.messages.append(ChatMessage("user", user_text))
+        if not self._store.save(session):
+            self._state = "idle"
+            self._bubble("未能保存解读请求")
+            return
+        self._session = session
 
         messages = self._prompt_builder.build_messages(
             settings, character_id, self._session.messages[:-1], user_text
@@ -369,13 +366,27 @@ class FileInterpretController(QObject):
         reply = str(text)
         from ..chat.models import ChatMessage
 
-        synced, _absorbed = self._store.append_message(self._session, ChatMessage("assistant", reply))
-        if synced is None:
-            self._session.messages.append(ChatMessage("assistant", reply))
-            self._store.save(self._session)
-        else:
-            self._session = synced
+        from ..chat.reply_delivery import ReplyDelivery
+
+        message = ChatMessage("assistant", reply)
+        synced, _absorbed, ticket = self._store.append_reply(
+            self._session, message, user_anchor=self._session.messages[0].message_id)
+        if ticket is None:
+            self._state = "idle"
+            self._bubble("未能保存解读结果")
+            return
+        delivery = ReplyDelivery(self._store, ticket, synced, message.message_id)
+        delivery.start(self, lambda state: self._accept_result(request_id, synced, reply, state))
+
+    def _accept_result(self, request_id, session, reply, state):
         self._state = "idle"
+        if state != "ok" or session.character_id != str(self._win.cfg.get("character", DEFAULT_CHARACTER)):
+            self._bubble("解读结果未同步到当前会话")
+            return
+        self._session = session
+        accept = getattr(self._service, "accept_finished", None)
+        if accept is not None and not accept(request_id):
+            return
         duration = int(max(6000, min(20000, 4000 + len(reply) * 150)))
         self._win.show_bubble(f"解读完成：{reply}", duration_ms=duration)
         # 回写主会话在冒泡之后：任何失败都不许影响用户已经看到的解读结果。

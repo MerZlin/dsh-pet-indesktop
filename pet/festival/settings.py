@@ -1,14 +1,22 @@
 # -*- coding: utf-8 -*-
 """节日提醒设置页（现代设置对话框侧栏页）。
 
-配置键（config.py 顶层平铺键，共 13 个）：
+配置键（config.py 顶层平铺键，共 11 个，本页只读写这 11 个）：
     festival_reminder_enabled / festival_reminder_cn /
     festival_reminder_solar_terms / festival_reminder_west /
     festival_reminder_mode / festival_reminder_count /
     festival_reminder_times / festival_reminder_show_quote /
-    festival_reminder_speak / festival_reminder_animation /
-    festival_birthday / festival_custom_quotes_cn /
+    festival_reminder_speak / festival_custom_quotes_cn /
     festival_custom_quotes_west
+
+**本页刻意不提供的两行（4.5.0 收口，死开关纪律）**：``festival_reminder_animation``
+与 ``festival_birthday`` 曾经在这里有控件与保存，但运行时**零读点**（除本页与
+``config.py`` 的默认值/白名单外，``pet/`` 里没有任何消费者）。本批撤掉可见承诺：
+控件、行、组标题、保存写回一起删除，**配置键与出厂默认保留**（旧用户的值原样
+留在盘上，不写回也不清除），``pet/features.py`` 与 ``pet/festival/module.toml``
+的注释写的是实情。为什么不是"顺手接线"：动画需要一张「节日 → 动作名」映射表 +
+每天一次的播放状态；生日要新增一条绕过三个分类开关的提醒路径 + 2 月 29 日的日期
+口径。两者都是节日新功能，超出"死开关收口"的范围（见 docs/GATES 的准入）。
 
 语音播报（``festival_reminder_speak``）复用语音报时服务的音频通道，不新增音色/
 语速/音调/音量键；同一分钟两者都到点时由报时让位（见 ``pet/festival/service.py``
@@ -16,26 +24,24 @@
 
 **呈现整理（2026-10-13）**：常用项平铺在最上面，按心智分三段——何时提醒
 （方式/次数/时间）、提醒哪些日子（中国节日/24 节气/西方节日）、怎么提醒（语音/
-节日动画）；生日单列一组（它是个人日期）；少用项（自定义中文/西文文案、立即试听）
-收进一个折叠头行（默认收起，可展开）。折叠的编排在 ``pet/festival_settings_panel``，
-它只碰可见性与行序——配置键、读写、调度语义、动画/音效链路一行没动。
+文案）；少用项（自定义中文/西文文案、立即试听）收进一个折叠头行（默认收起，可
+展开）。折叠的编排在 ``pet/festival_settings_panel``，它只碰可见性与行序——配置键、
+读写、调度语义、语音链路一行没动。
 
-界面上**不出现**配置键名与实现细节，那些留在本文件、``pet/festival/__init__.py`` 与
-``pet/festival/service.py`` 的注释里。例如：语音播报走的是报时服务的同一条音频
+界面上**不出现**配置键名与实现细节，那些留在本文件、``pet/festival/__init__.py``
+与 ``pet/festival/service.py`` 的注释里。例如：语音播报走的是报时服务的同一条音频
 通道（``AppShell.ensure_audio_channel()``，底层是 ``edge-tts`` 合成、失败自动
-回退）；节日动画的素材名形如「中秋赏月吃月饼」「端蛋糕送礼物」，当前角色素材池里
-没有对应动作时静默跳过、只出气泡；「附带文案」的引文来自内置古诗词/名言库，
-西文库只收录公有领域作品（莎士比亚、狄更斯、KJV 圣经等），影视/游戏台词等受
-版权保护的内容由用户自行添加。
+回退）；「附带文案」的引文来自内置古诗词/名言库，西文库只收录公有领域作品
+（莎士比亚、狄更斯、KJV 圣经等），影视/游戏台词等受版权保护的内容由用户自行添加。
 
 **从界面收起来的调度细节**（改调度时看这里）：次数模式的 1–6 次由
-``pet/festival/__init__.py`` 均匀铺在 09:00–21:00；时间模式按用户填写的 ``HH:MM``（逗号分隔，
-非法值由 ``clean_custom_times`` 丢弃）、留空回落 09:00；生日（``festival_birthday``）
-不受三个类别开关约束，但同样需要总开关开启；「立即试听」只演示一次、不写调度状态。
+``pet/festival/__init__.py`` 均匀铺在 09:00–21:00；时间模式按用户填写的 ``HH:MM``
+（逗号分隔，非法值由 ``clean_custom_times`` 丢弃）、留空回落 09:00；「立即试听」
+只演示一次、不写调度状态。
 
-**生日是个人信息**：界面只提供输入框与一句说明（``festival_birthday``，``MM-DD``；
-空 = 不提醒；2 月 29 日仅在闰年提醒）。仓库、测试与文档里**不得**出现任何真实
-个人日期，测试一律用合成值。
+**旧生日键的口径**：``festival_birthday`` 的历史值仍随配置读入并原样写回（本页不碰
+它），但界面上不再有输入框，运行时也不读它——填过的用户数据不丢，只是不再承诺
+"当天送上祝福"。仓库、测试与文档里**不得**出现任何真实个人日期，测试一律用合成值。
 
 风格对齐 pet/voice/chime_settings.py：
 自含 QWidget 页，提供 apply_to_config（与 ``refresh_backend_rows`` 供对话框在
@@ -152,16 +158,6 @@ class FestivalSettingsPage(QWidget):
 
         self.speak_check = ToggleSwitch(self)
         self.speak_check.setChecked(flag("festival_reminder_speak", False))
-
-        self.animation_check = ToggleSwitch(self)
-        self.animation_check.setChecked(flag("festival_reminder_animation", True))
-
-        # 用户生日（MM-DD；空 = 不提醒）。宽容 10-24 / 10/24 / 10月24日 等写法；
-        # 非法或不存在（02-30）由 clean_birthday 静默落空。
-        # 界面只留输入与说明：真实日期不写进仓库（测试用合成值）。
-        self.birthday_edit = QLineEdit(self)
-        self.birthday_edit.setText(str(self.config.get("festival_birthday", "") or ""))
-        self.birthday_edit.setPlaceholderText("如 10-24；留空 = 不提醒（2 月 29 日仅在闰年提醒）")
 
         self.quote_check = ToggleSwitch(self)
         self.quote_check.setChecked(flag("festival_reminder_show_quote", DEFAULT_SHOW_QUOTE))
@@ -290,27 +286,10 @@ class FestivalSettingsPage(QWidget):
                         self.speak_check,
                     ),
                     SettingRow(
-                        "festival_reminder_animation",
-                        "节日动画",
-                        "当天第一次顺带播一段节日动作。",
-                        self.animation_check,
-                    ),
-                    SettingRow(
                         "festival_reminder_show_quote",
                         "附带文案",
                         "在节日后面附一句诗词或名言。",
                         self.quote_check,
-                    ),
-                ],
-            ),
-            (
-                "你的生日",
-                [
-                    SettingRow(
-                        "festival_birthday",
-                        "我的生日",
-                        "当天送上祝福；留空不提醒。",
-                        self.birthday_edit,
                     ),
                 ],
             ),
@@ -394,7 +373,11 @@ class FestivalSettingsPage(QWidget):
 
     # ------------------------------------------------------------ 配置读写
     def apply_to_config(self) -> None:
-        """把控件值合并写回 config（仅写节日提醒 13 键）。"""
+        """把控件值合并写回 config（仅写节日提醒 11 键）。
+
+        撤掉的两行（``festival_reminder_animation`` / ``festival_birthday``）**不写回**：
+        界面不再显示它们，按残留控件值盖回去等于替用户乱改配置。
+        """
         if self.config is None:
             return
         self.config.set("festival_reminder_enabled", self.enabled_check.isChecked())
@@ -406,8 +389,6 @@ class FestivalSettingsPage(QWidget):
         self.config.set("festival_reminder_times", self.times_edit.text().strip())
         self.config.set("festival_reminder_show_quote", self.quote_check.isChecked())
         self.config.set("festival_reminder_speak", self.speak_check.isChecked())
-        self.config.set("festival_reminder_animation", self.animation_check.isChecked())
-        self.config.set("festival_birthday", self.birthday_edit.text().strip())
         self.config.set("festival_custom_quotes_cn", self.custom_cn_edit.toPlainText().strip())
         self.config.set("festival_custom_quotes_west", self.custom_west_edit.toPlainText().strip())
 
@@ -434,8 +415,6 @@ class FestivalSettingsPage(QWidget):
         self.times_edit.setText(str(self.config.get("festival_reminder_times", DEFAULT_TIMES) or ""))
         self.quote_check.setChecked(flag("festival_reminder_show_quote", DEFAULT_SHOW_QUOTE))
         self.speak_check.setChecked(flag("festival_reminder_speak", False))
-        self.animation_check.setChecked(flag("festival_reminder_animation", True))
-        self.birthday_edit.setText(str(self.config.get("festival_birthday", "") or ""))
         self.custom_cn_edit.setPlainText(
             str(self.config.get("festival_custom_quotes_cn", "") or "")
         )

@@ -56,6 +56,8 @@ __all__ = [
     "ConfirmDecision",
     "ConfirmPresentation",
     "ManualConfirmBroker",
+    "risk_lines_for",
+    "tier_word",
 ]
 
 DECISION_ALLOW = "allow"
@@ -328,10 +330,31 @@ def _decision_for_close(reason: str) -> str:
     return DECISION_CANCELLED
 
 
+def tier_word(tier: int) -> str:
+    """档位的**人话**（`L2`/`L3` 是内部标识，只进审计与摘要，不上界面）。
+
+    P2-c（2026-10-31 第三轮复审）：上一轮把确认卡标题旁的标签改成了这三档说法，而
+    设置页那张只读的「可用配方与状态」还留着 `[L2]`/`[L3]`。两处口径合成这一处，
+    改词只改这里。
+    """
+    value = int(tier)
+    if value >= 3:
+        return "高风险"
+    if value >= 2:
+        return "中风险"
+    return "低风险"
+
+
 def risk_lines_for(tier: int, *, git_recipes: Iterable[str] = ()) -> tuple[str, ...]:
-    """§1.7 的程序生成风险文案（L3 的红色警示；git 配方另有一条）。"""
+    """§1.7 的程序生成风险文案（L3 的那条警示；git 配方另有一条）。
+
+    **不出现档位名**（2026-10-31 UI 复审 P1）：`L3` / `L2` 是内部档位标识，用户读到的
+    是「高风险 / 中风险」——那件事实由确认卡标题旁的**标签**转达（用 :func:`tier_word`），
+    句子不再复述一遍，否则同一件事说三遍（标签一次、括号一次、句子一次）只会稀释真正
+    的风险提示。
+    """
     lines = ["本次执行以当前用户权限运行，可能读写任意文件、访问网络、启动其他程序。"]
     if tier >= 3:
-        lines.insert(0, "高风险：这次执行会运行代码（L3）。")
+        lines.insert(0, "这次执行会运行代码。")
     lines.append("确认只覆盖这一次执行，不冻结被运行代码之后的行为与依赖。")
     return tuple(lines)

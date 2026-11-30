@@ -336,3 +336,29 @@ headless，本机两个发行名同版本并存、都提供 `cv2` 顶层模块�
   `scripts/export_android_assets.py::copy_notices`，2026-10-17 起）。
 - 手机使用的 WebP 动画与图标由第 2 节角色素材派生，继续保留其署名和
   个人非商业使用限制。工具与验收说明见 [Android 文档](docs/ANDROID.md)。
+
+## 10. Rust Harness（`pet-harness`，随桌面三端产物分发）
+
+- **分发形态**：`pet-harness`（本仓库的 Rust 工作树构建，MIT，见仓根 `LICENSE`）
+  以**可执行文件**形式随桌面包分发，落在产物的 `_internal/bin/`（macOS：
+  `Contents/Frameworks/bin/`），与它一起进包的是**构建期生成**的三份声明：
+  - `pet-harness.manifest.json`：版本 / target / sha256 / 导入表 / crate 与许可清单；
+  - `pet-harness.NOTICE.md`：参与 release 构建的每个 crate 的版本与许可表达式；
+  - `pet-harness.LICENSES.txt`：这些 crate 的许可**全文**（从 crate 源码目录取，去重）。
+  生成器是 `scripts/build_harness_bundle.py`（打包时按实际构建记录生成，不在仓库里
+  维护第二份 crate 清单）；`docs/ONEDIR_PACKAGING.md` 有这套产物的完整说明。
+- **本仓库自己的 crate**（`pet-*`，9 个 workspace 成员）按仓根 `LICENSE`（MIT）分发，
+  不属于第三方；它们只出现在 `NOTICE.md` 的 own-crates 列表里，不进第三方表。
+- **第三方 crate**：约 150 个，许可集中在 MIT / Apache-2.0 / `MIT OR Apache-2.0` /
+  Unicode-3.0 / ISC / BSD / Unlicense / CDLA-Permissive-2.0（`webpki-roots` 的根证书
+  数据）。许可全文随包（`pet-harness.LICENSES.txt`，实测约 390 KB / 110 份去重文本）；
+  少数几个 crate（`jsonschema`、`referencing`、`uuid-simd`、`vsimd`，2026-11-11 实测）
+  只声明许可而不在上游归档里附许可文件，`NOTICE.md` 会单列它们，许可正文由同一份
+  文件里的同类许可文本覆盖。
+- **SQLite**：`rusqlite` 启用了 `bundled`，SQLite amalgamation 被**编译进**二进制。
+  SQLite 属公有领域，见 https://sqlite.org/copyright.html 。
+- **不随包分发 Rust 工具链**：产物是按 `+crt-static` 构建的静态链接二进制，导入表里
+  只有 Windows 系统 DLL（构建期门禁读导入表；详见 `docs/ONEDIR_PACKAGING.md`）。
+  构建机器需要 Rust 工具链，**运行机器不需要**。
+- **许可门有牙**：链接进产物的第三方 crate 若既没有许可声明也没有许可文件，构建
+  直接失败（不带许可的产物不出包）。
