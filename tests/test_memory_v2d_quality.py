@@ -122,7 +122,7 @@ def test_credential_kind_recognises_high_confidence_shapes(text, kind):
     ("令牌ghp_abcdefghijklmnopqrstuvwxyz0123456789别外传", "github_token"),
     ("令牌github_pat_abcdefghijklmnopqrstuvwxyz0123", "github_fine_pat"),
     ("令牌xoxb-1234567890-abcdefghij", "slack_token"),
-    ("密钥AIzaSyA1234567890abcdefghijklmnopqrstuv", "google_api_key"),
+    ("密钥AIzaSyFAKE000000000000000000000000000", "google_api_key"),
     ("密钥sk_live_abcdefghijklmnop1234", "stripe_secret_key"),
     ("私钥-----BEGIN RSA PRIVATE KEY-----", "private_key_block"),
     ("令牌eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop", "jwt"),
