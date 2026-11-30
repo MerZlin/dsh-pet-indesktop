@@ -75,6 +75,38 @@ function tmpRoot(label) {
   return mkdtempSync(path.join(tmpdir(), `dsh-channel-${label}-`));
 }
 
+/** 桥目录的三平台落点，判据与 `integrations/dsh-pet-bridge/index.js` 同一份：
+ *  win32 = `%APPDATA%`、darwin = `~/Library/Application Support`、其他 = `~/.config`。 */
+function bridgeDirFor(root) {
+  if (process.platform === "darwin") {
+    return path.join(root, "Library", "Application Support", "dsh-pet-bridge");
+  }
+  if (process.platform === "win32") {
+    return path.join(root, "dsh-pet-bridge");
+  }
+  return path.join(root, ".config", "dsh-pet-bridge");
+}
+
+/** 把三个平台的"家目录/配置根"都指到同一个临时根，并在结束后原样还原。
+ *  Node 的 `os.homedir()` 在 POSIX 读 `HOME`、在 Windows 读 `USERPROFILE`，
+ *  只设 `APPDATA` 的用例在 Linux/macOS 上会写到真实家目录（那正是 CI 上红、本机绿的原因）。 */
+function redirectHome(root) {
+  const backup = {
+    APPDATA: process.env.APPDATA,
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+  };
+  process.env.APPDATA = root;
+  process.env.HOME = root;
+  process.env.USERPROFILE = root;
+  return () => {
+    for (const [key, value] of Object.entries(backup)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  };
+}
+
 /** 桌宠侧的启用动作：写每 profile 的配置（不含 token）。 */
 function enableChannel(root, cfg) {
   writeFileSync(path.join(root, CONFIG), JSON.stringify({ version: 1, enabled: true, ...cfg }), "utf8");
@@ -546,8 +578,7 @@ test("inject 保持空数组：无 agents/sessionQuery 也照写 jsonl，且通�
   // "任一服务缺失就整个插件不加载"——用户的 dsh 是 0.1.5-rc.2，那样会让状态桥
   // 整链消失（症状是"桌宠不响应"，不是报错）。这一格就是那个反例的可执行版。
   const root = tmpRoot("inject-empty");
-  const appdataBackup = process.env.APPDATA;
-  process.env.APPDATA = root;
+  const restoreHome = redirectHome(root);
   try {
     const mod = await channel().then(() => import(
       pathToFileURL(path.join(bridgeDir, "index.js")).href));
@@ -555,7 +586,7 @@ test("inject 保持空数组：无 agents/sessionQuery 也照写 jsonl，且通�
     const ctx = fakeCtx();
     mod.apply(ctx, {});
     // 状态桥第一条永远是 bridge/diagnostic（在 apply() 里同步落队）。
-    const dir = path.join(root, "dsh-pet-bridge");
+    const dir = bridgeDirFor(root);
     const deadline = Date.now() + 4000;
     let files = [];
     while (Date.now() < deadline) {
@@ -570,8 +601,7 @@ test("inject 保持空数组：无 agents/sessionQuery 也照写 jsonl，且通�
     assert.equal(existsSync(path.join(root, INFO)), false);
     await new Promise((r) => setTimeout(r, 150));
   } finally {
-    if (appdataBackup === undefined) delete process.env.APPDATA;
-    else process.env.APPDATA = appdataBackup;
+    restoreHome();
     rmSync(root, { recursive: true, force: true });
   }
 });
