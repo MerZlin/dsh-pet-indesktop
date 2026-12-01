@@ -11,7 +11,7 @@ import math
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMenu
 
 from pet.music import floatbar as fb
 from pet.music import spectrum
@@ -939,9 +939,12 @@ def test_ring_menu_integrated_into_viz_menu(bar):
     """
 
     def submenu(menu, title):
-        for act in menu.actions():
-            if act.menu() is not None and act.text() == title:
-                return act.menu()
+        # 不要用 act.menu()：PySide6 下 QAction 包装对象被回收时会连带析构
+        # 它的子菜单，测试里就会报 "Internal C++ object (QMenu) already deleted"。
+        # findChildren 返回的菜单由父菜单持有，生命周期稳定。
+        for child in menu.findChildren(QMenu, "", Qt.FindDirectChildrenOnly):
+            if child.title() == title:
+                return child
         return None
 
     menu = bar._build_context_menu()
@@ -957,10 +960,12 @@ def test_ring_menu_integrated_into_viz_menu(bar):
     assert "圆点层数" in labels                    # 默认风格 dots
 
     bar.set_ring_style("wave")
-    ring = submenu(submenu(bar._build_context_menu(), "音乐可视化"), "黑胶圆环频谱")
+    menu = bar._build_context_menu()
+    ring = submenu(submenu(menu, "音乐可视化"), "黑胶圆环频谱")
     assert any(act.text() == "声波层数" for act in ring.actions())
     bar.set_ring_style("bars")
-    ring = submenu(submenu(bar._build_context_menu(), "音乐可视化"), "黑胶圆环频谱")
+    menu = bar._build_context_menu()
+    ring = submenu(submenu(menu, "音乐可视化"), "黑胶圆环频谱")
     assert any(act.text() == "密度" for act in ring.actions())
 
 
