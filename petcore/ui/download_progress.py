@@ -11,9 +11,12 @@ import time
 from typing import Callable
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QProgressBar, QSizePolicy, QVBoxLayout, QWidget
 
 from .settings.base import make_button
+
+#: QProgressBar 只接受 32 位有符号整数；统一映射到千分比以支持 >2 GiB 大模型。
+_BAR_SCALE = 1000
 
 
 def format_bytes(value: float) -> str:
@@ -66,11 +69,17 @@ def describe_progress(
     resumed: int = 0,
     show_connections: bool = True,
 ) -> str:
-    """进度行文本：已下载/总量 · 速度 · 剩余 · 连接数（可选续传量）。"""
-    parts = [f"{format_bytes(done)} / {format_bytes(total)}"]
+    """进度行文本：百分比 · 已下载/总量 · 速度 · 剩余 · 连接数（可选续传量）。"""
+    parts: list[str] = []
+    if total > 0:
+        pct = min(100.0, max(0.0, float(done) * 100.0 / float(total)))
+        parts.append(f"{pct:.1f}%")
+        parts.append(f"{format_bytes(done)} / {format_bytes(total)}")
+    else:
+        parts.append(f"已下载 {format_bytes(done)}")
     if speed > 0:
         parts.append(f"{format_bytes(speed)}/s")
-        if eta is not None:
+        if eta is not None and total > 0:
             parts.append(f"剩余 {max(0, int(round(eta)))} 秒")
     else:
         parts.append("正在连接…")
@@ -105,8 +114,9 @@ class DownloadPanel(QWidget):
         self._show_connections = True
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setObjectName(object_name)
         self.progress_bar.setAccessibleName(accessible_name)
@@ -117,10 +127,12 @@ class DownloadPanel(QWidget):
         self.progress_label = QLabel("", self)
         self.progress_label.setObjectName("settingHint")
         self.progress_label.setWordWrap(True)
+        self.progress_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout.addWidget(self.progress_label)
         self.status_label = QLabel("", self)
         self.status_label.setObjectName("settingHint")
         self.status_label.setWordWrap(True)
+        self.status_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         layout.addWidget(self.status_label)
         self.cancel_button = make_button("取消", self) if with_cancel else None
         if self.cancel_button is not None:
@@ -143,53 +155,122 @@ class DownloadPanel(QWidget):
         self._connections = max(1, int(connections))
         self._resumed = max(0, int(resumed))
         self._show_connections = bool(show_connections)
-        self.progress_bar.setRange(0, max(1, self._total))
-        self.progress_bar.setValue(0)
+        if self._total > 0:
+            self.progress_bar.setRange(0, _BAR_SCALE)
+            self.progress_bar.setValue(0)
+        else:
+            self.progress_bar.setRange(0, 0)
         self.progress_label.setText("")
         self.status_label.setText("")
+        if self.cancel_button is not None:
+            self.cancel_button.setEnabled(True)
+            self.cancel_button.show()
         self.show()
 
     def update_progress(self, done: int, total: int) -> None:
-        total = max(1, int(total or self._total or 1))
-        self._total = total
-        done = max(0, min(int(done), total))
-        speed, eta = self._meter.update(done, total)
-        self.progress_bar.setRange(0, total)
-        self.progress_bar.setValue(done)
-        self.progress_label.setText(
-            describe_progress(
-                done=done,
-                total=total,
+        raw_total = int(total or self._total or 0)
+        done_val = max(0, int(done))
+        if raw_total > 0:
+            self._total = raw_total
+            done_clamped = min(done_val, raw_total)
+            speed, eta = self._meter.update(done_clamped, raw_total)
+            permille = max(0, min(_BAR_SCALE, int(round(done_clamped * _BAR_SCALE / raw_total))))
+            self.progress_bar.setRange(0, _BAR_SCALE)
+            self.progress_bar.setValue(permille)
+            text = describe_progress(
+                done=done_clamped,
+                total=raw_total,
                 speed=speed,
                 eta=eta,
                 connections=self._connections,
                 resumed=self._resumed,
                 show_connections=self._show_connections,
             )
-        )
+        else:
+            speed, _eta = self._meter.update(done_val, done_val)
+            self.progress_bar.setRange(0, 0)
+            text = describe_progress(
+                done=done_val,
+                total=0,
+                speed=speed,
+                eta=None,
+                connections=self._connections,
+                resumed=self._resumed,
+                show_connections=self._show_connections,
+            )
+        self.progress_label.setText(text)
+        self.updateGeometry()
+
+    def update_multi_progress(
+        self,
+        done_items: int,
+        total_items: int,
+        done_bytes: int,
+        item_fraction: float = 0.0,
+        label: str = "",
+    ) -> None:
+        """按「文件数 + 当前文件占比」推百分比，按累计字节算实时网速。"""
+        total_n = max(1, int(total_items or 1))
+        done_n = max(0, min(int(done_items), total_n))
+        frac = max(0.0, min(1.0, float(item_fraction or 0.0)))
+        overall = min(1.0, max(0.0, (done_n + frac) / total_n))
+        self.progress_bar.setRange(0, _BAR_SCALE)
+        self.progress_bar.setValue(int(round(overall * _BAR_SCALE)))
+        bytes_val = max(0, int(done_bytes))
+        speed, _eta = self._meter.update(bytes_val, bytes_val)
+        current_idx = min(total_n, done_n + (0 if done_n >= total_n else 1))
+        parts = [
+            f"{overall * 100:.1f}%（第 {current_idx}/{total_n} 个）",
+            f"已下载 {format_bytes(bytes_val)}",
+            f"{format_bytes(speed)}/s" if speed > 0 else "正在连接…",
+        ]
+        if label:
+            parts.append(str(label))
+        self.progress_label.setText(" · ".join(parts))
+        self.updateGeometry()
+
+    def set_installing(self, text: str = "正在校验与安装…") -> None:
+        """下载阶段完成后切入校验/解压/落盘提示，禁用取消防半包。"""
+        self.progress_bar.setRange(0, 0)
+        self.progress_label.setText("下载完成，正在处理文件…")
+        self.set_status(text)
+        if self.cancel_button is not None:
+            self.cancel_button.setEnabled(False)
+        self.updateGeometry()
+        self.show()
 
     def set_status(self, text: str) -> None:
         self.status_label.setText(str(text or ""))
+        self.updateGeometry()
 
     def finish(self, text: str = "") -> None:
-        self.progress_bar.setRange(0, 1)
-        self.progress_bar.setValue(1)
+        self.progress_bar.setRange(0, _BAR_SCALE)
+        self.progress_bar.setValue(_BAR_SCALE)
         self.progress_label.setText("")
+        if self.cancel_button is not None:
+            self.cancel_button.setEnabled(False)
+            self.cancel_button.hide()
         if text:
             self.set_status(text)
+        self.updateGeometry()
 
     def fail(self, text: str) -> None:
         self.progress_label.setText("")
+        if self.cancel_button is not None:
+            self.cancel_button.setEnabled(False)
+            self.cancel_button.hide()
         self.set_status(str(text or ""))
+        self.updateGeometry()
 
     def reset(self) -> None:
         self._meter.reset()
-        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setRange(0, _BAR_SCALE)
         self.progress_bar.setValue(0)
         self.progress_label.setText("")
         self.status_label.setText("")
         if self.cancel_button is not None:
             self.cancel_button.setEnabled(True)
+            self.cancel_button.show()
         self.hide()
 
 

@@ -7593,3 +7593,55 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证/风险**
 
 - macOS 与 Linux 真机渲染效果未验证（本机仅测 Windows 原生 Qt 字体 1100×760 明/暗与 720×500 窄窗截图）。
+
+## L205 — 2026-12-01 — 隐藏插件市场 + 官方「资源与 DLC」按需下载中心 + 本地模型托管一条龙
+
+**基线**：`9a4215b9`（`feat/petcore-vpet-architecture`）
+**关联**：[`PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md`](PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md)、[`decisions-official-dlc.md`](decisions-official-dlc.md)
+
+**改动**
+
+- 默认隐藏插件市场并收敛入口：`petcore/ui/settings/page_extensions.py`（+8/−4）增加 `SHOW_MARKET_NAV = False`，默认不在左侧导航展示「插件市场」（保留 `petcore/market/` 与 `show_market=True`）；同步收敛 `app.py`/`pet_window.py`/`manual_content.py`/`page_mods.py` 提示至「资源与 DLC」。
+- 统一 DLC 模型、状态与网络/安装引擎：
+  - 新增 `petcore/dlc/__init__.py`（63 行）、`petcore/dlc/model.py`（628 行，统一 `dlc-index.json` `schema=1` + 兼容适配旧 `packs-index.json` + 版本比较 + 5 类状态/徽标统计，零 Qt/零网络）、`petcore/dlc/state.py`（215 行，原子读写 `<data_root>/dlc-state.json`、`seen_ids`、磁盘一致性校验）、`petcore/dlc/installers.py`（611 行，覆盖 `character_pack`/`local_llm_runtime`/`local_llm_model`/`feature_mod`/`standalone_dlc`/`content_mod` 五类安装/原子更新/卸载、`bind_local_gguf`、Windows SAC 4551/3077 报错与路径隔离删除）。
+  - 新增 `petcore/net/dlc.py`（586 行，分层域名白名单——归档放行 GitHub/jsDelivr/Gitee、模型另放行 ModelScope/HF/hf-mirror 含 `us.aws.cdn.hf.co`；ETag/304 与 6h 缓存；`file://` 离线校验；空间预检与单文件/分片/多文件断点 SHA-256 下载）、`petcore/content/importer.py`（+5/−3，新增 `force: bool = False`）。
+- 本地模型一条龙托管：新增 `petcore/platform/llm_hardware.py`（128 行，零 Qt 探测内存/CPU/DXGI 显卡/目录余量，并在 `tests/test_petcore_architecture.py` 登记）、`petcore/net/local_llm.py`（66 行，空闲端口首选 9931 + 直连 `/health` 探测）、`petcore/dlc/llm_service.py`（534 行，托管 `llama-server` 子进程、`--jinja --reasoning off`、日志落盘、crash 检测、`api_upsert` 自动写入 `api.json` `local-llm-managed` 与 `shutdown()`）。
+- 配置与设置 UI 接线：`petcore/config.py`（+23）与 `petcore/settings_schema.py`（+9/−2）新增 5 个全局键（`dlc_index_url`、`local_llm_models_dir`、`local_llm_runtime_path`、`local_llm_active_model_id`、`local_llm_autostart` 默认 `False`）；新增 `petcore/ui/settings/page_dlc.py`（1225 行）与 `download` 矢量图标（`icons.py` +7），`dialog.py`（+23/−2）注册第 12 页并修复 `select_page` 优先精确匹配 `entry.key`/`entry.title`、`set_dlc_badge()`；`pages_core.py`（+48/−40）将两行重复 `shenshen` 下载行收敛为单一「在线素材包与 DLC」行；`page_api.py`（+31）于「本地模型指南」补一键跳转；`style.py`（+7/−5）补全 DLC 页深色/聚焦样式；`app.py`（+123/−1）接入 `LocalLlmService`、首帧后 5s 静默 DLC 检查角标与双退出清理。
+- 发布工具与测试仓库上传：新增 `scripts/build_dlc_index.py`（348 行）；上传测试包与 `dlc-index.json`（保留 `packs-index.json`）至测试仓库 `MerZlin/Animations`。
+- 测试与文档：新增 6 份测试文件（1,157 行）并更新 5 份已有测试；新增 `docs/decisions-official-dlc.md` 与 `docs/PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md`，更新 `petcore/AGENTS.md`、`docs/INDEX.md`。
+
+**验证**
+
+- `ruff check pet/ petcore/ scripts/ tests/`：通过（exit 0）。
+- 时序测试 3× 复跑（`test_petcore_local_llm_service.py` + `test_petcore_dlc_ui.py` + `test_petcore_dlc_download.py`）：3 轮各 11 passed（8.49s / 8.52s / 8.44s）。
+- 受影响及架构/设置测试（16 文件，含 6 个新增套件，非沙盒因宿主 `~/.dsh` 访问限制）：**183 passed in 41.71s**；另 `test_petcore_docs.py` + `test_pr_report_discipline.py` + `test_petcore_architecture.py` + `test_architecture.py` = **440 passed in 10.27s**。遗留 `pet/` 全量未跑全（`task-495` 300s 仅达 11% 且未改动 `pet/` 任何文件，沿用 `L202` 口径）。
+- 实机验证：从 `MerZlin/Animations` 拉取 `dlc-index.json`（6847.2 ms，6 项）、下载导入 `shenshen-test`（1.93 MB）、v1→v2 原子更新 `demo-dlc` 保留 `config.json`；下载官方 `llama-b12397` 运行时（25,127,043 B，无 SAC 拦截）并绑定真实 `E:\Work\gemma-4-E4B-it-UD-IQ3_XXS.gguf` 完成流式中文对话（TTFT 532.4 ms，全长 1036.1 ms，RSS 2314.03 MB，关闭 258.7 ms 无残留进程）；截取明暗 1100×700 与 720×520 原生字体截图（`hbar_max = 0`）。
+
+**未验证/风险**
+
+- macOS 与 Linux 真机未运行实机下载/推理验证；仅 `llama-cpp-win-cpu` + Windows x64 本地 `gemma-4-E4B` 完成真机跑通，3.5 GiB HuggingFace/ModelScope 整模型在线拉取未跑全量吞吐，仅核验了 `Content-Length` 与重定向域。
+
+## L206 — 2026-12-03 — DLC 安装位置弹窗、>2 GiB/流式进度网速与 aboutme 一条龙安装切换
+
+**问题与根因**
+
+- 实机复现发现此前用户在「扩展管理」把下拉框改选为 `GPT 动作包` 后未点击「填入输入框」，实际安装的是默认值 `character.dsh1`；同时 `url_install._install_sprite_dir` 将临时 `.staging-url-*` 目录拼入提示语，且上游 `hunmer/aboutme-pets/pets/gpt/manifest.json` 声明 `id="gpt1-pet"` / `name="gpt1"`，安装后既无直观目录提示，也未刷新角色下拉与自动切换。
+- 超过 2 GiB 大模型文件在 `QProgressBar.setRange(0, int)` 上触发 32 位有符号整数溢出；`aboutme` 逐文件拉取缺少分块字节级网速显示。
+
+**改动**
+
+- 全局安装目录键与自定义目录加载：`petcore/config.py`（累计 +28 vs `HEAD`）与 `petcore/settings_schema.py`（累计 +10/−2 vs `HEAD`）新增全局键 `dlc_install_dir`；`petcore/dlc/state.py`、`petcore/mods/install.py`（+3/−2）、`petcore/content/importer.py`（+6/−3）、`petcore/mods/loader.py`（+9/−3）与 `petcore/dlc/installers.py` 支持任意选定安装基目录、`.petcore-dlc.json` 标记防误删、以及按 `dlc-state.json` 跨重启发现自定义目录角色包（自定义目录内不认 `.trusted`，功能扩展严格受控）。
+- 进度网速与流式 `aboutme` 规范化：`petcore/ui/download_progress.py`（+102/−21）统一千分比 `_BAR_SCALE = 1000` 避开 >2 GiB 溢出，新增 `update_multi_progress`（百分比 + 实时字节网速）、`set_installing` 与 `updateGeometry()` 自适应换行；`petcore/net/errors.py`（+4）与 `petcore/net/http.py`（+29/−2）增加 `RequestCancelled`、`on_chunk` 与 `cancel`；`petcore/net/aboutme_repo.py`（+9）、`petcore/content/sprite_pack.py`（+7/−3）、`petcore/net/aboutme_packs.py`（+52/−7）与 `petcore/mods/url_install.py`（+194/−28）对齐 9 套官方 `aboutme` 包为规范目录 id（如 `gpt` -> `character.gpt` / `GPT 动作包`）、流式报告字节进度、写入 `dlc-state.json` 并返回真实目标目录。
+- 安装位置弹窗与三端一条龙闭环：新增 `petcore/ui/settings/dlc_install_dialog.py`（246 行），更新 `petcore/ui/settings/dialog.py`（`commit_external_key`）、`pages_core.py`、`style.py`、`petcore/ui/app.py`（+194/−10，新增 `activate_installed_character()` 与全页角色清单刷新）、`page_dlc.py`、`page_mods.py`（+408/−30）与 `page_pets.py`（+286/−53），下载前弹确认安装位置并支持记住默认路径，角色包默认勾选并支持一键安装后自动切换当前角色、打开目录与生成子宠。
+- 测试与设置门禁记录：新增并扩展 `tests/test_petcore_dlc_installers.py`、`test_petcore_dlc_ui.py`、`test_petcore_url_install.py`（+89）、`test_petcore_sprite_pack.py`（+42），登记 `docs/SETTINGS-CHANGE-GATES.md`。
+
+**验证**
+
+- 终态全量与关联验证：`ruff check petcore tests` 通过（exit 0）；18 个关联/受影响套件（含 `test_petcore_character_alias.py`、`test_petcore_dlc_*`、`test_petcore_url_install.py`、`test_petcore_sprite_pack.py`、`test_petcore_settings*`、`test_petcore_market_ui.py`、`test_petcore_extensions_nav.py`、`test_petcore_architecture.py`、`test_petcore_docs.py`、`test_petcore_http_port.py`、`test_petcore_http_safety.py`、`test_petcore_local_llm_service.py`）在最后一次代码改动后复跑 **266 passed in 43.88s**（0 失败）。
+- 修复前全量 `tests/test_petcore_*.py` 跑批结果：**3457 passed, 4 skipped**（共 307.79s），暴露的 1 处兼容回归（`test_petcore_character_alias.py::test_host_refreshes_the_open_settings_page`）已在终版修复并在 266 例复跑中转绿；另 4 例既有/环境失败与本次改动无关（`test_petcore_net.py::test_http_error_is_raised_without_direct_retry`，因未改动的 `ROUTE_RETRY_STATUSES` 包含 `503`；以及 `test_petcore_screenshot.py` 中 3 例 Windows GDI `BitBlt`/虚拟屏宽高断言在离屏无头会话失败）。
+- 原生字体截图验收（移除 `offscreen`）：检查 `location_dialog_light/dark.png`、`dlc_aboutme_1100x760_light/dark.png` 与 `dlc_aboutme/mods/pets_720x520_light.png`，中文渲染清晰、主题切换正常、底部按钮与 `DownloadPanel` 取消按钮无裁切。
+- 实机端到端（隔离临时目录）：从实时 GitHub 拉取 `hunmer/aboutme-pets/tree/main/pets/gpt`（`elapsed=26.22s`，`samples=192`，`bytes=11921003`，峰值 `2206599 B/s`），安装至独立自定义目录 `<tmp>/CustomDLC/character.gpt`，`collect_characters(root, paths.mods_dirs(root))` 发现 `gpt`（`GPT 动作包`，8 个动作）并由 `ClipLibrary` 成功构造 `PetClip`。
+
+**未验证/风险**
+
+- 本批未重新打包未签名发布 `exe`；全量 `tests/test_petcore_*.py` 仅在修复 `refresh_character_names()` 之前完整运行一次（3457 passed），修复后对含回归点在内的全部 18 个关联套件全绿复验。

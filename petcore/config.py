@@ -66,6 +66,12 @@ GLOBAL_CONFIG_KEYS = frozenset(
         "active_pets",
         "allow_feature_mods",
         "market_index_url",
+        "dlc_index_url",
+        "dlc_install_dir",
+        "local_llm_models_dir",
+        "local_llm_runtime_path",
+        "local_llm_active_model_id",
+        "local_llm_autostart",
         "market_download_connections",
         "market_download_sources",
         "pack_mirror_policy",
@@ -317,6 +323,12 @@ DEFAULTS: dict[str, Any] = {
     "frameseq": "auto",
     "allow_feature_mods": False,
     "market_index_url": "",
+    "dlc_index_url": "",
+    "dlc_install_dir": "",
+    "local_llm_models_dir": "",
+    "local_llm_runtime_path": "",
+    "local_llm_active_model_id": "",
+    "local_llm_autostart": False,
     "edge_probe_enabled": False,
     "hotkey_toggle_pet": "",
     "hotkey_keyboard_move": "Ctrl+Alt+M",
@@ -1420,6 +1432,22 @@ class Config:
         )
         normalized["pack_mirror_custom_url"] = normalize_custom_prefix(
             normalized.get("pack_mirror_custom_url")
+        )
+        normalized["dlc_index_url"] = str(normalized.get("dlc_index_url") or "").strip()[:1024]
+        normalized["dlc_install_dir"] = str(
+            normalized.get("dlc_install_dir") or ""
+        ).strip()[:512]
+        normalized["local_llm_models_dir"] = str(
+            normalized.get("local_llm_models_dir") or ""
+        ).strip()[:512]
+        normalized["local_llm_runtime_path"] = str(
+            normalized.get("local_llm_runtime_path") or ""
+        ).strip()[:512]
+        normalized["local_llm_active_model_id"] = str(
+            normalized.get("local_llm_active_model_id") or ""
+        ).strip()[:128]
+        normalized["local_llm_autostart"] = _bool(
+            normalized.get("local_llm_autostart"), False
         )
         normalized["ui_font_size"] = int(
             round(_number(normalized.get("ui_font_size"), 13.0, 10.0, 18.0))

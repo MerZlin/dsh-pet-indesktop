@@ -477,3 +477,92 @@ def test_fetch_zip_never_rewrites_url(tmp_path: Path, monkeypatch) -> None:
         assert seen == [target]
     finally:
         url_install.discard(path)
+
+
+def test_official_gpt_pack_uses_canonical_id_and_real_install_path(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """上游 pets/gpt manifest 写 gpt1-pet / gpt1，应规范成 character.gpt / GPT 动作包 且不暴露临时路径。"""
+    manifest = {
+        "id": "gpt1-pet",
+        "name": "gpt1",
+        "canvasWidth": 64,
+        "canvasHeight": 64,
+        "idleAnimationId": "a1",
+        "animations": [
+            {
+                "id": "a1",
+                "name": "待机",
+                "sources": {"webp": "spritesheet/待机.webp"},
+                "spritesheet": {
+                    "frameWidth": 32,
+                    "frameHeight": 32,
+                    "columns": 2,
+                    "rows": 2,
+                    "frameCount": 4,
+                    "fps": 12,
+                },
+            }
+        ],
+    }
+
+    def fake_fetch(url, **kwargs):
+        if url.endswith("/manifest.json"):
+            return 200, (), json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+        if url.endswith("/actions.json"):
+            return 200, (), json.dumps({"animations": manifest["animations"]}, ensure_ascii=False).encode("utf-8")
+        return 200, (), b"RIFFxxxxWEBP"
+
+    byte_ticks: list[tuple[int, int, int, float, str]] = []
+    monkeypatch.setattr(url_install, "fetch_url", fake_fetch)
+    path, preview = url_install.fetch_tree(
+        "https://github.com/hunmer/aboutme-pets/tree/main/pets/gpt",
+        root=tmp_path,
+        byte_progress=lambda di, ti, db, fr, lb: byte_ticks.append((di, ti, db, fr, lb)),
+    )
+    try:
+        assert preview.package_id == "character.gpt"
+        assert preview.name == "GPT 动作包"
+        assert byte_ticks and byte_ticks[-1][2] > 0
+
+        custom_mods = tmp_path / "CustomMods"
+        ok, message = url_install.install_tree(
+            path, root=tmp_path, preview=preview, mods_dir=custom_mods
+        )
+        assert ok, message
+        target = custom_mods / "character.gpt"
+        assert (target / "mod.json").is_file()
+        assert ".staging-url-" not in message
+        assert str(target) in message
+        mod_json = json.loads((target / "mod.json").read_text(encoding="utf-8"))
+        assert mod_json["name"] == "GPT 动作包"
+        assert mod_json["character"]["name"] == "GPT 动作包"
+    finally:
+        url_install.discard(path)
+
+
+def test_mods_page_auto_syncs_url_input_and_exposes_quick_install(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from petcore.ui.settings.page_mods import ModsPage
+    from tests.test_petcore_settings import FakeHost
+
+    app = QApplication.instance() or QApplication([])
+    page = ModsPage(FakeHost(tmp_path))
+    try:
+        dsh1_idx = page.aboutme_combo.findData("dsh1")
+        gpt_idx = page.aboutme_combo.findData("gpt")
+        assert dsh1_idx >= 0 and gpt_idx >= 0
+
+        page.aboutme_combo.setCurrentIndex(dsh1_idx)
+        page.aboutme_fill_button.click()
+        assert page.url_input.text().endswith("/pets/dsh1")
+
+        # 切换到 gpt 时，url_input 里若是前一次的 aboutme 目录链接则自动同步，防止误装旧角色
+        page.aboutme_combo.setCurrentIndex(gpt_idx)
+        assert page.url_input.text().endswith("/pets/gpt")
+        assert page.aboutme_quick_install_button.text() == "一键下载并安装"
+    finally:
+        page.dispose()
+        page.deleteLater()
+        app.processEvents()

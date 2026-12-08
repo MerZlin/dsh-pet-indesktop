@@ -16,7 +16,14 @@ from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 from .. import paths
+from ..dlc import model as dlc_model
+from ..dlc import state as dlc_state
+from ..dlc.llm_service import LocalLlmService
+from ..net import dlc as net_dlc
+from ..net.local_llm import pick_free_port, probe_health
+from ..platform.llm_hardware import probe_hardware
 from ..storage import roots as storage_roots
+from .external_links import DLC_INDEX_FALLBACKS, DLC_INDEX_URL
 from ..api.credentials import KeyringCredentials
 from ..api.store import ApiStore
 from ..account.presenter import BalancePresenter
@@ -509,7 +516,104 @@ class CoreHost:
         from .ports import QuietMode
 
         self.quiet = QuietMode()
+        self.dlc_badge_count: int = 0
+        self._dlc_check_cancel = threading.Event()
+        self.local_llm = LocalLlmService(
+            self.root,
+            config=self.config,
+            port_picker=pick_free_port,
+            health_probe=probe_health,
+            hardware_probe=probe_hardware,
+            api_upsert=self._upsert_managed_llm_api,
+        )
         self.load_content()
+
+    def _upsert_managed_llm_api(self, service, select_as_chat: bool) -> None:
+        try:
+            from ..api.spec import ApiService
+
+            if isinstance(service, ApiService):
+                entry = service
+            elif isinstance(service, dict):
+                service_id = str(service.get("service_id") or "local-llm-managed")
+                entry = ApiService.from_dict(service_id, service)
+            else:
+                raise TypeError(f"unsupported api service payload: {type(service).__name__}")
+            self.api_store.upsert(entry)
+            if select_as_chat:
+                self.config.set("ai_service", entry.service_id)
+                self.config.save()
+        except Exception:  # noqa: BLE001 - API 写入失败不能让已启动的本地模型崩溃
+            logger.warning("upsert managed local llm api failed", exc_info=True)
+
+    def refresh_dlc_badge_from_index(self, index) -> int:
+        state = dlc_state.sync_with_disk(self.root)
+        new_cnt, upd_cnt = dlc_model.count_badge(
+            index,
+            state.installed,
+            state.seen_set(),
+            core_version=dlc_model.CORE_VERSION,
+            platform=sys.platform,
+        )
+        total = max(0, int(new_cnt) + int(upd_cnt))
+        self.dlc_badge_count = total
+        dialog = getattr(self, "settings_dialog", None)
+        setter = getattr(dialog, "set_dlc_badge", None)
+        if callable(setter):
+            try:
+                setter(total)
+            except Exception:  # noqa: BLE001
+                logger.debug("updating settings dlc badge failed", exc_info=True)
+        return total
+
+    def schedule_dlc_check(self) -> None:
+        if self._closing:
+            return
+        root = self.root
+        custom_url = str(self.config.get("dlc_index_url") or "")
+        cancel = self._dlc_check_cancel
+        dispatch = gui_dispatch(self.scheduler)
+
+        def _worker() -> None:
+            try:
+                result = net_dlc.fetch_dlc_index(
+                    (DLC_INDEX_URL, *DLC_INDEX_FALLBACKS),
+                    root,
+                    custom_url=custom_url,
+                    force=False,
+                    cancel=cancel.is_set,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("silent dlc check skipped/failed: %s", exc)
+                return
+            if self._closing or cancel.is_set():
+                return
+            dispatch(lambda: None if self._closing else self.refresh_dlc_badge_from_index(result.index))
+
+        threading.Thread(
+            target=_worker, name="petcore-dlc-check", daemon=True
+        ).start()
+
+    def schedule_local_llm_autostart(self) -> None:
+        if self._closing or not bool(self.config.get("local_llm_autostart")):
+            return
+        model_id = str(self.config.get("local_llm_active_model_id") or "").strip()
+        if not model_id:
+            return
+
+        def _worker() -> None:
+            if self._closing:
+                return
+            try:
+                self.local_llm.start(
+                    model_id, auto_configure_api=True, select_as_chat=False
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("local llm autostart failed", exc_info=True)
+
+        threading.Thread(
+            target=_worker, name="petcore-local-llm-autostart", daemon=True
+        ).start()
 
     def _balance_service_id(self, slot: int) -> str | None:
         window = self.pets.window_for_slot(int(slot)) if self.pets is not None else None
@@ -916,7 +1020,7 @@ class CoreHost:
 
     def _notify_missing_feature(self, owner: str) -> None:
         label = "AI 扩展" if owner == "ai.chat" else f"扩展 {owner}"
-        self._notify(None, f"{label}未安装：可在「扩展管理 → 插件市场」安装")
+        self._notify(None, f"{label}未安装：可在「资源与 DLC」下载安装")
 
     def _notify(self, slot: int | None, message: str, *, subtitle: str = "") -> None:
         window = self.window
@@ -1004,20 +1108,78 @@ class CoreHost:
             character_id
         )
 
-    def refresh_character_names(self) -> None:
-        """别名变化后刷新正在显示的消费点（菜单每次弹出重建，不用管这里）。"""
+    def refresh_character_names(
+        self,
+        selected: str | None = None,
+        *,
+        advance_baseline: bool = False,
+    ) -> None:
+        """角色列表或别名变化后同步刷设置页里的消费点（菜单每次弹出重建）。"""
         dialog = getattr(self, "settings_dialog", None)
         if dialog is None or getattr(dialog, "_disposed", False):
             return
+        if advance_baseline and selected:
+            commit_key = getattr(dialog, "commit_external_key", None)
+            if callable(commit_key):
+                commit_key("character", selected)
         page_for = getattr(dialog, "page_for_key", None)
-        page = page_for("general") if callable(page_for) else None
-        refresh = getattr(page, "refresh_characters", None)
-        if not callable(refresh):
+        if not callable(page_for):
             return
-        try:
-            refresh()
-        except RuntimeError:
-            logger.debug("settings page is already gone", exc_info=True)
+        page = page_for("general")
+        refresh = getattr(page, "refresh_characters", None)
+        if callable(refresh):
+            try:
+                refresh(selected=selected, advance_baseline=advance_baseline)
+            except TypeError:
+                refresh()
+            except RuntimeError:
+                logger.debug("settings page is already gone", exc_info=True)
+        pages = getattr(dialog, "_pages", None)
+        if not isinstance(pages, (list, tuple)):
+            return
+        by_key = {getattr(entry, "key", None): getattr(entry, "page", None) for entry in pages}
+        dlc_page = by_key.get("dlc")
+        if dlc_page is not None:
+            for attr in ("_refresh_list", "_refresh_aboutme_ui"):
+                cb = getattr(dlc_page, attr, None)
+                if callable(cb):
+                    try:
+                        cb()
+                    except RuntimeError:
+                        pass
+        ext_page = by_key.get("mods")
+        if ext_page is not None:
+            entries = getattr(ext_page, "_entries", None)
+            mods_entry = entries.get("mods") if isinstance(entries, dict) else None
+            mods_sub = mods_entry[1] if isinstance(mods_entry, tuple) and len(mods_entry) > 1 else ext_page
+            refresh_mods = getattr(mods_sub, "_refresh", None)
+            if callable(refresh_mods):
+                try:
+                    refresh_mods()
+                except RuntimeError:
+                    pass
+
+    def activate_installed_character(self, character_id: str) -> bool:
+        """热加载并立即切换桌宠到新装好的角色，确保切换角色菜单和常规页即时可见。"""
+        target_id = str(character_id or "").strip()
+        if not target_id:
+            return False
+        self.reload_mods()
+        available = {str(spec.id) for spec in self._characters}
+        if target_id not in available:
+            self.refresh_character_names()
+            return False
+        target = self._active_window or self.window
+        if target is not None:
+            target.set_character(target_id, persist=True)
+        else:
+            self.config.set("character", target_id)
+            try:
+                self.config.save()
+            except OSError:
+                logger.warning("failed to persist active character", exc_info=True)
+        self.refresh_character_names(selected=target_id, advance_baseline=True)
+        return True
 
     def build_menu(self, parent=None):
         if isinstance(parent, PetWindow):
@@ -1616,6 +1778,9 @@ class CoreHost:
         dialog.activateWindow()
         return selected
 
+    def navigate_settings(self, page_key: str) -> bool:
+        return bool(self.open_settings(page_key))
+
     def _settings_closed(self, dialog) -> None:
         if self.settings_dialog is dialog:
             self.settings_dialog = None
@@ -1683,7 +1848,11 @@ class CoreHost:
             self.features = None
         # 丢掉扩展目录下的模块：不丢的话 `from .runtime import X` 仍命中旧对象，
         # 「已重新加载」实际跑的还是旧代码（审计 AUD-14）。
-        for base in (*paths.user_mods_dirs(self.root), paths.builtin_features_dir()):
+        for base in (
+            *paths.user_mods_dirs(self.root),
+            *dlc_state.registered_mod_dirs(self.root),
+            paths.builtin_features_dir(),
+        ):
             try:
                 children = sorted(Path(base).iterdir())
             except OSError:
@@ -1943,7 +2112,12 @@ class CoreHost:
 
     def quit_app(self) -> None:
         self._closing = True
+        self._dlc_check_cancel.set()
         self.cancel_update()
+        try:
+            self.local_llm.shutdown()
+        except Exception:  # noqa: BLE001
+            logger.debug("local llm shutdown failed", exc_info=True)
         self.close_dialogs()
         self.stop_fullscreen_hide()
         try:
@@ -2152,6 +2326,11 @@ def run(
         from ..media.provision import start_background_provision
 
         start_background_provision(host)
+    if QApplication.platformName() not in ("offscreen", "minimal") or str(
+        config.get("dlc_index_url") or ""
+    ).strip():
+        QTimer.singleShot(5000, host.schedule_dlc_check)
+    QTimer.singleShot(2000, host.schedule_local_llm_autostart)
 
     watcher = SessionWatcher(
         manager.shutdown,
@@ -2173,7 +2352,12 @@ def run(
 
     def finish() -> None:
         host._closing = True
+        host._dlc_check_cancel.set()
         host.cancel_update()
+        try:
+            host.local_llm.shutdown()
+        except Exception:  # noqa: BLE001
+            logger.debug("local llm shutdown during aboutToQuit failed", exc_info=True)
         host.stop_fullscreen_hide()
         if host.hotkeys is not None:
             host.hotkeys.uninstall()

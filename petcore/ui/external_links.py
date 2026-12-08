@@ -23,3 +23,15 @@ PACK_INDEX_FALLBACKS = (
     "https://fastly.jsdelivr.net/gh/MerZlin/Animations@main/packs-index.json",
     "https://raw.githubusercontent.com/MerZlin/Animations/main/packs-index.json",
 )
+
+#: 官方统一 DLC 清单（角色素材 / 本地模型 / 功能扩展 / 小游戏与工具 / 内容包）；
+#: 主源走 Release 资产（实时最新），兜底依次尝试 jsDelivr、raw 与旧版 packs-index.json。
+DLC_INDEX_URL = (
+    "https://github.com/MerZlin/Animations/releases/download/packs-v1/dlc-index.json"
+)
+DLC_INDEX_FALLBACKS = (
+    "https://fastly.jsdelivr.net/gh/MerZlin/Animations@main/dlc-index.json",
+    "https://raw.githubusercontent.com/MerZlin/Animations/main/dlc-index.json",
+    PACK_INDEX_URL,
+    *PACK_INDEX_FALLBACKS,
+)

@@ -32,6 +32,7 @@ from .errors import (
     HttpStatusError,
     NetworkError,
     NetworkTimeout,
+    RequestCancelled,
     classify_exception,
     http_error,
 )
@@ -436,6 +437,8 @@ def fetch_url(
     allowed_schemes: tuple[str, ...] = DEFAULT_ALLOWED_SCHEMES,
     allow_private: bool = True,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
+    on_chunk: Callable[[int, int | None], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
 ):
     """按显式路由取数，返回 ``(status, headers, body)``；``body`` 是 :class:`Body`。
 
@@ -484,6 +487,8 @@ def fetch_url(
                 logger.info("HTTP %s：换路由重试一次", status)
                 continue
             raise converted from None
+        except RequestCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - 传输失败：换下一种方式
             last = exc
             if index == 0:
@@ -495,7 +500,15 @@ def fetch_url(
             )
             status = int(getattr(response, "status", 0) or 0)
             declared = _content_length(response)
-            body_bytes = _read_bounded(response, deadline, max_bytes, clock, declared)
+            body_bytes = _read_bounded(
+                response,
+                deadline,
+                max_bytes,
+                clock,
+                declared,
+                on_chunk=on_chunk,
+                cancel=cancel,
+            )
         finally:
             try:
                 response.close()
@@ -520,7 +533,14 @@ def _content_length(response) -> int | None:
 
 
 def _read_bounded(
-    response, deadline: float, max_bytes: int, clock, declared: int | None = None
+    response,
+    deadline: float,
+    max_bytes: int,
+    clock,
+    declared: int | None = None,
+    *,
+    on_chunk: Callable[[int, int | None], None] | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> Body:
     """读响应体：硬上限 + 共享 deadline；截断必须**说出来**，不能静默返回半截。"""
     limit = max(0, int(max_bytes))
@@ -530,6 +550,8 @@ def _read_bounded(
     chunks: list[bytes] = []
     total = 0
     while total <= limit:
+        if cancel is not None and cancel():
+            raise RequestCancelled("已取消下载")
         want = min(_READ_CHUNK, limit + 1 - total)
         if want <= 0:
             break
@@ -538,6 +560,11 @@ def _read_bounded(
             break
         chunks.append(chunk)
         total += len(chunk)
+        if on_chunk is not None:
+            try:
+                on_chunk(len(chunk), declared)
+            except Exception:  # noqa: BLE001 - 进度回调异常不影响下载
+                pass
         if clock() > deadline:
             raise NetworkTimeout("连接超时")
     data = b"".join(chunks)

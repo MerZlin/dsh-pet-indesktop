@@ -84,6 +84,7 @@
 | [Q5 视觉调研（文件名含外部品牌词，见编码链接）](SETTINGS-REDESIGN-Q5-OTTY-%43ODEX-VISUAL-RESEARCH.md) | Q5 调研：Otty 与某外部 AI 编程工具设置窗口的视觉语言与交互结构提炼（含第一方截图）。链接经 URL 编码（`%43`=C）：文件名含外部品牌词，直接书写会触发 `test_product_copy_has_no_external_brand_reference`。 | 参考外部产品视觉模式时；注意本文自标"不构成最终视觉规范"，且截图只反映 2026-09-01 版本。 |
 | [`SETTINGS-REDESIGN-IMPLEMENTATION-LOG.md`](SETTINGS-REDESIGN-IMPLEMENTATION-LOG.md) | 设置与菜单重构的实现及踩坑记录：菜单动作注册表、菜单编辑器、七个能力域、草稿写回语义。 | 需要了解菜单/设置重构的**实际实现结构**与其断点续作位置（`.scratch/settings-redesign/HANDOFF.md`）时。 |
 | [`SETTINGS-REDESIGN-UI-ACCEPTANCE.md`](SETTINGS-REDESIGN-UI-ACCEPTANCE.md) | 设置页逐页 UI 验收记录：窗口矩阵（尺寸×明暗）与最终保留的截图证据清单。 | 修改设置页视觉后需要对照既有验收矩阵重跑、或需要定位合理截图证据路径时。 |
+| [`decisions-official-dlc.md`](decisions-official-dlc.md) | 隐藏插件市场、官方「资源与 DLC」按需下载中心（5 类 DLC）与托管本地模型一条龙的 D1–D7 决策记录。 | 修改 DLC 清单 schema、下载域白名单、插件市场可见性或本地模型托管契约前必读。 |
 | [`SETTINGS-REPORT-PROBABILITY-2026-09-10.md`](SETTINGS-REPORT-PROBABILITY-2026-09-10.md) | 事件汇报概率门（`report_gates`）的设置变更记录：8 个门的准入契约（setting_id / domain / 搜索别名）与准出证据。 | 增删/调整汇报概率门、或按 `SETTINGS-CHANGE-GATES.md` 需要一份设置变更契约的书写范例时。 |
 | [`BUGFIX-AND-FEATURES-2026-08-24.md`](BUGFIX-AND-FEATURES-2026-08-24.md) | 一次性开发记录：气泡显示不抢输入焦点、EXE 图标裁剪、右键菜单「生小肥鱼」独立进程启动、菜单图标补齐。 | 改窗口激活/焦点策略（`WS_EX_NOACTIVATE` 类问题）、图标生成（`scripts/make_icon.py`）或子进程启动路径时。 |
 
@@ -148,6 +149,8 @@
 ---
 
 ## PR 报告存档
+
+- [隐藏插件市场 / 官方资源与 DLC 下载中心 / 本地模型托管一条龙（2026-12-01）](PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md)：默认隐藏「插件市场」；设置侧栏新增「资源与 DLC」独立页（支持 `character_pack` / `local_llm` / `feature_mod` / `standalone_dlc` / `content_mod` 五类单包发现、更新、卸载与启动 5s 延迟静默角标）；「常规 → 数据」收敛为唯一入口「在线素材包与 DLC」；`LocalLlmService` 托管 `llama-server`（自动空闲端口/写 `api.json`/退出清理/`local_llm_autostart` 默认关/外挂 `.gguf` 绝不误删）；含 `MerZlin/Animations` 真机上传、GitHub HTTPS 实下载、真实 `Gemma-4-E4B` 流式对话与明暗 1100×700 / 720×520 原生截图。**改 `petcore/dlc/`、`petcore/net/dlc.py`、`page_dlc.py` 或插件市场入口前必读**。
 
 - [API 页新增「本地模型指南」只读子页（2026-11-21）](PR-REPORT-API-LOCAL-MODEL-GUIDE-2026-11-21.md)：「API 与账户」新增可一键复制给 AI 的本地对话/语音模型启动与配置指南分页，含动态路径替换、搜索跳转与 720 px 窄窗分页宽度隔离；**修改 `ApiSettingsPage` 分页结构或本地模型指南文案前必读**。
 

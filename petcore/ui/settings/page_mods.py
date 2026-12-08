@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
@@ -18,19 +20,108 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...dlc import installers as dlc_installers
+from ...dlc import model as dlc_model
 from ...mods.feature import CORE_FEATURE_IDS
 from ...net import aboutme_repo
 from ...net.github_mirrors import read_mirror_config
+from ..download_progress import DownloadPanel
 from .base import SettingsPage, make_button, make_checkbox
+from .dlc_install_dialog import prompt_dlc_install_location
 
 #: 下载/安装线程不能挂在页面上：用户关窗时线程可能还在跑。
 _ACTIVE_URL_JOBS: set = set()
+_PROGRESS_INTERVAL_S = 0.1
 
 
-class _UrlPreviewJob(QThread):
+class _CancellableUrlJob(QThread):
+    def __init__(self) -> None:
+        super().__init__()
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self.requestInterruption()
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set() or self.isInterruptionRequested()
+
+
+class _UrlOneStopJob(_CancellableUrlJob):
+    multi_progress = Signal(int, int, object, float, str)
+    phase = Signal(str)
+    done = Signal(bool, str, str, str)
+
+    def __init__(
+        self,
+        url: str,
+        root: Path,
+        *,
+        install_base_dir: Path,
+        all_actions: bool = False,
+        mirror_policy: str = "auto",
+        custom_mirror_prefix: str = "",
+    ) -> None:
+        super().__init__()
+        self.url = str(url)
+        self.root = Path(root)
+        self.install_base_dir = Path(install_base_dir)
+        self.all_actions = bool(all_actions)
+        self.mirror_policy = str(mirror_policy or "auto")
+        self.custom_mirror_prefix = str(custom_mirror_prefix or "")
+        self._last_emit = 0.0
+
+    def _on_bytes(
+        self, done_items: int, total_items: int, done_bytes: int, frac: float, label: str
+    ) -> None:
+        now = time.monotonic()
+        if frac < 1.0 and now - self._last_emit < _PROGRESS_INTERVAL_S and done_items == 0:
+            return
+        self._last_emit = now
+        if not self.cancelled():
+            self.multi_progress.emit(
+                int(done_items), int(total_items), int(done_bytes), float(frac), str(label)
+            )
+
+    def run(self) -> None:
+        from ...mods import url_install
+
+        temp_path: Path | None = None
+        try:
+            temp_path, preview = url_install.fetch_tree(
+                self.url,
+                root=self.root,
+                byte_progress=self._on_bytes,
+                cancel=self.cancelled,
+                all_actions=self.all_actions,
+                mirror_policy=self.mirror_policy,
+                custom_mirror_prefix=self.custom_mirror_prefix,
+            )
+            if self.cancelled():
+                return
+            target = self.install_base_dir / preview.package_id
+            self.phase.emit(f"正在生成角色包并安装到 {target}…")
+            ok, message = url_install.install_tree(
+                temp_path,
+                root=self.root,
+                preview=preview,
+                mods_dir=self.install_base_dir,
+            )
+            char_id = preview.package_id.removeprefix("character.")
+            self.done.emit(bool(ok), str(message), char_id, str(target) if ok else "")
+        except url_install.UrlInstallError as exc:
+            self.done.emit(False, str(exc), "", "")
+        except Exception as exc:  # noqa: BLE001
+            self.done.emit(False, f"{type(exc).__name__}: {exc}", "", "")
+        finally:
+            url_install.discard(temp_path)
+
+
+class _UrlPreviewJob(_CancellableUrlJob):
     ready = Signal(object, str)
     failed = Signal(str, str)
     progress = Signal(int, int, str)
+    zip_progress = Signal(object, object)
 
     def __init__(
         self,
@@ -58,12 +149,18 @@ class _UrlPreviewJob(QThread):
                     self.url,
                     root=self.root,
                     progress=self.progress.emit,
+                    cancel=self.cancelled,
                     all_actions=self.all_actions,
                     mirror_policy=self.mirror_policy,
                     custom_mirror_prefix=self.custom_mirror_prefix,
                 )
             else:
-                path = url_install.fetch_zip(self.url, root=self.root)
+                path = url_install.fetch_zip(
+                    self.url,
+                    root=self.root,
+                    progress=self.zip_progress.emit,
+                    cancel=self.cancelled,
+                )
                 preview = url_install.preview_zip(path, source=self.url)
         except url_install.UrlInstallError as exc:
             url_install.discard(path)
@@ -73,18 +170,30 @@ class _UrlPreviewJob(QThread):
             url_install.discard(path)
             self.failed.emit("unavailable", f"{type(exc).__name__}: {exc}")
             return
-        self.ready.emit(preview, str(path))
+        if not self.cancelled():
+            self.ready.emit(preview, str(path))
+        else:
+            url_install.discard(path)
 
 
-class _UrlInstallJob(QThread):
-    done = Signal(bool, str)
+class _UrlInstallJob(_CancellableUrlJob):
+    done = Signal(bool, str, str, str)
 
-    def __init__(self, path: str, root: Path, preview, allow_feature: bool) -> None:
+    def __init__(
+        self,
+        path: str,
+        root: Path,
+        preview,
+        allow_feature: bool,
+        *,
+        mods_dir: Path | None = None,
+    ) -> None:
         super().__init__()
         self.path = str(path)
         self.root = Path(root)
         self.preview = preview
         self.allow_feature = bool(allow_feature)
+        self.mods_dir = Path(mods_dir) if mods_dir is not None else None
 
     def run(self) -> None:
         from ...mods import url_install
@@ -93,7 +202,7 @@ class _UrlInstallJob(QThread):
             source = Path(self.path)
             if source.is_dir():
                 ok, message = url_install.install_tree(
-                    source, root=self.root, preview=self.preview
+                    source, root=self.root, preview=self.preview, mods_dir=self.mods_dir
                 )
             else:
                 ok, message = url_install.install_zip(
@@ -101,10 +210,18 @@ class _UrlInstallJob(QThread):
                     root=self.root,
                     preview=self.preview,
                     allow_feature=self.allow_feature,
+                    mods_dir=self.mods_dir,
                 )
         except Exception as exc:  # noqa: BLE001 - 线程里不能把异常抛给 Qt
             ok, message = False, f"{type(exc).__name__}: {exc}"
-        self.done.emit(bool(ok), str(message))
+        char_id = (
+            self.preview.package_id.removeprefix("character.")
+            if getattr(self.preview, "kind", "") == "sprite"
+            else ""
+        )
+        base = self.mods_dir if self.mods_dir is not None else (self.root / "mods")
+        install_dir = str(base / self.preview.package_id) if ok else ""
+        self.done.emit(bool(ok), str(message), char_id, install_dir)
 
 FILTER_ALL = "all"
 FILTER_BASE = "base"
@@ -129,6 +246,9 @@ class ModsPage(SettingsPage):
         self._url_job = None
         self._url_zip = ""
         self._url_preview = None
+        self._last_url_char_id = ""
+        self._last_url_install_dir = ""
+        self._pending_url_activate = False
         self._disposed = False
 
         if not self._supported:
@@ -210,33 +330,52 @@ class ModsPage(SettingsPage):
         self.aboutme_open_button.setToolTip("在浏览器打开该角色包的 GitHub 素材目录")
         self.aboutme_open_button.clicked.connect(self._open_aboutme_url)
         self.aboutme_fill_button = make_button("填入输入框", self)
-        self.aboutme_fill_button.setToolTip("把目录链接填进下面的输入框，再点「下载并安装」")
+        self.aboutme_fill_button.setToolTip("把目录链接填进下面的输入框")
         self.aboutme_fill_button.clicked.connect(self._fill_aboutme_url)
+        self.aboutme_quick_install_button = make_button("一键下载并安装", self, primary=True)
+        self.aboutme_quick_install_button.setObjectName("aboutmeQuickInstallButton")
+        self.aboutme_quick_install_button.setToolTip(
+            "选择安装位置后直接下载并自动切换为当前角色"
+        )
+        self.aboutme_quick_install_button.clicked.connect(self._quick_install_aboutme)
         aboutme_row = QWidget(self)
         aboutme_layout = QVBoxLayout(aboutme_row)
         aboutme_layout.setContentsMargins(0, 0, 0, 0)
         aboutme_layout.setSpacing(6)
         aboutme_layout.addWidget(self.aboutme_combo)
+        aboutme_layout.addWidget(self.aboutme_url)
         aboutme_actions = QWidget(aboutme_row)
-        actions_layout = QHBoxLayout(aboutme_actions)
+        actions_layout = QVBoxLayout(aboutme_actions)
         actions_layout.setContentsMargins(0, 0, 0, 0)
-        actions_layout.setSpacing(8)
-        actions_layout.addWidget(self.aboutme_url, 1)
-        actions_layout.addWidget(self.aboutme_open_button)
-        actions_layout.addWidget(self.aboutme_fill_button)
+        actions_layout.setSpacing(6)
+        actions_top = QWidget(aboutme_actions)
+        top_layout = QHBoxLayout(actions_top)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(8)
+        top_layout.addWidget(self.aboutme_open_button)
+        top_layout.addWidget(self.aboutme_fill_button)
+        top_layout.addStretch(1)
+        actions_bottom = QWidget(aboutme_actions)
+        bottom_layout = QHBoxLayout(actions_bottom)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.setSpacing(8)
+        bottom_layout.addWidget(self.aboutme_quick_install_button)
+        bottom_layout.addStretch(1)
+        actions_layout.addWidget(actions_top)
+        actions_layout.addWidget(actions_bottom)
         aboutme_layout.addWidget(aboutme_actions)
         url_card.add_row(
             "aboutme 角色包",
             aboutme_row,
-            "选一个角色包，把它的 GitHub 目录链接填进输入框；安装器按 manifest/actions "
-            "逐个取回 WebP 精灵表，不需要单包 zip。素材许可 CC BY-NC-SA 4.0，二创须署名。",
+            "选好角色可直接点「一键下载并安装」，也可以点「填入输入框」后手工调整 URL。"
+            "素材许可 CC BY-NC-SA 4.0，二创须署名。",
             expand=True,
         )
         self.aboutme_all = make_checkbox(self)
         url_card.add_row(
             "下载全部动作",
             self.aboutme_all,
-            "默认只取待机/移动/点击/拖拽/工作 + 2 个随机动作（≤8 张精灵表）；"
+            "默认只取待机/移动/点击/拖拽/工作 + 2 个随机动作（≤8 张精灵表，几秒即用）；"
             "勾选后整包下载，可能上百张、上百 MB。",
             expand=True,
         )
@@ -251,15 +390,32 @@ class ModsPage(SettingsPage):
             "zip / 目录链接",
             self.url_input,
             "支持功能扩展、内容扩展、aboutme 单角色包（zip）与 GitHub 角色目录；"
-            "只接受 http/https，下载后先预览再确认安装。",
+            "只接受 http/https，aboutme 目录支持选位置并装完即用。",
             expand=True,
         )
         self.url_install_button = make_button("下载并安装", self)
         self.url_install_button.clicked.connect(self._install_from_url)
+        self.url_switch_button = make_button("切换为当前角色", self)
+        self.url_switch_button.setEnabled(False)
+        self.url_switch_button.clicked.connect(self._switch_last_url_character)
+        self.url_open_dir_button = make_button("打开安装目录", self)
+        self.url_open_dir_button.setEnabled(False)
+        self.url_open_dir_button.clicked.connect(self._open_last_url_dir)
         url_card.add_buttons([self.url_install_button])
+        url_card.add_buttons([self.url_switch_button])
+        url_card.add_buttons([self.url_open_dir_button])
+        self.url_progress = DownloadPanel(
+            self,
+            with_cancel=True,
+            object_name="urlInstallProgress",
+            accessible_name="链接安装进度",
+        )
+        self.url_progress.cancel_requested.connect(self._cancel_url_job)
+        url_card.add_widget(self.url_progress)
         self.url_status = QLabel("", self)
         self.url_status.setObjectName("settingHint")
         self.url_status.setWordWrap(True)
+        self.url_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         url_card.add_widget(self.url_status)
 
         diagnostics_card = self.section("诊断信息")
@@ -456,7 +612,7 @@ class ModsPage(SettingsPage):
         except OSError:
             user_base = None
         if user_base is not None and (target == user_base or user_base in target.parents):
-            return "用户数据目录（导入或插件市场安装）"
+            return "用户数据目录（导入或资源中心安装）"
         return "源码树（开发环境）"
 
     def _feature_allowed(self) -> bool:
@@ -550,8 +706,13 @@ class ModsPage(SettingsPage):
         return aboutme_repo.tree_url(folder) if folder else aboutme_repo.REPO_URL
 
     def _sync_aboutme_url(self, *_args) -> None:
+        new_url = self._current_aboutme_url()
         if hasattr(self, "aboutme_url"):
-            self.aboutme_url.setText(self._current_aboutme_url())
+            self.aboutme_url.setText(new_url)
+        if hasattr(self, "url_input"):
+            current = self.url_input.text().strip()
+            if current and aboutme_repo.is_tree_url(current):
+                self.url_input.setText(new_url)
 
     def _open_aboutme_url(self) -> None:
         QDesktopServices.openUrl(QUrl(self._current_aboutme_url()))
@@ -562,25 +723,220 @@ class ModsPage(SettingsPage):
         self.url_input.setFocus()
         self._set_url_status("已填入角色目录链接；点「下载并安装」开始逐个取回精灵表。")
 
+    def _quick_install_aboutme(self) -> None:
+        url = self._current_aboutme_url()
+        if hasattr(self, "url_input"):
+            self.url_input.setText(url)
+        self._start_aboutme_one_stop(url)
+
+    def _set_url_busy(self, busy: bool) -> None:
+        self.url_install_button.setEnabled(not busy)
+        if hasattr(self, "aboutme_quick_install_button"):
+            self.aboutme_quick_install_button.setEnabled(not busy)
+
+    def _settings_dialog(self):
+        parent = self.parentWidget()
+        while parent is not None:
+            if hasattr(parent, "commit_external_key"):
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _default_dlc_dir(self) -> Path:
+        config = getattr(self.host, "config", None)
+        configured = str(config.get("dlc_install_dir") or "").strip() if config else ""
+        return dlc_installers.default_install_base_dir(
+            self._root(),
+            dlc_model.KIND_CHARACTER_PACK,
+            dlc_install_dir=configured,
+        )
+
+    def _remember_dlc_install_dir(self, base_dir: Path) -> None:
+        value = str(Path(base_dir))
+        config = getattr(self.host, "config", None)
+        if config is not None:
+            config.set("dlc_install_dir", value)
+        dialog = self._settings_dialog()
+        if dialog is not None:
+            commit_key = getattr(dialog, "commit_external_key", None)
+            if callable(commit_key):
+                commit_key("dlc_install_dir", value)
+            page_for = getattr(dialog, "page_for_key", None)
+            dlc_page = page_for("dlc") if callable(page_for) else None
+            if dlc_page is not None and hasattr(dlc_page, "dlc_install_dir_edit"):
+                dlc_page.dlc_install_dir_edit.setText(value)
+                dlc_page._initial_dlc_install_dir = value
+
+    def _cancel_url_job(self) -> None:
+        if self._url_job is not None:
+            cancel = getattr(self._url_job, "cancel", None)
+            if callable(cancel):
+                cancel()
+
+    def _start_aboutme_one_stop(
+        self,
+        url: str,
+        *,
+        install_base_dir: Path | None = None,
+        activate_after_install: bool | None = None,
+    ) -> None:
+        if self._url_job is not None and self._url_job.isRunning():
+            self._set_url_status("上一个下载还没结束。")
+            return
+        parsed = aboutme_repo.parse_tree_url(url)
+        folder = parsed[3].rstrip("/").rsplit("/", 1)[-1] if parsed else "character"
+        label = aboutme_repo.pack_name(folder) if parsed else folder
+        config = getattr(self.host, "config", None)
+        if install_base_dir is None:
+            font_size = int(config.get("ui_font_size") or 13) if config else 13
+            choice = prompt_dlc_install_location(
+                self,
+                title="选择角色包安装位置",
+                item_name=label,
+                kind_label="aboutme 角色包",
+                default_dir=self._default_dlc_dir(),
+                subdir=f"character.{folder}",
+                license_note="来源：hunmer/aboutme-pets（CC BY-NC-SA 4.0 / 禁止商用，二创须署名）",
+                show_activate_option=True,
+                default_activate=True,
+                remember_label="将此目录设为 DLC 默认安装目录",
+                font_size=font_size,
+            )
+            if not choice.accepted:
+                return
+            chosen_base = choice.base_dir
+            activate_char = (
+                choice.activate_after_install
+                if activate_after_install is None
+                else bool(activate_after_install)
+            )
+            if choice.remember_default:
+                self._remember_dlc_install_dir(chosen_base)
+        else:
+            chosen_base = Path(install_base_dir)
+            activate_char = (
+                True if activate_after_install is None else bool(activate_after_install)
+            )
+
+        self._pending_url_activate = bool(activate_char)
+        self._set_url_busy(True)
+        self.url_progress.begin(0, show_connections=False)
+        target_preview = chosen_base / f"character.{folder}"
+        self.url_progress.set_status(f"正在下载「{label}」→ 安装目标：{target_preview}")
+        self._set_url_status(f"正在下载「{label}」…")
+        policy, custom_prefix = read_mirror_config(config)
+        job = _UrlOneStopJob(
+            url,
+            self._root(),
+            install_base_dir=chosen_base,
+            all_actions=self.aboutme_all.isChecked(),
+            mirror_policy=policy,
+            custom_mirror_prefix=custom_prefix,
+        )
+        _ACTIVE_URL_JOBS.add(job)
+
+        def _finished() -> None:
+            _ACTIVE_URL_JOBS.discard(job)
+            cancelled_now = (
+                self._url_job is job and job.cancelled() and not self._disposed
+            )
+            if self._url_job is job:
+                self._url_job = None
+            try:
+                job.deleteLater()
+            except RuntimeError:
+                pass
+            if cancelled_now:
+                self._set_url_busy(False)
+                self.url_progress.fail("已取消下载。")
+                self._set_url_status("已取消下载。")
+
+        job.finished.connect(_finished)
+        job.multi_progress.connect(self.url_progress.update_multi_progress)
+        job.phase.connect(self.url_progress.set_installing)
+        job.done.connect(self._on_one_stop_done)
+        self._url_job = job
+        job.start()
+
+    def _on_one_stop_done(
+        self, ok: bool, message: str, character_id: str, install_dir: str
+    ) -> None:
+        if self._disposed:
+            return
+        self._url_job = None
+        self._set_url_busy(False)
+        activate = self._pending_url_activate
+        self._pending_url_activate = False
+        if ok:
+            self._last_url_char_id = character_id
+            self._last_url_install_dir = install_dir
+            self.url_open_dir_button.setEnabled(bool(install_dir) and Path(install_dir).exists())
+            self.url_switch_button.setEnabled(bool(character_id))
+            final_msg = message
+            if activate and character_id and self._activate_character(character_id):
+                final_msg = f"{message}（已立即切换为当前角色，可在右键「切换角色」中使用）"
+            else:
+                self._reload()
+                refresh_chars = getattr(self.host, "refresh_character_names", None)
+                if callable(refresh_chars):
+                    refresh_chars()
+            self.url_progress.finish(final_msg)
+            self._set_url_status(final_msg)
+        else:
+            self.url_progress.fail(message)
+            self._set_url_status(message)
+
+    def _activate_character(self, character_id: str) -> bool:
+        activator = getattr(self.host, "activate_installed_character", None)
+        if callable(activator):
+            ok = bool(activator(character_id))
+            self._refresh()
+            return ok
+        self._reload()
+        refresh_chars = getattr(self.host, "refresh_character_names", None)
+        if callable(refresh_chars):
+            refresh_chars()
+        return True
+
+    def _switch_last_url_character(self) -> None:
+        if not self._last_url_char_id:
+            return
+        if self._activate_character(self._last_url_char_id):
+            self._set_url_status(f"已切换当前角色为 {self._last_url_char_id}")
+
+    def _open_last_url_dir(self) -> None:
+        if self._last_url_install_dir and Path(self._last_url_install_dir).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_url_install_dir))
+
     def _on_url_progress(self, done: int, total: int, label: str) -> None:
         if self._disposed:
             return
         total = max(1, int(total or 1))
         self._set_url_status(f"正在下载素材 {int(done)}/{total}：{label}")
 
+    def _on_zip_progress(self, done: int, total: int) -> None:
+        if self._disposed:
+            return
+        self.url_progress.update_progress(done, total)
+
     def _install_from_url(self) -> None:
-        from ...mods.url_install import UrlInstallError, normalize_url
+        from ...mods import url_install
 
         raw = self.url_input.text().strip()
         try:
-            url = normalize_url(raw)
-        except UrlInstallError as exc:
+            url = url_install.normalize_url(raw)
+        except url_install.UrlInstallError as exc:
             self._set_url_status(str(exc))
             return
         if self._url_job is not None and self._url_job.isRunning():
             self._set_url_status("上一个下载还没结束。")
             return
-        self.url_install_button.setEnabled(False)
+        if url_install.is_tree_url(url):
+            self._start_aboutme_one_stop(url)
+            return
+        self._set_url_busy(True)
+        self.url_progress.begin(0, show_connections=False)
+        self.url_progress.set_status("正在下载扩展压缩包…")
         self._set_url_status("正在下载…")
         policy, custom_prefix = read_mirror_config(getattr(self.host, "config", None))
         job = _UrlPreviewJob(
@@ -596,6 +952,7 @@ class ModsPage(SettingsPage):
         job.ready.connect(self._on_url_preview)
         job.failed.connect(self._on_url_failed)
         job.progress.connect(self._on_url_progress)
+        job.zip_progress.connect(self._on_zip_progress)
         self._url_job = job
         job.start()
 
@@ -605,8 +962,9 @@ class ModsPage(SettingsPage):
         if self._disposed:
             return
         self._url_job = None
-        self.url_install_button.setEnabled(True)
+        self._set_url_busy(False)
         labels = {
+            "cancelled": "已取消下载",
             "invalid_url": "链接无效",
             "not_zip": "链接内容不是 zip",
             "network": "网络不可达",
@@ -615,7 +973,9 @@ class ModsPage(SettingsPage):
             "protocol": "包结构无法识别",
             "unsupported": "不是可安装的包",
         }
-        self._set_url_status(f"{labels.get(reason, '下载失败')}：{message}")
+        status_text = labels.get(reason, "下载失败") if reason == "cancelled" else f"{labels.get(reason, '下载失败')}：{message}"
+        self.url_progress.fail(status_text)
+        self._set_url_status(status_text)
         discard(getattr(self, "_url_zip", "") or None)
         self._url_zip = ""
         self._url_preview = None
@@ -627,7 +987,7 @@ class ModsPage(SettingsPage):
             discard(path)
             return
         self._url_job = None
-        self.url_install_button.setEnabled(True)
+        self._set_url_busy(False)
         self._url_zip = str(path)
         self._url_preview = preview
         detail = preview.label
@@ -647,6 +1007,7 @@ class ModsPage(SettingsPage):
             discard(self._url_zip)
             self._url_zip = ""
             self._url_preview = None
+            self.url_progress.fail("已取消，未安装。")
             self._set_url_status("已取消，未安装。")
             return
         self._start_url_install()
@@ -659,7 +1020,8 @@ class ModsPage(SettingsPage):
             if getattr(self.host, "config", None) is not None
             else False
         )
-        self.url_install_button.setEnabled(False)
+        self._set_url_busy(True)
+        self.url_progress.set_installing("正在解压并安装…")
         self._set_url_status("正在安装…")
         job = _UrlInstallJob(
             self._url_zip, self._root(), self._url_preview, allow_feature
@@ -671,26 +1033,42 @@ class ModsPage(SettingsPage):
         self._url_job = job
         job.start()
 
-    def _on_url_installed(self, ok: bool, message: str) -> None:
+    def _on_url_installed(
+        self, ok: bool, message: str, char_id: str = "", install_dir: str = ""
+    ) -> None:
         from ...mods.url_install import discard
 
         if self._disposed:
             discard(self._url_zip)
             return
         self._url_job = None
-        self.url_install_button.setEnabled(True)
+        self._set_url_busy(False)
         discard(self._url_zip)
         self._url_zip = ""
         self._url_preview = None
         self._set_url_status(message)
         if ok:
+            self.url_progress.finish(message)
+            if char_id:
+                self._last_url_char_id = char_id
+                self._last_url_install_dir = install_dir
+                self.url_switch_button.setEnabled(True)
+            self.url_open_dir_button.setEnabled(bool(install_dir) and Path(install_dir).exists())
             self._reload()
+            refresh_chars = getattr(self.host, "refresh_character_names", None)
+            if callable(refresh_chars):
+                refresh_chars()
             QMessageBox.information(self, "安装完成", message)
         else:
+            self.url_progress.fail(message)
             QMessageBox.warning(self, "安装失败", message)
 
     def dispose(self) -> None:
         self._disposed = True
+        if self._url_job is not None:
+            cancel = getattr(self._url_job, "cancel", None)
+            if callable(cancel):
+                cancel()
         self._url_job = None
         super().dispose()
 

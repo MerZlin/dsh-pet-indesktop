@@ -83,6 +83,17 @@ recovery
 
 ## 变更记录
 
+### 2026-12-03 — DLC 安装位置选择、进度网速与 aboutme 一条龙（dlc_install_dir）
+
+| 项 | 本刀口径 |
+|---|---|
+| setting_id / 键 | 新增全局路径键 `dlc_install_dir`（`DEFAULTS=""`、`GLOBAL_CONFIG_KEYS`、`_normalize`、`_LABELS["dlc_install_dir"] = "DLC 默认安装目录"`）；留空按类型默认写入 `<data_root>/mods`、`dlc`、`dlc/llm-runtime` |
+| 归属 | 「资源与 DLC」目录卡片新增「DLC 默认安装目录」行（更改目录 / 打开 / 恢复默认）；所有 DLC 与 `aboutme` 下载前弹出位置选择框 `DlcInstallLocationDialog`，并带「将此目录设为默认安装位置」勾选 |
+| 为什么准入 | 用户需要自主决定 DLC/扩展/独立工具落盘磁盘路径，并在下载时记住偏好；`local_llm_models_dir` 继续独立归属本地模型目录 |
+| 保存与回滚 | 设置页行通过常规提交链写入；弹窗内勾选「设为默认」通过 `SettingsDialog.commit_external_key` 立即落盘并推进基线（取消设置窗不会意外回滚已落盘 DLC 目标）；加载器仅扫描 `dlc-state.json` 登记的自定义目录，功能扩展在自定义目录内禁用 `.trusted` 自动放行 |
+| 版式与可达性 | 进度条改用千分比 `_BAR_SCALE = 1000` 避开 `QProgressBar` >2 GiB 32 位溢出，`DownloadPanel` 设 `Expanding/Minimum` + `updateGeometry()` 修复 `720×520` 下按钮裁切；明暗双色 `location_dialog` 与三入口（DLC 页/扩展页/多宠页）全量截图 `hbar_max == 0` |
+| 搜索 | 注册 `("DLC 默认安装目录", "安装位置", "安装目录", "路径")` 与 `("aboutme", "GPT 动作包", "角色包", "动作包", "一键下载")`，设置搜索可直达对应行 |
+
 ### 2026-11-21 — API 页「本地模型指南」只读子页（不新增配置键）
 
 | 项 | 本刀口径 |

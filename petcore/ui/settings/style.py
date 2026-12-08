@@ -43,7 +43,7 @@ DARK = {
 }
 
 _QSS = """
-QDialog#settingsDialog {
+QDialog#settingsDialog, QDialog#dlcInstallDialog {
     background: %(page)s;
 }
 QWidget#sidebarPanel {
@@ -52,7 +52,9 @@ QWidget#sidebarPanel {
 QWidget#settingsPage, QWidget#settingsPageContent, QStackedWidget#settingsPages {
     background: transparent;
 }
-QLineEdit#settingsSearch, QLineEdit#valueField, QLineEdit#apiField, QLineEdit#customMirrorPrefix {
+QLineEdit#settingsSearch, QLineEdit#valueField, QLineEdit#apiField, QLineEdit#customMirrorPrefix,
+QLineEdit#dlcSearch, QLineEdit#dlcIndexUrl, QLineEdit#dlcInstallDir, QLineEdit#dlcInstallPathEdit,
+QLineEdit#localLlmModelsDir, QLineEdit#localLlmRuntimePath, QLineEdit#aboutmePackUrl, QLineEdit#modsUrlInput {
     background: %(input_bg)s;
     border: 1px solid %(input_border)s;
     border-radius: 7px;
@@ -60,7 +62,9 @@ QLineEdit#settingsSearch, QLineEdit#valueField, QLineEdit#apiField, QLineEdit#cu
     padding: 0 8px;
     color: %(label)s;
 }
-QLineEdit#settingsSearch:focus, QLineEdit#customMirrorPrefix:focus {
+QLineEdit#settingsSearch:focus, QLineEdit#customMirrorPrefix:focus,
+QLineEdit#dlcSearch:focus, QLineEdit#dlcIndexUrl:focus, QLineEdit#dlcInstallPathEdit:focus,
+QLineEdit#modsUrlInput:focus {
     border: 1px solid %(accent)s;
 }
 QLineEdit#customMirrorPrefix:disabled {
@@ -306,18 +310,18 @@ QPushButton#primaryButton:disabled {
     border-color: %(border)s;
     color: %(disabled)s;
 }
-QListWidget#menuList, QListWidget#modsList, QListWidget#apiServiceList {
+QListWidget#menuList, QListWidget#modsList, QListWidget#apiServiceList, QListWidget#dlcList {
     background: %(input_bg)s;
     border: 1px solid %(input_border)s;
     border-radius: 7px;
     padding: 4px;
     color: %(label)s;
 }
-QListWidget#menuList::item, QListWidget#modsList::item, QListWidget#apiServiceList::item {
+QListWidget#menuList::item, QListWidget#modsList::item, QListWidget#apiServiceList::item, QListWidget#dlcList::item {
     padding: 6px 8px;
     border-radius: 5px;
 }
-QListWidget#menuList::item:selected, QListWidget#modsList::item:selected, QListWidget#apiServiceList::item:selected {
+QListWidget#menuList::item:selected, QListWidget#modsList::item:selected, QListWidget#apiServiceList::item:selected, QListWidget#dlcList::item:selected {
     background: %(selected)s;
     color: %(title)s;
 }

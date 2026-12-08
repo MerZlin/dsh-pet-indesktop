@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..contracts.archive import ArchiveLimits, MARKET_ARCHIVE_LIMITS
+from ..dlc import model as dlc_model, state as dlc_state
 from ..net import aboutme_repo
 from ..net import errors as net_errors
 from ..net.github_mirrors import expand_github_urls
@@ -28,6 +29,8 @@ from ..net.http import fetch_url
 from .. import paths
 from . import install as mod_install
 from .manifest import load_manifest
+
+_DEFAULT_FETCH_URL = fetch_url
 
 #: 直链下载上限：aboutme 的 13.9 MiB 素材清单与常见功能包都远低于此值。
 MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
@@ -82,16 +85,45 @@ def fetch_zip(
     timeout: float = 30.0,
     opener=None,
     max_bytes: int = MAX_DOWNLOAD_BYTES,
+    progress=None,
+    cancel=None,
 ) -> Path:
     """下载直链 zip 到缓存目录，返回本地路径；调用方负责删除。"""
     url = normalize_url(url)
+    if callable(cancel) and cancel():
+        raise UrlInstallError("cancelled", "已取消下载")
+    done_bytes = 0
+
+    def _on_chunk(chunk_len: int, declared: int | None) -> None:
+        nonlocal done_bytes
+        done_bytes += int(chunk_len)
+        if callable(progress):
+            try:
+                progress(done_bytes, int(declared or 0))
+            except Exception:  # noqa: BLE001
+                pass
+
     try:
-        _status, _headers, body = fetch_url(
-            url,
-            timeout=timeout,
-            max_bytes=max_bytes,
-            opener=opener,
-        )
+        if opener is None and fetch_url is _DEFAULT_FETCH_URL:
+            _status, _headers, body = fetch_url(
+                url,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                opener=opener,
+                on_chunk=_on_chunk,
+                cancel=cancel,
+            )
+        else:
+            _status, _headers, body = fetch_url(
+                url,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                opener=opener,
+            )
+            if callable(progress) and done_bytes == 0:
+                progress(len(body), len(body))
+    except net_errors.RequestCancelled:
+        raise UrlInstallError("cancelled", "已取消下载") from None
     except net_errors.NetworkError as exc:
         raise UrlInstallError(
             str(getattr(exc, "reason", "") or "network"),
@@ -115,17 +147,46 @@ def is_tree_url(url: str) -> bool:
 
 
 def _fetch_bytes(
-    url: str, *, timeout: float, max_bytes: int, opener
+    url: str,
+    *,
+    timeout: float,
+    max_bytes: int,
+    opener,
+    on_chunk=None,
+    cancel=None,
 ) -> bytes:
     """取一个 GitHub raw 文件；非 200/截断/传输失败都转成可读分类。"""
+    if callable(cancel) and cancel():
+        raise UrlInstallError("cancelled", "已取消下载")
+    saw_chunk = False
+
+    def _track_chunk(chunk_len: int, declared: int | None) -> None:
+        nonlocal saw_chunk
+        saw_chunk = True
+        if callable(on_chunk):
+            on_chunk(chunk_len, declared)
+
     try:
-        status, _headers, body = fetch_url(
-            url,
-            timeout=timeout,
-            max_bytes=max_bytes,
-            opener=opener,
-            prefer_direct=False,
-        )
+        if opener is None and fetch_url is _DEFAULT_FETCH_URL:
+            status, _headers, body = fetch_url(
+                url,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                opener=opener,
+                prefer_direct=False,
+                on_chunk=_track_chunk if callable(on_chunk) else None,
+                cancel=cancel,
+            )
+        else:
+            status, _headers, body = fetch_url(
+                url,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                opener=opener,
+                prefer_direct=False,
+            )
+    except net_errors.RequestCancelled:
+        raise UrlInstallError("cancelled", "已取消下载") from None
     except net_errors.NetworkError as exc:
         raise UrlInstallError(
             str(getattr(exc, "reason", "") or "network"),
@@ -140,10 +201,18 @@ def _fetch_bytes(
         raise UrlInstallError("protocol", f"{name} 下载被截断")
     if not data:
         raise UrlInstallError("protocol", f"{name} 是空文件")
+    if callable(on_chunk) and not saw_chunk:
+        on_chunk(len(data), len(data))
     return data
 
 
-def _sprite_preview(pack: Path, *, source: str = "") -> PackagePreview:
+def _sprite_preview(
+    pack: Path,
+    *,
+    source: str = "",
+    override_id: str = "",
+    override_name: str = "",
+) -> PackagePreview:
     """单角色目录（``manifest.json``）→ 角色包预览；id 非法时抛错。"""
     from ..content.sprite_pack import character_id_for
 
@@ -155,14 +224,15 @@ def _sprite_preview(pack: Path, *, source: str = "") -> PackagePreview:
         ) from None
     if not isinstance(data, dict):
         raise UrlInstallError("protocol", "角色包 manifest.json 不是对象")
-    raw_id = str(data.get("id") or Path(pack).name)
+    raw_id = str(override_id or data.get("id") or Path(pack).name)
     character_id = character_id_for(raw_id)
     if not character_id:
         raise UrlInstallError("protocol", f"角色 id 不合法：{raw_id!r}")
+    display = str(override_name or data.get("name") or character_id).strip() or character_id
     return PackagePreview(
         kind="sprite",
         package_id=f"character.{character_id}",
-        name=str(data.get("name") or character_id),
+        name=display,
         version=str(data.get("version") or ""),
         mod_kind="content",
         source=str(source or ""),
@@ -208,17 +278,28 @@ def _fetch_tree_resource(
     max_bytes: int,
     opener,
     validator=None,
+    on_chunk=None,
+    cancel=None,
 ) -> bytes:
     candidates = expand_github_urls(
         (raw_url,), mirror_policy, custom_prefix=custom_mirror_prefix
     )
     last_index = len(candidates) - 1
     for index, candidate in enumerate(candidates):
+        if callable(cancel) and cancel():
+            raise UrlInstallError("cancelled", "已取消下载")
         try:
             data = _fetch_bytes(
-                candidate, timeout=timeout, max_bytes=max_bytes, opener=opener
+                candidate,
+                timeout=timeout,
+                max_bytes=max_bytes,
+                opener=opener,
+                on_chunk=on_chunk,
+                cancel=cancel,
             )
-        except UrlInstallError:
+        except UrlInstallError as exc:
+            if exc.reason == "cancelled":
+                raise
             if index < last_index:
                 continue
             raise
@@ -235,6 +316,8 @@ def fetch_tree(
     timeout: float = 30.0,
     opener=None,
     progress=None,
+    byte_progress=None,
+    cancel=None,
     all_actions: bool = False,
     mirror_policy: str = "auto",
     custom_mirror_prefix: str = "",
@@ -253,6 +336,12 @@ def fetch_tree(
             "只支持 GitHub 角色目录链接（形如 …/tree/main/pets/gpt）",
         )
     owner, repo, ref, folder = parsed
+    total_bytes = 0
+
+    def _meta_chunk(chunk_len: int, _declared: int | None) -> None:
+        nonlocal total_bytes
+        total_bytes += int(chunk_len)
+
     manifest_bytes = _fetch_tree_resource(
         aboutme_repo.raw_file_url(owner, repo, ref, f"{folder}/manifest.json"),
         mirror_policy=mirror_policy,
@@ -261,6 +350,8 @@ def fetch_tree(
         max_bytes=TREE_INDEX_BYTES,
         opener=opener,
         validator=_is_valid_json_dict,
+        on_chunk=_meta_chunk,
+        cancel=cancel,
     )
     try:
         manifest = json.loads(manifest_bytes.decode("utf-8"))
@@ -279,6 +370,8 @@ def fetch_tree(
             max_bytes=TREE_INDEX_BYTES,
             opener=opener,
             validator=_is_valid_json_dict,
+            on_chunk=_meta_chunk,
+            cancel=cancel,
         )
         try:
             parsed_actions = json.loads(actions_bytes.decode("utf-8"))
@@ -289,6 +382,8 @@ def fetch_tree(
         else:
             actions_bytes = b""
     except UrlInstallError as exc:
+        if exc.reason == "cancelled":
+            raise
         # 老包只有 manifest.json：404 时退回 manifest.animations，其余错误照抛。
         if exc.reason != "unsupported":
             raise
@@ -319,6 +414,16 @@ def fetch_tree(
     if len(relative) > TREE_MAX_FILES:
         raise UrlInstallError("protocol", f"精灵表超过 {TREE_MAX_FILES} 个，拒绝安装")
 
+    leaf = folder.rstrip("/").rsplit("/", 1)[-1]
+    canonical = (
+        aboutme_repo.pack_entry(leaf)
+        if owner.lower() == aboutme_repo.REPO_OWNER.lower()
+        and repo.lower() == aboutme_repo.REPO_NAME.lower()
+        else None
+    )
+    override_id = canonical[0] if canonical is not None else ""
+    override_name = canonical[1] if canonical is not None else ""
+
     cache = paths.cache_dir(Path(root), "mods", "url-install", "tree")
     cache.mkdir(parents=True, exist_ok=True)
     _sweep_stale(cache)
@@ -326,7 +431,31 @@ def fetch_tree(
     _TEMP_DIRS.add(temp)
     try:
         total = 0
+        count = len(relative)
         for index, rel in enumerate(relative, 1):
+            if callable(cancel) and cancel():
+                raise UrlInstallError("cancelled", "已取消下载")
+            file_bytes = 0
+            label_name = Path(rel).name
+
+            def _file_chunk(
+                chunk_len: int,
+                declared: int | None,
+                *,
+                done_idx: int = index - 1,
+                item_label: str = label_name,
+            ) -> None:
+                nonlocal file_bytes, total_bytes
+                file_bytes += int(chunk_len)
+                total_bytes += int(chunk_len)
+                if callable(byte_progress):
+                    denom = int(declared or 0) or max(file_bytes, 1)
+                    frac = min(1.0, float(file_bytes) / float(denom)) if declared else 0.5
+                    try:
+                        byte_progress(done_idx, count, total_bytes, frac, item_label)
+                    except Exception:  # noqa: BLE001
+                        pass
+
             data = _fetch_tree_resource(
                 aboutme_repo.raw_file_url(owner, repo, ref, f"{folder}/{rel}"),
                 mirror_policy=mirror_policy,
@@ -335,6 +464,8 @@ def fetch_tree(
                 max_bytes=TREE_FILE_BYTES,
                 opener=opener,
                 validator=_is_valid_webp,
+                on_chunk=_file_chunk,
+                cancel=cancel,
             )
             total += len(data)
             if total > TREE_MAX_BYTES:
@@ -346,15 +477,25 @@ def fetch_tree(
                 raise UrlInstallError("protocol", f"路径越界：{rel}") from None
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
+            if callable(byte_progress):
+                try:
+                    byte_progress(index, count, total_bytes, 0.0, label_name)
+                except Exception:  # noqa: BLE001
+                    pass
             if callable(progress):
                 try:
-                    progress(index, len(relative), rel)
+                    progress(index, count, rel)
                 except Exception:  # noqa: BLE001 - 进度回调失败不影响下载
                     pass
         (temp / "manifest.json").write_bytes(manifest_bytes)
         if actions_bytes:
             (temp / "actions.json").write_bytes(actions_bytes)
-        return temp, _sprite_preview(temp, source=url)
+        return temp, _sprite_preview(
+            temp,
+            source=url,
+            override_id=override_id,
+            override_name=override_name,
+        )
     except BaseException:
         _TEMP_DIRS.discard(temp)
         shutil.rmtree(temp, ignore_errors=True)
@@ -423,6 +564,7 @@ def install_zip(
     root: Path,
     preview: PackagePreview,
     allow_feature: bool = False,
+    mods_dir: Path | None = None,
 ) -> tuple[bool, str]:
     """安装已预览过的 zip；``preview`` 必须来自同一个文件。"""
     root = Path(root)
@@ -442,6 +584,7 @@ def install_zip(
                 if preview.mod_kind == "feature"
                 else URL_ARCHIVE_LIMITS
             ),
+            mods_dir=mods_dir,
         )
     if preview.kind == "sprite":
         work = paths.cache_dir(root, "mods", "url-install", "work")
@@ -449,7 +592,7 @@ def install_zip(
             Path(path), work_root=work, limits=URL_ARCHIVE_LIMITS
         ) as dest:
             pack, _marker = _package_root(dest)
-            return _install_sprite_dir(pack, root, preview)
+            return _install_sprite_dir(pack, root, preview, mods_dir=mods_dir)
     return False, "未知的包类型"
 
 
@@ -458,6 +601,7 @@ def install_tree(
     *,
     root: Path,
     preview: PackagePreview,
+    mods_dir: Path | None = None,
 ) -> tuple[bool, str]:
     """安装 :func:`fetch_tree` 取回的目录（同一份 staging/回滚逻辑）。"""
     path = Path(path)
@@ -465,24 +609,33 @@ def install_tree(
         return False, "未知的包类型"
     if not path.is_dir():
         return False, "角色包目录不存在（下载缓存可能已被清理）"
-    return _install_sprite_dir(path, Path(root), preview)
+    return _install_sprite_dir(path, Path(root), preview, mods_dir=mods_dir)
 
 
 def _install_sprite_dir(
-    pack: Path, root: Path, preview: PackagePreview
+    pack: Path,
+    root: Path,
+    preview: PackagePreview,
+    *,
+    mods_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """把单角色目录打成 ``mods/character.<id>``；失败回滚到旧包。"""
+    """把单角色目录打成 ``mods/character.<id>``（或自定义目录）；失败回滚到旧包。"""
     from ..content.sprite_pack import build_sprite_pack
 
     character_id = preview.package_id.removeprefix("character.")
-    mods_root = Path(root) / "mods"
+    mods_root = Path(mods_dir) if mods_dir is not None else (Path(root) / "mods")
     mods_root.mkdir(parents=True, exist_ok=True)
     target = mods_root / preview.package_id
     staging = mods_root / f".staging-url-{character_id}-{os.getpid()}"
     backup: Path | None = None
     try:
         shutil.rmtree(staging, ignore_errors=True)
-        ok, message = build_sprite_pack(pack, staging, character_id=character_id)
+        ok, message = build_sprite_pack(
+            pack,
+            staging,
+            character_id=character_id,
+            display_name=preview.name,
+        )
         if not ok:
             shutil.rmtree(staging, ignore_errors=True)
             return False, message
@@ -498,7 +651,20 @@ def _install_sprite_dir(
             raise
         if backup is not None:
             shutil.rmtree(backup, ignore_errors=True)
-        return True, message
+        dlc_state.record_installed(
+            Path(root),
+            item_id=f"aboutme.{character_id}",
+            kind=dlc_model.KIND_CHARACTER_PACK,
+            version=preview.version or "1.0.0",
+            install_dir=str(target),
+            mod_id=preview.package_id,
+            meta={
+                "character": character_id,
+                "source": preview.source,
+                "display_name": preview.name,
+            },
+        )
+        return True, f"已安装角色「{preview.name}」-> {target}"
     except Exception as exc:  # noqa: BLE001 - 回滚后按安装失败返回
         shutil.rmtree(staging, ignore_errors=True)
         if backup is not None and backup.exists() and not target.exists():

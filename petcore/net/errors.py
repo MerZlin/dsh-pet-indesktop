@@ -60,6 +60,10 @@ class NetworkTimeout(NetworkError):
     reason = TIMEOUT
 
 
+class RequestCancelled(NetworkError):
+    reason = "cancelled"
+
+
 class HttpStatusError(NetworkError):
     """服务器有明确答复（4xx/5xx）。"""
 

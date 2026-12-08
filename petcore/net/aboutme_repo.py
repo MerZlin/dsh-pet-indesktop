@@ -55,6 +55,15 @@ def pack_name(folder: str) -> str:
     return wanted
 
 
+def pack_entry(folder: str) -> tuple[str, str] | None:
+    """若 ``folder`` 属于官方 9 个预设目录之一，返回规范 ``(id, 中文显示名)``。"""
+    wanted = str(folder or "").strip().strip("/")
+    for name, label in PACKS:
+        if name == wanted:
+            return name, label
+    return None
+
+
 def parse_tree_url(url: str) -> tuple[str, str, str, str] | None:
     """``github.com/<owner>/<repo>/tree/<ref>/<path…>`` → ``(owner, repo, ref, path)``。
 

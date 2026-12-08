@@ -332,15 +332,16 @@ def install(
     force: bool = False,
     limits: ArchiveLimits | None = None,
     keep_trust_marker: bool = False,
+    mods_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """把包安装到 ``<root>/mods/<id>``。
+    """把包安装到 ``<root>/mods/<id>``（或指定的 ``mods_dir/<id>``）。
 
     ``keep_trust_marker`` 只给「安装器投放」这一条路径用（市场里 ``BUNDLED``
     来源）：那里会先校验官方清单再写标记。本地导入与市场下载一律剥掉包内自带的
     ``.trusted``——包内容不能自己宣布自己被信任。
     """
     root = Path(root)
-    mods_root = root / "mods"
+    mods_root = Path(mods_dir) if mods_dir is not None else (root / "mods")
     staging: Path | None = None
     cleanup_note = ""
     try:

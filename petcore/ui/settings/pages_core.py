@@ -46,8 +46,6 @@ from ...storage import roots as storage_roots
 from ..download_progress import DownloadPanel, format_bytes
 from ..external_links import (
     CHARACTER_PACKS_URL,
-    PACK_INDEX_FALLBACKS,
-    PACK_INDEX_URL,
     QUARK_URL,
 )
 from ..rename_dialog import alias_bubble_text, prompt_alias
@@ -60,7 +58,6 @@ from .base import (
     make_slider,
     make_spin,
 )
-from .pack_download import PackRow, PackTarget
 from .roots_job import RootsMoveJob
 
 
@@ -248,35 +245,44 @@ class GeneralPage(SettingsPage):
             "选择角色目录或 ZIP 后生成并安装 content mod；不会覆盖已有角色。",
         )
         data_card.add_widget(self.import_status)
-        self.pack_rows: dict[str, PackRow] = {}
-        self.pack_rows["full"] = PackRow(
-            self,
-            target=PackTarget(
-                pack_id="shenshen",
-                index_url=PACK_INDEX_URL,
-                index_fallbacks=PACK_INDEX_FALLBACKS,
-                links={"github": CHARACTER_PACKS_URL, "quark": QUARK_URL},
-            ),
-            parent=self,
+
+        dlc_row = QWidget(self)
+        dlc_layout = QHBoxLayout(dlc_row)
+        dlc_layout.setContentsMargins(0, 0, 0, 0)
+        dlc_layout.setSpacing(8)
+        self.open_dlc_button = make_button("前往「资源与 DLC」", dlc_row, primary=True)
+        self.open_dlc_button.setObjectName("openDlcFromGeneralButton")
+        self.open_dlc_button.clicked.connect(lambda: self._open_dlc_page("dlc"))
+        self.open_packs_github_button = make_button("打开 GitHub", dlc_row)
+        self.open_packs_github_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(CHARACTER_PACKS_URL))
         )
+        self.open_packs_quark_button = make_button("夸克网盘", dlc_row)
+        self.open_packs_quark_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(QUARK_URL))
+        )
+        dlc_layout.addWidget(self.open_dlc_button)
+        dlc_layout.addWidget(self.open_packs_github_button)
+        dlc_layout.addWidget(self.open_packs_quark_button)
+        dlc_layout.addStretch(1)
         data_card.add_row(
-            "完整角色素材包",
-            self.pack_rows["full"],
-            "「GitHub 下载」在设置页内下载并显示进度与实时网速（支持分段时多连接加速），"
-            "完成后点「导入这个素材包」安装；「打开 GitHub / 夸克网盘」仍用浏览器。",
-            search_keys=("素材包", "下载进度", "网速", "加速", "动画包"),
+            "在线素材包与 DLC",
+            dlc_row,
+            "新上架的角色素材包、本地模型与小游戏 DLC 统一在「资源与 DLC」按需下载、更新与管理；"
+            "也可在浏览器打开 GitHub 或夸克网盘手动下载后从上方「角色资源包」导入。",
+            search_keys=(
+                "在线素材包",
+                "素材包",
+                "DLC",
+                "角色素材",
+                "动画包",
+                "本地模型",
+                "夸克网盘",
+                "GitHub",
+            ),
             expand=True,
         )
-        self.pack_rows["hd"] = PackRow(
-            self,
-            target=PackTarget(
-                pack_id="shenshen",
-                index_url=PACK_INDEX_URL,
-                index_fallbacks=PACK_INDEX_FALLBACKS,
-                links={"github": CHARACTER_PACKS_URL, "quark": QUARK_URL},
-            ),
-            parent=self,
-        )
+
         self.mirror_combo = QComboBox(self)
         for label, value in MIRROR_POLICY_OPTIONS:
             self.mirror_combo.addItem(label, value)
@@ -294,7 +300,7 @@ class GeneralPage(SettingsPage):
         data_card.add_row(
             "下载镜像",
             self.mirror_combo,
-            "作用于 GitHub 下载（素材包、Core 更新包、插件市场、角色包与角色目录）。"
+            "作用于 GitHub 下载（资源与 DLC、Core 更新包、角色包与角色目录）。"
             "默认「自动」保持 GitHub 签名直链优先 + jsDelivr 分片兜底；"
             "公益镜像与自定义前缀由第三方提供，下载前校验 SHA-256 并在失败时自动回退官方源。",
             search_keys=(
@@ -343,14 +349,6 @@ class GeneralPage(SettingsPage):
         )
         self.custom_mirror_edit.setAccessibleName("自定义镜像前缀")
         self._sync_custom_mirror_state()
-
-        data_card.add_row(
-            "高清完整角色素材包",
-            self.pack_rows["hd"],
-            "高清素材体积更大、首次加载更慢；安装方式同上（当前测试版两个入口指向同一个素材包）。",
-            search_keys=("高清", "素材包", "下载进度", "网速"),
-            expand=True,
-        )
 
         dsh_card = self.section("DSH 连接")
         dsh_row = QWidget(self)
@@ -577,13 +575,23 @@ class GeneralPage(SettingsPage):
                 continue
         QMessageBox.information(self, "清空缓存", f"已清空 {removed} 个缓存目录。")
 
+    def _open_dlc_page(self, target: str) -> None:
+        parent = self.parentWidget()
+        while parent is not None:
+            selector = getattr(parent, "select_page", None)
+            if callable(selector):
+                selector(target)
+                return
+            parent = parent.parentWidget()
+        nav = getattr(self.host, "navigate_settings", None)
+        if callable(nav):
+            nav(target)
+
     def dispose(self) -> None:
         job = self._roots_job
         self._roots_job = None
         if job is not None:
             job.cancel()
-        for row in getattr(self, "pack_rows", {}).values():
-            row.dispose()
 
     def _refresh_dsh_status(self) -> None:
         from ...platform import dsh_install
@@ -669,13 +677,21 @@ class GeneralPage(SettingsPage):
         raw = self.config().get("character_aliases")
         return dict(raw) if isinstance(raw, dict) else {}
 
-    def refresh_characters(self) -> None:
-        """别名被别处（右键菜单）改过：刷下拉文本，并把基线推到「已保存的名字」。
+    def refresh_characters(
+        self,
+        selected: str | None = None,
+        *,
+        advance_baseline: bool = False,
+    ) -> None:
+        """别名变化或装完新角色后刷下拉列表；``advance_baseline=True`` 同步推进保存基线。
 
-        右键重命名是立即落盘的用户动作，保持 dirty() 为假才对得上磁盘状态。
+        装完即切或右键重命名都属于立即生效的用户动作，需要推基线才不会被取消回滚。
         """
-        self._fill_character_combo()
+        self._fill_character_combo(selected)
         self._initial_aliases = self._aliases()
+        if advance_baseline and selected:
+            self._initial_character = self._current_character()
+            self._draft_character = self._initial_character
 
     def _character_default_name(self, character_id: str) -> str:
         lookup = getattr(self.host, "character_default_name", None)

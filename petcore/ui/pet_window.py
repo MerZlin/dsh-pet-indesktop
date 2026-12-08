@@ -2879,7 +2879,7 @@ class PetWindow(PetSurface):
         runner = getattr(self.host, "run_feature_command", None)
         if callable(runner):
             return bool(runner("ai.chat", command_id, slot=self.slot))
-        self.say("AI 扩展未安装：可在「扩展管理 → 插件市场」安装")
+        self.say("AI 扩展未安装：可在「资源与 DLC」下载安装")
         return False
 
     def quit_from_menu(self) -> None:

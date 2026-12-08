@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths
+from ..dlc import state as dlc_state
 from ..log import get_logger
 from . import state, trust
 from .manifest import MOD_FILE, ModManifest, load_manifest, path_within
@@ -101,7 +102,9 @@ def load_mods(
     diagnostics: list[str] = []
     found: dict[str, LoadedMod] = {}
 
-    for directory in paths.mods_dirs(root, tuple(extra)):
+    for directory in paths.mods_dirs(
+        root, (*tuple(extra), *dlc_state.registered_mod_dirs(root))
+    ):
         if not directory.is_dir():
             continue
         try:
@@ -143,6 +146,7 @@ def load_mods(
         user_mods_roots = tuple(path.resolve() for path in paths.user_mods_dirs(root))
     except OSError:
         user_mods_roots = (root / "mods",)
+    registered_feature_paths = dlc_state.registered_feature_mod_paths(root)
 
     mods: list[LoadedMod] = []
     for mod in found.values():
@@ -153,9 +157,11 @@ def load_mods(
             mod_path = mod.path
         if mod.manifest.kind == "feature":
             in_user_mods = any(path_within(base, mod_path) for base in user_mods_roots)
-            # 随安装包投放的官方扩展自带 `.trusted` 标记：逐包授权，与全局开关并存。
+            in_registered_dlc = mod_path in registered_feature_paths
+            # 随安装包投放的官方扩展自带 `.trusted` 标记：逐包授权，与全局开关并存；
+            # 自定义 DLC 安装目录仅在允许功能扩展且精确登记在 dlc-state.json 时放行，绝不认 `.trusted`。
             trusted = in_user_mods and trust.is_trusted(mod.path)
-            if not ((allow_feature_mods or trusted) and in_user_mods):
+            if not ((allow_feature_mods and (in_user_mods or in_registered_dlc)) or trusted):
                 diagnostics.append(f"{mod.manifest.id}: feature mods disabled")
                 enabled = False
         mods.append(LoadedMod(manifest=mod.manifest, enabled=enabled, path=mod.path))

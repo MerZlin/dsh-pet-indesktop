@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import dataclass
 
@@ -29,6 +30,7 @@ from ..placement import place_beside_pet
 from .base import make_button, page_search_texts, reveal_text
 from .page_about import AboutPage
 from .page_api import ApiSettingsPage
+from .page_dlc import DlcPage
 from .page_extensions import ExtensionsPage
 from .page_interaction import InteractionPage
 from .page_manual import ManualPage
@@ -48,6 +50,7 @@ _PAGE_ICONS = {
     "多宠": "spawn",
     "菜单": "application",
     "扩展管理": "application",
+    "资源与 DLC": "download",
     "API 与账户": "network",
     "关于与诊断": "info",
     "使用手册": "web",
@@ -62,6 +65,7 @@ _PAGE_KEYS = {
     "多宠": "pets",
     "菜单": "menu",
     "扩展管理": "mods",
+    "资源与 DLC": "dlc",
     "API 与账户": "api",
     "关于与诊断": "about",
     "使用手册": "manual",
@@ -293,6 +297,7 @@ class SettingsDialog(QDialog):
             PetsPage(self.host),
             MenuPage(self.host),
             ExtensionsPage(self.host),
+            DlcPage(self.host),
             ApiSettingsPage(self.host),
             ManualPage(self.host),
             AboutPage(self.host),
@@ -311,6 +316,18 @@ class SettingsDialog(QDialog):
             item.setIcon(menu_icon(_page_icon(title), SIDEBAR_ICON_SIZE))
             self.stack.addWidget(page)
             self._pages.append(_PageEntry(title, page, keywords, key))
+        self.set_dlc_badge(int(getattr(self.root_host, "dlc_badge_count", 0) or 0))
+
+    def set_dlc_badge(self, count: int) -> None:
+        """更新侧栏「资源与 DLC」条目数字角标；保留 ``entry.title`` 供搜索与定位。"""
+        n = max(0, int(count or 0))
+        for index, entry in enumerate(self._pages):
+            if entry.key != "dlc":
+                continue
+            item = self.nav.item(index)
+            if item is not None:
+                item.setText(f"{entry.title} ({n})" if n > 0 else entry.title)
+            break
 
     def _nav_row_height(self) -> int:
         try:
@@ -416,8 +433,13 @@ class SettingsDialog(QDialog):
                         reveal_text(entry.page, target_text)
                     return True
         for index, entry in enumerate(self._pages):
-            names = (entry.key, entry.title, *entry.keywords)
-            if any(needle == str(name).lower() for name in names):
+            if needle == entry.key.lower():
+                return activate(index)
+        for index, entry in enumerate(self._pages):
+            if needle == entry.title.lower():
+                return activate(index)
+        for index, entry in enumerate(self._pages):
+            if any(needle == str(name).lower() for name in entry.keywords):
                 return activate(index)
         for index, entry in enumerate(self._pages):
             if needle in entry.key.lower() or needle in entry.title.lower():
@@ -431,6 +453,15 @@ class SettingsDialog(QDialog):
             if entry.key.lower() == needle:
                 return entry.page
         return None
+
+    def commit_external_key(self, key: str, value) -> None:
+        """同步立即生效型操作（安装即切换角色 / 弹窗记住默认目录）的取消基线。"""
+        name = str(key or "").strip()
+        if not name:
+            return
+        self._snapshot[name] = copy.deepcopy(value)
+        if name in self._before:
+            self._before[name] = value
 
     def _connect_live_preview(self) -> None:
         for entry in self._pages:

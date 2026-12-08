@@ -81,6 +81,7 @@ def test_platform_probes_are_qt_free() -> None:
         "gpu_monitor.py",
         "fps.py",
         "fps_permission.py",
+        "llm_hardware.py",
         "sysmon.py",
         "netmon.py",
         "sampling.py",

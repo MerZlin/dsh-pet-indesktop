@@ -126,6 +126,7 @@ def build_sprite_pack(
     out: Path,
     *,
     character_id: str | None = None,
+    display_name: str | None = None,
 ) -> tuple[bool, str]:
     """把 aboutme 单角色目录转成 `character.<id>`；返回 (ok, message)。"""
     source = Path(source)
@@ -193,8 +194,11 @@ def build_sprite_pack(
     if not clips:
         return False, "没有找到可用的 WebP 精灵表文件"
 
+    resolved_name = (
+        str(display_name or manifest.get("name") or character_id).strip() or character_id
+    )
     manifest_out = {
-        "name": str(manifest.get("name") or character_id),
+        "name": resolved_name,
         "canvas": [canvas[0], canvas[1]],
         "feet_y": max(0, canvas[1] - 30),
         "clips": clips,
@@ -214,14 +218,14 @@ def build_sprite_pack(
         "schema": 1,
         "id": f"character.{character_id}",
         "kind": "content",
-        "name": str(manifest.get("name") or character_id),
+        "name": resolved_name,
         "version": "1.0.0",
         "api_version": "1",
         "core_requires": ">=0.1.0,<1.0.0",
         "author": "aboutme-pets",
         "character": {
             "media": "videos",
-            "name": str(manifest.get("name") or character_id),
+            "name": resolved_name,
             "canvas": [canvas[0], canvas[1]],
             "feet_y": max(0, canvas[1] - 30),
         },

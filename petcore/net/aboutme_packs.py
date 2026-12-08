@@ -9,9 +9,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from .errors import RequestCancelled
 from .github_mirrors import expand_github_urls
 from .http import fetch_url
 
+_DEFAULT_FETCH_URL = fetch_url
 _INDEX = Path(__file__).resolve().parents[1] / "content" / "data" / "aboutme_packs.json"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
@@ -59,6 +61,8 @@ def download_pack(
     dest: Path,
     *,
     progress=None,
+    byte_progress=None,
+    cancel=None,
     mirror_policy: str = "auto",
     custom_mirror_prefix: str = "",
 ) -> tuple[bool, str, Path | None]:
@@ -76,8 +80,11 @@ def download_pack(
     temp = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=str(dest.parent)))
     total = sum(int(item.get("size") or 0) for item in files)
     done = 0
+    file_count = len(files)
     try:
-        for item in files:
+        for index, item in enumerate(files):
+            if callable(cancel) and cancel():
+                return False, "已取消下载", None
             url = str(item.get("url") or "")
             relative = str(item.get("path") or "")
             expected_size = int(item.get("size") or 0)
@@ -93,13 +100,46 @@ def download_pack(
             payload: bytes | None = None
             last_error = "下载失败"
             for candidate in candidates:
+                if callable(cancel) and cancel():
+                    return False, "已取消下载", None
+                streamed_bytes = 0
+
+                def _on_chunk(chunk_len: int, declared: int | None) -> None:
+                    nonlocal streamed_bytes
+                    streamed_bytes += int(chunk_len)
+                    if callable(byte_progress):
+                        denom = declared or expected_size or streamed_bytes or 1
+                        frac = min(1.0, float(streamed_bytes) / float(denom))
+                        try:
+                            byte_progress(
+                                index,
+                                file_count,
+                                done + streamed_bytes,
+                                frac,
+                                Path(relative).name,
+                            )
+                        except Exception:  # noqa: BLE001
+                            pass
+
                 try:
-                    status, _headers, body = fetch_url(
-                        candidate,
-                        timeout=60,
-                        prefer_direct=False,
-                        max_bytes=MAX_FILE_BYTES,
-                    )
+                    if fetch_url is _DEFAULT_FETCH_URL:
+                        status, _headers, body = fetch_url(
+                            candidate,
+                            timeout=60,
+                            prefer_direct=False,
+                            max_bytes=MAX_FILE_BYTES,
+                            on_chunk=_on_chunk,
+                            cancel=cancel,
+                        )
+                    else:
+                        status, _headers, body = fetch_url(
+                            candidate,
+                            timeout=60,
+                            prefer_direct=False,
+                            max_bytes=MAX_FILE_BYTES,
+                        )
+                except RequestCancelled:
+                    return False, "已取消下载", None
                 except Exception as exc:  # noqa: BLE001 - 只暴露类型，不带完整 URL
                     last_error = f"下载失败：{type(exc).__name__}"
                     continue
@@ -125,6 +165,11 @@ def download_pack(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(payload)
             done += len(payload)
+            if callable(byte_progress):
+                try:
+                    byte_progress(index + 1, file_count, done, 0.0, Path(relative).name)
+                except Exception:  # noqa: BLE001
+                    pass
             if callable(progress):
                 try:
                     progress(done, total or done, relative)

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
@@ -18,14 +20,20 @@ from PySide6.QtWidgets import (
 )
 
 from ...config import MAX_PETS
-from ...content.sprite_pack import build_sprite_pack, character_id_for
+from ...content.sprite_pack import character_id_for
+from ...dlc import installers as dlc_installers
+from ...dlc import model as dlc_model
 from ...engine.geometry import SCALE_MAX, SCALE_MIN
+from ...mods import url_install
+from ...net import aboutme_repo
 from ...net.github_mirrors import read_mirror_config
+from ..download_progress import DownloadPanel
 from .base import SettingsPage, make_button, make_checkbox, make_slider, make_spin
-
+from .dlc_install_dialog import prompt_dlc_install_location
 
 #: 下载线程不能挂在设置页上：用户关窗时线程可能还在跑，父对象销毁会崩。
 _ACTIVE_DOWNLOADS: set = set()
+_PROGRESS_INTERVAL_S = 0.1
 
 
 def _percent(scale: float) -> int:
@@ -34,6 +42,8 @@ def _percent(scale: float) -> int:
 
 class _AboutmeDownloadJob(QThread):
     progress = Signal(int, int, str)
+    multi_progress = Signal(int, int, object, float, str)
+    phase = Signal(str)
     done = Signal(bool, str, str)
 
     def __init__(
@@ -42,16 +52,62 @@ class _AboutmeDownloadJob(QThread):
         dest: Path,
         parent=None,
         *,
+        root: Path | None = None,
         mirror_policy: str = "auto",
         custom_mirror_prefix: str = "",
+        use_tree: bool = False,
     ) -> None:
         super().__init__(parent)
         self.pack_id = pack_id
         self.dest = Path(dest)
+        self.root = Path(root) if root is not None else self.dest.parent
         self.mirror_policy = str(mirror_policy or "auto")
         self.custom_mirror_prefix = str(custom_mirror_prefix or "")
+        self.use_tree = bool(use_tree)
+        self._cancel = threading.Event()
+        self._last_emit = 0.0
+
+    def cancel(self) -> None:
+        self._cancel.set()
+        self.requestInterruption()
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set() or self.isInterruptionRequested()
+
+    def _on_bytes(
+        self, done_items: int, total_items: int, done_bytes: int, frac: float, label: str
+    ) -> None:
+        now = time.monotonic()
+        if frac < 1.0 and now - self._last_emit < _PROGRESS_INTERVAL_S and done_items == 0:
+            return
+        self._last_emit = now
+        if not self.cancelled():
+            self.multi_progress.emit(
+                int(done_items), int(total_items), int(done_bytes), float(frac), str(label)
+            )
 
     def run(self) -> None:
+        if self.use_tree:
+            try:
+                path, _preview = url_install.fetch_tree(
+                    aboutme_repo.tree_url(self.pack_id),
+                    root=self.root,
+                    byte_progress=self._on_bytes,
+                    cancel=self.cancelled,
+                    mirror_policy=self.mirror_policy,
+                    custom_mirror_prefix=self.custom_mirror_prefix,
+                )
+                self.done.emit(
+                    True,
+                    f"已下载 {aboutme_repo.pack_name(self.pack_id)}",
+                    str(path),
+                )
+            except url_install.UrlInstallError as exc:
+                self.done.emit(False, str(exc), "")
+            except Exception as exc:  # noqa: BLE001
+                self.done.emit(False, str(exc) or type(exc).__name__, "")
+            return
+
         from ...net.aboutme_packs import download_pack
 
         ok, message, path = download_pack(
@@ -60,6 +116,8 @@ class _AboutmeDownloadJob(QThread):
             progress=lambda done, total, label: self.progress.emit(
                 int(done), int(total), str(label)
             ),
+            byte_progress=self._on_bytes,
+            cancel=self.cancelled,
             mirror_policy=self.mirror_policy,
             custom_mirror_prefix=self.custom_mirror_prefix,
         )
@@ -132,9 +190,12 @@ class PetsPage(SettingsPage):
         )
         self.pack_status.setObjectName("settingHint")
         self.pack_status.setWordWrap(True)
+        self.pack_status.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
         self.import_pack_button = make_button("导入 WebP 精灵表…", self)
         self.import_pack_button.clicked.connect(self._import_sprite_pack)
-        self.download_pack_button = make_button("下载 aboutme 角色…", self)
+        self.download_pack_button = make_button("下载 aboutme 角色…", self, primary=True)
         self.download_pack_button.clicked.connect(self._show_download_menu)
         self.source_button = make_button("素材来源", self)
         self.source_button.setToolTip("打开 aboutme-pets 素材仓库")
@@ -142,16 +203,45 @@ class PetsPage(SettingsPage):
         self.spawn_character_button = make_button("用新角色生成子宠", self)
         self.spawn_character_button.setEnabled(False)
         self.spawn_character_button.clicked.connect(self._spawn_last_character)
+        self.switch_pack_button = make_button("切换为当前角色", self)
+        self.switch_pack_button.setEnabled(False)
+        self.switch_pack_button.clicked.connect(self._switch_last_character)
+        self.open_pack_dir_button = make_button("打开安装目录", self)
+        self.open_pack_dir_button.setEnabled(False)
+        self.open_pack_dir_button.clicked.connect(self._open_last_pack_dir)
         pack_card.add_buttons(
             [
                 self.import_pack_button,
                 self.download_pack_button,
+            ]
+        )
+        pack_card.add_buttons(
+            [
+                self.switch_pack_button,
+                self.open_pack_dir_button,
+            ]
+        )
+        pack_card.add_buttons(
+            [
                 self.source_button,
                 self.spawn_character_button,
             ]
         )
+        self.pack_progress = DownloadPanel(
+            self,
+            with_cancel=True,
+            object_name="petsPackProgress",
+            accessible_name="角色包下载进度",
+        )
+        self.pack_progress.cancel_requested.connect(self._cancel_download)
+        pack_card.add_widget(self.pack_progress)
         pack_card.add_widget(self.pack_status)
         self._last_character_id = ""
+        self._last_pack_dir = ""
+        self._pending_pack_id = ""
+        self._pending_pack_name = ""
+        self._pending_mods_dir: Path | None = None
+        self._pending_activate = False
         self._download_job = None
         self._disposed = False
         self._refresh()
@@ -274,13 +364,24 @@ class PetsPage(SettingsPage):
         if folder:
             self._install_sprite_pack(Path(folder))
 
-    def _install_sprite_pack(self, source: Path) -> None:
+    def _install_sprite_pack(
+        self,
+        source: Path,
+        *,
+        mods_dir: Path | None = None,
+        character_id: str | None = None,
+        display_name: str | None = None,
+        source_url: str = "",
+        activate: bool = False,
+    ) -> None:
         source = Path(source)
         try:
             manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-            raw_id = character_id_for(
-                str(manifest.get("id") or source.name)
-            )
+            raw_id = str(
+                character_id
+                or character_id_for(str(manifest.get("id") or source.name))
+                or ""
+            ).strip()
         except (OSError, ValueError):
             QMessageBox.warning(
                 self,
@@ -291,97 +392,195 @@ class PetsPage(SettingsPage):
         if not raw_id:
             QMessageBox.warning(self, "导入角色包", "manifest.json 里的角色 id 不合法。")
             return
-        mods_root = Path(self.host.root) / "mods"
-        out = mods_root / f"character.{raw_id}"
-        ok, message = build_sprite_pack(source, out, character_id=raw_id)
+        resolved_name = (
+            str(display_name or manifest.get("name") or raw_id).strip() or raw_id
+        )
+        target_mods_root = Path(mods_dir) if mods_dir is not None else (Path(self.host.root) / "mods")
+        preview = url_install.PackagePreview(
+            kind="sprite",
+            package_id=f"character.{raw_id}",
+            name=resolved_name,
+            version=str(manifest.get("version") or "1.0.0"),
+            mod_kind="content",
+            source=source_url,
+        )
+        self.pack_progress.set_installing(
+            f"正在生成角色包并安装到 {target_mods_root / preview.package_id}…"
+        )
+        ok, message = url_install.install_tree(
+            source,
+            root=Path(self.host.root),
+            preview=preview,
+            mods_dir=target_mods_root,
+        )
         if not ok:
+            self.pack_progress.fail(message)
             QMessageBox.warning(self, "导入角色包", message)
             self._set_pack_status(message)
             return
+        target_dir = target_mods_root / preview.package_id
         self._last_character_id = raw_id
+        self._last_pack_dir = str(target_dir)
         self.spawn_character_button.setEnabled(True)
-        reload_mods = getattr(self.host, "reload_mods", None)
-        if callable(reload_mods):
-            reload_mods()
-        self._set_pack_status(
-            f"{message}。可在「常规 → 角色」或右键「切换角色」里选择；"
-            "也可以点「用新角色生成子宠」。"
+        self.switch_pack_button.setEnabled(True)
+        self.open_pack_dir_button.setEnabled(target_dir.exists())
+
+        switched = False
+        if activate:
+            activator = getattr(self.host, "activate_installed_character", None)
+            if callable(activator):
+                switched = bool(activator(raw_id))
+        if not switched:
+            reload_mods = getattr(self.host, "reload_mods", None)
+            if callable(reload_mods):
+                reload_mods()
+            refresh_chars = getattr(self.host, "refresh_character_names", None)
+            if callable(refresh_chars):
+                try:
+                    refresh_chars(selected=raw_id if activate else None, advance_baseline=activate)
+                except TypeError:
+                    refresh_chars()
+        final_msg = (
+            f"{message}（已立即切换为当前角色，也可在「常规 → 角色」或右键「切换角色」里选择）"
+            if switched
+            else f"{message}。可在「常规 → 角色」或右键「切换角色」里选择；也可以点「切换为当前角色」或「用新角色生成子宠」。"
         )
+        self.pack_progress.finish(final_msg)
+        self._set_pack_status(final_msg)
 
     def _open_sprite_source(self) -> None:
         QDesktopServices.openUrl(QUrl("https://github.com/hunmer/aboutme-pets"))
 
     def _show_download_menu(self) -> None:
-        try:
-            from ...net.aboutme_packs import packs
-        except Exception as exc:  # noqa: BLE001
-            self._set_pack_status(f"下载索引不可用：{type(exc).__name__}")
-            return
         menu = QMenu(self)
         menu.setToolTipsVisible(True)
-        for pack in packs():
-            name = str(pack.get("name") or pack.get("id") or "")
-            action = menu.addAction(name)
-            pet_dir = str(pack.get("pet_dir") or "").strip("/")
-            if pet_dir:
-                action.setToolTip(
-                    f"https://github.com/hunmer/aboutme-pets/tree/main/{pet_dir}"
-                )
+        for folder, label in aboutme_repo.PACKS:
+            action = menu.addAction(label)
+            action.setToolTip(aboutme_repo.tree_url(folder))
             action.triggered.connect(
-                lambda _checked=False, pid=str(pack.get("id") or ""): self._confirm_download(pid)
+                lambda _checked=False, pid=folder: self._confirm_download(pid)
             )
-        if not menu.actions():
-            self._set_pack_status("下载索引为空。")
-            return
         menu.exec(
             self.download_pack_button.mapToGlobal(
                 self.download_pack_button.rect().bottomLeft()
             )
         )
 
+    def _settings_dialog(self):
+        parent = self.parentWidget()
+        while parent is not None:
+            if hasattr(parent, "commit_external_key"):
+                return parent
+            parent = parent.parentWidget()
+        return None
+
+    def _default_dlc_dir(self) -> Path:
+        configured = str(self.config().get("dlc_install_dir") or "").strip()
+        return dlc_installers.default_install_base_dir(
+            Path(self.host.root),
+            dlc_model.KIND_CHARACTER_PACK,
+            dlc_install_dir=configured,
+        )
+
+    def _remember_dlc_dir(self, chosen: Path) -> None:
+        value = str(Path(chosen))
+        self.config().set("dlc_install_dir", value)
+        dialog = self._settings_dialog()
+        if dialog is not None:
+            commit_key = getattr(dialog, "commit_external_key", None)
+            if callable(commit_key):
+                commit_key("dlc_install_dir", value)
+            page_for = getattr(dialog, "page_for_key", None)
+            dlc_page = page_for("dlc") if callable(page_for) else None
+            if dlc_page is not None and hasattr(dlc_page, "dlc_install_dir_edit"):
+                dlc_page.dlc_install_dir_edit.setText(value)
+                dlc_page._initial_dlc_install_dir = value
+
     def _confirm_download(self, pack_id: str) -> None:
         from ...net.aboutme_packs import pack_for
 
-        pack = pack_for(pack_id)
-        if pack is None:
-            return
-        size = sum(int(item.get("size") or 0) for item in pack.get("files") or [])
-        answer = QMessageBox.question(
-            self,
-            "下载角色包",
-            f"下载「{pack.get('name') or pack_id}」？\n\n"
-            "许可：CC BY-NC-SA 4.0 / 禁止商用；二创须署名（见包内 NOTICE）。\n"
-            f"只下载必要精灵表，约 {size / 1024 / 1024:.1f} MB；不随安装包分发。\n"
-            "来源：https://github.com/hunmer/aboutme-pets",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+        curated = pack_for(pack_id)
+        size = (
+            sum(int(item.get("size") or 0) for item in curated.get("files") or [])
+            if curated is not None
+            else 0
         )
-        if answer == QMessageBox.StandardButton.Yes:
-            self._start_download(pack_id)
+        label = aboutme_repo.pack_name(pack_id)
+        font_size = int(self.config().get("ui_font_size") or 13)
+        choice = prompt_dlc_install_location(
+            self,
+            title="选择角色包安装位置",
+            item_name=label,
+            kind_label="aboutme 角色包",
+            default_dir=self._default_dlc_dir(),
+            subdir=f"character.{pack_id}",
+            size_bytes=size,
+            license_note=(
+                "许可：CC BY-NC-SA 4.0 / 禁止商用，二创须署名；只下载常用动作，不随安装包分发。\n"
+                f"来源：{aboutme_repo.tree_url(pack_id)}"
+            ),
+            show_activate_option=True,
+            default_activate=True,
+            remember_label="将此目录设为 DLC 默认安装目录",
+            font_size=font_size,
+        )
+        if not choice.accepted:
+            return
+        if choice.remember_default:
+            self._remember_dlc_dir(choice.base_dir)
+        self._start_download(
+            pack_id,
+            mods_dir=choice.base_dir,
+            activate=choice.activate_after_install,
+            use_tree=(curated is None),
+        )
 
-    def _start_download(self, pack_id: str) -> None:
+    def _start_download(
+        self,
+        pack_id: str,
+        *,
+        mods_dir: Path | None = None,
+        activate: bool = True,
+        use_tree: bool = False,
+    ) -> None:
         if self._download_job is not None and self._download_job.isRunning():
             return
         dest = Path(self.host.root) / "downloads" / "aboutme" / pack_id
         if dest.exists():
             shutil.rmtree(dest, ignore_errors=True)
+        self._pending_pack_id = pack_id
+        self._pending_pack_name = aboutme_repo.pack_name(pack_id)
+        self._pending_mods_dir = Path(mods_dir) if mods_dir is not None else self._default_dlc_dir()
+        self._pending_activate = bool(activate)
         self.download_pack_button.setEnabled(False)
-        self._set_pack_status("正在下载…")
+        self.pack_progress.begin(0, show_connections=False)
+        self.pack_progress.set_status(
+            f"正在下载「{self._pending_pack_name}」→ 安装目标：{self._pending_mods_dir / f'character.{pack_id}'}"
+        )
+        self._set_pack_status(f"正在下载「{self._pending_pack_name}」…")
         policy, custom_prefix = read_mirror_config(self.config())
         job = _AboutmeDownloadJob(
             pack_id,
             dest,
             None,
+            root=Path(self.host.root),
             mirror_policy=policy,
             custom_mirror_prefix=custom_prefix,
+            use_tree=use_tree,
         )
         _ACTIVE_DOWNLOADS.add(job)
         job.finished.connect(lambda: _ACTIVE_DOWNLOADS.discard(job))
         job.finished.connect(job.deleteLater)
         job.progress.connect(self._on_download_progress)
+        job.multi_progress.connect(self.pack_progress.update_multi_progress)
+        job.phase.connect(self.pack_progress.set_installing)
         job.done.connect(self._on_download_done)
         self._download_job = job
         job.start()
+
+    def _cancel_download(self) -> None:
+        if self._download_job is not None:
+            self._download_job.cancel()
 
     def _on_download_progress(self, done: int, total: int, label: str) -> None:
         if self._disposed:
@@ -396,6 +595,7 @@ class PetsPage(SettingsPage):
             # 设置在下载途中被关掉：线程仍由 _ACTIVE_DOWNLOADS 持有，回调不许碰
             # 已销毁的页面（QMessageBox 的嵌套事件循环会触发 deleteLater 崩溃）。
             if path:
+                url_install.discard(Path(path))
                 shutil.rmtree(Path(path), ignore_errors=True)
             return
         self.download_pack_button.setEnabled(True)
@@ -404,12 +604,41 @@ class PetsPage(SettingsPage):
         if job is not None:
             _ACTIVE_DOWNLOADS.discard(job)
         if not ok:
+            self.pack_progress.fail(message)
             self._set_pack_status(message)
-            QMessageBox.warning(self, "下载角色包", message)
+            if "取消" not in message:
+                QMessageBox.warning(self, "下载角色包", message)
             return
-        self._install_sprite_pack(Path(path))
-        if path:
-            shutil.rmtree(Path(path), ignore_errors=True)
+        try:
+            self._install_sprite_pack(
+                Path(path),
+                mods_dir=self._pending_mods_dir,
+                character_id=self._pending_pack_id or None,
+                display_name=self._pending_pack_name or None,
+                source_url=(
+                    aboutme_repo.tree_url(self._pending_pack_id)
+                    if self._pending_pack_id
+                    else ""
+                ),
+                activate=self._pending_activate,
+            )
+        finally:
+            if path:
+                url_install.discard(Path(path))
+                shutil.rmtree(Path(path), ignore_errors=True)
+
+    def _switch_last_character(self) -> None:
+        if not self._last_character_id:
+            return
+        activator = getattr(self.host, "activate_installed_character", None)
+        if callable(activator) and activator(self._last_character_id):
+            self._set_pack_status(
+                f"已切换当前角色为 {self._last_character_id}（位置：{self._last_pack_dir}）"
+            )
+
+    def _open_last_pack_dir(self) -> None:
+        if self._last_pack_dir and Path(self._last_pack_dir).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_pack_dir))
 
     def _spawn_last_character(self) -> None:
         manager = getattr(self.host, "pets", None)
@@ -434,6 +663,10 @@ class PetsPage(SettingsPage):
     def dispose(self) -> None:
         # 线程由 _ACTIVE_DOWNLOADS 持有；页面先走，下载完成后的信号自然断开。
         self._disposed = True
+        if self._download_job is not None:
+            cancel = getattr(self._download_job, "cancel", None)
+            if callable(cancel):
+                cancel()
         self._download_job = None
         super().dispose()
 

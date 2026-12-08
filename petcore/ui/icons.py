@@ -258,6 +258,13 @@ def _draw(name: str, painter: QPainter) -> None:
         for cx, cy, radius in ((16, 17, 8.5), (26.5, 8.5, 4.5), (26, 27, 4.0)):
             painter.drawLine(QPointF(cx - radius, cy), QPointF(cx + radius, cy))
             painter.drawLine(QPointF(cx, cy - radius), QPointF(cx, cy + radius))
+    elif name == "download":
+        painter.drawLine(QPointF(18, 6), QPointF(18, 22))
+        painter.drawLine(QPointF(12, 16), QPointF(18, 22))
+        painter.drawLine(QPointF(24, 16), QPointF(18, 22))
+        painter.drawLine(QPointF(8, 26), QPointF(8, 29))
+        painter.drawLine(QPointF(8, 29), QPointF(28, 29))
+        painter.drawLine(QPointF(28, 26), QPointF(28, 29))
     else:
         painter.drawEllipse(QRectF(14, 14, 8, 8))
 

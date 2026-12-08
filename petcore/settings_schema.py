@@ -302,6 +302,12 @@ _LABELS = {
     "pack_mirror_policy": "镜像策略",
     "pack_mirror_custom_url": "自定义镜像前缀",
     "market_index_url": "市场索引地址",
+    "dlc_index_url": "DLC 清单地址",
+    "dlc_install_dir": "DLC 默认安装目录",
+    "local_llm_models_dir": "本地模型目录",
+    "local_llm_runtime_path": "llama-server 路径",
+    "local_llm_active_model_id": "默认本地模型",
+    "local_llm_autostart": "启动桌宠时自动启动本地模型",
     "allow_feature_mods": "允许第三方扩展",
 }
 
@@ -446,8 +452,10 @@ def _group_for(key: str) -> str:
         return "菜单"
     if key.startswith(("todo_", "festival_", "divination_")):
         return "待办与节日"
-    if key.startswith(("market_", "pack_")):
-        return "素材包"
+    if key.startswith(("market_", "pack_", "dlc_")):
+        return "素材包与 DLC"
+    if key.startswith("local_llm_"):
+        return "本地模型"
     return "其他"
 
 

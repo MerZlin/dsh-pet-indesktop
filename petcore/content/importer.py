@@ -55,11 +55,14 @@ def install_character_source(
     *,
     character_id: str | None = None,
     name: str | None = None,
+    force: bool = False,
+    mods_dir: Path | None = None,
 ) -> tuple[bool, str, str | None]:
     """Validate, build and atomically install a local character directory or ZIP.
 
-    Existing character ids are never overwritten by settings import.  The
-    generic mod installer keeps the same no-force boundary used by extensions.
+    Manual settings import keeps ``force=False`` so existing character ids are
+    never overwritten.  DLC updates explicitly pass ``force=True`` to replace
+    the installed character mod atomically.
     """
     source = Path(source)
     root = Path(root)
@@ -84,7 +87,7 @@ def install_character_source(
         )
         if not ok:
             return False, message, None
-        ok, message = install(target, root, force=False)
+        ok, message = install(target, root, force=bool(force), mods_dir=mods_dir)
         return ok, message, f"character.{requested}" if ok else None
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         return False, f"导入失败：{type(exc).__name__}: {exc}", None

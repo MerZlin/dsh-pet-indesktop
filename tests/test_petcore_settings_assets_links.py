@@ -1,9 +1,4 @@
-"""「常规 → 数据」里的素材包下载行与存储位置行。
-
-锁住五件事：两个素材包行都在「数据」卡片里、每行有「下载 / 打开 GitHub / 夸克网盘」
-三枚按钮、下载按钮走应用内下载（不打开浏览器、进度区可见）、外链仍指向已验证地址、
-这些行都能被设置搜索命中且不制造草稿差异。
-"""
+"""「常规 → 数据」里的在线素材包与 DLC 收敛行、存储位置行，以及 PackRow 向后兼容回归。"""
 
 from __future__ import annotations
 
@@ -19,9 +14,10 @@ from PySide6.QtWidgets import QLabel, QPushButton
 
 from petcore.ui import external_links
 from petcore.ui.settings.base import SettingsCard, page_search_texts
+from petcore.ui.settings.pack_download import PackRow, PackTarget
 from tests.test_petcore_settings import _host
 
-PACK_ROWS = ("完整角色素材包", "高清完整角色素材包")
+CONVERGED_ROW = "在线素材包与 DLC"
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +64,7 @@ def _button(buttons: list[QPushButton], text: str) -> QPushButton:
     return matches[0]
 
 
-def test_both_pack_rows_sit_in_the_data_card(app, tmp_path: Path) -> None:
+def test_converged_pack_row_sits_in_the_data_card(app, tmp_path: Path) -> None:
     page = _general_page(app, tmp_path)
     try:
         titles = [
@@ -79,28 +75,21 @@ def test_both_pack_rows_sit_in_the_data_card(app, tmp_path: Path) -> None:
         assert "角色资源包" in titles
         assert "数据目录" in titles
         assert "缓存目录" in titles
-        for title in PACK_ROWS:
-            assert title in titles, titles
-        # 素材包行必须排在「角色资源包」之后，并且高清包紧跟在完整包之后。
-        assert titles.index("角色资源包") < titles.index(PACK_ROWS[0])
-        assert titles.index(PACK_ROWS[0]) < titles.index(PACK_ROWS[1])
+        assert CONVERGED_ROW in titles, titles
+        assert "完整角色素材包" not in titles
+        assert "高清完整角色素材包" not in titles
+        assert titles.index("角色资源包") < titles.index(CONVERGED_ROW)
     finally:
         page.deleteLater()
 
 
-def test_each_pack_row_has_download_and_both_links(app, tmp_path: Path) -> None:
+def test_converged_pack_row_has_dlc_and_external_links(app, tmp_path: Path) -> None:
     page = _general_page(app, tmp_path)
     try:
-        for title in PACK_ROWS:
-            buttons = _row_buttons(page, title)
-            texts = [button.text().strip() for button in buttons]
-            assert "GitHub 下载" in texts, (title, texts)
-            assert "打开 GitHub" in texts, (title, texts)
-            assert "夸克网盘" in texts, (title, texts)
-            # 导入按钮在下载完成前是隐藏的；不许靠 setFixedWidth 钉死宽度。
-            import_button = _button(buttons, "导入这个素材包")
-            assert import_button.isHidden() is True
-            assert min(button.minimumWidth() for button in buttons) < 60
+        buttons = _row_buttons(page, CONVERGED_ROW)
+        texts = [button.text().strip() for button in buttons]
+        assert texts == ["前往「资源与 DLC」", "打开 GitHub", "夸克网盘"], texts
+        assert min(button.minimumWidth() for button in buttons) < 60
     finally:
         page.deleteLater()
 
@@ -109,17 +98,38 @@ def test_pack_row_texts_are_searchable(app, tmp_path: Path) -> None:
     page = _general_page(app, tmp_path)
     try:
         haystack = " ".join(page_search_texts(page))
-        for needle in ("素材包", "夸克网盘", "GitHub 下载", "高清", "缓存目录", "清空缓存"):
+        for needle in ("在线素材包与 DLC", "前往「资源与 DLC」", "夸克网盘", "GitHub", "缓存目录", "清空缓存"):
             assert needle in haystack, needle
-        # 提示文案要说清「下载后怎么装」，不能只剩几枚裸按钮。
         assert "导入角色目录" in haystack
-        assert "导入这个素材包" in haystack
     finally:
         page.deleteLater()
 
 
-def test_download_button_stays_in_app(app, tmp_path: Path, monkeypatch) -> None:
-    """点「GitHub 下载」不打开浏览器，而是显示进度区（任务本身被替身拦下）。"""
+def test_dlc_shortcut_jumps_to_dlc_page(app, tmp_path: Path, monkeypatch) -> None:
+    """点「前往「资源与 DLC」」打开或切换到 DLC 页，不打开浏览器且不脏草稿。"""
+    opened: list[str] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(url.toString()) or True,
+    )
+    host = _host(tmp_path)
+    jumped: list[str] = []
+    host.navigate_settings = lambda key: jumped.append(key) or True
+    from petcore.ui.settings.pages_core import GeneralPage
+
+    page = GeneralPage(host)
+    try:
+        _button(_row_buttons(page, CONVERGED_ROW), "前往「资源与 DLC」").click()
+        assert opened == []
+        assert jumped == ["dlc"]
+        assert page.dirty() is False
+    finally:
+        page.deleteLater()
+
+
+def test_download_button_on_pack_row_stays_in_app(app, tmp_path: Path, monkeypatch) -> None:
+    """旧 PackRow 组件自身仍可在应用内启动下载并显示进度区。"""
     from petcore.ui.settings import pack_download
 
     opened: list[str] = []
@@ -136,8 +146,17 @@ def test_download_button_stays_in_app(app, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(pack_download.PackJob, "start", _fake_start)
     page = _general_page(app, tmp_path)
     try:
-        row = page.pack_rows["full"]
-        _button(_row_buttons(page, PACK_ROWS[0]), "GitHub 下载").click()
+        row = PackRow(
+            page,
+            target=PackTarget(
+                pack_id="shenshen",
+                index_url=external_links.PACK_INDEX_URL,
+                index_fallbacks=external_links.PACK_INDEX_FALLBACKS,
+                links={"github": external_links.CHARACTER_PACKS_URL, "quark": external_links.QUARK_URL},
+            ),
+            parent=page,
+        )
+        row.download_button.click()
         assert opened == []
         assert started, "下载任务没有启动"
         assert row.panel.isHidden() is False
@@ -145,6 +164,7 @@ def test_download_button_stays_in_app(app, tmp_path: Path, monkeypatch) -> None:
         row.cancel_download()
         assert row.download_button.isEnabled() is True
     finally:
+        row.dispose()
         page.deleteLater()
 
 
@@ -157,13 +177,10 @@ def test_pack_links_open_the_verified_urls(app, tmp_path: Path, monkeypatch) -> 
     )
     page = _general_page(app, tmp_path)
     try:
-        for title in PACK_ROWS:
-            buttons = _row_buttons(page, title)
-            _button(buttons, "打开 GitHub").click()
-            _button(buttons, "夸克网盘").click()
+        buttons = _row_buttons(page, CONVERGED_ROW)
+        _button(buttons, "打开 GitHub").click()
+        _button(buttons, "夸克网盘").click()
         assert opened == [
-            external_links.CHARACTER_PACKS_URL,
-            external_links.QUARK_URL,
             external_links.CHARACTER_PACKS_URL,
             external_links.QUARK_URL,
         ]
@@ -181,13 +198,10 @@ def test_pack_links_leave_no_draft_behind(app, tmp_path: Path, monkeypatch) -> N
     page = _general_page(app, tmp_path)
     try:
         assert page.dirty() is False
-        for title in PACK_ROWS:
-            for button in _row_buttons(page, title):
-                if button.text().strip() in ("GitHub 下载", "导入这个素材包"):
-                    continue
-                button.click()
-        # 外链只开浏览器：不写配置、不进草稿，所以「保存」按钮不该因此亮起。
-        assert len(opened) == 4
+        buttons = _row_buttons(page, CONVERGED_ROW)
+        _button(buttons, "打开 GitHub").click()
+        _button(buttons, "夸克网盘").click()
+        assert len(opened) == 2
         assert page.dirty() is False
     finally:
         page.deleteLater()
@@ -220,7 +234,16 @@ def test_import_uses_the_index_character_id_not_the_zip_name(app, tmp_path: Path
 
     page = _general_page(app, tmp_path)
     try:
-        row = page.pack_rows["full"]
+        row = PackRow(
+            page,
+            target=PackTarget(
+                pack_id="shenshen",
+                index_url=external_links.PACK_INDEX_URL,
+                index_fallbacks=external_links.PACK_INDEX_FALLBACKS,
+                links={"github": external_links.CHARACTER_PACKS_URL, "quark": external_links.QUARK_URL},
+            ),
+            parent=page,
+        )
         archive = tmp_path / "shenshen-1.zip"
         archive.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
         job = PackJob(
@@ -232,6 +255,7 @@ def test_import_uses_the_index_character_id_not_the_zip_name(app, tmp_path: Path
         assert row.character_id() == "shenshen"
         assert row.import_button.isHidden() is False
     finally:
+        row.dispose()
         page.dispose()
         page.deleteLater()
 
@@ -239,13 +263,23 @@ def test_import_uses_the_index_character_id_not_the_zip_name(app, tmp_path: Path
 def test_import_falls_back_to_the_pack_id_without_an_index_entry(app, tmp_path: Path) -> None:
     page = _general_page(app, tmp_path)
     try:
-        row = page.pack_rows["full"]
+        row = PackRow(
+            page,
+            target=PackTarget(
+                pack_id="shenshen",
+                index_url=external_links.PACK_INDEX_URL,
+                index_fallbacks=external_links.PACK_INDEX_FALLBACKS,
+                links={"github": external_links.CHARACTER_PACKS_URL, "quark": external_links.QUARK_URL},
+            ),
+            parent=page,
+        )
         archive = tmp_path / "shenshen-1.zip"
         archive.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
         row._job = None
         row._on_done(_fake_download(archive))
         assert row.character_id() == "shenshen"
     finally:
+        row.dispose()
         page.dispose()
         page.deleteLater()
 

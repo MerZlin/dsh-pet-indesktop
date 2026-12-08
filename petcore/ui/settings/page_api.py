@@ -865,6 +865,18 @@ class ApiSettingsPage(SettingsPage):
             self.root, program_dir=self._local_guide_program_dir()
         )
 
+    def _open_local_llm_dlc(self, *_args) -> None:
+        parent = self.parentWidget()
+        while parent is not None:
+            selector = getattr(parent, "select_page", None)
+            if callable(selector):
+                selector("dlc#本地模型")
+                return
+            parent = parent.parentWidget()
+        nav = getattr(self.host, "navigate_settings", None)
+        if callable(nav):
+            nav("dlc#本地模型")
+
     def _build_local_guide(self) -> None:
         with self.tab("local_guide", "本地模型指南"):
             self.add_note(
@@ -872,6 +884,25 @@ class ApiSettingsPage(SettingsPage):
                 "端口预设与桌宠设置填法，你可以直接照着配置，或一键复制给任意 AI 助手"
                 "帮你一步步跑通。"
             )
+            shortcut_row = QWidget(self)
+            shortcut_layout = QHBoxLayout(shortcut_row)
+            shortcut_layout.setContentsMargins(0, 0, 0, 0)
+            shortcut_layout.setSpacing(8)
+            shortcut_hint = QLabel(
+                "不想手动敲命令？可以直接在「资源与 DLC」下载 llama.cpp、绑定本机 .gguf 并一键托管启动。",
+                shortcut_row,
+            )
+            shortcut_hint.setObjectName("settingHint")
+            shortcut_hint.setWordWrap(True)
+            self.open_local_llm_dlc_button = make_button(
+                "前往「资源与 DLC」一键部署", shortcut_row, primary=True
+            )
+            self.open_local_llm_dlc_button.setObjectName("openLocalLlmDlcButton")
+            self.open_local_llm_dlc_button.clicked.connect(self._open_local_llm_dlc)
+            shortcut_layout.addWidget(shortcut_hint, 1)
+            shortcut_layout.addWidget(self.open_local_llm_dlc_button)
+            self.section("一键本地部署").add_widget(shortcut_row)
+
             card = self.section("本地部署模型使用与启动指南（可复制给 AI）")
             self.local_guide_edit = QPlainTextEdit(self)
             self.local_guide_edit.setObjectName("apiLocalGuidePrompt")

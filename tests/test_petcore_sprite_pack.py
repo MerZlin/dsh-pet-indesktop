@@ -256,3 +256,45 @@ def test_aboutme_download_pack_uses_proxy_and_falls_back_on_bad_digest(
     assert ok2 is True and out2 is not None
     assert (out2 / "manifest.json").read_bytes() == payload
     assert calls == [f"https://my.mirror/prefix/{raw_url}"]
+
+
+def test_pets_page_reinstalls_atomically_into_custom_dir_and_activates(
+    app, tmp_path: Path
+) -> None:
+    source = _aboutme_dir(tmp_path)
+    custom_mods = tmp_path / "CustomMods"
+    activated: list[str] = []
+    refreshed: list[bool] = []
+    host = SimpleNamespace(
+        config=Config(tmp_path),
+        pets=None,
+        root=tmp_path,
+        reload_mods=lambda: refreshed.append(True),
+        activate_installed_character=lambda cid: activated.append(cid) or True,
+    )
+    page = PetsPage(host)
+    try:
+        page._install_sprite_pack(
+            source,
+            mods_dir=custom_mods,
+            character_id="gpt",
+            display_name="GPT 动作包",
+            activate=True,
+        )
+        # 再装一次不报「目标目录非空」
+        page._install_sprite_pack(
+            source,
+            mods_dir=custom_mods,
+            character_id="gpt",
+            display_name="GPT 动作包",
+            activate=True,
+        )
+        target = custom_mods / "character.gpt"
+        assert (target / "mod.json").is_file()
+        assert activated == ["gpt", "gpt"]
+        assert str(target) in page.pack_status.text()
+        assert page.switch_pack_button.isEnabled() is True
+        assert page.open_pack_dir_button.isEnabled() is True
+    finally:
+        page.dispose()
+        page.deleteLater()

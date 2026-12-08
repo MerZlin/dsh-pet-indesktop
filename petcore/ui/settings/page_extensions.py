@@ -20,6 +20,9 @@ from .page_mods import ModsPage
 
 logger = logging.getLogger("petcore.ui.settings.extensions")
 
+#: 是否在扩展导航显示第三方「插件市场」入口（暂不开放第三方仓库，默认隐藏）。
+SHOW_MARKET_NAV = False
+
 #: 不进组、固定排在最前面的页面（扩展管理本体）。
 STANDALONE_GROUP = ""
 BASE_GROUP = "base"
@@ -143,7 +146,7 @@ class ExtensionsPage(SettingsPage):
     #: 两栏浏览器型页面：宽轴跟随设置窗口（不再停在 860 阅读宽度）。
     content_max_width = None
 
-    def __init__(self, host, parent=None):
+    def __init__(self, host, parent=None, *, show_market: bool = SHOW_MARKET_NAV):
         super().__init__(host, parent)
         self._pages: list[tuple[str, SettingsPage]] = []
         self._page_labels: list[tuple[str, str]] = []
@@ -204,9 +207,10 @@ class ExtensionsPage(SettingsPage):
         mods_page.prepare_embedded()
         self._register("mods", "扩展管理", mods_page, STANDALONE_GROUP)
 
-        market_page = MarketPage(host, self)
-        market_page.prepare_embedded()
-        self._register("market", "插件市场", market_page, STANDALONE_GROUP)
+        if show_market:
+            market_page = MarketPage(host, self)
+            market_page.prepare_embedded()
+            self._register("market", "插件市场", market_page, STANDALONE_GROUP)
 
         for spec, page in self._contributed_pages():
             self._register_contribution(spec, page)

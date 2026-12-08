@@ -202,14 +202,22 @@ def test_market_page_blocks_feature_install_until_allowed(app, tmp_path):
     assert (tmp_path / "mods" / "fun.feature" / "mod.json").is_file()
 
 
-def test_extensions_nav_lists_the_market_page(app, tmp_path):
+def test_extensions_nav_hides_market_by_default_and_allows_opt_in(app, tmp_path):
     host = FakeHost(tmp_path)
-    page = ExtensionsPage(host)
+    default_page = ExtensionsPage(host)
+    default_labels = [
+        default_page.nav.item(row).text() for row in range(default_page.nav.count())
+    ]
+    assert "扩展管理" in default_labels
+    assert "插件市场" not in default_labels
+    default_page.dispose()
 
+    page = ExtensionsPage(host, show_market=True)
     labels = [page.nav.item(row).text() for row in range(page.nav.count())]
     assert "扩展管理" in labels
     assert "插件市场" in labels
     assert labels.index("插件市场") == labels.index("扩展管理") + 1
+    page.dispose()
 
 
 def test_dispose_during_reload_keeps_the_thread_alive_and_drops_the_result(tmp_path, app):

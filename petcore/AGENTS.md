@@ -40,8 +40,8 @@
   `modern_settings` 豁免。
 - 菜单默认隐藏不等于删除：隐藏项仍要留在模板里，用户可在设置 →「菜单」重新勾选。
 - **mod 设置页聚合**：所有 `settings_page` 贡献只进「扩展管理」的页内标签
-  （`ui/settings/tabs.py`），不要再追加侧边栏页；当前侧边栏 11 页（含「使用手册」；「API 与账户」
-  是 core 页，不是 mod 页）。保存/取消/释放由 `ExtensionsPage` 委托每个内嵌页。
+  （`ui/settings/tabs.py`），不要再追加侧边栏页；当前侧边栏 12 页（含「资源与 DLC」与
+  「使用手册」；「API 与账户」与「资源与 DLC」均是 core 页，不是 mod 页）。保存/取消/释放由 `ExtensionsPage` 委托每个内嵌页。
 - **设置搜索必须搜到行**：`_apply_filter` 的匹配口径含页面内所有 `QLabel` 文案，
   命中后 `reveal_text()` 切页 + 滚到该行；只按页面标题过滤不算实现。
 - **设置公开接口**：`petcore/settings_schema.py` 是 `DEFAULTS` 的只读描述，
@@ -128,13 +128,25 @@
 - **安装向导目录页**：`packaging/petcore.iss` 必须 `DisableDirPage=no` 且
   `UsePreviousAppDir=yes`；每次打开向导都显示路径页，检测到同 `AppId` 已安装时
   预选上次安装目录（`InstallLocation`）。不许用 `auto` 把目录页藏掉。
-- **扩展管理**：左侧竖向导航（`#extensionsNav`）顺序为「扩展管理 → 插件市场 →
-  基础扩展 → 加装扩展」，两个组头可点击折叠；`tabs` 门面只为兼容旧测试/深链，不要退回横向标签。
-  `基础扩展` 只放 `petcore/builtin` 接缝包；安装向导 `.trusted` 与用户导入都算
-  `加装扩展`。mod 展示优先 `manifest.name_zh`；Core 内置项标「已并入 Core」且
-  禁用启停/卸载。
-- **插件市场**：市场是 Core 基础设施（`petcore/market/` + 设置页），不是可停用的 mod；
-  索引只存元数据，artifact 走有序 URL 列表；feature 安装仍受 `allow_feature_mods`。
+- **扩展管理**：左侧竖向导航（`#extensionsNav`）默认顺序为「扩展管理 → 基础扩展 → 加装扩展」
+  （`SHOW_MARKET_NAV = False` 默认隐藏「插件市场」，传 `show_market=True` 仍可开启），两个组头可点击折叠；
+  `tabs` 门面只为兼容旧测试/深链，不要退回横向标签。`基础扩展` 只放 `petcore/builtin` 接缝包；
+  安装向导 `.trusted` 与用户导入都算 `加装扩展`。mod 展示优先 `manifest.name_zh`；Core 内置项标「已并入 Core」
+  且禁用启停/卸载。
+- **插件市场**：市场底层是 Core 基础设施（`petcore/market/` + `page_market.py` + CLI），暂时不在默认设置侧栏展示；
+  如后续开放第三方开放仓库，可在 `ExtensionsPage` 启用 `SHOW_MARKET_NAV` 复用。
+  契约见 `docs/PETCORE-MARKET.md`，改市场、索引格式或下载链路前必读。
+- **官方资源与 DLC（`petcore/dlc/` + `net/dlc.py`）**：`petcore/dlc/` 禁 PySide6、禁网络库
+  （端口探测与健康检查经回调由 `net/local_llm.py` 注入）；统一清单 `dlc-index.json`（`schema=1`，
+  自动适配旧 `packs-index.json`，清单与无摘要包体不走不受控公益代理），状态与已读游标存
+  `<data_root>/dlc-state.json`，应用启动 5s 后静默检查（遵守 6h 缓存）仅在设置侧栏标 `资源与 DLC (N)`；
+  「常规 → 数据」收敛为唯一快捷入口「在线素材包与 DLC」。五类安装包共用一套安装/更新/卸载管线
+  （角色更新显式传 `force=True`、功能扩展剔除 `.trusted` 并受 `allow_feature_mods` 门控、独立 DLC 保留 `preserve_paths` 与 `dlc-data/<id>/`）。
+- **本地模型一条龙（`LocalLlmService` + `platform/llm_hardware.py`）**：`platform/llm_hardware.py` 零 Qt；
+  运行时与 `.gguf` 模型不随初始安装包打包；`dlc-models` **不得**加入 `storage/roots.py::CACHE_PARTS`
+  （防止「清空缓存」误删大模型）；`local_llm_autostart` 默认 **`False`**；移除手工绑定的外部 `.gguf` 只删索引记录、
+  绝不删除原文件；启动带 `--jinja` 与可选 `--reasoning off`，`CoreHost.quit_app()` 与 `aboutToQuit` 双路径均调用
+  `local_llm.shutdown()` 清理子进程；Windows SAC（4551/3077）拦截给出可读报错。详见 `docs/decisions-official-dlc.md`。
   契约见 `docs/PETCORE-MARKET.md`，改市场、索引格式或下载链路前必读。
 - **彩蛋/音效**：`easter_egg` 菜单 → `window.show_easter_egg()`；点击音效走
   `media/click_sound.py` 的 `click_sound_pack`（默认/duck/文件/文件夹），碰撞与碰边
