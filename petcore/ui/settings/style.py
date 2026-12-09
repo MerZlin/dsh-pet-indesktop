@@ -331,10 +331,16 @@ QPlainTextEdit {
     border-radius: 7px;
     color: %(label)s;
 }
-QPlainTextEdit#apiLocalGuidePrompt {
+QPlainTextEdit#apiLocalGuidePrompt,
+QPlainTextEdit#manualAiPrompt,
+QPlainTextEdit#manualModAiPrompt,
+QPlainTextEdit#manualModRequirement {
     padding: 8px 10px;
 }
-QPlainTextEdit#apiLocalGuidePrompt:focus {
+QPlainTextEdit#apiLocalGuidePrompt:focus,
+QPlainTextEdit#manualAiPrompt:focus,
+QPlainTextEdit#manualModAiPrompt:focus,
+QPlainTextEdit#manualModRequirement:focus {
     border: 1px solid %(accent)s;
 }
 QCheckBox {

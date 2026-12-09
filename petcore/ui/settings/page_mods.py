@@ -266,6 +266,16 @@ class ModsPage(SettingsPage):
             "仅从用户数据目录加载 feature 包；保存后点「重新加载扩展」生效。",
             expand=True,
         )
+        self.open_mod_prompts_button = make_button("获取 AI 制作提示词", self)
+        self.open_mod_prompts_button.setObjectName("openModPromptsButton")
+        self.open_mod_prompts_button.clicked.connect(self._open_mod_prompts)
+        feature_card.add_row(
+            "自己做 Mod",
+            self.open_mod_prompts_button,
+            "不会写代码也能做：按 Mod 类型复制前置提示词给任意 AI，写下想法即可生成可安装扩展。",
+            search_keys=("做 Mod", "自制 Mod", "AI 提示词", "小白"),
+            expand=True,
+        )
 
         card = self.section("已安装的扩展")
         self.filter_combo = QComboBox(self)
@@ -1128,6 +1138,18 @@ class ModsPage(SettingsPage):
             config.set("allow_feature_mods", bool(checked))
         self._set_status("功能扩展开关已改变；保存后点「重新加载扩展」生效。")
         self.changed.emit()
+
+    def _open_mod_prompts(self) -> None:
+        parent = self.parentWidget()
+        while parent is not None:
+            select_page = getattr(parent, "select_page", None)
+            if callable(select_page):
+                select_page("manual#做 Mod")
+                return
+            parent = parent.parentWidget()
+        nav = getattr(self.host, "navigate_settings", None)
+        if callable(nav):
+            nav("manual#做 Mod")
 
     def dirty(self) -> bool:
         return self.feature_check.isChecked() != self._initial_feature

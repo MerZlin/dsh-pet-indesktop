@@ -83,6 +83,17 @@ recovery
 
 ## 变更记录
 
+### 2026-12-09 — 「使用手册 → 给 AI 的提示词」新增小白自制 Mod 前置提示词生成器（不新增配置键）
+
+| 项 | 本刀口径 |
+|---|---|
+| setting_id / 键 | **不新增任何持久化设置键**（`DEFAULTS`、`GLOBAL_CONFIG_KEYS` 与 `settings_schema.py` 均零变动）；属于只读/草稿式提示词生成视图 |
+| 归属 | 「使用手册 → 给 AI 的提示词」页内新增「让 AI 帮你做 Mod（小白前置提示词）」卡片（位于「设置助手提示词」上方，保留原 3 个子页 `faq`/`wiki`/`ai` 不变）；「扩展管理 → 功能扩展」卡片追加「自己做 Mod → 获取 AI 制作提示词」深链入口 |
+| 为什么准入 | 面向零基础用户降低自制桌宠 Mod 门槛：按 6 类真实受支持的 Mod 类型（通用选型 / 轻量互动与定时 / 对话窗内嵌 `chat_view` / 独立弹窗小游戏 / AI·语音·屏幕联动 / 纯素材角色包）自动注入本机真实路径与 petcore 0.5.0 硬规范，并允许小白用大白话填写功能需求实时拼入提示词后一键复制或导出 `.md` |
+| 保存与回滚 | 无持久化状态：切换 Mod 类型、输入草稿需求、复制剪贴板或导出 `<data_root>/mod-ai-prompt-<type>.md` 均保持 `ManualPage.dirty() == False`，取消设置窗无副作用 |
+| 版式与可达性 | 随包静态模板 `petcore/ui/settings/mod_ai_prompts.py`（零 Qt/零网络，使用 `str.replace` 防花括号异常）；为 `#manualAiPrompt` / `#manualModAiPrompt` / `#manualModRequirement` 补充内边距与蓝框焦点样式；`ModsPage` 新增行使用 `expand=True`；明暗 `1100×760` 与窄窗 `720×500` 原生字体截图验收均 `hbar_max == 0`、无裁切 |
+| 搜索 | 注册 `MOD_AI_PROMPT_KEYWORDS`（`做 Mod`、`自制 Mod`、`前置提示词`、`小白`、`番茄钟`、`chat_view`、`小游戏`、`角色包` 等），搜索或深链 `manual#做 Mod` 自动切换至「给 AI 的提示词」分页并滚动定位 |
+
 ### 2026-12-03 — DLC 安装位置选择、进度网速与 aboutme 一条龙（dlc_install_dir）
 
 | 项 | 本刀口径 |

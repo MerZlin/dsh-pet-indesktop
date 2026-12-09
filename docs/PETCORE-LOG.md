@@ -7645,3 +7645,23 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证/风险**
 
 - 本批未重新打包未签名发布 `exe`；全量 `tests/test_petcore_*.py` 仅在修复 `refresh_character_names()` 之前完整运行一次（3457 passed），修复后对含回归点在内的全部 18 个关联套件全绿复验。
+
+## L207 — 2026-12-09 — 「使用手册 → 给 AI 的提示词」新增小白自制 Mod 分类前置提示词生成器
+
+**背景**：用户希望在提示词页面提供面向零基础小白的 Mod 制作前置提示词，按不同 Mod 类型提供可直接复制给 AI 的开发规范，并支持小白直接描述自己的功能需求后一起发给 AI 生成可安装 Mod。
+
+**改动**
+
+- 随包静态提示词库：新增 `petcore/ui/settings/mod_ai_prompts.py`（438 行，零 Qt/零网络），覆盖 6 类严格对齐 petcore 0.5.0（`api_version="1"`、`schema=1`）真实能力的前置模板——`auto`（通用/先帮我选方案）、`interactive`（轻量互动/定时提醒/菜单小工具）、`chat_view`（对话窗内嵌面板/网页扩展）、`window_game`（独立弹窗工具/桌面小游戏）、`ai_voice_screen`（AI/语音/屏幕与文件联动）、`character`（纯素材角色包）；自动注入本机真实程序目录、数据目录、用户 `mods` 目录、日志路径及冻结/源码 CLI 命令前缀，使用 `str.replace` 安全拼入用户输入（防 `{...}` 花括号触发格式化报错）。
+- 设置界面接线与样式：`petcore/ui/settings/page_manual.py`（+186/−21）在「给 AI 的提示词」子页新增「让 AI 帮你做 Mod（小白前置提示词）」卡片（Mod 类型下拉 + 实时类型简介 + 选填「你的想法」需求输入框 + 实时渲染预览框 +「复制 Mod 提示词」/「导出提示词 (.md)」/「前往扩展管理」三按钮，保留原有「设置助手提示词」卡片且 `dirty()` 恒为 `False`）；`petcore/ui/settings/page_mods.py`（+22）在「功能扩展」卡片新增「自己做 Mod → 获取 AI 制作提示词」快捷入口深链 `manual#做 Mod`；`petcore/ui/settings/manual_content.py`（+2/−1）补齐百科入口指引；`petcore/ui/settings/style.py`（+8/−2）统一提示词文本框内边距与焦点蓝框。
+- 测试与设置门禁记录：`tests/test_petcore_manual_page.py`（+123）新增 6 类模板渲染/花括号防错/冻结与源码 CLI/类型切换/实时拼接/复制与导出/双向深链/720×500 无横向滚动测试；更新 `docs/SETTINGS-CHANGE-GATES.md`（不新增配置键）。
+
+**验证**
+
+- 静态与自动化测试：`ruff check petcore tests` 通过（exit 0）；`tests/test_petcore_manual_page.py`、`test_petcore_settings.py`、`test_petcore_settings_cli.py`、`test_petcore_settings_coverage.py`、`test_petcore_extensions_nav.py`、`test_petcore_architecture.py`、`test_petcore_docs.py` 共 **112 passed in 35.90s**；文档更新后复跑 `tests/test_petcore_docs.py` 与 `git diff --check` 全绿。
+- 跳过说明：本批为孤立设置引导 UI 与随包静态提示词模块，零持久化键、零迁移/生命周期/平台分支改动，按 `AGENTS.md` 跳过全量遗留 `pet/` 与全仓长套件。
+- Windows 原生字体截图验收：截取 `manual_mod_prompts_1100x760_light/dark.png`、`manual_mod_prompts_buttons_720x500_light.png` 与 `mods_mod_prompts_link_720x500_light.png`，中文字体与明暗对比度清晰，全部页面与 `720×500` 窄窗 `hbar_max = 0`、无裁切或重叠。
+
+**未验证/风险**
+
+- macOS 与 Linux 真机渲染效果未验证（本机仅测 Windows 原生 Qt 字体截图）。
