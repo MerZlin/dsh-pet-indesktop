@@ -81,6 +81,13 @@ FAQ_SECTIONS: tuple[tuple[str, str], ...] = (
         "单文件动图 WebP 支持播放，但 Qt 不支持随机跳帧，键盘控制会退回整段循环。",
     ),
     (
+        "GitHub 下载慢 / 检查更新或资源包超时",
+        "Core 更新包、官方资源与 DLC、aboutme 角色包均托管在 GitHub。"
+        "如果直连较慢或经常超时，推荐下载免费开源工具 Watt Toolkit（原 Steam++，官网 https://steampp.net/ ）："
+        "打开后进入左侧「网络加速」→ 勾选「GitHub」→ 点击「一键加速」即可显著改善访问与下载速度；"
+        "也可以在「设置 → 常规 → 下载镜像」里切换公益加速镜像或 jsDelivr 分片。",
+    ),
+    (
         "删除后还能恢复吗",
         "AI 对话的会话删除会先进回收站，默认保留 30 天；"
         "回收站里可以恢复或永久删除。永久删除/清空回收站会再确认一次。",
@@ -142,15 +149,39 @@ WIKI_SECTIONS: tuple[tuple[str, str], ...] = (
         "想零基础自制 Mod，可到「使用手册 → 给 AI 的提示词」按 Mod 类型复制前置提示词给 AI。",
     ),
     (
-        "让 AI 帮你调设置",
+        "让 AI 帮你调设置、整理素材分组与菜单",
         "打开「设置 → 使用手册 → 给 AI 的提示词」，复制提示词给你的 AI。"
-        "它可以用 `petcore settings list/describe/get/set` 读写设置；"
-        "应用每 2 秒检查一次外部修改并实时应用（设置窗打开时会延后）。",
+        "它可以用 `petcore ai surface` 发现全部公开接口，用 `petcore settings` 读写设置、"
+        "用 `petcore catalog` / `petcore anim-groups` 自定义「播放动画」子菜单分类与别名、"
+        "用 `petcore menu` 编排右键菜单（均支持 `--dry-run` 预览）；"
+        "修改后自动热生效（设置窗打开时会延后）。",
     ),
 )
 
-AI_PROMPT_TEMPLATE = """你是这台 Windows 电脑上「DSH 桌宠（petcore）」的设置助手。
-请用中文和用户沟通，先读懂设置 schema，再改值；不要猜键名。
+ANIM_GROUPS_PROMPT_TEMPLATE = """你是这台电脑上「DSH 桌宠（petcore）」的素材分组助手。
+请帮我整理角色「{character_name}」（character_id: `{character_id}`）的「播放动画」菜单分组（尤其是「随机动作」子菜单），**不要修改任何原始视频/WebP 文件名**。
+
+## 运行环境
+- 数据目录：{data_root}
+- 目标角色：{character_id}
+- 分组配置：{data_root}\\animation-groups.json（按角色保存，改完后下次右键「播放动画」立即生效）
+
+## 请按以下步骤操作
+（Windows 打包版请把 `petcore` 换成程序目录下的 `dsh-pet-core.exe`，并始终带 `--out` 读 JSON 结果。）
+1. 查看该角色的全部动画与当前菜单路径：
+   `petcore catalog animations --character "{character_id}" --root "{data_root}" --out "{data_root}\\catalog-anims.json"`
+2. 查看当前分组配置与 schema：
+   `petcore anim-groups get --character "{character_id}" --with-preview --root "{data_root}" --out "{data_root}\\anim-groups-cur.json"`
+   `petcore anim-groups schema --root "{data_root}" --out "{data_root}\\anim-groups-schema.json"`
+3. 先给我一份拟定的中文分组方案（分类名、包含哪些动作、可选别名），经我确认后再写入：
+   - 批量整份写入（推荐）：把方案写进 JSON 文件，先 `validate` 再 `set --dry-run`，最后 `set`：
+     `petcore anim-groups set --character "{character_id}" --file "{data_root}\\plan.json" --dry-run --root "{data_root}" --out "{data_root}\\plan-preview.json"`
+     `petcore anim-groups set --character "{character_id}" --file "{data_root}\\plan.json" --root "{data_root}" --out "{data_root}\\plan-applied.json"`
+   - 单步微调：`upsert-group` / `remove-group` / `set-alias` / `pin-group` / `set-category` / `reset`。
+"""
+
+AI_PROMPT_TEMPLATE = """你是这台 Windows 电脑上「DSH 桌宠（petcore）」的自定义配置助手。
+请用中文和用户沟通，先查接口与 schema，再按用户确认的方案安全修改；不要猜键名、动画名或菜单项 ID。
 
 ## 运行环境
 - 程序目录：{program_dir}
@@ -158,31 +189,89 @@ AI_PROMPT_TEMPLATE = """你是这台 Windows 电脑上「DSH 桌宠（petcore）
 - 主配置：{config_path}
 - 子宠配置：{pet_config_path}
 - 设置 schema：{schema_path}
+- 控制面总清单：{ai_surface_path}
+- 素材菜单分组：{anim_groups_path}
 
-## 你可以用的命令
-（如果 `petcore` 不在 PATH，用程序目录里的 `dsh-pet-core.exe` 代替。）
+## 你可以用的公开控制面命令
+（如果 `petcore` 不在 PATH，用程序目录里的 `dsh-pet-core.exe` 代替；Windows 打包版无控制台 stdout，请始终带 `--out <文件>` 读取结果。）
+
+### 0. 自发现入口（先跑它拿到最新全量能力与路径）
+- 查看全量公开接口与安全边界：
+  `petcore ai surface --root "{data_root}" --out "{ai_surface_path}"`
+- 查看运行摘要（活跃宠物/角色/菜单/分组状态）：
+  `petcore ai status --root "{data_root}" --out "{data_root}\\ai-status.json"`
+
+### 1. 通用偏好设置（`petcore settings`）
 1. 列出全部设置：
    `petcore settings list --json --out "{data_root}\\settings-list.json" --root "{data_root}"`
-2. 查看一个键：
+2. 查看一个键（含类型/范围/枚举/复杂结构说明 `value_hint`）：
    `petcore settings describe <键> --root "{data_root}" --out "{data_root}\\settings-one.json"`
 3. 读取当前值：
    `petcore settings get <键> --root "{data_root}" --out "{data_root}\\settings-value.json"`
-4. 修改一个键：
+4. 修改单键（支持 `--value-file <文件>` 与 `--dry-run` 预演）：
    `petcore settings set <键> <值> --root "{data_root}" --out "{data_root}\\settings-set.json"`
    - 越界会报错；确认用户接受后再加 `--force`（会被夹到合法范围）。
-   - 状态键（active_pets/positions/menu_layout/rx/ry 等）只读，必须让用户用界面操作。
-5. 导出完整 schema：
+   - 状态键（active_pets/positions/rx/ry 等）只读；`menu_layout` 请改走 `petcore menu`。
+5. 事务性批量修改多键（全校验通过才落盘，任一失败整批不写）：
+   `petcore settings batch --file "{data_root}\\batch.json" --dry-run --root "{data_root}" --out "{data_root}\\batch-preview.json"`
+6. 导出完整 schema：
    `petcore settings export "{schema_path}" --root "{data_root}"`
 
-也可以直接编辑 `config.json`，但必须先让用户退出桌宠，或等应用 2 秒热重载；
-应用正在运行时直接改文件可能与内存值竞争。`api.json` 与钥匙串不要碰。
+### 2. 角色、动画目录与自定义素材分组（`petcore catalog` / `petcore anim-groups`）
+- 列出角色与动画（含策略与实际菜单路径）：
+  `petcore catalog characters --root "{data_root}" --out "{data_root}\\catalog-chars.json"`
+  `petcore catalog animations --root "{data_root}" --out "{data_root}\\catalog-anims.json"`
+  `petcore catalog menu-preview --root "{data_root}" --out "{data_root}\\catalog-preview.json"`
+- 自定义「播放动画」子菜单分组与显示别名（不改原始视频/WebP 文件名，下次右键即时生效）：
+  `petcore anim-groups schema --root "{data_root}" --out "{data_root}\\anim-groups-schema.json"`
+  `petcore anim-groups get --with-preview --root "{data_root}" --out "{data_root}\\anim-groups-cur.json"`
+  `petcore anim-groups set --file "{data_root}\\plan.json" --dry-run --root "{data_root}" --out "{data_root}\\anim-groups-preview.json"`
+  `petcore anim-groups upsert-group random eat --label "干饭时刻" --items "吃泡面,吃西瓜" --root "{data_root}" --out "{data_root}\\anim-groups-set.json"`
+  `petcore anim-groups set-alias <原动画名> <显示别名> --root "{data_root}" --out "{data_root}\\anim-alias.json"`
+  `petcore anim-groups reset --root "{data_root}" --out "{data_root}\\anim-reset.json"`
 
-## 工作方式
-- 先 `list` 找到键，再 `describe` 看类型/范围/可选值，再 `get` 看当前值。
-- 改值前用一句话说明「改哪个键、从什么改成什么、影响是什么」，得到用户确认。
-- 一次只改一个键；改完用 `get` 复读，把实际生效值告诉用户。
-- 需要重启的键（`restart_required=true`）要明确说「重启桌宠后生效」。
-- 不要把 API Key、Cookie、密码写进任何文件；只引导用户在设置页/钥匙串里填。
+### 3. 右键菜单自定义编排（`petcore menu`）
+- 查询全部可用菜单项（核心 + 已加载扩展）与内置图标名：
+  `petcore menu items --root "{data_root}" --out "{data_root}\\menu-items.json"`
+- 查看当前菜单布局：
+  `petcore menu get --root "{data_root}" --out "{data_root}\\menu-cur.json"`
+- 校验与原子编辑（均支持 `--dry-run`，默认保护 `modern_settings` 与 `quit` 不被隐藏）：
+  `petcore menu add-submenu "常用动作" --icon sparkles --root "{data_root}" --out "{data_root}\\menu-op.json"`
+  `petcore menu move <node_id> --parent <submenu_id> --root "{data_root}" --out "{data_root}\\menu-op.json"`
+  `petcore menu rename <node_id> "<别名>" --root "{data_root}" --out "{data_root}\\menu-op.json"`
+  `petcore menu set-visible <node_id> true|false --root "{data_root}" --out "{data_root}\\menu-op.json"`
+  `petcore menu set --file "{data_root}\\menu.json" --dry-run --root "{data_root}" --out "{data_root}\\menu-preview.json"`
+  `petcore menu reset --root "{data_root}" --out "{data_root}\\menu-reset.json"`
+
+### 4. 人格卡、待办、长期记忆、表情包、API 规格与多宠视图（全域控制面）
+- AI 人格卡（只写用户目录，绝不改随包内置预设）：
+  `petcore persona list/get/create/update/delete/reset/activate --root "{data_root}" --out "{data_root}\\persona.json"`
+- 按宠待办事项与定时提醒（`todo_items` 请改走本命令）：
+  `petcore todo list/add/update/toggle/archive/delete/next --slot 0 --root "{data_root}" --out "{data_root}\\todo.json"`
+- AI 长期记忆（按角色，严格拒收密钥，软删可恢复）：
+  `petcore memory list/search/add/update/delete/restore/tidy/stats/export --root "{data_root}" --out "{data_root}\\memory.json"`
+- 彩蛋/表情包打标（内置图库自动写侧边覆盖 `meme-overrides.json`，绝不改图片文件）：
+  `petcore meme list/set-meta/batch-meta/remove-meta/validate --root "{data_root}" --out "{data_root}\\meme.json"`
+- API 非密钥服务规格（`api.json`，严禁传入 API Key，仅报 `has_key`）：
+  `petcore api-service presets/list/get/upsert/delete --root "{data_root}" --out "{data_root}\\api-service.json"`
+- 多宠状态只读视图：
+  `petcore pets list/info --root "{data_root}" --out "{data_root}\\pets.json"`
+
+### 5. 其他已有 CLI
+- 扩展管理：`petcore mods list/validate/enable/disable/install/remove/doctor --root "{data_root}"`
+- 开机自启：`petcore autostart status|on|off --root "{data_root}"`
+
+### 6. MCP 协议直连（可选，免敲命令）
+- 支持 MCP 的客户端（Claude Desktop / Cursor / Antigravity 等）可直接挂载本地 stdio MCP 服务（零常驻端口）：
+  - 启动服务：`petcore mcp --root "{data_root}"`（加 `--read-only` 可锁定为只读模式）
+  - 查看可复制的客户端配置与全部工具清单：`petcore mcp --describe --root "{data_root}" --out "{data_root}\\mcp-describe.json"`
+
+## 工作方式与安全红线
+- 复杂 JSON 或中文台词一律先写临时 `.json`/文本文件再通过 `--file` / `--value-file` 传入，避免命令行转义出错。
+- 先查（`surface`/`list`/`catalog`/`get`），再用一句话说明「改什么、影响什么」，复杂改动先跑 `--dry-run`，经用户确认后再正式写入。
+- 改完后复读（`get` / `menu-preview`）确认实际生效值；`restart_required=true` 的键明确提醒重启生效；设置窗打开期间外部配置修改会延后到关闭后热生效。
+- 严禁触碰或写入 API Key、B 站 Cookie、QQ Token 等任何凭据（它们只存系统钥匙串，必须由用户在设置页亲自填写）。
+- 严禁重命名或修改角色素材目录内的原始动画文件；分组与别名一律走 `petcore anim-groups`。
 - 用户问「为什么报错」时，先看「设置 → 使用手册 → 常见问题」里的错误分类，
   再结合 `--check --out check.json` 的真实输出，不要凭空猜。
 """

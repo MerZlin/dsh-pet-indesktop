@@ -44,10 +44,23 @@
   「使用手册」；「API 与账户」与「资源与 DLC」均是 core 页，不是 mod 页）。保存/取消/释放由 `ExtensionsPage` 委托每个内嵌页。
 - **设置搜索必须搜到行**：`_apply_filter` 的匹配口径含页面内所有 `QLabel` 文案，
   命中后 `reveal_text()` 切页 + 滚到该行；只按页面标题过滤不算实现。
-- **设置公开接口**：`petcore/settings_schema.py` 是 `DEFAULTS` 的只读描述，
+- **设置公开接口与统一 AI 控制面**：`petcore/settings_schema.py` 是 `DEFAULTS` 的只读描述，
   `DEFAULTS` 仍是唯一真值；新增键必须进 schema（`test_petcore_settings_cli` 校验集合）。
-  外部写入只经 `petcore settings set`（目录锁 + 重读 + 回读）；状态键只读。
-  应用 2s 检查外部配置，设置窗打开时延后应用。
+  外部写入只经 `petcore settings set/batch`（目录锁 + 重读 + 回读 + `--value-file`/`--dry-run`）；状态键只读。
+  统一控制面（`petcore/ctl/` 与 `petcore/storage/`）严格零 Qt、零网络库（`test_petcore_architecture` 守卫）：
+  `petcore ai surface/paths/status/export` 为自发现总入口（覆盖 14 域）；`petcore catalog` 只读查询角色与动画目录；
+  `petcore anim-groups` 按角色 ID 全局写入 `<data_root>/animation-groups.json`（不改原始素材文件名、
+  不绕过 `anim_blocked`、右键展开按 `(mtime_ns, size)` 懒读即时生效，设置页「整理素材分组…」可视化拖拽编辑器共用同一真值）；`petcore menu` 编排
+  `config.json::menu_layout`（运行期 `CoreHost.reload_menu()` 仅在注册表变化时写出 `menu-catalog.json` 快照，
+  默认保护 `modern_settings` 与 `quit`）；`petcore persona` 经 `petcore/storage/personas.py` 只写用户目录、
+  绝不改随包预设；`petcore todo` 经 `petcore/storage/todos.py` 管理按宠 v2 待办（`TodoStore.reload_if_changed()`
+  热刷新）；`petcore memory` 直写 `<data_root>/interop/memory/<char>/` 并以 `_SECRET_RE` 拒收密钥；
+  `petcore meme` 仅编辑元数据、内置图库强制落 `<data_root>/meme-overrides.json`（绝不写随包资产目录）；
+  `petcore api-service` 仅管理 `api.json` 非密钥规格（拒收任何凭据字段、仅报 `has_key` 布尔值，
+  `ApiStore.reload_if_changed()` 纳入 2s 监听）；`petcore pets` 提供多宠只读视图；
+  `petcore mcp` 提供基于 `surface.domain_specs()` 自动映射的零端口薄封装 stdio MCP Server（进程内直调既有 CLI，支持 `--read-only`/`--describe`）。
+  应用 2s 检查外部 `config.json`/`config-pet-N.json`/`api.json` 并刷新菜单、托盘与余额缓存，设置窗打开时延后应用。
+  规范见 [`docs/PETCORE-AI-INTERFACE.md`](../docs/PETCORE-AI-INTERFACE.md)。
 - **使用手册页**：`ManualPage` 固定三个子页（常见问题 / 使用说明 / 给 AI 的提示词）；
   文案放 `petcore/ui/settings/manual_content.py`，不要依赖 `docs/` 随包。
 - **手机版对话窗**：`PhoneChatWindow` 继承 `ChatWindow`，只重排骨架；新按钮必须同时

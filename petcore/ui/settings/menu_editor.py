@@ -18,37 +18,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...engine.menu_catalog import BUILTIN_ICON_NAMES
 from ..icons import file_icon, icon as menu_icon, icon_from_spec, image_error
 from ..menu_layout import DEFAULT_LAYOUT_ID, load_default, resolve
 from ..menu_model import MenuModel
 from .base import make_button
 
 NODE_ROLE = Qt.ItemDataRole.UserRole
-ICON_CHOICES = (
-    "默认图标",
-    "character",
-    "size",
-    "hide",
-    "pin",
-    "pointer",
-    "autostart",
-    "corner",
-    "screen",
-    "refresh",
-    "folder",
-    "application",
-    "settings",
-    "info",
-    "quit",
-    "pet",
-    "tools",
-    "web",
-    "todo",
-    "download",
-    "sparkles",
-    "capture",
-    "eye",
-)
+ICON_CHOICES = ("默认图标", *BUILTIN_ICON_NAMES)
 PICK_IMAGE = "选择图片文件…"
 
 

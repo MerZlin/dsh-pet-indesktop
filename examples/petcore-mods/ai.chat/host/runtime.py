@@ -227,14 +227,18 @@ class AiChatRuntime:
         except Exception:  # noqa: BLE001 - 存储不可用时退回包内预设
             return load_presets()
         try:
-            files = list(user_dir.glob("*.json")) if user_dir.is_dir() else []
+            files = sorted(user_dir.glob("*.json")) if user_dir.is_dir() else []
+            file_sigs = tuple(
+                (path.name, int(path.stat().st_mtime_ns), int(path.stat().st_size))
+                for path in files
+            )
             key = (
                 str(user_dir),
-                float(user_dir.stat().st_mtime) if user_dir.is_dir() else 0.0,
-                max((float(path.stat().st_mtime) for path in files), default=0.0),
+                int(user_dir.stat().st_mtime_ns) if user_dir.is_dir() else 0,
+                file_sigs,
             )
         except OSError:
-            key = (str(user_dir), 0.0, 0.0)
+            key = (str(user_dir), 0, ())
         if (
             getattr(self, "_persona_cache_key", None) == key
             and getattr(self, "_persona_cache", None) is not None
@@ -261,29 +265,62 @@ class AiChatRuntime:
     def _meme_enabled(self) -> bool:
         return bool(self._config_value("ai_meme_reply_enabled", False))
 
+    def _meme_overrides_path(self) -> Path | None:
+        ports = getattr(self.context, "ports", None)
+        storage = getattr(ports, "storage", None)
+        if storage is None:
+            return None
+        data_root_fn = getattr(storage, "data_root", None)
+        if callable(data_root_fn):
+            try:
+                return meme_images.overrides_path(Path(data_root_fn()))
+            except Exception:  # noqa: BLE001
+                pass
+        data_dir_fn = getattr(storage, "data_dir", None)
+        if callable(data_dir_fn):
+            try:
+                feat_dir = Path(data_dir_fn("ai.chat"))
+                if feat_dir.parent.name == "feature-data":
+                    return meme_images.overrides_path(feat_dir.parent.parent)
+            except Exception:  # noqa: BLE001
+                pass
+        return None
+
     def _meme_catalog(self):
         raw = self._config_value("easter_egg_image_dir", "")
         folder = meme_images.directory(raw)
+        override_file = self._meme_overrides_path()
         try:
-            mtime = float(folder.stat().st_mtime)
+            mtime = int(folder.stat().st_mtime_ns)
         except OSError:
-            mtime = 0.0
+            mtime = 0
         try:
-            manifest_mtime = float(
-                (folder / meme_images.MANIFEST_NAME).stat().st_mtime
-            )
+            mstat = (folder / meme_images.MANIFEST_NAME).stat()
+            manifest_sig = (int(mstat.st_mtime_ns), int(mstat.st_size))
         except OSError:
-            manifest_mtime = 0.0
+            manifest_sig = (0, 0)
+        try:
+            if override_file is not None:
+                ostat = override_file.stat()
+                override_sig = (int(ostat.st_mtime_ns), int(ostat.st_size))
+            else:
+                override_sig = (0, 0)
+        except OSError:
+            override_sig = (0, 0)
         key = (
             str(folder),
             mtime,
-            manifest_mtime,
+            manifest_sig,
+            str(override_file or ""),
+            override_sig,
             MEME_CATALOG_LIMIT,
         )
         cached = getattr(self, "_meme_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
-        result = meme_images.catalog(folder, MEME_CATALOG_LIMIT)
+        result = meme_images.catalog(
+            folder, MEME_CATALOG_LIMIT, override_path=override_file
+        )
         self._meme_cache = (key, result)
         return result
 

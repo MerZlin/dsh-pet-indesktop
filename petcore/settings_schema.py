@@ -459,6 +459,39 @@ def _group_for(key: str) -> str:
     return "其他"
 
 
+_MANAGED_BY: dict[str, str] = {
+    "menu_layout": "petcore menu",
+    "menu_hidden": "petcore menu",
+    "menu_order": "petcore menu",
+    "todo_items": "petcore todo",
+}
+
+_VALUE_HINTS: dict[str, str] = {
+    "ai_persona": '人格卡 id（先查 petcore persona list，或设 "custom" 配合 ai_system_prompt）',
+    "ai_service": 'API 服务 id（先查 petcore api-service list）',
+    "character_aliases": 'JSON 对象：{"<character_id>": "<显示别名<=24字>"}',
+    "anim_auto_off": 'JSON 字符串数组：动画名或分类 id（idle/turn/move/random/click/drag/touch_head/say/sleep/startup/work/event）',
+    "anim_blocked": 'JSON 字符串数组：动画名或分类 id（完全禁止自动与手动播放）',
+    "anim_facing_groups": 'JSON 对象：{"idle|turn|move|click|drag|act": "left|right"}',
+    "head_pat_animation_names": 'JSON 字符串数组：摸头自定义模式下的动画名（先查 petcore catalog animations）',
+    "self_talk_texts": 'JSON 字符串数组：自言自语台词列表',
+    "self_talk_daily_texts": 'JSON 字符串数组：每日一句自定义覆盖台词列表',
+    "click_talk_texts": 'JSON 字符串数组：点击台词列表',
+    "quick_launch_apps": 'JSON 对象数组：[{"name": "应用名", "path": "可执行文件路径", "args": ""}]',
+    "ai_proactive_whitelist": 'JSON 字符串数组：允许主动识屏的进程名或窗口关键词',
+    "ai_agent_custom_agents": 'JSON 对象数组：[{"name": "...", "path": "jsonl日志路径", ...}]',
+    "island_metrics": 'JSON 字符串数组：可选 cpu/mem/net/gpu/fps/disk',
+    "weather_city_list": 'JSON 字符串数组：常驻天气城市名列表',
+    "festival_reminder_times": 'JSON 字符串数组：HH:MM 格式时间点',
+    "festival_custom_quotes_cn": 'JSON 对象：{"<节日名>": ["祝福文案", ...]}',
+    "festival_custom_quotes_west": 'JSON 对象：{"<节日名>": ["祝福文案", ...]}',
+    "voice_chime_times": 'JSON 字符串数组：HH:MM 格式自定义报时时间点',
+    "voice_chime_quotes": 'JSON 字符串数组：报时台词模板列表',
+    "music_player_paths": 'JSON 对象：{"<播放器名>": "<可执行文件路径>"}',
+    "music_filter_extra_ids": 'JSON 字符串数组：额外放行识别的播放器进程名/AppID',
+}
+
+
 @dataclass(frozen=True, slots=True)
 class SettingSpec:
     key: str
@@ -476,9 +509,11 @@ class SettingSpec:
     sensitive: bool = False
     reset_exempt: bool = False
     aliases: tuple[str, ...] = field(default_factory=tuple)
+    value_hint: str = ""
+    managed_by: str = ""
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "key": self.key,
             "scope": self.scope,
             "type": self.type,
@@ -495,6 +530,11 @@ class SettingSpec:
             "reset_exempt": self.reset_exempt,
             "aliases": list(self.aliases),
         }
+        if self.value_hint:
+            payload["value_hint"] = self.value_hint
+        if self.managed_by:
+            payload["managed_by"] = self.managed_by
+        return payload
 
 
 def _build() -> dict[str, SettingSpec]:
@@ -521,6 +561,8 @@ def _build() -> dict[str, SettingSpec]:
             kind=kind,
             restart_required=key in _RESTART_KEYS,
             reset_exempt=key in _STATE_KEYS,
+            value_hint=_VALUE_HINTS.get(key, ""),
+            managed_by=_MANAGED_BY.get(key, ""),
         )
     return settings
 

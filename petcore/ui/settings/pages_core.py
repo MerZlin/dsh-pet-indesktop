@@ -47,6 +47,7 @@ from ..download_progress import DownloadPanel, format_bytes
 from ..external_links import (
     CHARACTER_PACKS_URL,
     QUARK_URL,
+    WATT_TOOLKIT_URL,
 )
 from ..rename_dialog import alias_bubble_text, prompt_alias
 from .base import (
@@ -349,6 +350,29 @@ class GeneralPage(SettingsPage):
         )
         self.custom_mirror_edit.setAccessibleName("自定义镜像前缀")
         self._sync_custom_mirror_state()
+
+        self.open_watt_toolkit_button = make_button("下载 Watt Toolkit", self)
+        self.open_watt_toolkit_button.setObjectName("openWattToolkitButton")
+        self.open_watt_toolkit_button.setToolTip(
+            "开源免费的本地网络加速工具（原 Steam++）：开启「网络加速 → GitHub」即可加速下载"
+        )
+        self.open_watt_toolkit_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(WATT_TOOLKIT_URL))
+        )
+        data_card.add_row(
+            "GitHub 加速工具",
+            self.open_watt_toolkit_button,
+            "若 GitHub 连接慢、超时或更新/素材包下载失败，推荐安装免费开源工具 Watt Toolkit（原 Steam++）："
+            "打开后进入「网络加速」勾选 GitHub 一键加速即可显著改善下载速度。",
+            search_keys=(
+                "Watt Toolkit",
+                "Steam++",
+                "GitHub 加速",
+                "下载加速",
+                "网络加速",
+                "加速工具",
+            ),
+        )
 
         dsh_card = self.section("DSH 连接")
         dsh_row = QWidget(self)
@@ -968,6 +992,10 @@ class GeneralPage(SettingsPage):
             "高清",
             "网盘",
             "github",
+            "Watt Toolkit",
+            "Steam++",
+            "GitHub 加速",
+            "下载加速",
             "ZIP",
             "DSH",
             "dsh",
@@ -2148,6 +2176,321 @@ class MenuPage(SettingsPage):
             "在「播放动画」子菜单里为每个动作显示缩略图；动画很多时首次展开会稍慢。",
         )
 
+        self._anim_groups_preview_dialog = None
+        self._anim_groups_editor_dialog = None
+        status_box = QWidget(self)
+        status_layout = QVBoxLayout(status_box)
+        status_layout.setContentsMargins(0, 0, 0, 0)
+        status_layout.setSpacing(4)
+        self.anim_groups_status = QLabel("", status_box)
+        self.anim_groups_status.setObjectName("settingHint")
+        self.anim_groups_status.setWordWrap(True)
+        status_layout.addWidget(self.anim_groups_status)
+        self.anim_groups_feedback = QLabel("", status_box)
+        self.anim_groups_feedback.setObjectName("settingHint")
+        self.anim_groups_feedback.setWordWrap(True)
+        self.anim_groups_feedback.setVisible(False)
+        status_layout.addWidget(self.anim_groups_feedback)
+        self.anim_groups_edit_button = make_button("整理素材分组…", status_box, primary=True)
+        self.anim_groups_edit_button.setObjectName("animGroupsEditButton")
+        self.anim_groups_edit_button.setAccessibleDescription(
+            "打开可视化拖拽素材分组编辑器，自定义当前角色「播放动画」子菜单分类、别名与置顶收藏。"
+        )
+        self.anim_groups_edit_button.clicked.connect(self._open_animation_groups_editor)
+
+        self.anim_groups_preview_button = make_button("预览当前分组", status_box)
+        self.anim_groups_preview_button.setObjectName("animGroupsPreviewButton")
+        self.anim_groups_preview_button.setAccessibleDescription(
+            "查看当前角色「播放动画」子菜单的最终分类结构。"
+        )
+        self.anim_groups_preview_button.clicked.connect(self._show_animation_groups_preview)
+
+        self.anim_groups_ai_button = make_button("复制给 AI 整理", status_box)
+        self.anim_groups_ai_button.setObjectName("animGroupsCopyAiButton")
+        self.anim_groups_ai_button.setAccessibleDescription(
+            "复制包含当前角色和命令的提示词给 AI，让它按你的想法整理动画子菜单分类。"
+        )
+        self.anim_groups_ai_button.clicked.connect(self._copy_anim_groups_prompt)
+
+        self.anim_groups_reset_button = make_button("恢复默认分组", status_box)
+        self.anim_groups_reset_button.setObjectName("animGroupsResetButton")
+        self.anim_groups_reset_button.setAccessibleDescription(
+            "清除当前角色的自定义素材分组与显示别名，恢复默认自动分组。"
+        )
+        self.anim_groups_reset_button.clicked.connect(self._reset_animation_groups)
+
+        # 分两排内嵌在同一设置行中，既避免多余分割线又保证 720px 窄窗零裁切。
+        anim_actions_box = QWidget(status_box)
+        anim_actions_layout = QVBoxLayout(anim_actions_box)
+        anim_actions_layout.setContentsMargins(0, 6, 0, 0)
+        anim_actions_layout.setSpacing(6)
+        row_top = QHBoxLayout()
+        row_top.setContentsMargins(0, 0, 0, 0)
+        row_top.setSpacing(8)
+        row_top.addWidget(self.anim_groups_edit_button)
+        row_top.addWidget(self.anim_groups_preview_button)
+        row_top.addStretch(1)
+        row_bottom = QHBoxLayout()
+        row_bottom.setContentsMargins(0, 0, 0, 0)
+        row_bottom.setSpacing(8)
+        row_bottom.addWidget(self.anim_groups_ai_button)
+        row_bottom.addWidget(self.anim_groups_reset_button)
+        row_bottom.addStretch(1)
+        anim_actions_layout.addLayout(row_top)
+        anim_actions_layout.addLayout(row_bottom)
+        status_layout.addWidget(anim_actions_box)
+
+        card.add_row(
+            "素材菜单分组",
+            status_box,
+            "按角色保存，不修改原始视频/WebP 文件名；支持可视化拖拽分组、置顶收藏、显示别名，或交给 AI 整理。",
+            expand=True,
+            search_keys=("素材分组", "动画分组", "随机动作", "子菜单", "拖拽", "别名", "AI"),
+        )
+        self._refresh_animation_groups_status()
+
+    def _anim_groups_context(self) -> tuple[Path | None, str, str]:
+        root_raw = getattr(self.host, "root", None)
+        config = getattr(self.host, "config", None)
+        if root_raw is None and config is not None:
+            root_raw = getattr(config, "root", None)
+        root = Path(str(root_raw)) if root_raw is not None else None
+        window = getattr(self.host, "window", None)
+        char_id = str(getattr(window, "character_id", "") or "").strip()
+        if not char_id and config is not None:
+            char_id = str(config.get("character") or "").strip()
+        display = char_id
+        display_fn = getattr(self.host, "character_display_name", None)
+        if callable(display_fn) and char_id:
+            try:
+                display = str(display_fn(char_id) or char_id)
+            except Exception:
+                display = char_id
+        return root, char_id, display
+
+    def _refresh_animation_groups_status(self) -> None:
+        from ...storage.animation_groups import store_for
+
+        root, char_id, display = self._anim_groups_context()
+        if root is None or not char_id:
+            self.anim_groups_status.setText("当前角色：未就绪（默认自动分组）。")
+            self.anim_groups_reset_button.setEnabled(False)
+            return
+        summary = store_for(root).summary_for(char_id)
+        if not summary["customized"]:
+            self.anim_groups_status.setText(
+                f"当前角色「{display}」（{char_id}）：默认自动分组（随机动作按前缀折入子菜单）。"
+            )
+            self.anim_groups_reset_button.setEnabled(False)
+            return
+        parts: list[str] = []
+        if summary["group_count"]:
+            parts.append(f"{summary['group_count']} 个自定义子分组")
+        if summary["pinned_count"]:
+            parts.append(f"{summary['pinned_count']} 个置顶分组")
+        if summary["alias_count"]:
+            parts.append(f"{summary['alias_count']} 个显示别名")
+        if summary["hidden_categories"]:
+            parts.append(f"隐藏 {len(summary['hidden_categories'])} 个分类")
+        if summary["custom_order"]:
+            parts.append("自定义分类顺序")
+        detail = "、".join(parts) if parts else "已启用自定义规则"
+        self.anim_groups_status.setText(
+            f"当前角色「{display}」（{char_id}）：已自定义（{detail}）。"
+        )
+        self.anim_groups_reset_button.setEnabled(True)
+
+    def _copy_anim_groups_prompt(self) -> None:
+        from PySide6.QtWidgets import QApplication
+
+        from .manual_content import ANIM_GROUPS_PROMPT_TEMPLATE
+
+        root, char_id, display = self._anim_groups_context()
+        data_root = str(root) if root is not None else str(Path.cwd())
+        prompt = ANIM_GROUPS_PROMPT_TEMPLATE.format(
+            character_id=char_id or "shenshen",
+            character_name=display or char_id or "当前角色",
+            data_root=data_root,
+        )
+        QApplication.clipboard().setText(prompt)
+        self.anim_groups_feedback.setText(
+            f"已复制「{display or char_id}」的素材分组提示词（{len(prompt)} 字符），直接发给 AI 即可整理。"
+        )
+        self.anim_groups_feedback.setVisible(True)
+
+    def _reset_animation_groups(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        from ...storage.animation_groups import store_for
+
+        root, char_id, display = self._anim_groups_context()
+        if root is None or not char_id:
+            return
+        answer = QMessageBox.question(
+            self,
+            "恢复默认素材分组",
+            f"确定清除角色「{display}」（{char_id}）的自定义素材分组与显示别名，并恢复默认自动分组？"
+            "\n（不会修改或删除任何原始动画文件。）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            store_for(root).reset_character(char_id)
+        except (OSError, TimeoutError) as exc:
+            self.anim_groups_feedback.setText(f"恢复默认分组失败：{type(exc).__name__}")
+            self.anim_groups_feedback.setVisible(True)
+            return
+        self._refresh_animation_groups_status()
+        self.anim_groups_feedback.setText(
+            f"已恢复角色「{display}」为默认自动分组，下次右键「播放动画」立即生效。"
+        )
+        self.anim_groups_feedback.setVisible(True)
+
+    def _show_animation_groups_preview(self) -> None:
+        from PySide6.QtWidgets import (
+            QDialog,
+            QHBoxLayout,
+            QTreeWidget,
+            QTreeWidgetItem,
+            QVBoxLayout,
+        )
+
+        from ...engine.animation_groups import (
+            ResolvedSubgroupEntry,
+            resolve_animation_menu,
+        )
+        from ...engine.animation_policy import AnimationPolicy, policy_from_values
+        from ...storage.animation_groups import store_for
+
+        root, char_id, display = self._anim_groups_context()
+        window = getattr(self.host, "window", None)
+        catalog = getattr(window, "catalog", None)
+        config = getattr(self.host, "config", None)
+        policy = (
+            policy_from_values(
+                auto_off=config.get("anim_auto_off") or (),
+                blocked=config.get("anim_blocked") or (),
+                random_auto=config.get("anim_random_auto", True),
+            )
+            if config is not None
+            else AnimationPolicy()
+        )
+
+        from .style import is_dark, stylesheet
+
+        dialog = QDialog(self)
+        dialog.setObjectName("animGroupsPreviewDialog")
+        dialog.setWindowTitle(f"播放动画分组预览 — {display or char_id or '当前角色'}")
+        dialog.setModal(False)
+        dialog.resize(460, 520)
+        font_size = int(config.get("ui_font_size") or 13) if config is not None else 13
+        dialog.setStyleSheet(stylesheet(is_dark(), font_size))
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        note = QLabel(
+            "只读预览：与右键「播放动画」实际展开结构完全一致；外部 AI 改完后可点「刷新」。",
+            dialog,
+        )
+        note.setObjectName("settingHint")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        tree = QTreeWidget(dialog)
+        tree.setObjectName("animGroupsPreviewTree")
+        tree.setHeaderLabels(["菜单项", "原始动画名"])
+        tree.setColumnWidth(0, 230)
+        layout.addWidget(tree, 1)
+
+        def populate() -> None:
+            tree.clear()
+            if catalog is None:
+                tree.addTopLevelItem(QTreeWidgetItem(["（当前角色暂无动画目录）", ""]))
+                return
+            latest_plan = (
+                store_for(root).plan_for(char_id)
+                if (root is not None and char_id)
+                else None
+            )
+            resolved = resolve_animation_menu(catalog, policy, latest_plan)
+            if not resolved.sections:
+                tree.addTopLevelItem(QTreeWidgetItem(["（无可用动画）", ""]))
+                return
+            for section in resolved.sections:
+                sec_item = QTreeWidgetItem([section.label, section.id])
+                tree.addTopLevelItem(sec_item)
+                for entry in section.entries:
+                    if isinstance(entry, ResolvedSubgroupEntry):
+                        sub_item = QTreeWidgetItem([entry.label, f"分组 · {len(entry.items)} 项"])
+                        sec_item.addChild(sub_item)
+                        for leaf in entry.items:
+                            sub_item.addChild(QTreeWidgetItem([leaf.label, leaf.name]))
+                    else:
+                        sec_item.addChild(QTreeWidgetItem([entry.label, entry.name]))
+            tree.expandToDepth(1)
+            self._refresh_animation_groups_status()
+
+        populate()
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        refresh_btn = make_button("刷新", dialog)
+        refresh_btn.clicked.connect(populate)
+        close_btn = make_button("关闭", dialog, primary=True)
+        close_btn.clicked.connect(dialog.close)
+        footer.addWidget(refresh_btn)
+        footer.addWidget(close_btn)
+        layout.addLayout(footer)
+
+        self._anim_groups_preview_dialog = dialog
+        dialog.show()
+
+    def _open_animation_groups_editor(self) -> None:
+        from ...engine.animation_policy import AnimationPolicy, policy_from_values
+        from .anim_groups_editor import AnimationGroupsEditorDialog
+
+        root, char_id, display = self._anim_groups_context()
+        if root is None or not char_id:
+            self.anim_groups_feedback.setText("当前角色尚未就绪，请先选择角色后再整理素材分组。")
+            self.anim_groups_feedback.setVisible(True)
+            return
+        window = getattr(self.host, "window", None)
+        catalog = getattr(window, "catalog", None)
+        config = getattr(self.host, "config", None)
+        policy = (
+            policy_from_values(
+                auto_off=config.get("anim_auto_off") or (),
+                blocked=config.get("anim_blocked") or (),
+                random_auto=config.get("anim_random_auto", True),
+            )
+            if config is not None
+            else AnimationPolicy()
+        )
+        font_size = int(config.get("ui_font_size") or 13) if config is not None else 13
+        dialog = AnimationGroupsEditorDialog(
+            root=root,
+            character_id=char_id,
+            character_display=display,
+            catalog=catalog,
+            policy=policy,
+            font_size=font_size,
+            parent=self,
+        )
+
+        def _on_saved(_cid: str) -> None:
+            self._refresh_animation_groups_status()
+            self.anim_groups_feedback.setText(
+                f"已保存角色「{display}」的自定义素材分组，下次右键「播放动画」立即生效。"
+            )
+            self.anim_groups_feedback.setVisible(True)
+
+        dialog.saved.connect(_on_saved)
+        self._anim_groups_editor_dialog = dialog
+        dialog.show()
+
     def _on_animation_icons_toggled(self, checked: bool) -> None:
         config = getattr(self.host, "config", None)
         if config is not None:
@@ -2212,8 +2555,13 @@ class MenuPage(SettingsPage):
             "启动",
             "应用",
             "播放动画",
+            "素材分组",
+            "动画分组",
+            "随机动作",
+            "别名",
             "预览",
             "缩略图",
+            "AI",
             "menu",
             "layout",
             "order",

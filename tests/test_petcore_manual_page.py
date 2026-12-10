@@ -88,8 +88,27 @@ def test_manual_page_exports_schema_and_guide(app, tmp_path: Path) -> None:
         schema = json.loads((tmp_path / "settings-schema.json").read_text(encoding="utf-8"))
         assert schema["schema"] == 1
         assert schema["count"] > 200
+        surface = json.loads((tmp_path / "ai-surface.json").read_text(encoding="utf-8"))
+        assert surface["ok"] is True
+        assert surface["schema"] == 1
+        domain_names = {item["domain"] for item in surface["domains"]}
+        assert {
+            "ai",
+            "settings",
+            "catalog",
+            "anim-groups",
+            "menu",
+            "persona",
+            "todo",
+            "memory",
+            "meme",
+            "api-service",
+            "pets",
+        } <= domain_names
         assert (tmp_path / "settings-guide.md").is_file()
-        assert "设置 schema" in (tmp_path / "settings-guide.md").read_text(encoding="utf-8")
+        guide_text = (tmp_path / "settings-guide.md").read_text(encoding="utf-8")
+        assert "设置 schema" in guide_text
+        assert "ai-surface.json" in guide_text
     finally:
         page.deleteLater()
 

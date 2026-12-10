@@ -43,7 +43,7 @@ DARK = {
 }
 
 _QSS = """
-QDialog#settingsDialog, QDialog#dlcInstallDialog {
+QDialog#settingsDialog, QDialog#dlcInstallDialog, QDialog#animGroupsPreviewDialog, QDialog#animGroupsEditorDialog {
     background: %(page)s;
 }
 QWidget#sidebarPanel {
@@ -54,7 +54,8 @@ QWidget#settingsPage, QWidget#settingsPageContent, QStackedWidget#settingsPages 
 }
 QLineEdit#settingsSearch, QLineEdit#valueField, QLineEdit#apiField, QLineEdit#customMirrorPrefix,
 QLineEdit#dlcSearch, QLineEdit#dlcIndexUrl, QLineEdit#dlcInstallDir, QLineEdit#dlcInstallPathEdit,
-QLineEdit#localLlmModelsDir, QLineEdit#localLlmRuntimePath, QLineEdit#aboutmePackUrl, QLineEdit#modsUrlInput {
+QLineEdit#localLlmModelsDir, QLineEdit#localLlmRuntimePath, QLineEdit#aboutmePackUrl, QLineEdit#modsUrlInput,
+QLineEdit#animEditorSearch, QLineEdit#animEditorCategoryLabel {
     background: %(input_bg)s;
     border: 1px solid %(input_border)s;
     border-radius: 7px;
@@ -64,7 +65,7 @@ QLineEdit#localLlmModelsDir, QLineEdit#localLlmRuntimePath, QLineEdit#aboutmePac
 }
 QLineEdit#settingsSearch:focus, QLineEdit#customMirrorPrefix:focus,
 QLineEdit#dlcSearch:focus, QLineEdit#dlcIndexUrl:focus, QLineEdit#dlcInstallPathEdit:focus,
-QLineEdit#modsUrlInput:focus {
+QLineEdit#modsUrlInput:focus, QLineEdit#animEditorSearch:focus, QLineEdit#animEditorCategoryLabel:focus {
     border: 1px solid %(accent)s;
 }
 QLineEdit#customMirrorPrefix:disabled {
@@ -164,6 +165,13 @@ QLabel#settingLabel {
 QLabel#settingHint {
     font-size: %(base_1)spx;
     color: %(hint)s;
+}
+QLineEdit#settingHint {
+    font-size: %(base_1)spx;
+    color: %(hint)s;
+    background: transparent;
+    border: none;
+    padding: 2px 0;
 }
 QLabel#searchStatus {
     font-size: %(base_2)spx;
@@ -295,35 +303,98 @@ QPushButton:pressed {
 QPushButton:disabled {
     color: %(disabled)s;
 }
-QPushButton#primaryButton {
+QPushButton#primaryButton,
+QPushButton[primary="true"] {
     background: %(accent)s;
     border-color: %(accent)s;
     color: #ffffff;
     font-weight: 600;
 }
-QPushButton#primaryButton:hover {
+QPushButton#primaryButton:hover,
+QPushButton[primary="true"]:hover {
     background: %(accent_hover)s;
     border-color: %(accent_hover)s;
 }
-QPushButton#primaryButton:disabled {
+QPushButton#primaryButton:disabled,
+QPushButton[primary="true"]:disabled {
     background: %(selected)s;
     border-color: %(border)s;
     color: %(disabled)s;
 }
-QListWidget#menuList, QListWidget#modsList, QListWidget#apiServiceList, QListWidget#dlcList {
+QListWidget#menuList, QListWidget#modsList, QListWidget#apiServiceList, QListWidget#dlcList, QListWidget#animEditorPickList {
     background: %(input_bg)s;
     border: 1px solid %(input_border)s;
     border-radius: 7px;
     padding: 4px;
     color: %(label)s;
 }
-QListWidget#menuList::item, QListWidget#modsList::item, QListWidget#apiServiceList::item, QListWidget#dlcList::item {
+QListWidget#menuList::item, QListWidget#modsList::item, QListWidget#apiServiceList::item, QListWidget#dlcList::item, QListWidget#animEditorPickList::item {
     padding: 6px 8px;
     border-radius: 5px;
 }
-QListWidget#menuList::item:selected, QListWidget#modsList::item:selected, QListWidget#apiServiceList::item:selected, QListWidget#dlcList::item:selected {
+QListWidget#menuList::item:selected, QListWidget#modsList::item:selected, QListWidget#apiServiceList::item:selected, QListWidget#dlcList::item:selected, QListWidget#animEditorPickList::item:selected {
     background: %(selected)s;
     color: %(title)s;
+}
+QTreeWidget#animGroupsPreviewTree,
+QTreeWidget#animGroupsEditorTree,
+QTreeWidget#animGroupsLivePreviewTree,
+QTreeWidget#animGroupsPinnedTree {
+    background: %(input_bg)s;
+    border: 1px solid %(input_border)s;
+    border-radius: 7px;
+    padding: 4px;
+    color: %(label)s;
+    outline: 0;
+}
+QTreeWidget#animGroupsPreviewTree::item,
+QTreeWidget#animGroupsEditorTree::item,
+QTreeWidget#animGroupsLivePreviewTree::item,
+QTreeWidget#animGroupsPinnedTree::item {
+    padding: 4px 6px;
+    border-radius: 4px;
+}
+QTreeWidget#animGroupsPreviewTree::item:selected,
+QTreeWidget#animGroupsEditorTree::item:selected,
+QTreeWidget#animGroupsLivePreviewTree::item:selected,
+QTreeWidget#animGroupsPinnedTree::item:selected {
+    background: %(selected)s;
+    color: %(title)s;
+}
+QTreeWidget#animGroupsPreviewTree QHeaderView::section,
+QTreeWidget#animGroupsEditorTree QHeaderView::section,
+QTreeWidget#animGroupsLivePreviewTree QHeaderView::section,
+QTreeWidget#animGroupsPinnedTree QHeaderView::section {
+    background: %(sidebar)s;
+    color: %(section)s;
+    border: none;
+    border-bottom: 1px solid %(divider)s;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+QTabWidget#animEditorTabs::pane {
+    background: %(card)s;
+    border: 1px solid %(border)s;
+    border-radius: 8px;
+    top: -1px;
+}
+QTabWidget#animEditorTabs QTabBar::tab {
+    background: %(hover)s;
+    color: %(hint)s;
+    border: 1px solid %(border)s;
+    border-bottom: none;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+    padding: 6px 14px;
+    margin-right: 4px;
+}
+QTabWidget#animEditorTabs QTabBar::tab:selected {
+    background: %(card)s;
+    color: %(title)s;
+    font-weight: 600;
+}
+QSplitter#animEditorSplitter::handle {
+    background: %(divider)s;
 }
 QPlainTextEdit {
     background: %(input_bg)s;

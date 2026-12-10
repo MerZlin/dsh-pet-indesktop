@@ -14,13 +14,20 @@ import json
 import os
 import random
 import re
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .. import paths
+from ..storage.config_lock import config_write_lock
 
 DEFAULT_DIR = "big_blue_fat_fish"
 MANIFEST_NAME = "meme-manifest.json"
+OVERRIDES_NAME = "meme-overrides.json"
+OVERRIDES_SCHEMA_VERSION = 1
+BUILTIN_OVERRIDE_KEY = "__builtin__"
 IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"})
 DEFAULT_LIMIT = 60
 MAX_CAPTION = 80
@@ -55,6 +62,75 @@ def directory(raw) -> Path:
     return paths.legacy_asset_root() / DEFAULT_DIR
 
 
+def _norm_path(path: Path) -> str:
+    try:
+        return os.path.normcase(os.path.abspath(str(path.expanduser())))
+    except OSError:
+        return str(path)
+
+
+def is_bundled_dir(folder: Path | str) -> bool:
+    """是否为随包只读彩蛋图目录（绝不原地写入 meme-manifest.json）。"""
+    target = Path(folder).expanduser()
+    bundled = paths.legacy_asset_root() / DEFAULT_DIR
+    if _norm_path(target) == _norm_path(bundled):
+        return True
+    try:
+        return paths.is_read_only_bundle_path(target)
+    except OSError:
+        return False
+
+
+def overrides_path(data_root: Path | str) -> Path:
+    return Path(data_root) / OVERRIDES_NAME
+
+
+def override_key_for(folder: Path | str) -> str:
+    if is_bundled_dir(folder):
+        return BUILTIN_OVERRIDE_KEY
+    return _norm_path(Path(folder))
+
+
+def metadata_target(folder: Path | str, data_root: Path | str) -> tuple[Path, bool]:
+    """返回 ``(实际写入路径, 是否走侧边覆盖文件)``。"""
+    target = Path(folder).expanduser()
+    if is_bundled_dir(target):
+        return overrides_path(data_root), True
+    return target / MANIFEST_NAME, False
+
+
+def _replace_with_retry(source: str, target: Path, *, attempts: int = 5) -> None:
+    if os.name != "nt":
+        os.replace(source, target)
+        return
+    for attempt in range(max(1, attempts)):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    handle, tmp_name = tempfile.mkstemp(
+        prefix=f"{path.stem}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        _replace_with_retry(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def _clean(value, limit: int) -> str:
     return str(value or "").strip()[:limit]
 
@@ -76,6 +152,137 @@ def _manifest_items(folder: Path) -> dict[str, dict]:
             continue
         result[Path(name).name.casefold()] = item
     return result
+
+
+def _override_items(folder: Path, override_file: Path | None) -> dict[str, dict]:
+    if override_file is None:
+        return {}
+    try:
+        data = json.loads(Path(override_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    directories = data.get("directories")
+    if not isinstance(directories, dict):
+        return {}
+    key = override_key_for(folder)
+    bucket = directories.get(key)
+    if not isinstance(bucket, dict):
+        return {}
+    entries = bucket.get("items")
+    if not isinstance(entries, list):
+        return {}
+    result: dict[str, dict] = {}
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        name = _clean(item.get("file") or item.get("name"), 200)
+        if not name:
+            continue
+        result[Path(name).name.casefold()] = item
+    return result
+
+
+def read_metadata_map(
+    folder: Path | str,
+    *,
+    override_path: Path | None = None,
+) -> dict[str, dict]:
+    """合并读取 ``meme-manifest.json`` 与侧边覆盖 ``meme-overrides.json``。"""
+    root = Path(folder).expanduser()
+    merged = _manifest_items(root)
+    overrides = _override_items(root, override_path)
+    merged.update(overrides)
+    return merged
+
+
+def normalize_meta_entry(raw: Any) -> tuple[dict[str, Any] | None, str]:
+    """规范化并校验单条表情包元数据；禁止路径穿越。"""
+    if not isinstance(raw, dict):
+        return None, "元数据条目必须是 JSON 对象"
+    raw_file = str(raw.get("file") or raw.get("name") or "").strip()
+    if not raw_file:
+        return None, "缺少文件名字段 file"
+    if any(sep in raw_file for sep in ("/", "\\", "\x00")) or raw_file in {".", ".."}:
+        return None, f"非法文件名（禁止路径分隔符）：{raw_file}"
+    if Path(raw_file).suffix.lower() not in IMAGE_SUFFIXES:
+        return None, f"不支持的图片格式：{raw_file}"
+    caption = _clean(raw.get("caption"), MAX_CAPTION)
+    tags = list(_tags(raw))
+    keywords = list(_keywords(raw))
+    entry: dict[str, Any] = {"file": raw_file}
+    if caption:
+        entry["caption"] = caption
+    if tags:
+        entry["tags"] = tags
+    if keywords:
+        entry["keywords"] = keywords
+    return entry, ""
+
+
+def save_metadata_map(
+    folder: Path | str,
+    data_root: Path | str,
+    items_by_key: dict[str, dict[str, Any]],
+) -> tuple[Path, bool]:
+    """原子保存表情包元数据：内置目录一律写侧边覆盖文件，自定义目录写 ``meme-manifest.json``。"""
+    target, uses_override = metadata_target(folder, data_root)
+    ordered_items = [
+        items_by_key[key]
+        for key in sorted(items_by_key)
+        if isinstance(items_by_key[key], dict) and items_by_key[key].get("file")
+    ]
+    with config_write_lock(Path(data_root)):
+        if uses_override:
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = {}
+            if not isinstance(existing, dict):
+                existing = {}
+            directories = existing.get("directories")
+            if not isinstance(directories, dict):
+                directories = {}
+            key = override_key_for(folder)
+            if ordered_items:
+                directories[key] = {"items": ordered_items}
+            else:
+                directories.pop(key, None)
+            payload = {
+                "schema_version": OVERRIDES_SCHEMA_VERSION,
+                "directories": directories,
+            }
+            _atomic_write_json(target, payload)
+        else:
+            payload = {
+                "version": 1,
+                "items": ordered_items,
+            }
+            _atomic_write_json(target, payload)
+    return target, uses_override
+
+
+def scan_image_files(folder: Path | str) -> list[Path]:
+    """扫描目录下的全部支持图片文件（按路径排序，绝不修改任何图片）。"""
+    root = Path(folder).expanduser()
+    files: list[Path] = []
+    try:
+        # `os.scandir` 在 Windows 上直接读目录项属性，避免每个文件再 stat 一次
+        # （1000 张实测比 `Path.iterdir() + is_file()` 快约 30%）。
+        with os.scandir(root) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_file():
+                        continue
+                except OSError:
+                    continue
+                if Path(entry.name).suffix.lower() in IMAGE_SUFFIXES:
+                    files.append(Path(entry.path))
+    except OSError:
+        files = []
+    files.sort()
+    return files
 
 
 def _tags(meta: dict) -> tuple[str, ...]:
@@ -108,26 +315,16 @@ def _keywords(meta: dict) -> tuple[str, ...]:
     return tuple(values)
 
 
-def catalog(folder: Path | str, limit: int = DEFAULT_LIMIT) -> MemeCatalog:
+def catalog(
+    folder: Path | str,
+    limit: int = DEFAULT_LIMIT,
+    *,
+    override_path: Path | None = None,
+) -> MemeCatalog:
     """扫描目录并按上限等距抽样；``total`` 是抽样前的真实张数。"""
     root = Path(folder).expanduser()
-    files: list[Path] = []
-    try:
-        # `os.scandir` 在 Windows 上直接读目录项属性，避免每个文件再 stat 一次
-        # （1000 张实测比 `Path.iterdir() + is_file()` 快约 30%）。
-        with os.scandir(root) as entries:
-            for entry in entries:
-                try:
-                    if not entry.is_file():
-                        continue
-                except OSError:
-                    continue
-                if Path(entry.name).suffix.lower() in IMAGE_SUFFIXES:
-                    files.append(Path(entry.path))
-    except OSError:
-        files = []
-    files.sort()
-    manifest = _manifest_items(root)
+    files = scan_image_files(root)
+    manifest = read_metadata_map(root, override_path=override_path)
     items: list[MemeImage] = []
     for file in files:
         meta = manifest.get(file.name.casefold(), {})

@@ -154,9 +154,9 @@ class ManualPage(SettingsPage):
         self._on_mod_type_changed()
 
     def _build_settings_prompt_card(self) -> None:
-        card = self.section("让 AI 帮你调设置（设置助手提示词）")
+        card = self.section("让 AI 帮你自定义桌宠（设置 / 素材分组 / 右键菜单）")
         hint = QLabel(
-            "把下面这段复制给 AI，它会先读设置 schema，再按你的要求用命令行安全改键。",
+            "把下面这段复制给 AI，它会先查公开控制面清单与 schema，再按你的要求用命令行安全改设置、整理动画菜单分组或编排右键菜单。",
             self,
         )
         hint.setObjectName("settingHint")
@@ -166,14 +166,14 @@ class ManualPage(SettingsPage):
         self.prompt_edit.setReadOnly(True)
         self.prompt_edit.setMinimumHeight(280)
         self.prompt_edit.setObjectName("manualAiPrompt")
-        self.prompt_edit.setAccessibleName("设置助手提示词")
+        self.prompt_edit.setAccessibleName("自定义桌宠助手提示词")
         self.prompt_edit.setPlainText(self._prompt_text())
         card.add_widget(self.prompt_edit)
 
         row = QWidget(self)
         self.copy_button = make_button("复制提示词", row)
         self.copy_button.clicked.connect(self._copy_prompt)
-        self.export_button = make_button("导出设置说明", row)
+        self.export_button = make_button("导出接口与设置说明", row)
         self.export_button.clicked.connect(self._export_guide)
         card.add_buttons([self.copy_button, self.export_button])
         self.status = QLabel("", self)
@@ -202,6 +202,8 @@ class ManualPage(SettingsPage):
             config_path=str(root / "config.json"),
             pet_config_path=str(root / "config-pet-N.json"),
             schema_path=str(root / "settings-schema.json"),
+            ai_surface_path=str(root / "ai-surface.json"),
+            anim_groups_path=str(root / "animation-groups.json"),
         )
 
     def _current_mod_type(self) -> str:
@@ -274,8 +276,10 @@ class ManualPage(SettingsPage):
         root = self.data_root
         root.mkdir(parents=True, exist_ok=True)
         schema_path = root / "settings-schema.json"
+        surface_path = root / "ai-surface.json"
         guide_path = root / "settings-guide.md"
         try:
+            from ...ctl.surface import build_surface_payload
             from ...settings_schema import as_dicts
 
             schema = {
@@ -287,16 +291,21 @@ class ManualPage(SettingsPage):
                 json.dumps(schema, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
+            surface_path.write_text(
+                json.dumps(build_surface_payload(root), ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
             guide_path.write_text(
-                "# DSH 桌宠设置说明\n\n"
+                "# DSH 桌宠自定义与 AI 接口说明\n\n"
                 + self.prompt_edit.toPlainText()
-                + "\n\n## 设置 schema\n\n见 `settings-schema.json`。\n",
+                + "\n\n## 设置 schema\n\n见 `settings-schema.json`。\n"
+                + "\n## 控制面能力清单\n\n见 `ai-surface.json`。\n",
                 encoding="utf-8",
             )
         except OSError:
             self.status.setText("导出失败：数据目录不可写。")
             return
-        self.status.setText(f"已导出：{schema_path} 与 {guide_path}")
+        self.status.setText(f"已导出：{schema_path}、{surface_path} 与 {guide_path}")
 
     def keywords(self) -> list[str]:
         return [

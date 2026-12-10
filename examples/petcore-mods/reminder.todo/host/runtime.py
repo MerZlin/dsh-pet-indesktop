@@ -31,7 +31,16 @@ class TodoRuntime:
         if pet is None or not self.ports.storage:
             raise ValueError("宠物已关闭或本地存储不可用")
         if slot not in self.stores:
-            self.stores[slot] = TodoStore(self.ports.storage.data_dir(OWNER), slot, pet.config.get("todo_items", []))
+            data_root = getattr(self.ports.storage, "data_root", None)
+            lock_root = data_root() if callable(data_root) else None
+            self.stores[slot] = TodoStore(
+                self.ports.storage.data_dir(OWNER),
+                slot,
+                pet.config.get("todo_items", []),
+                lock_root=lock_root,
+            )
+        else:
+            self.stores[slot].reload_if_changed()
         return self.stores[slot]
 
     def add(self, slot, **fields):

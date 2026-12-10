@@ -441,7 +441,10 @@ class PackRow(QWidget):
         self._finish()
         hint = ""
         if "github.com" in message or "Timeout" in message or "timeout" in message:
-            hint = "；可在上方「下载镜像」切换公益加速镜像 / jsDelivr 分片，或点「打开 GitHub」手动下载"
+            hint = (
+                "；可在上方「下载镜像」切换公益加速镜像 / jsDelivr 分片，"
+                "安装 Watt Toolkit 开启 GitHub 加速，或点「打开 GitHub」手动下载"
+            )
         self.panel.fail(f"下载失败：{message}{hint}")
 
     # ------------------------------------------------------------ 导入

@@ -1227,6 +1227,35 @@ class CoreHost:
             self._persist_merged_menu_layout(raw)
         self.menu_model.apply_layout(resolved.nodes)
         self.menu_diagnostics = list(resolved.diagnostics)
+        self._export_menu_catalog_snapshot()
+
+    def _export_menu_catalog_snapshot(self) -> None:
+        """已注册菜单目录变化时原子写出 ``menu-catalog.json``，供无头 CLI 发现扩展项。"""
+        try:
+            from ..storage.menu_catalog import write_menu_catalog_snapshot
+
+            available = self.menu_model.available_ids()
+            owner_labels = getattr(self.menu_model, "_owner_labels", {}) or {}
+            entries = []
+            for item in getattr(self.menu_model, "_items", {}).values():
+                entries.append(
+                    {
+                        "id": item.id,
+                        "label": item.label,
+                        "owner": item.owner,
+                        "owner_label": owner_labels.get(
+                            item.owner, "核心" if item.owner == "core" else item.owner
+                        ),
+                        "icon": item.icon,
+                        "order": item.order,
+                        "checkable": item.checkable,
+                        "has_submenu": bool(item.populate is not None or item.children),
+                        "available": item.id in available,
+                    }
+                )
+            write_menu_catalog_snapshot(self.root, entries)
+        except Exception:
+            logger.debug("exporting menu catalog snapshot failed", exc_info=True)
 
     def _persist_merged_menu_layout(self, raw: dict) -> bool:
         """Write merged defaults back so the fix survives the next reload.
@@ -1349,6 +1378,18 @@ class CoreHost:
     def _check_external_config(self) -> None:
         if getattr(self, "settings_dialog", None) is not None:
             return
+        api_store = getattr(self, "api_store", None)
+        reload_api = getattr(api_store, "reload_if_changed", None)
+        if callable(reload_api):
+            try:
+                if reload_api():
+                    account = getattr(self, "account", None)
+                    invalidate = getattr(account, "invalidate", None)
+                    if callable(invalidate):
+                        invalidate()
+                    logger.info("external api.json reload")
+            except Exception:  # noqa: BLE001 - api.json 异常不阻断主配置重载
+                logger.warning("external api.json reload failed", exc_info=True)
         current = self._config_signature()
         previous = getattr(self, "_config_watch_sig", None)
         if previous is None:
@@ -1380,6 +1421,19 @@ class CoreHost:
                     ok = False
                     logger.debug("pet config reload failed", exc_info=True)
         self.apply_live_settings()
+        reload_menu = getattr(self, "reload_menu", None)
+        if callable(reload_menu):
+            try:
+                reload_menu()
+            except Exception:  # noqa: BLE001
+                logger.debug("external menu reload failed", exc_info=True)
+        tray = getattr(self, "tray", None)
+        refresh_tray = getattr(tray, "refresh", None)
+        if callable(refresh_tray):
+            try:
+                refresh_tray()
+            except Exception:  # noqa: BLE001
+                logger.debug("external tray refresh failed", exc_info=True)
         if ok:
             self._config_watch_sig = current
             logger.info("external config reload: %d file(s)", len(changed))

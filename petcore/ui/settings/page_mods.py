@@ -26,6 +26,7 @@ from ...mods.feature import CORE_FEATURE_IDS
 from ...net import aboutme_repo
 from ...net.github_mirrors import read_mirror_config
 from ..download_progress import DownloadPanel
+from ..external_links import WATT_TOOLKIT_URL
 from .base import SettingsPage, make_button, make_checkbox
 from .dlc_install_dialog import prompt_dlc_install_location
 
@@ -414,6 +415,27 @@ class ModsPage(SettingsPage):
         url_card.add_buttons([self.url_install_button])
         url_card.add_buttons([self.url_switch_button])
         url_card.add_buttons([self.url_open_dir_button])
+        self.watt_toolkit_button = make_button("Watt Toolkit", self)
+        self.watt_toolkit_button.setObjectName("modsWattToolkitButton")
+        self.watt_toolkit_button.setToolTip(
+            "开源免费工具 Watt Toolkit（原 Steam++），在「网络加速」勾选 GitHub 即可加速拉取角色目录与扩展包"
+        )
+        self.watt_toolkit_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(WATT_TOOLKIT_URL))
+        )
+        watt_box = QWidget(self)
+        watt_layout = QHBoxLayout(watt_box)
+        watt_layout.setContentsMargins(0, 0, 0, 0)
+        watt_layout.setSpacing(8)
+        watt_layout.addWidget(self.watt_toolkit_button)
+        watt_layout.addStretch(1)
+        url_card.add_row(
+            "GitHub 加速",
+            watt_box,
+            "从 GitHub 下载 aboutme 角色包或扩展链接超时时，推荐安装 Watt Toolkit（原 Steam++）并勾选 GitHub 一键加速。",
+            search_keys=("Watt Toolkit", "Steam++", "GitHub 加速", "下载加速"),
+            expand=True,
+        )
         self.url_progress = DownloadPanel(
             self,
             with_cancel=True,
@@ -1187,6 +1209,9 @@ class ModsPage(SettingsPage):
             "URL",
             "zip",
             "下载安装",
+            "Watt Toolkit",
+            "Steam++",
+            "GitHub 加速",
             "install",
             "remove",
         ]

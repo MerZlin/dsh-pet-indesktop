@@ -64,18 +64,29 @@ def _value_options(parser: argparse.ArgumentParser) -> frozenset[str]:
     return frozenset(options)
 
 
-def _subcommand_index(argv: list[str], names: tuple[str, ...]) -> int | None:
-    """Locate a subcommand token that is not the value of a preceding option."""
+def _first_positional(argv: list[str]) -> tuple[int, str] | None:
+    """定位首个非顶层选项值的位置参数（避免把子命令参数值误当成子命令）。"""
     value_options = _value_options(_parser())
     skip_value = False
     for index, token in enumerate(argv):
         if skip_value:
             skip_value = False
             continue
-        if token in names:
-            return index
-        if token in value_options:
-            skip_value = True
+        if token == "--":
+            return None
+        if token.startswith("-"):
+            if token in value_options:
+                skip_value = True
+            continue
+        return index, token
+    return None
+
+
+def _subcommand_index(argv: list[str], names: tuple[str, ...]) -> int | None:
+    """Locate a subcommand token as the first positional argument."""
+    first = _first_positional(argv)
+    if first is not None and first[1] in names:
+        return first[0]
     return None
 
 
@@ -354,6 +365,47 @@ def _resolve_root(args: argparse.Namespace) -> Path:
 def main(argv: list[str] | None = None) -> int:
     _ensure_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
+
+    first = _first_positional(raw)
+    ctl_commands = (
+        "ai",
+        "catalog",
+        "anim-groups",
+        "menu",
+        "persona",
+        "todo",
+        "memory",
+        "meme",
+        "api-service",
+        "pets",
+        "mcp",
+    )
+    if first is not None and first[1] in ctl_commands:
+        cmd_index, cmd_name = first
+        forwarded = raw[:cmd_index] + raw[cmd_index + 1 :]
+        if cmd_name == "ai":
+            from .ctl.surface import main as ctl_main
+        elif cmd_name == "catalog":
+            from .ctl.catalog_cli import main as ctl_main
+        elif cmd_name == "anim-groups":
+            from .ctl.anim_groups_cli import main as ctl_main
+        elif cmd_name == "menu":
+            from .ctl.menu_cli import main as ctl_main
+        elif cmd_name == "persona":
+            from .ctl.persona_cli import main as ctl_main
+        elif cmd_name == "todo":
+            from .ctl.todo_cli import main as ctl_main
+        elif cmd_name == "memory":
+            from .ctl.memory_cli import main as ctl_main
+        elif cmd_name == "meme":
+            from .ctl.meme_cli import main as ctl_main
+        elif cmd_name == "api-service":
+            from .ctl.api_service_cli import main as ctl_main
+        elif cmd_name == "pets":
+            from .ctl.pets_cli import main as ctl_main
+        else:
+            from .ctl.mcp_server import main as ctl_main
+        return ctl_main(forwarded)
 
     settings_index = _subcommand_index(raw, ("settings",))
     if settings_index is not None:

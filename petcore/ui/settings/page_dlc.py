@@ -35,7 +35,7 @@ from ...net.github_mirrors import read_mirror_config
 from ...net.local_llm import pick_free_port, probe_health
 from ...platform.llm_hardware import probe_hardware
 from ..download_progress import DownloadPanel, format_bytes
-from ..external_links import DLC_INDEX_FALLBACKS, DLC_INDEX_URL
+from ..external_links import DLC_INDEX_FALLBACKS, DLC_INDEX_URL, WATT_TOOLKIT_URL
 from .base import SettingsPage, make_button, make_checkbox, register_search_terms
 from .dlc_install_dialog import prompt_dlc_install_location
 
@@ -303,6 +303,7 @@ class DlcPage(SettingsPage):
         self.add_note(
             "官方角色素材包、本地大模型、功能扩展与小游戏 DLC 均在这里按需下载、更新与管理。"
             "所有包体都会校验 SHA-256，不会写进初始安装包。"
+            "若 GitHub 下载较慢或超时，推荐安装 Watt Toolkit 开启 GitHub 加速，或在「常规 → 下载镜像」切换镜像。"
         )
 
         # ------------------------------------------------------------ 目录卡片
@@ -384,6 +385,15 @@ class DlcPage(SettingsPage):
         self.quark_link_button = make_button("夸克网盘", self)
         self.quark_link_button.clicked.connect(lambda: self._open_item_link("quark"))
 
+        self.watt_toolkit_button = make_button("下载 Watt Toolkit", self)
+        self.watt_toolkit_button.setObjectName("dlcWattToolkitButton")
+        self.watt_toolkit_button.setToolTip(
+            "推荐：开源免费工具 Watt Toolkit（原 Steam++），在「网络加速」勾选 GitHub 即可加速下载"
+        )
+        self.watt_toolkit_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(WATT_TOOLKIT_URL))
+        )
+
         catalog_card.add_buttons(
             [
                 self.primary_button,
@@ -396,6 +406,12 @@ class DlcPage(SettingsPage):
                 self.github_link_button,
                 self.quark_link_button,
             ]
+        )
+        catalog_card.add_row(
+            "GitHub 加速",
+            self.watt_toolkit_button,
+            "若 GitHub 资源清单或包体下载慢/超时，推荐安装免费开源工具 Watt Toolkit（原 Steam++）并勾选 GitHub 一键加速。",
+            search_keys=("Watt Toolkit", "Steam++", "GitHub 加速", "下载加速"),
         )
 
         self.progress_panel = DownloadPanel(
@@ -856,7 +872,9 @@ class DlcPage(SettingsPage):
             except Exception as exc:  # noqa: BLE001
                 self._busy = False
                 self._sync_busy_ui()
-                self.source_label.setText(f"读取清单失败：{exc}")
+                self.source_label.setText(
+                    f"读取清单失败：{exc}（推荐安装 Watt Toolkit 开启 GitHub 加速，或在「常规 → 下载镜像」切换镜像）"
+                )
                 return
             self._apply_index_result(result)
             return
@@ -874,7 +892,9 @@ class DlcPage(SettingsPage):
             return
         self._busy = False
         self._sync_busy_ui()
-        self.source_label.setText(f"读取清单失败：{message}")
+        self.source_label.setText(
+            f"读取清单失败：{message}（推荐安装 Watt Toolkit 开启 GitHub 加速，或在「常规 → 下载镜像」切换镜像）"
+        )
 
     def _apply_index_result(self, result: net_dlc.DlcIndexResult) -> None:
         if self._disposed:
@@ -1833,5 +1853,8 @@ class DlcPage(SettingsPage):
             "小游戏",
             "下载",
             "更新",
+            "Watt Toolkit",
+            "Steam++",
+            "GitHub 加速",
             "本地部署",
         ]

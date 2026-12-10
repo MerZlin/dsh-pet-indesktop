@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QPlainTextEdit
 
 from ... import __version__
 from ...update import UpdateResult, describe_state
-from ..external_links import REPO_URL
+from ..external_links import REPO_URL, WATT_TOOLKIT_URL
 from .base import (
     SettingsPage,
     build_embedded_page,
@@ -93,6 +93,20 @@ class AboutPage(SettingsPage):
                 self.install_update_button,
                 self.cancel_update_button,
             ]
+        )
+        self.watt_toolkit_button = make_button("下载 Watt Toolkit", self)
+        self.watt_toolkit_button.setObjectName("aboutWattToolkitButton")
+        self.watt_toolkit_button.setToolTip(
+            "开源免费工具 Watt Toolkit（原 Steam++），在「网络加速」勾选 GitHub 即可加速检查与下载更新"
+        )
+        self.watt_toolkit_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(WATT_TOOLKIT_URL))
+        )
+        update_card.add_row(
+            "GitHub 加速",
+            self.watt_toolkit_button,
+            "Core 更新包托管在 GitHub Release；若检查或下载更新较慢/失败，推荐使用免费工具 Watt Toolkit 开启 GitHub 加速。",
+            search_keys=("Watt Toolkit", "Steam++", "GitHub 加速", "更新加速"),
         )
 
         open_button = make_button("打开数据目录", self)
@@ -326,6 +340,9 @@ class AboutPage(SettingsPage):
             "下载更新",
             "安装更新",
             "取消下载",
+            "Watt Toolkit",
+            "Steam++",
+            "GitHub 加速",
             "update",
             *self._embedded_keywords(),
         ]

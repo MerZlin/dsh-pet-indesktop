@@ -7665,3 +7665,78 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证/风险**
 
 - macOS 与 Linux 真机渲染效果未验证（本机仅测 Windows 原生 Qt 字体截图）。
+
+## L208 — 2026-12-10 — 统一 AI 控制面 Phase 1：自定义素材分组、右键菜单开放编排与设置批改
+
+**背景**：用户反馈无法自定义「播放动画 → 随机动作」子菜单分类（被告知只能改动画文件前缀或改源码），同时希望在 `petcore settings` 公开设置底座上进一步把素材分组、右键菜单等所有用户可调整/自定义内容向 AI 公开可控接口。
+
+**改动**
+
+- 纯引擎层（零 Qt、零 IO）：新增 `petcore/engine/animation_groups.py`（1006 行，按角色 ID 定义 `schema_version=1` 素材分组/别名/置顶收藏/分类排序隐藏、`auto|flat|prefix|custom` 与 `other|flat|auto_prefix|hide` 策略、`resolve_animation_menu()` 单一真值与 8 个原子编辑纯函数，强制先过 `AnimationPolicy.manual_allowed`）与 `petcore/engine/menu_catalog.py`（513 行，26 项核心菜单静态真值、33 枚内置图标真值、`validate_menu_layout()` 1 层深度/去重/`modern_settings` & `quit` 保护及 7 个原子树编辑函数）。
+- 存储与快照层（零 Qt）：新增 `petcore/storage/animation_groups.py`（218 行，`<data_root>/animation-groups.json` 目录锁原子写、`.bak` 隔离与 `(mtime_ns, size)` 惰性缓存）与 `petcore/storage/menu_catalog.py`（195 行，`<data_root>/menu-catalog.json` 按摘要去重原子写出及核心/快照/布局三源合并）。
+- 统一 CLI 控制面（零 Qt、零网络）：新增 `petcore/ctl/{__init__,common,surface,catalog_cli,anim_groups_cli,menu_cli}.py`（共 1668 行，落地 `petcore ai`、`petcore catalog`、`petcore anim-groups`、`petcore menu`，统一 `--out`/`--file`/`--payload`/`--dry-run`）；升级 `petcore/cli.py`（+31/−6）首位置参数路由防误匹配；增强 `petcore/settings_schema.py`（+40/−1，补充 `value_hint`/`managed_by`）与 `petcore/settings_cli.py`（+187/−13，新增 `--value-file`、`--dry-run` 与事务性 `batch` 批改）。
+- 运行时热生效与 UI 入口：`petcore/ui/menu_actions.py`（+64/−127）改由 `resolve_animation_menu()` 与 `store_for(root)` 懒读渲染「播放动画」并保持点击回调传原始动画名；`petcore/ui/app.py`（+42）在 `reload_menu()` 写出 `menu-catalog.json` 快照并在 2s 外部配置重载后刷新菜单与托盘；`petcore/ui/settings/menu_editor.py`（+2/−25）图标列表统一复用 `BUILTIN_ICON_NAMES`；`petcore/ui/settings/pages_core.py`（+256）与 `style.py`（+25/−1）在「菜单 → 播放动画」卡片增加素材分组状态、非模态明/暗适配树预览窗、「复制给 AI 整理」与二次确认「恢复默认分组」；`manual_content.py`（+82/−19）与 `page_manual.py`（+16/−7）升级 AI 助手提示词并同步导出 `ai-surface.json`。
+- 测试与文档：新增 `tests/test_petcore_animation_groups.py`（260 行）、`tests/test_petcore_menu_cli.py`（223 行）、`tests/test_petcore_ai_ctl_cli.py`（237 行），更新 `test_petcore_architecture.py`（+13，锁死 `ctl/` 与 `storage/` 零 Qt/零网络）与 `test_petcore_manual_page.py`（+8/−1）；新增 `docs/PETCORE-AI-INTERFACE.md` 与 `docs/PR-REPORT-PETCORE-AI-CONTROL-SURFACE-2026-12-10.md` 并登记 `docs/INDEX.md`。
+
+**验证**
+
+- `ruff check petcore tests` 0 错通过；聚焦套件 127 passed；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` 共 **3890 passed, 4 skipped**（4 例失败与 L206 既有 `test_petcore_net.py` 1 例及离屏 GDI `test_petcore_screenshot.py` 3 例完全一致，0 新增回归）；8 核并发压力复跑受影响套件 3 遍（每遍 99 passed，6.08–6.11s）。
+- 性能实测（Win32 / Python 3.12.10）：114 动画 `resolve_animation_menu()` 自定义 8 组中位 **0.48 ms**（P95 0.77 ms），`AnimationGroupStore` mtime 命中 **0.045 ms**，`ai surface` 子进程 **206 ms** 且 `PySide6` 加载模块数为 **0**，稳态零新增线程/定时器/写盘。
+- Windows 原生 Qt（非 `offscreen`）实机端到端：启动自动产出 34 项 `menu-catalog.json`；运行中 CLI 改 `shenshen` 分组与别名后右键即时生效；CLI 改右键菜单经真实 2s 定时器热重载生效（0.20s 命中）；7 张明/暗及 `720×500` 截图经视觉审查确认全绿（修复预览弹窗主题混杂与卡片底部多余分割线后复核全部 PASS，`hbar_max = 0`）。
+
+**未验证/风险**
+
+- Phase 2（人格卡/待办/长期记忆/表情包清单/API 非密钥规格/多宠视图）与 Phase 3（可视化拖拽动画分组编辑器 + 薄封装 stdio MCP Server）按计划留待下一批次；未在本批重新构建冻结安装包，亦未在 macOS/Linux 真机复测渲染。
+
+## L209 — 2026-12-10 — 统一 AI 控制面 Phase 2：人格卡、待办、长期记忆、表情包、API 非密钥规格与多宠视图
+
+**背景**：在 L208（Phase 1）落成 `ai / catalog / anim-groups / menu / settings` 控制面底座后，继续按批准计划推进 Phase 2，把剩余所有用户可调整、自定义、输入的数据域接入同一套零 Qt、零网络、带锁、可干跑（`--dry-run`）的统一 JSON CLI 控制面，补齐运行期热重载与安全红线。
+
+**改动**
+
+- 共享存储与热重载底层（零 Qt、零网络）：
+  - 新增 `petcore/storage/personas.py`（325 行）统一包内只读预设发现与用户目录 `<data_root>/feature-data/ai.chat/personas/*.json` 带锁原子写，`examples/petcore-mods/ai.chat/host/persona_presets.py`（+48/−161）切换为委托复用；`examples/petcore-mods/ai.chat/host/runtime.py`（+49/−12）将人格卡与表情包缓存键升级为单文件 `(mtime_ns, size)` 签名并接入侧边覆盖。
+  - 新增 `petcore/storage/todos.py`（288 行）共享 v2 待办模型与 `TodoStore.reload_if_changed()`，`examples/petcore-mods/reminder.todo/host/{model,store,runtime}.py`（+30/−162）复用该底层并在 `store(slot)` 自动热刷新。
+  - 扩展 `petcore/mods/meme_images.py`（+215/−18）：新增随包只读目录保护（`is_bundled_dir`），随包目录写入强制改落 `<data_root>/meme-overrides.json` 侧边覆盖文件，自定义目录写 `<dir>/meme-manifest.json`，绝不修改图片文件或随包资产目录。
+  - 增强 `petcore/api/store.py`（+109/−21）与 `petcore/ui/app.py`（Phase 2 +12）：`ApiStore` 写入接入 `config_write_lock`、盘面刷新与 Windows 退避 `os.replace`，新增 `reload_if_changed()` 并挂载到 `CoreHost` 既有 2s 外部配置监听（零新线程、零新定时器，热刷新后清空 `AccountService` 余额缓存，设置窗打开期间延后）。
+- Phase 2 六域控制面 CLI 与优化：
+  - 新增 `petcore/ctl/persona_cli.py`（498 行）、`petcore/ctl/todo_cli.py`（473 行）、`petcore/ctl/memory_cli.py`（559 行，直读 `<data_root>/interop/memory/<char>/card.json`、`_SECRET_RE` 拒收密钥、`search` 纯只读不改 `recall_count`）、`petcore/ctl/meme_cli.py`（416 行）、`petcore/ctl/api_service_cli.py`（406 行，硬拦截一切凭据字段与 `SECRET_HEADERS`，仅报 `has_key` 布尔值）、`petcore/ctl/pets_cli.py`（208 行）。
+  - 更新 `petcore/ctl/common.py`（Windows 控制台/管道 stdout 自动 UTF-8 重配；`load_all_characters` 显式传 `frameseq_mode="off"` 避免传递导入 `pet`→`PySide6`，将 `pets list` 由加载 19 个 Qt 模块/493.5 ms 降至 **0 Qt 模块 / 214.6 ms**）。
+  - 更新 `petcore/cli.py`（Phase 2 +24 路由 6 域）、`petcore/ctl/surface.py`（13 域全量自发现、修正 `memory_dir` 指向 `interop/memory`、新增 `meme_overrides` 路径与 `ai status` 5 域摘要）、`petcore/settings_schema.py`（`todo_items` 标 `managed_by="petcore todo"`，补充 `ai_persona`/`ai_service` 提示）及 `petcore/ui/settings/manual_content.py`（补齐 Phase 2 命令范式）。
+- 测试与文档：新增 `tests/test_petcore_phase2_ctl_cli.py`（702 行），扩充 `tests/test_petcore_config_reload.py`（+42）与 `tests/test_petcore_manual_page.py`（Phase 2 +12）；更新 `docs/PETCORE-AI-INTERFACE.md`、`petcore/AGENTS.md`、`docs/INDEX.md`，并产出 `docs/PR-REPORT-PETCORE-AI-CONTROL-SURFACE-PHASE2-2026-12-10.md`。
+
+**验证**
+
+- `ruff check petcore tests examples/petcore-mods/ai.chat/host examples/petcore-mods/reminder.todo/host` 0 错通过；`git diff --check petcore tests examples` 通过；聚焦 17 个测试文件 **251 passed**；8 核满载并发 3× 压力复跑受影响 8 个测试文件 **3/3 PASS**（每遍 107 passed，4.90–5.07s）；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` 共 **3901 passed, 4 skipped**（4 失败与 L206 既有 `test_petcore_net.py` 1 例及离屏 GDI 3 例完全一致，0 回归）。
+- 性能实测（Win32 / Python 3.12.10）：`ApiStore.reload_if_changed()` 稳态未变命中中位 **0.0046 ms**（P95 0.0059 ms），`TodoStore.reload_if_changed()` 中位 **0.0043 ms**（P95 0.0074 ms），120 图 `meme_images.catalog()` 含侧边合并中位 **1.835 ms**；全部 7 条子进程 CLI 实测加载 `PySide6` 模块数均为 **0**（194–373 ms）。
+- Windows 原生 Qt（`QApplication.platformName() == "windows"`）实机验证：真实 `CoreHost` + 2s `QTimer` 下，`persona create --activate` 1.508s 热切换、`todo add/next` v2 落盘生效、`memory add` 拒收 `sk-` 并即时入 `CoreHost.memory`、`meme set-meta` 写 `meme-overrides.json` 且随包目录零写入、`api-service upsert` 拒收 `api_key` 并 0.005s 命中下一拍重载进 `CoreHost.api_store`。
+
+**未验证/风险**
+
+- 本机仅实测 Windows 源码环境，macOS/Linux 真机与冻结安装包未在本批重建验证；Phase 3（设置页可视化拖拽素材分组编辑器 + 薄封装 stdio MCP Server）按计划留待后续可选推进。
+
+## L210 — 2026-12-10 — 统一 AI 控制面 Phase 3：可视化素材分组编辑器、stdio MCP Server、Watt Toolkit GitHub 加速推荐与未签名 Windows 打包
+
+**背景**：按批准计划推进 Phase 3（Phase 3A 设置页可视化拖拽素材分组编辑器 + Phase 3B 薄封装 stdio MCP Server），同步回应用户要求在所有 GitHub 下载相关页面推荐开源加速工具 Watt Toolkit（`https://steampp.net/`），并在验证收口后构建隔离目录未签名 Windows 主程序与安装器。
+
+**改动**
+
+- Phase 3A — 可视化拖拽素材菜单分组编辑器与公共样式修复：
+  - 新增 `petcore/ui/settings/anim_groups_editor.py`（1517 行）：实现非模态 `AnimationGroupsEditorDialog` 与 `_AnimGroupTree`（一层拖拽不变式守卫 + 未分组池垫底），提供「分类与分组 / 置顶收藏」双标签页、一键「从默认前缀生成分组」、前缀/关键词自动匹配规则、显示别名、右侧实时预览（严格尊重 `anim_blocked`）与 `<740 px` 纵向堆叠响应；直接读写 `AnimationGroupStore`（`<data_root>/animation-groups.json`），不新增 `config.json` 键且绝不改原动画文件名。
+  - 更新 `petcore/ui/settings/pages_core.py`（`MenuPage` 新增主按钮「整理素材分组…」并把 2×2 按钮内嵌进同一设置行消除多余分割线）、`petcore/ui/settings/base.py`（`make_button(primary=True)` 同步打 `primary="true"` 属性）与 `petcore/ui/settings/style.py`（补齐编辑器明暗 QSS、`QPushButton[primary="true"]` 样式兜底与 `QLineEdit#settingHint` 浅色可读性修复）。
+- Phase 3B — 薄封装 stdio MCP Server（`petcore mcp`）：
+  - 新增 `petcore/ctl/mcp_server.py`（755 行）：纯标准库 JSON-RPC 2.0 over stdio（零 Qt、零网络、零常驻端口、零重复业务逻辑），自动从 `surface.domain_specs()` 派生 13 个域工具并暴露 4 个只读 JSON 资源，进程内直调复用既有 CLI 处理器（完整继承锁、干跑、密钥拒收、菜单保护与 `--read-only` / `--describe`）。
+  - 更新 `petcore/cli.py`（接入 `mcp` 路由）、`petcore/ctl/surface.py`（`mcp` 晋升可用域，总计 14 域，`PLANNED_DOMAINS = ()`）与 `petcore/ui/settings/manual_content.py`（补充 MCP 直连章节）。
+- GitHub 下载加速推荐（Watt Toolkit）：
+  - `petcore/ui/external_links.py` 新增 `WATT_TOOLKIT_URL = "https://steampp.net/"`；分别接入 `pages_core.py`（「常规 → 数据」紧邻下载镜像）、`page_dlc.py`（顶部说明、内联加速行与清单失败提示）、`page_about.py`（「Core 更新」卡片）、`page_mods.py`（「从链接安装」卡片 `expand=True` 紧凑按钮）、`pack_download.py`（超时失败提示）及 `manual_content.py`（FAQ 专题），全部满足 720×500 零横向溢出。
+- 测试、文档与未签名构建：新增 `tests/test_petcore_phase3_editor_mcp_watt.py`（568 行）；更新 `docs/PETCORE-AI-INTERFACE.md`、`petcore/AGENTS.md`、`docs/INDEX.md` 并产出 `docs/PR-REPORT-PETCORE-AI-CONTROL-SURFACE-PHASE3-2026-12-10.md`；隔离构建未签名 `dist-unsigned-2026-12-10/dsh-pet-core/dsh-pet-core.exe`（SHA-256 `BBADBE42...17DB`）与 `dist-unsigned-2026-12-10/dsh-pet-core-setup.exe`（SHA-256 `1E093EAC...E9CC`）。
+
+**验证**
+
+- `ruff check petcore tests examples/petcore-mods/ai.chat/host examples/petcore-mods/reminder.todo/host` 0 错；`git diff --check` 通过；Phase 3 + 720px 窄窗与设置页聚焦套件 **109 passed**；8 核满载 3× 并发压测 **3/3 PASS**（每遍 52 passed）；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` 共 **3910 passed, 4 skipped**（仅余 L206 既有 4 例环境失败，0 回归）。
+- 性能实测（Win11 / Python 3.12.10）：`build_tool_definitions` 中位 **0.0988 ms**、`tools/list` **0.0969 ms**、`tools/call(settings get)` **3.6446 ms**、`petcore mcp --describe` 子进程 **204.54 ms** 且 `PySide6` 加载模块数为 **0**；106 动画编辑器冷构造 **24.86 ms**、前缀建组 + 预览 **3.81 ms**；稳态零新增线程/端口/写盘。
+- Windows 原生 Qt（`platformName() == "windows"`）实机与冻结冒烟：真实 `CoreHost` + 2s `QTimer` 经子进程 `petcore mcp` 修改 `scale=1.35` 后 **1.779 s** 热重载生效；13 张明暗/720×500/680×540 截图经三轮独立视觉复检 **13/13 全部 PASS**；冻结未签名 `dsh-pet-core.exe` 干净目录 `--check --strict` 退出 0（0 诊断），且真实 OS stdio 管道直连 `dsh-pet-core.exe mcp` 原生通过（`rc=0`, `tools=13`, `stderr=''`, `NotSigned`）。
+
+**未验证/风险**
+
+- 本机 Smart App Control 关闭（`0`），未签名产物在开启 SAC 的外部机器会被系统拦截（预期边界）；未在 macOS/Linux 真机复测渲染与打包，未实际运行未签名安装器覆盖本机既有安装。

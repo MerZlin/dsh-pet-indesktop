@@ -627,6 +627,7 @@ def make_button(text: str, parent=None, *, primary: bool = False) -> QPushButton
     button = QPushButton(text, parent)
     if primary:
         button.setObjectName("primaryButton")
+        button.setProperty("primary", True)
     return button
 
 

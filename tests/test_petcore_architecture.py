@@ -70,6 +70,19 @@ def test_island_speech_chat_are_qt_free() -> None:
             assert not any(name.startswith(QT_ROOTS) for name in imports), f"{path} must stay Qt-free: {imports}"
 
 
+def test_ctl_and_storage_are_qt_free_and_network_free() -> None:
+    """AI 控制面 CLI 与持久化存储层必须零 Qt、零网络。"""
+    for area in ("ctl", "storage"):
+        for path in _area_files(area):
+            imports = _imports(path)
+            assert not any(name.startswith(QT_ROOTS) for name in imports), (
+                f"{path} must stay Qt-free: {imports}"
+            )
+            assert not any(name.split(".")[0] in NETWORK_ROOTS for name in imports), (
+                f"{path} must stay network-free: {imports}"
+            )
+
+
 def test_platform_probes_are_qt_free() -> None:
     """探针（GPU/FPS/系统/网络/前台抓样）零 Qt：只在 ui 侧接线。
 

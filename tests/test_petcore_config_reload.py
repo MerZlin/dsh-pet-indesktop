@@ -54,6 +54,48 @@ def test_host_reloads_when_no_settings_dialog_is_open(tmp_path: Path) -> None:
     assert host.applied == 1
 
 
+def test_host_reloads_api_store_and_defers_while_settings_open(tmp_path: Path) -> None:
+    from petcore.api.spec import ApiService
+    from petcore.api.store import ApiStore
+
+    host = _FakeHost(tmp_path)
+    host.config.save()
+    host._config_watch_sig = host._config_signature()
+    host.api_store = ApiStore(tmp_path)
+    host.api_store.upsert(
+        ApiService(
+            service_id="s1",
+            name="One",
+            base_url="https://api.example.com",
+            model="m1",
+        )
+    )
+    invalidated = []
+    host.account = type("Acc", (), {"invalidate": lambda self: invalidated.append(1)})()
+
+    # 外部写入 api.json，即使 config.json 没变也应在设置窗关闭时热重载
+    ext_store = ApiStore(tmp_path)
+    ext_store.upsert(
+        ApiService(
+            service_id="s2",
+            name="Two",
+            base_url="http://127.0.0.1:11434",
+            model="qwen",
+        )
+    )
+
+    host.settings_dialog = object()
+    host._check_external_config()
+    assert host.api_store.get("s2") is None
+    assert not invalidated
+
+    host.settings_dialog = None
+    host._check_external_config()
+    assert host.api_store.get("s2") is not None
+    assert host.api_store.get("s2").model == "qwen"
+    assert len(invalidated) == 1
+
+
 def test_host_defers_while_the_settings_dialog_is_open(tmp_path: Path) -> None:
     host = _FakeHost(tmp_path)
     host.config.set("scale", 0.72)

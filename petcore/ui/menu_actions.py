@@ -7,20 +7,25 @@ import logging
 from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon
 from PySide6.QtWidgets import QMenu
 
+from ..engine.animation_groups import (
+    DEFAULT_PREFIX_MAX_LEN as GROUP_PREFIX_MAX,
+    DEFAULT_PREFIX_MIN_ITEMS as GROUP_MIN_ITEMS,
+    DEFAULT_PREFIX_MIN_LEN as GROUP_PREFIX_MIN,
+    DEFAULT_PREFIX_THRESHOLD as RANDOM_GROUP_THRESHOLD,  # noqa: F401 - 兼容导出
+    ResolvedActionEntry,
+    ResolvedSubgroupEntry,
+    group_names_by_prefix,
+    name_prefix,
+    resolve_animation_menu,
+)
 from ..engine.animation_policy import AnimationPolicy, policy_from_values
-from ..engine.enums import AnimatType, GraphType
+from ..engine.enums import AnimatType
 from ..engine.geometry import SCALE_STEPS
 from ..platform import autostart as autostart_mod
+from ..storage.animation_groups import store_for
 from .menu_model import MenuItem, MenuModel, add_submenu
 
 logger = logging.getLogger("petcore.ui.menu_actions")
-
-#: 前缀分组只在随机动作很多时才值得做（P8：106 个动画）。
-RANDOM_GROUP_THRESHOLD = 20
-#: 同一前缀至少这么多项才收进子菜单，否则平铺。
-GROUP_MIN_ITEMS = 4
-GROUP_PREFIX_MIN = 2
-GROUP_PREFIX_MAX = 6
 
 _placeholder_icon: QIcon | None = None
 
@@ -87,37 +92,17 @@ def _visible_names(window, names) -> list[str]:
 
 def _name_prefix(name: str) -> str | None:
     """取第一个 ``-``/``_``/空格前的 2–6 字前缀；没有分隔符就不分组。"""
-    text = str(name or "")
-    end = len(text)
-    for separator in ("-", "_", " "):
-        index = text.find(separator)
-        if index > 0:
-            end = min(end, index)
-    if end == len(text) or not GROUP_PREFIX_MIN <= end <= GROUP_PREFIX_MAX:
-        return None
-    return text[:end]
+    return name_prefix(name, prefix_min=GROUP_PREFIX_MIN, prefix_max=GROUP_PREFIX_MAX)
 
 
 def _group_names(names) -> list[tuple[str, list[str] | None]]:
     """按前缀分组；凑不够数量或前缀不合规的项保持平铺。"""
-    buckets: dict[str, list[str]] = {}
-    for name in names:
-        prefix = _name_prefix(name)
-        if prefix is not None:
-            buckets.setdefault(prefix, []).append(name)
-    grouped = {prefix: items for prefix, items in buckets.items() if len(items) >= GROUP_MIN_ITEMS}
-    ordered: list[tuple[str, list[str] | None]] = []
-    emitted: set[str] = set()
-    for name in names:
-        prefix = _name_prefix(name)
-        if prefix in grouped:
-            if prefix in emitted:
-                continue
-            emitted.add(prefix)
-            ordered.append((prefix, grouped[prefix]))
-            continue
-        ordered.append((name, None))
-    return ordered
+    return group_names_by_prefix(
+        list(names),
+        min_items=GROUP_MIN_ITEMS,
+        prefix_min=GROUP_PREFIX_MIN,
+        prefix_max=GROUP_PREFIX_MAX,
+    )
 
 
 def _animation_icons_enabled(window) -> bool:
@@ -184,113 +169,65 @@ def _request_thumbnail(window, action, name: str) -> None:
         logger.debug("thumbnail request failed for %s", name, exc_info=True)
 
 
-def _add_actions(submenu: QMenu, window, names) -> None:
+def _add_actions(submenu: QMenu, window, items) -> None:
     icon = _action_icon()
-    for name in names:
-        action = submenu.addAction(icon, name)
-        connect_action(action,
-            lambda _checked=False, value=name: window.play_animation(value)
+    for item in items:
+        if isinstance(item, ResolvedActionEntry):
+            name = item.name
+            label = item.label
+        else:
+            name = str(item)
+            label = name
+        action = submenu.addAction(icon, label)
+        connect_action(
+            action,
+            lambda _checked=False, value=name: window.play_animation(value),
         )
         _request_thumbnail(window, action, name)
 
 
-def _populate_group(submenu: QMenu, window, entries, *, group_by_prefix: bool = False) -> None:
-    """首次展开时填充一个动画分类（同一子菜单只填一次）。"""
+def _populate_resolved_section(submenu: QMenu, window, entries) -> None:
+    """首次展开时填充一个解析后的动画分类（同一子菜单只填一次）。"""
     if bool(getattr(submenu, "_petcore_populated", False)):
         return
     submenu._petcore_populated = True
-    names = _unique_names(entries)
-    if group_by_prefix and len(names) > RANDOM_GROUP_THRESHOLD:
-        for label, members in _group_names(names):
-            if members is None:
-                _add_actions(submenu, window, (label,))
-                continue
-            _add_actions(add_submenu(submenu, label), window, members)
-        return
-    _add_actions(submenu, window, names)
+    for entry in entries:
+        if isinstance(entry, ResolvedSubgroupEntry):
+            _add_actions(add_submenu(submenu, entry.label), window, entry.items)
+        else:
+            _add_actions(submenu, window, (entry,))
 
 
-def _add_lazy_group(
-    menu: QMenu,
-    label: str,
-    window,
-    names,
-    *,
-    group_by_prefix: bool = False,
-) -> bool:
-    unique = _visible_names(window, _unique_names(names))
-    if not unique:
-        return False
-    submenu = add_submenu(menu, label)
-    submenu.aboutToShow.connect(
-        lambda sub=submenu, entries=tuple(unique), grouped=group_by_prefix: _populate_group(
-            sub, window, entries, group_by_prefix=grouped
-        )
-    )
-    return True
+def _window_animation_plan(window):
+    root = getattr(window, "root", None)
+    if root is None:
+        config = getattr(window, "config", None)
+        root = getattr(config, "root", None)
+    character_id = str(getattr(window, "character_id", "") or "").strip()
+    if root is None or not character_id:
+        return None
+    try:
+        return store_for(root).plan_for(character_id)
+    except Exception:
+        logger.debug("failed to load custom animation groups", exc_info=True)
+        return None
 
 
 def _populate_animations(window, menu: QMenu) -> None:
     catalog = getattr(window, "catalog", None)
     if catalog is None:
         return
-
-    added = _add_lazy_group(menu, "待机", window, catalog.names_for(GraphType.IDEL))
-    added |= _add_lazy_group(
-        menu,
-        "转向",
-        window,
-        [
-            spec.name
-            for spec in catalog.specs_for(GraphType.MOVE)
-            if spec.locate == "in_place"
-        ],
-    )
-    added |= _add_lazy_group(
-        menu,
-        "移动",
-        window,
-        [
-            spec.name
-            for spec in catalog.specs_for(GraphType.MOVE)
-            if spec.locate != "in_place"
-        ],
-    )
-    added |= _add_lazy_group(menu, "点击回应", window, catalog.names_for(GraphType.TOUCH_BODY))
-    added |= _add_lazy_group(
-        menu,
-        "拖拽/悬起",
-        window,
-        catalog.names_for(GraphType.RAISED_STATIC)
-        + catalog.names_for(GraphType.RAISED_DYNAMIC),
-    )
-    # Keep menu discovery aligned with PetWindow's GraphType lookup.  These
-    # groups are optional per character; missing resources simply stay hidden.
-    for graph, label in (
-        (GraphType.TOUCH_HEAD, "摸头"),
-        (GraphType.SAY, "说话"),
-        (GraphType.SLEEP, "睡觉"),
-        (GraphType.STARTUP, "启动"),
-        (GraphType.WORK, "工作"),
-        (GraphType.RAISED_DYNAMIC, "悬空/抛掷"),
-    ):
-        added |= _add_lazy_group(menu, label, window, catalog.names_for(graph))
-    added |= _add_lazy_group(
-        menu,
-        "随机动作",
-        window,
-        catalog.names_for(GraphType.DEFAULT),
-        group_by_prefix=True,
-    )
-    event_labels = {"balance": "余额"}
-    for group in catalog.event_groups():
-        added |= _add_lazy_group(
-            menu,
-            f"事件·{event_labels.get(group, group)}",
-            window,
-            catalog.event_names(group),
+    policy = _window_policy(window)
+    plan = _window_animation_plan(window)
+    resolved = resolve_animation_menu(catalog, policy, plan)
+    for section in resolved.sections:
+        submenu = add_submenu(menu, section.label)
+        submenu.aboutToShow.connect(
+            lambda sub=submenu, items=section.entries: _populate_resolved_section(
+                sub, window, items
+            )
         )
-    if not added:
+    if not resolved.sections:
         empty = menu.addAction("（无可用动画）")
         empty.setEnabled(False)
 

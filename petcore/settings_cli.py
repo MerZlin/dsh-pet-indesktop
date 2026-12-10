@@ -49,9 +49,18 @@ def _parser() -> argparse.ArgumentParser:
 
     set_parser = sub.add_parser("set", help="修改一个键", parents=[common])
     set_parser.add_argument("key")
-    set_parser.add_argument("value")
+    set_parser.add_argument("value", nargs="?", default=None)
+    set_parser.add_argument("--value-file", default=None, help="从 UTF-8 文件读取值（适合长文本/JSON）")
     set_parser.add_argument("--slot", type=int, default=0)
     set_parser.add_argument("--force", action="store_true")
+    set_parser.add_argument("--dry-run", action="store_true")
+
+    batch_parser = sub.add_parser("batch", help="单次持锁事务性批量修改多个键", parents=[common])
+    batch_parser.add_argument("--file", default=None, help="JSON 文件路径（- 表示 stdin）")
+    batch_parser.add_argument("--payload", default=None, help="内联 JSON 字符串")
+    batch_parser.add_argument("--slot", type=int, default=0)
+    batch_parser.add_argument("--force", action="store_true")
+    batch_parser.add_argument("--dry-run", action="store_true")
 
     export = sub.add_parser("export", help="导出 schema JSON", parents=[common])
     export.add_argument("path", nargs="?")
@@ -135,8 +144,40 @@ def _parse_value(text: str, spec) -> tuple[bool, Any, str]:
         return False, None, f"值无法解析：{type(exc).__name__}"
 
 
+def _parse_python_value(raw: Any, spec) -> tuple[bool, Any, str]:
+    kind = spec.type
+    if isinstance(raw, str):
+        return _parse_value(raw, spec)
+    try:
+        if kind == "bool":
+            if isinstance(raw, bool):
+                return True, raw, ""
+            return False, None, "需要 true/false"
+        if kind == "int":
+            if isinstance(raw, bool):
+                return False, None, "需要整数"
+            return True, int(raw), ""
+        if kind == "float":
+            if isinstance(raw, bool):
+                return False, None, "需要数值"
+            return True, float(raw), ""
+        if kind == "list":
+            if not isinstance(raw, list):
+                return False, None, "需要 JSON 数组"
+            return True, raw, ""
+        if kind == "dict":
+            if not isinstance(raw, dict):
+                return False, None, "需要 JSON 对象"
+            return True, raw, ""
+        return True, str(raw), ""
+    except (TypeError, ValueError) as exc:
+        return False, None, f"值无法解析：{type(exc).__name__}"
+
+
 def _check_value(spec, value: Any, *, force: bool) -> tuple[bool, str]:
     if spec.kind != "preference":
+        if getattr(spec, "managed_by", ""):
+            return False, f"这是结构/状态键，只读；请改用 `{spec.managed_by}` 操作"
         return False, "这是状态/内部键，只读；请改对应的用户动作"
     if spec.choices and value not in spec.choices:
         return False, f"可选值：{', '.join(spec.choices)}"
@@ -200,7 +241,19 @@ def _cmd_set(args: argparse.Namespace, root: Path) -> int:
     spec = spec_for(args.key)
     if spec is None:
         return _emit({"ok": False, "error": f"未知键：{args.key}"}, args) or 1
-    ok, value, error = _parse_value(args.value, spec)
+    value_file = getattr(args, "value_file", None)
+    if value_file and args.value is not None:
+        return _emit({"ok": False, "key": spec.key, "error": "value 与 --value-file 只能二选一"}, args) or 1
+    if value_file:
+        try:
+            raw_text = sys.stdin.read() if str(value_file).strip() == "-" else Path(str(value_file)).read_text(encoding="utf-8")
+        except OSError as exc:
+            return _emit({"ok": False, "key": spec.key, "error": f"无法读取值文件：{type(exc).__name__}"}, args) or 1
+    elif args.value is not None:
+        raw_text = args.value
+    else:
+        return _emit({"ok": False, "key": spec.key, "error": "请提供 value 或 --value-file"}, args) or 1
+    ok, value, error = _parse_value(raw_text, spec)
     if not ok:
         return _emit({"ok": False, "key": spec.key, "error": error}, args) or 1
     ok, error = _check_value(spec, value, force=bool(args.force))
@@ -209,20 +262,27 @@ def _cmd_set(args: argparse.Namespace, root: Path) -> int:
     slot = _slot(args)
     target_slot = 0 if spec.scope == "global" else slot
     target = _config_file(root, target_slot)
-    try:
-        with config_write_lock(root):
-            config = _load(root, target_slot)
-            config.set(spec.key, value)
-            config.save()
-            applied = config.get(spec.key, spec.default)
-    except (OSError, TimeoutError) as exc:
-        return _emit(
-            {"ok": False, "key": spec.key, "error": type(exc).__name__},
-            args,
-        ) or 1
+    dry_run = bool(getattr(args, "dry_run", False))
+    if dry_run:
+        config = _load(root, target_slot, persist=False)
+        config.set(spec.key, value)
+        applied = config.get(spec.key, spec.default)
+    else:
+        try:
+            with config_write_lock(root):
+                config = _load(root, target_slot)
+                config.set(spec.key, value)
+                config.save()
+                applied = config.get(spec.key, spec.default)
+        except (OSError, TimeoutError) as exc:
+            return _emit(
+                {"ok": False, "key": spec.key, "error": type(exc).__name__},
+                args,
+            ) or 1
     return _emit(
         {
             "ok": True,
+            "dry_run": dry_run,
             "key": spec.key,
             "requested": value,
             "applied": applied,
@@ -231,6 +291,119 @@ def _cmd_set(args: argparse.Namespace, root: Path) -> int:
             "slot": target_slot,
             "file": str(target),
             "restart_required": spec.restart_required,
+        },
+        args,
+    )
+
+
+def _cmd_batch(args: argparse.Namespace, root: Path) -> int:
+    has_file = bool(getattr(args, "file", None))
+    has_payload = bool(getattr(args, "payload", None))
+    if has_file == has_payload:
+        return _emit({"ok": False, "error": "--file 与 --payload 必须二选一"}, args) or 1
+    try:
+        if has_file:
+            src = str(args.file).strip()
+            raw_text = sys.stdin.read() if src == "-" else Path(src).read_text(encoding="utf-8")
+        else:
+            raw_text = str(args.payload)
+        parsed = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        return _emit({"ok": False, "error": f"批量配置无法解析：{type(exc).__name__}"}, args) or 1
+
+    default_slot = _slot(args)
+    entries: list[tuple[str, Any, int]] = []
+    if isinstance(parsed, dict) and isinstance(parsed.get("changes"), list):
+        for item in parsed["changes"]:
+            if not isinstance(item, dict) or "key" not in item or "value" not in item:
+                return _emit({"ok": False, "error": "changes 每项必须包含 key 与 value"}, args) or 1
+            entry_slot = default_slot
+            if "slot" in item:
+                try:
+                    entry_slot = max(0, int(item["slot"]))
+                except (TypeError, ValueError):
+                    return _emit({"ok": False, "error": f"非法 slot：{item['slot']!r}"}, args) or 1
+            entries.append((str(item["key"]), item["value"], entry_slot))
+    elif isinstance(parsed, dict):
+        for key, value in parsed.items():
+            entries.append((str(key), value, default_slot))
+    else:
+        return _emit({"ok": False, "error": "批量输入必须是 JSON 对象或 {\"changes\": [...]}"}, args) or 1
+
+    if not entries:
+        return _emit({"ok": False, "error": "批量修改列表为空"}, args) or 1
+
+    force = bool(args.force)
+    validated: list[tuple[Any, Any, int]] = []
+    errors: list[dict[str, Any]] = []
+    for key, raw_val, entry_slot in entries:
+        spec = spec_for(key)
+        if spec is None:
+            errors.append({"key": key, "error": f"未知键：{key}"})
+            continue
+        ok, value, err = _parse_python_value(raw_val, spec)
+        if not ok:
+            errors.append({"key": spec.key, "error": err})
+            continue
+        ok, err = _check_value(spec, value, force=force)
+        if not ok:
+            errors.append({"key": spec.key, "error": err})
+            continue
+        target_slot = 0 if spec.scope == "global" else entry_slot
+        validated.append((spec, value, target_slot))
+
+    if errors:
+        return _emit(
+            {"ok": False, "error": "批量校验失败，未写入任何修改", "errors": errors},
+            args,
+        ) or 1
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    results: list[dict[str, Any]] = []
+
+    def _apply_all() -> None:
+        loaded: dict[int, Config] = {}
+        for spec, value, target_slot in validated:
+            cfg = loaded.get(target_slot)
+            if cfg is None:
+                cfg = _load(root, target_slot, persist=not dry_run)
+                loaded[target_slot] = cfg
+            cfg.set(spec.key, value)
+        if not dry_run:
+            for cfg in loaded.values():
+                cfg.save()
+        for spec, value, target_slot in validated:
+            cfg = loaded[target_slot]
+            applied = cfg.get(spec.key, spec.default)
+            results.append(
+                {
+                    "key": spec.key,
+                    "requested": value,
+                    "applied": applied,
+                    "clamped": applied != value,
+                    "scope": spec.scope,
+                    "slot": target_slot,
+                    "file": str(_config_file(root, target_slot)),
+                    "restart_required": spec.restart_required,
+                }
+            )
+
+    if dry_run:
+        _apply_all()
+    else:
+        try:
+            with config_write_lock(root):
+                _apply_all()
+        except (OSError, TimeoutError) as exc:
+            return _emit({"ok": False, "error": type(exc).__name__}, args) or 1
+
+    return _emit(
+        {
+            "ok": True,
+            "dry_run": dry_run,
+            "count": len(results),
+            "results": results,
+            "restart_required": any(item["restart_required"] for item in results),
         },
         args,
     )
@@ -273,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         "describe": _cmd_describe,
         "get": _cmd_get,
         "set": _cmd_set,
+        "batch": _cmd_batch,
         "export": _cmd_export,
         "path": _cmd_path,
     }
